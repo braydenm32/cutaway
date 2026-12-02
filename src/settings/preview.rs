@@ -199,7 +199,7 @@ fn look_picture(ui: &mut egui::Ui, pic: &Picture, look: &SourceLook) {
             ui.painter().rect_filled(r, 2.0, Color32::BLACK);
             ui.painter().image(pic.tex, r, uv, Color32::WHITE);
             ui.label(RichText::new("What it'll look like").size(TEXT_BODY));
-            ui.label(RichText::new("Colour changes show in the multiview and on air as you make them").size(TEXT_BODY).color(TEXT_DIM));
+            ui.label(RichText::new("Colour changes show on air (Program and Preview) as you make them. The multiview tiles show the camera's own picture.").size(TEXT_BODY).color(TEXT_DIM));
         });
     });
     ui.add_space(8.0);

@@ -1502,6 +1502,17 @@ impl App {
         (!what.is_empty()).then(|| what.join(" and "))
     }
 
+    /// What must stay awake now (see `platform::awake`).
+    fn awake_level(&self) -> crate::platform::awake::Awake {
+        let on_air = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
+        let saving = self.engine.as_ref().is_some_and(|e| {
+            let st = e.status.lock_ok();
+            matches!(st.rec, RecState::Finalizing { .. }) || st.background.is_some()
+        });
+        let uploading = self.uploads.jobs.lock_ok().iter().any(|j| matches!(j.state, uploads::JobState::Waiting | uploads::JobState::Uploading));
+        crate::platform::awake::awake_for(on_air, saving, uploading)
+    }
+
     fn start_recording_now(&mut self) {
         let Some(e) = &self.engine else { return };
         if let Err(err) = e.start_recording() {
@@ -1516,12 +1527,15 @@ impl App {
     /// A take just started on a FAT32 drive: say so while it's early.
     fn warn_fat_drive(&mut self) {
         // (Looked at on a thread: the drive may be slow to answer; the warning comes a moment later.)
+        // (The backup drive too: its files would stop at 4 GB.)
         let folder = self.cfg.output.folder.clone();
+        let backup = self.cfg.output.backup_folder.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
         let waker = self.waker.clone();
         let spawned = std::thread::Builder::new().name("fat-check".into()).spawn(move || {
-            if crate::engine::health::fat_drive(&folder) {
-                let _ = tx.send(crate::engine::health::fat_warning(&folder));
+            let warnings = crate::engine::health::fat_warnings(&folder, backup.as_deref(), crate::engine::health::fat_drive);
+            if !warnings.is_empty() {
+                let _ = tx.send(warnings.join(". "));
                 waker();
             }
         });
@@ -6583,8 +6597,9 @@ impl eframe::App for App {
         }
         // The latest settings step's result, for an Undo of only that step.
         self.history.settle(&self.cfg);
-        // No sleeping (computer or screens) while recording or live.
-        crate::platform::awake::keep_awake(self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()));
+        // No sleeping (computer or screens) while recording or live; nor the
+        // computer while the take is still saved or uploads go.
+        crate::platform::awake::keep_awake(self.awake_level());
         self.fit_first_window(&ctx);
         self.watch_guest_link();
         if crate::secrets::take_write_failure() {
@@ -6670,6 +6685,14 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        // Quitting cleanly soon after an update shows the new version
+        // started: say so now, or the update helper takes the quit for a
+        // crash and goes back to the old version.
+        if self.settle_at.take().is_some() {
+            if let Ok(me) = crate::net::self_update::Install::here() {
+                crate::net::self_update::settled(&me, env!("CARGO_PKG_VERSION"));
+            }
+        }
         // A change still in a box on a page that saves as you go is kept.
         if let Some(SettingsAction::Live { cfg, base, .. }) = self.settings.as_mut().and_then(|w| w.take_live()) {
             self.cfg = self.cfg.with_edits(&base, &cfg);

@@ -3,13 +3,38 @@
 //! keyboard or mouse, so without this a laptop could sleep mid-take and the
 //! second screen could go dark.
 
+/// How much to keep awake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Awake {
+    /// Nothing: sleep as usual.
+    No,
+    /// The computer, not its screens: files still being saved, a podcast
+    /// being made, uploads going (an external drive mustn't be cut off).
+    System,
+    /// The computer and its screens: recording or live.
+    Display,
+}
+
+/// What a show needs kept awake.
+pub fn awake_for(on_air: bool, saving: bool, uploading: bool) -> Awake {
+    if on_air {
+        Awake::Display
+    } else if saving || uploading {
+        Awake::System
+    } else {
+        Awake::No
+    }
+}
+
 /// Hold (or let go of) the "don't sleep" request. Cheap to call again with
 /// the same value. Call it from one thread (the window's).
-pub fn keep_awake(on: bool) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static ON: AtomicBool = AtomicBool::new(false);
-    if ON.swap(on, Ordering::Relaxed) != on {
-        imp::set(on);
+pub fn keep_awake(level: Awake) {
+    use std::sync::Mutex;
+    static NOW: Mutex<Awake> = Mutex::new(Awake::No);
+    let Ok(mut now) = NOW.lock() else { return };
+    if *now != level {
+        *now = level;
+        imp::set(level);
     }
 }
 
@@ -27,25 +52,24 @@ mod imp {
     const ON: u32 = 255;
     static HELD: Mutex<Option<u32>> = Mutex::new(None);
 
-    pub fn set(on: bool) {
+    pub fn set(level: super::Awake) {
         let Ok(mut held) = HELD.lock() else { return };
-        match (on, *held) {
-            (true, None) => {
-                // Keeping the display awake keeps the system awake too.
-                let kind = CFString::from_static_str("PreventUserIdleDisplaySleep");
-                let name = CFString::from_static_str("Cutaway is recording or live");
-                let mut id = 0u32;
-                if unsafe { IOPMAssertionCreateWithName(&*kind, ON, &*name, &mut id) } == 0 {
-                    *held = Some(id);
-                } else {
-                    crate::logging::note("couldn't ask macOS to stay awake during the show");
-                }
-            }
-            (false, Some(id)) => {
-                unsafe { IOPMAssertionRelease(id) };
-                *held = None;
-            }
-            _ => {}
+        // Let go of what's held, then ask for the new level.
+        if let Some(id) = held.take() {
+            unsafe { IOPMAssertionRelease(id) };
+        }
+        let kind = match level {
+            super::Awake::No => return,
+            // Keeping the display awake keeps the system awake too.
+            super::Awake::Display => CFString::from_static_str("PreventUserIdleDisplaySleep"),
+            super::Awake::System => CFString::from_static_str("PreventUserIdleSystemSleep"),
+        };
+        let name = CFString::from_static_str("Cutaway is recording, live or saving");
+        let mut id = 0u32;
+        if unsafe { IOPMAssertionCreateWithName(&*kind, ON, &*name, &mut id) } == 0 {
+            *held = Some(id);
+        } else {
+            crate::logging::note("couldn't ask macOS to stay awake during the show");
         }
     }
 }
@@ -54,8 +78,12 @@ mod imp {
 mod imp {
     use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
 
-    pub fn set(on: bool) {
-        let flags = if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED } else { ES_CONTINUOUS };
+    pub fn set(level: super::Awake) {
+        let flags = match level {
+            super::Awake::Display => ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED,
+            super::Awake::System => ES_CONTINUOUS | ES_SYSTEM_REQUIRED,
+            super::Awake::No => ES_CONTINUOUS,
+        };
         if unsafe { SetThreadExecutionState(flags) }.0 == 0 {
             crate::logging::note("couldn't ask Windows to stay awake during the show");
         }
@@ -64,5 +92,21 @@ mod imp {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod imp {
-    pub fn set(_on: bool) {}
+    pub fn set(_level: super::Awake) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Saving and uploads keep the computer (not the screens) awake after
+    /// Stop.
+    #[test]
+    fn stays_awake_until_the_files_are_saved() {
+        assert_eq!(awake_for(true, false, false), Awake::Display);
+        assert_eq!(awake_for(true, true, true), Awake::Display);
+        assert_eq!(awake_for(false, true, false), Awake::System);
+        assert_eq!(awake_for(false, false, true), Awake::System);
+        assert_eq!(awake_for(false, false, false), Awake::No);
+    }
 }

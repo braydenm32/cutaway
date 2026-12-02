@@ -28,10 +28,43 @@ struct SlotInner {
     frames: VecDeque<VideoFrame>,
     /// Raw frames for the ISO recorder while recording.
     iso_tap: Option<Sender<VideoFrame>>,
+    /// Frames for the tap that didn't fit in it yet (a delayed source's
+    /// history, sent when its recording starts), oldest first: sent
+    /// before any newer frame, as the tap has room.
+    iso_backlog: VecDeque<VideoFrame>,
     dropped: u64,
     /// Others that want every frame (lip-sync measurement, auto-framing);
     /// frames are skipped for them when they fall behind.
     watchers: Vec<(u64, Sender<VideoFrame>)>,
+}
+
+impl SlotInner {
+    /// Frames for the tap that can go now, oldest first.
+    fn flush_backlog(&mut self) {
+        let Some(tap) = self.iso_tap.as_ref() else { return };
+        while let Some(f) = self.iso_backlog.pop_front() {
+            if let Err(e) = tap.try_send(f) {
+                self.iso_backlog.push_front(e.into_inner());
+                break;
+            }
+        }
+    }
+
+    /// A new frame for the tap: after any still waiting. Waiting ones are
+    /// kept up to a limit (a delayed source's history and some more);
+    /// beyond it the encoder can't keep up and frames are dropped.
+    fn send_to_tap(&mut self, frame: VideoFrame) {
+        self.flush_backlog();
+        if self.iso_backlog.is_empty() {
+            if self.iso_tap.as_ref().is_some_and(|t| t.try_send(frame).is_err()) {
+                self.dropped += 1;
+            }
+        } else if self.iso_backlog.len() < self.frames.len() + 8 {
+            self.iso_backlog.push_back(frame);
+        } else {
+            self.dropped += 1;
+        }
+    }
 }
 
 /// Recent frames of one video source, plus the recording tap.
@@ -56,7 +89,7 @@ impl SourceSlot {
             index,
             delay,
             keep: delay + lookback + NS_PER_SEC / 10,
-            inner: Mutex::new(SlotInner { frames: VecDeque::new(), iso_tap: None, dropped: 0, watchers: Vec::new() }),
+            inner: Mutex::new(SlotInner { frames: VecDeque::new(), iso_tap: None, iso_backlog: VecDeque::new(), dropped: 0, watchers: Vec::new() }),
             serial: AtomicU64::new(0),
             arrivals: AtomicU64::new(0),
             last_arrival: Mutex::new(None),
@@ -76,9 +109,21 @@ impl SourceSlot {
         self.deliver(frame, true);
     }
 
+    /// A stand-in picture (a guest's "waiting for the picture" slate): shown
+    /// like any other, but it doesn't count as the source delivering, so a
+    /// source showing only its slate is offline (its "If it drops" cut and
+    /// the pre-show check see that).
+    pub fn push_standin(&self, frame: VideoFrame) {
+        self.store(frame, false);
+    }
+
     fn deliver(&self, frame: VideoFrame, repeat: bool) {
         self.arrivals.fetch_add(1, Ordering::Relaxed);
         *self.last_arrival.lock_ok() = Some(Instant::now());
+        self.store(frame, repeat);
+    }
+
+    fn store(&self, frame: VideoFrame, repeat: bool) {
         // A delay means many frames held (here and in the recorder, which
         // waits for their time to come); holding that many camera buffers
         // would starve the capture pool, so they're copied.
@@ -87,10 +132,8 @@ impl SourceSlot {
         let same = repeat && g.frames.back().is_some_and(|b| Arc::ptr_eq(&b.pixels, &frame.pixels) && (b.width, b.height) == (frame.width, frame.height));
         frame.serial = if same { self.serial.load(Ordering::Relaxed) } else { self.serial.fetch_add(1, Ordering::Relaxed) + 1 };
         let newest = frame.pts;
-        if let Some(tap) = g.iso_tap.as_ref() {
-            if tap.try_send(frame.clone()).is_err() {
-                g.dropped += 1;
-            }
+        if g.iso_tap.is_some() {
+            g.send_to_tap(frame.clone());
         }
         for (_, w) in &g.watchers {
             let _ = w.try_send(frame.clone());
@@ -118,17 +161,22 @@ impl SourceSlot {
     pub fn start_iso_tap(&self, tx: Sender<VideoFrame>, from: Ns) {
         let mut g = self.inner.lock_ok();
         let start = g.frames.iter().rposition(|f| f.pts + self.delay <= from).unwrap_or(0);
-        for f in g.frames.iter().skip(start) {
-            let _ = tx.try_send(f.clone());
-        }
+        // A delayed source holds seconds of pictures: more than the tap
+        // takes at once, so the rest wait their turn (none are dropped).
+        let history: VecDeque<VideoFrame> = g.frames.iter().skip(start).cloned().collect();
+        g.iso_backlog = history;
         g.iso_tap = Some(tx);
         g.dropped = 0;
+        g.flush_backlog();
     }
 
     /// Stop the recorder tap; returns how many frames were dropped because
     /// the encoder couldn't keep up.
     pub fn stop_iso_tap(&self) -> u64 {
         let mut g = self.inner.lock_ok();
+        g.flush_backlog();
+        g.dropped += g.iso_backlog.len() as u64;
+        g.iso_backlog.clear();
         g.iso_tap = None;
         std::mem::take(&mut g.dropped)
     }
@@ -388,5 +436,45 @@ mod tests {
         assert_eq!(slot.frames(), 4);
         // The marker a capture sets goes through the same way.
         assert_eq!(VideoFrame::REPEAT, u64::MAX);
+    }
+
+    /// A delayed source's history goes to its recording in full, in order,
+    /// as the recorder takes it (the tap holds only a few at a time).
+    #[test]
+    fn a_delayed_sources_history_reaches_the_recording() {
+        let slot = SourceSlot::new(0, 1000, 0);
+        for i in 0..30 {
+            slot.push(frame(i * 40_000_000, i as u8));
+        }
+        let (tx, rx) = crossbeam_channel::bounded(8);
+        // From the picture on screen at 1.5 s (captured at 0.5 s) on.
+        slot.start_iso_tap(tx, 1_500_000_000);
+        let mut got: Vec<Ns> = rx.try_iter().map(|f| f.pts).collect();
+        assert_eq!(got.len(), 8);
+        // The recorder takes what's there as each new picture comes.
+        let mut i = 30;
+        while got.len() < 40 && i < 200 {
+            slot.push(frame(i * 40_000_000, i as u8));
+            got.extend(rx.try_iter().map(|f| f.pts));
+            i += 1;
+        }
+        let want: Vec<Ns> = (12..52).map(|i| i * 40_000_000).collect();
+        assert_eq!(got, want, "every picture, in order");
+    }
+
+    /// A slate is shown, but a source showing only its slate isn't
+    /// delivering (so it counts as offline).
+    #[test]
+    fn a_standin_picture_is_shown_but_not_counted() {
+        let slot = SourceSlot::new(0, 0, 0);
+        slot.push_standin(frame(1, 10));
+        assert_eq!(slot.pick(i64::MAX).unwrap().pts, 1);
+        assert!(slot.stale(3.0));
+        assert_eq!(slot.frames(), 0);
+        slot.push(frame(2, 20));
+        assert!(!slot.stale(3.0));
+        slot.push_standin(frame(3, 30));
+        assert_eq!(slot.pick(i64::MAX).unwrap().pts, 3);
+        assert_eq!(slot.frames(), 1);
     }
 }

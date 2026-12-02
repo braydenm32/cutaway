@@ -116,6 +116,11 @@ impl Engine {
                 (true, None) => out.push(item(Level::Ok, "Backup drive", "writable")),
             }
         }
+        // FAT32 drives: no file over 4 GB, so a take (or its backup) stops short.
+        for w in health::fat_warnings(&cfg.output.folder, cfg.output.backup_folder.as_deref(), health::fat_drive) {
+            let what = if w.starts_with("The backup drive") { "Backup drive" } else { "Recording drive" };
+            out.push(item(Level::Warn, what, w));
+        }
         // The encoders are tried in the background (see `encoder_plan`);
         // how much they'll have to do is worked out here.
         if let Some(plan) = self.encoder_plan() {
