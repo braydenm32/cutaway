@@ -378,6 +378,18 @@ pub fn screen_key(id: &str) -> String {
     format!("{id}.screen")
 }
 
+/// The hub ids of every guest, phone and guest-screen spot in `sources`.
+fn spot_ids(sources: &[SourceConfig]) -> std::collections::HashSet<String> {
+    sources
+        .iter()
+        .filter_map(|s| match (s.guest_screen_id(), s.link_id()) {
+            (Some(of), _) => Some(screen_key(of)),
+            (None, Some((id, _))) => Some(id.to_string()),
+            (None, None) => None,
+        })
+        .collect()
+}
+
 /// A new link id: 12 random letters and digits.
 pub fn new_id() -> String {
     let mut b = [0u8; 12];
@@ -478,6 +490,19 @@ impl GuestHub {
             return;
         }
         inner.cfg = g;
+        // A guest whose spot was removed (or isn't in this show) is hung up
+        // on: otherwise their call stays open, still hearing and seeing the
+        // show, with nothing on the desk to kick them with.
+        let spots = spot_ids(&cfg.sources);
+        let gone: Vec<String> = inner.conns.keys().filter(|id| !spots.contains(*id)).cloned().collect();
+        let gone: Vec<Conn> = gone.iter().filter_map(|id| inner.conns.remove(id)).collect();
+        drop(inner);
+        if !gone.is_empty() {
+            for c in gone {
+                self.close_conn(c);
+            }
+            self.wake();
+        }
     }
 
     /// Cutaway is quitting: close the tunnel (its program would otherwise
@@ -1718,6 +1743,15 @@ mod tests {
     }
 
     #[test]
+    fn spots_by_their_hub_ids() {
+        let s = |device: &str| SourceConfig { name: device.into(), device: device.into(), ..Default::default() };
+        let ids = spot_ids(&[s("guest:abc"), s("phone:def"), s("guest-screen:abc"), s("FaceTime HD Camera")]);
+        let mut ids: Vec<String> = ids.into_iter().collect();
+        ids.sort();
+        assert_eq!(ids, vec!["abc".to_string(), screen_key("abc"), "def".to_string()]);
+    }
+
+    #[test]
     fn ids_and_clocks() {
         let a = new_id();
         assert_eq!(a.len(), 12);
@@ -1963,6 +1997,14 @@ mod tests {
         assert!(not_the_slate(&slot, 320, 180) >= 4, "the phone's picture");
         let g = h.guests().into_iter().find(|g| g.id == id).unwrap();
         assert!(g.camera);
+        // Settings applied with its spot still there: still on.
+        cfg.sources = vec![src.clone()];
+        h.apply(&cfg, Arc::new(|| {}));
+        assert!(h.guests().into_iter().find(|g| g.id == id).is_some_and(|g| g.connected));
+        // Its spot removed: the phone is hung up on, not left connected.
+        cfg.sources.clear();
+        h.apply(&cfg, Arc::new(|| {}));
+        assert!(h.guests().into_iter().find(|g| g.id == id).is_some_and(|g| !g.connected && !g.connecting));
         cfg.guests.enabled = false;
         h.apply(&cfg, Arc::new(|| {}));
         drop(running);
