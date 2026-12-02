@@ -265,6 +265,8 @@ pub struct RawTap {
     /// the mixer's history, so delayed inputs start on time).
     pub from: Ns,
     pub id: u64,
+    /// Sound that didn't fit (the WAV writer fell behind: a slow drive).
+    pub dropped: Ns,
 }
 
 /// Live controls and taps for one input, shared with the engine.
@@ -321,13 +323,15 @@ impl InputShared {
     }
     pub fn start_raw_tap(&self, tx: Sender<AudioBlock>, from: Ns) {
         let id = self.tap_ids.fetch_add(1, Ordering::Relaxed) + 1;
-        *self.raw_tap.lock_ok() = Some(RawTap { tx, from, id });
+        *self.raw_tap.lock_ok() = Some(RawTap { tx, from, id, dropped: 0 });
     }
     pub fn last_seen(&self) -> Ns {
         self.last_seen.load(Ordering::Relaxed)
     }
-    pub fn stop_raw_tap(&self) {
-        *self.raw_tap.lock_ok() = None;
+    /// Stop sending to the WAV recorder. Returns how much sound didn't
+    /// fit on the way (it fell behind), which is silent in its file.
+    pub fn stop_raw_tap(&self) -> Ns {
+        self.raw_tap.lock_ok().take().map_or(0, |t| t.dropped)
     }
     pub fn set_gain_db(&self, db: f64) {
         self.gain.store((10f64.powf(db / 20.0) as f32).to_bits(), Ordering::Relaxed);
@@ -429,6 +433,27 @@ pub enum MixKind {
 
 /// Consumers of the mixes (recording, streaming, monitoring), by id.
 pub type MixTaps = Arc<Mutex<Vec<(u64, MixKind, Sender<AudioBlock>)>>>;
+
+/// Recording-mix sound that didn't fit in a tap (its writer fell behind:
+/// a slow drive), by tap id, until asked (`tap_drops`).
+static TAP_DROPS: Mutex<Vec<(u64, Ns)>> = Mutex::new(Vec::new());
+
+fn note_tap_drop(id: u64) {
+    let mut d = TAP_DROPS.lock_ok();
+    match d.iter_mut().find(|e| e.0 == id) {
+        Some(e) => e.1 += BLOCK_NS,
+        None => d.push((id, BLOCK_NS)),
+    }
+}
+
+/// How much recording-mix sound didn't fit in tap `id` (forgotten once
+/// asked): it's silent in what that tap records.
+pub fn tap_drops(id: u64) -> Ns {
+    let mut d = TAP_DROPS.lock_ok();
+    let n = d.iter().find(|e| e.0 == id).map_or(0, |e| e.1);
+    d.retain(|e| e.0 != id);
+    n
+}
 
 /// Settings for the master section, shared with the engine.
 pub struct MixShared {
@@ -785,348 +810,363 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
     let mut n = 0u64;
     // (Kept between blocks rather than made each time.)
     let mut fresh_scratch: Vec<AudioBlock> = Vec::new();
+    // (A bug in one block drops that block, not the sound for the rest of the show.)
+    let mut steady = super::Steady::new("The sound mixer");
     while !stop.load(Ordering::Relaxed) {
-        clock::sleep_until(t + BLOCK_NS + latency);
-        let lineup = master.lineup.lock_ok().take();
-        if let Some(l) = lineup {
-            let generation = l.generation;
-            take_lineup(l, &mut inputs, &mut strips, &mut names, &taps, &status);
-            master.lineup_done.store(generation, Ordering::Release);
-        }
-        for (i, inp) in inputs.iter().enumerate() {
-            let strip = &mut strips[i];
-            let fresh = &mut fresh_scratch;
-            fresh.clear();
-            while let Ok(mut b) = inp.rx.try_recv() {
-                b.pts += inp.delay;
-                if strip.aligner.as_ref().is_none_or(|a| a.in_rate != b.rate) {
-                    strip.aligner = Some(Aligner::new(b.rate));
+        let ok = steady.step(&status, || {
+            clock::sleep_until(t + BLOCK_NS + latency);
+            let lineup = master.lineup.lock_ok().take();
+            if let Some(l) = lineup {
+                let generation = l.generation;
+                take_lineup(l, &mut inputs, &mut strips, &mut names, &taps, &status);
+                master.lineup_done.store(generation, Ordering::Release);
+            }
+            for (i, inp) in inputs.iter().enumerate() {
+                let strip = &mut strips[i];
+                let fresh = &mut fresh_scratch;
+                fresh.clear();
+                while let Ok(mut b) = inp.rx.try_recv() {
+                    b.pts += inp.delay;
+                    if strip.aligner.as_ref().is_none_or(|a| a.in_rate != b.rate) {
+                        strip.aligner = Some(Aligner::new(b.rate));
+                    }
+                    strip.aligner.as_mut().unwrap().push(b.pts, &select_stereo(&b, inp.left, inp.right));
+                    inp.shared.update_levels(&b);
+                    fresh.push(b);
                 }
-                strip.aligner.as_mut().unwrap().push(b.pts, &select_stereo(&b, inp.left, inp.right));
-                inp.shared.update_levels(&b);
-                fresh.push(b);
-            }
-            if !fresh.is_empty() {
-                inp.shared.last_seen.store(clock::now(), Ordering::Relaxed);
-            }
-            let block_end = |b: &AudioBlock| b.pts + b.frames() as i64 * NS_PER_SEC / b.rate.max(1) as i64;
-            {
-                let tap = inp.shared.raw_tap.lock_ok();
-                match tap.as_ref() {
-                    Some(tap) if strip.fed != Some(tap.id) => {
-                        // New tap: replay what's still in history from `from`.
-                        for b in strip.history.iter().chain(fresh.iter()) {
-                            if block_end(b) > tap.from {
-                                let _ = tap.tx.try_send(b.clone());
+                if !fresh.is_empty() {
+                    inp.shared.last_seen.store(clock::now(), Ordering::Relaxed);
+                }
+                let block_end = |b: &AudioBlock| b.pts + b.frames() as i64 * NS_PER_SEC / b.rate.max(1) as i64;
+                {
+                    let mut tap = inp.shared.raw_tap.lock_ok();
+                    // (A block that doesn't fit is counted: it's silent in the file.)
+                    let send = |tap: &mut RawTap, b: &AudioBlock| {
+                        if let Err(crossbeam_channel::TrySendError::Full(_)) = tap.tx.try_send(b.clone()) {
+                            tap.dropped += b.frames() as i64 * NS_PER_SEC / b.rate.max(1) as i64;
+                        }
+                    };
+                    match tap.as_mut() {
+                        Some(tap) if strip.fed != Some(tap.id) => {
+                            // New tap: replay what's still in history from `from`.
+                            for b in strip.history.iter().chain(fresh.iter()) {
+                                if block_end(b) > tap.from {
+                                    send(tap, b);
+                                }
+                            }
+                            strip.fed = Some(tap.id);
+                        }
+                        Some(tap) => {
+                            for b in fresh.iter() {
+                                send(tap, b);
                             }
                         }
-                        strip.fed = Some(tap.id);
+                        None => strip.fed = None,
                     }
-                    Some(tap) => {
-                        for b in fresh.iter() {
-                            let _ = tap.tx.try_send(b.clone());
-                        }
+                }
+                strip.history.extend(fresh.drain(..));
+                let keep = inp.delay + latency + NS_PER_SEC / 2;
+                while strip.history.len() > 1 && strip.history.back().map(|b| b.pts).unwrap_or(0) - strip.history[1].pts > keep {
+                    strip.history.pop_front();
+                }
+                // Processing settings changed?
+                let v = inp.shared.processing_version.load(Ordering::Relaxed);
+                if v != strip.chain_version {
+                    strip.chain_version = v;
+                    strip.chain = VoiceChain::new(&inp.shared.processing.lock_ok());
+                }
+                // On/off changes due by now.
+                let mut changes = inp.shared.changes.lock_ok();
+                while let Some(&(at, on, fade)) = changes.front() {
+                    if at > t {
+                        break;
                     }
-                    None => strip.fed = None,
+                    changes.pop_front();
+                    strip.target = if on { 1.0 } else { 0.0 };
+                    let blocks = (fade / BLOCK_NS).max(1) as f32;
+                    strip.step = 1.0 / (blocks * BLOCK as f32);
                 }
             }
-            strip.history.extend(fresh.drain(..));
-            let keep = inp.delay + latency + NS_PER_SEC / 2;
-            while strip.history.len() > 1 && strip.history.back().map(|b| b.pts).unwrap_or(0) - strip.history[1].pts > keep {
-                strip.history.pop_front();
-            }
-            // Processing settings changed?
-            let v = inp.shared.processing_version.load(Ordering::Relaxed);
-            if v != strip.chain_version {
-                strip.chain_version = v;
-                strip.chain = VoiceChain::new(&inp.shared.processing.lock_ok());
-            }
-            // On/off changes due by now.
-            let mut changes = inp.shared.changes.lock_ok();
-            while let Some(&(at, on, fade)) = changes.front() {
-                if at > t {
-                    break;
-                }
-                changes.pop_front();
-                strip.target = if on { 1.0 } else { 0.0 };
-                let blocks = (fade / BLOCK_NS).max(1) as f32;
-                strip.step = 1.0 / (blocks * BLOCK as f32);
-            }
-        }
-        let wanted: Vec<MixKind> = taps.lock_ok().iter().map(|t| t.1).collect();
-        // Inputs some feed leaves out: their contributions are kept to subtract.
-        let minus_any: u64 = wanted.iter().fold(0, |m, k| if let MixKind::Feed { minus, .. } = k { m | minus } else { m });
-        let talkback_input = master.talkback_input();
-        let talkback_on = master.talkback();
+            let wanted: Vec<MixKind> = taps.lock_ok().iter().map(|t| t.1).collect();
+            // Inputs some feed leaves out: their contributions are kept to subtract.
+            let minus_any: u64 = wanted.iter().fold(0, |m, k| if let MixKind::Feed { minus, .. } = k { m | minus } else { m });
+            let talkback_input = master.talkback_input();
+            let talkback_on = master.talkback();
 
-        // Pass 1: each input's audio for this block, after its processing.
-        let mut processed: Vec<Option<Vec<f32>>> = vec![None; inputs.len()];
-        for (i, inp) in inputs.iter().enumerate() {
-            let strip = &mut strips[i];
-            let Some(a) = strip.aligner.as_mut() else { continue };
-            let ok = a.read(t, &mut buf);
-            if a.realigns != strip.realigns {
-                strip.realigns = a.realigns;
-                inp.shared.resyncs.store(a.realigns, Ordering::Relaxed);
-                if !inp.gaps_expected && strip.warned_at.is_none_or(|w| w.elapsed().as_secs() >= 30) {
-                    strip.warned_at = Some(std::time::Instant::now());
-                    status.lock_ok().push(
-                        crate::engine::LogLevel::Warning,
-                        format!("{}: audio arrived late and had to be re-synced (possible click). Is the computer overloaded?", names.get(i).map(String::as_str).unwrap_or("Audio")),
-                    );
+            // Pass 1: each input's audio for this block, after its processing.
+            let mut processed: Vec<Option<Vec<f32>>> = vec![None; inputs.len()];
+            for (i, inp) in inputs.iter().enumerate() {
+                let strip = &mut strips[i];
+                let Some(a) = strip.aligner.as_mut() else { continue };
+                let ok = a.read(t, &mut buf);
+                if a.realigns != strip.realigns {
+                    strip.realigns = a.realigns;
+                    inp.shared.resyncs.store(a.realigns, Ordering::Relaxed);
+                    if !inp.gaps_expected && strip.warned_at.is_none_or(|w| w.elapsed().as_secs() >= 30) {
+                        strip.warned_at = Some(std::time::Instant::now());
+                        status.lock_ok().push(
+                            crate::engine::LogLevel::Warning,
+                            format!("{}: audio arrived late and had to be re-synced (possible click). Is the computer overloaded?", names.get(i).map(String::as_str).unwrap_or("Audio")),
+                        );
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                if let Some(c) = strip.chain.as_mut() {
+                    c.process(&mut buf);
+                    inp.shared.reduction.store(c.reduction_db().to_bits(), Ordering::Relaxed);
+                }
+                strip.meter.add(&buf, 2);
+                processed[i] = Some(buf.clone());
+            }
+
+            // Automatic mixing: the auto-mixed mics that are on share one level.
+            let am_from: Vec<f32> = strips.iter().map(|s| s.am_db).collect();
+            {
+                let auto = master.automix.load(Ordering::Relaxed);
+                let mics: Vec<(usize, f32)> = inputs
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, inp)| auto && inp.shared.automix.load(Ordering::Relaxed) && Some(*i) != talkback_input && (strips[*i].level > 0.0 || strips[*i].target > 0.0))
+                    .filter_map(|(i, inp)| {
+                        let b = processed[i].as_ref()?;
+                        let g = inp.shared.gain();
+                        Some((i, b.iter().map(|x| x * x).sum::<f32>() / b.len().max(1) as f32 * g * g))
+                    })
+                    .collect();
+                let shares = automix_shares(&mut strips, &mics);
+                for (i, strip) in strips.iter_mut().enumerate() {
+                    let target = shares.iter().find(|(j, _)| *j == i).map(|(_, db)| *db).unwrap_or(0.0);
+                    strip.am_db = automix_step(strip.am_db, target);
+                    inputs[i].shared.automix_db.store(strip.am_db.to_bits(), Ordering::Relaxed);
                 }
             }
-            if !ok {
-                continue;
-            }
-            if let Some(c) = strip.chain.as_mut() {
-                c.process(&mut buf);
-                inp.shared.reduction.store(c.reduction_db().to_bits(), Ordering::Relaxed);
-            }
-            strip.meter.add(&buf, 2);
-            processed[i] = Some(buf.clone());
-        }
 
-        // Automatic mixing: the auto-mixed mics that are on share one level.
-        let am_from: Vec<f32> = strips.iter().map(|s| s.am_db).collect();
-        {
-            let auto = master.automix.load(Ordering::Relaxed);
-            let mics: Vec<(usize, f32)> = inputs
-                .iter()
-                .enumerate()
-                .filter(|(i, inp)| auto && inp.shared.automix.load(Ordering::Relaxed) && Some(*i) != talkback_input && (strips[*i].level > 0.0 || strips[*i].target > 0.0))
-                .filter_map(|(i, inp)| {
-                    let b = processed[i].as_ref()?;
-                    let g = inp.shared.gain();
-                    Some((i, b.iter().map(|x| x * x).sum::<f32>() / b.len().max(1) as f32 * g * g))
-                })
-                .collect();
-            let shares = automix_shares(&mut strips, &mics);
-            for (i, strip) in strips.iter_mut().enumerate() {
-                let target = shares.iter().find(|(j, _)| *j == i).map(|(_, db)| *db).unwrap_or(0.0);
-                strip.am_db = automix_step(strip.am_db, target);
-                inputs[i].shared.automix_db.store(strip.am_db.to_bits(), Ordering::Relaxed);
-            }
-        }
-
-        // Ducking: is anyone (not ducked, on air) talking?
-        let threshold = 10f32.powf(f32::from_bits(master.duck_threshold_db.load(Ordering::Relaxed)) / 20.0);
-        let talking = inputs.iter().enumerate().any(|(i, inp)| {
-            let Some(b) = &processed[i] else { return false };
-            if inp.shared.duck.load(Ordering::Relaxed) || Some(i) == talkback_input || (strips[i].level == 0.0 && strips[i].target == 0.0) {
-                return false;
-            }
-            let rms = (b.iter().map(|s| s * s).sum::<f32>() / b.len().max(1) as f32).sqrt();
-            rms * inp.shared.gain() * strips[i].level.max(strips[i].target) > threshold
-        });
-        if talking {
-            duck_until = t + master.duck_release_ms.load(Ordering::Relaxed) as i64 * 1_000_000;
-        }
-        let duck_db = f32::from_bits(master.duck_db.load(Ordering::Relaxed));
-        let duck_target = if t < duck_until && master.ducking.load(Ordering::Relaxed) { duck_db } else { 0.0 };
-        let duck_prev = duck_now_db;
-        // Down in about 150 ms, back up in about 600 ms.
-        let (down, up) = (duck_db.abs() / 15.0, duck_db.abs() / 60.0);
-        duck_now_db = if duck_target < duck_now_db { (duck_now_db - down.max(0.1)).max(duck_target) } else { (duck_now_db + up.max(0.05)).min(duck_target) };
-        master.ducking_db.store(duck_now_db.to_bits(), Ordering::Relaxed);
-        let (duck_from, duck_to) = (10f32.powf(duck_prev / 20.0), 10f32.powf(duck_now_db / 20.0));
-
-        // Pass 2: into the mixes.
-        let mut rec_mix = vec![0.0f32; BLOCK * 2];
-        let mut stream_mix = vec![0.0f32; BLOCK * 2];
-        let mut solos: Vec<(usize, Vec<f32>)> = Vec::new();
-        let mut tracks: Vec<(usize, bool, Vec<f32>)> = Vec::new();
-        let mut contrib: Vec<(usize, bool, bool, Vec<f32>)> = Vec::new();
-        let mut talkback_sig: Option<Vec<f32>> = None;
-        for (i, inp) in inputs.iter().enumerate() {
-            let strip = &mut strips[i];
-            let Some(buf) = processed[i].as_ref() else { continue };
-            let g = inp.shared.gain();
-            if wanted.contains(&MixKind::Input(i)) {
-                solos.push((i, buf.iter().map(|s| s * g).collect()));
-            }
-            if wanted.contains(&MixKind::Track { input: i, post_fader: false }) {
-                tracks.push((i, false, buf.clone()));
-            }
-            let post = wanted.contains(&MixKind::Track { input: i, post_fader: true });
-            if Some(i) == talkback_input {
-                // Talkback: only ever in feeds with talkback, while pressed.
-                if talkback_on {
-                    talkback_sig = Some(buf.iter().map(|s| s * g).collect());
+            // Ducking: is anyone (not ducked, on air) talking?
+            let threshold = 10f32.powf(f32::from_bits(master.duck_threshold_db.load(Ordering::Relaxed)) / 20.0);
+            let talking = inputs.iter().enumerate().any(|(i, inp)| {
+                let Some(b) = &processed[i] else { return false };
+                if inp.shared.duck.load(Ordering::Relaxed) || Some(i) == talkback_input || (strips[i].level == 0.0 && strips[i].target == 0.0) {
+                    return false;
                 }
-                if post {
-                    tracks.push((i, true, vec![0.0; buf.len()]));
-                }
-                continue;
+                let rms = (b.iter().map(|s| s * s).sum::<f32>() / b.len().max(1) as f32).sqrt();
+                rms * inp.shared.gain() * strips[i].level.max(strips[i].target) > threshold
+            });
+            if talking {
+                duck_until = t + master.duck_release_ms.load(Ordering::Relaxed) as i64 * 1_000_000;
             }
-            let mut post_buf = if post { vec![0.0f32; buf.len()] } else { Vec::new() };
-            let to_rec = inp.shared.to_recording.load(Ordering::Relaxed);
-            let to_stream = inp.shared.to_stream.load(Ordering::Relaxed);
-            if strip.level == 0.0 && strip.target == 0.0 {
+            let duck_db = f32::from_bits(master.duck_db.load(Ordering::Relaxed));
+            let duck_target = if t < duck_until && master.ducking.load(Ordering::Relaxed) { duck_db } else { 0.0 };
+            let duck_prev = duck_now_db;
+            // Down in about 150 ms, back up in about 600 ms.
+            let (down, up) = (duck_db.abs() / 15.0, duck_db.abs() / 60.0);
+            duck_now_db = if duck_target < duck_now_db { (duck_now_db - down.max(0.1)).max(duck_target) } else { (duck_now_db + up.max(0.05)).min(duck_target) };
+            master.ducking_db.store(duck_now_db.to_bits(), Ordering::Relaxed);
+            let (duck_from, duck_to) = (10f32.powf(duck_prev / 20.0), 10f32.powf(duck_now_db / 20.0));
+
+            // Pass 2: into the mixes.
+            let mut rec_mix = vec![0.0f32; BLOCK * 2];
+            let mut stream_mix = vec![0.0f32; BLOCK * 2];
+            let mut solos: Vec<(usize, Vec<f32>)> = Vec::new();
+            let mut tracks: Vec<(usize, bool, Vec<f32>)> = Vec::new();
+            let mut contrib: Vec<(usize, bool, bool, Vec<f32>)> = Vec::new();
+            let mut talkback_sig: Option<Vec<f32>> = None;
+            for (i, inp) in inputs.iter().enumerate() {
+                let strip = &mut strips[i];
+                let Some(buf) = processed[i].as_ref() else { continue };
+                let g = inp.shared.gain();
+                if wanted.contains(&MixKind::Input(i)) {
+                    solos.push((i, buf.iter().map(|s| s * g).collect()));
+                }
+                if wanted.contains(&MixKind::Track { input: i, post_fader: false }) {
+                    tracks.push((i, false, buf.clone()));
+                }
+                let post = wanted.contains(&MixKind::Track { input: i, post_fader: true });
+                if Some(i) == talkback_input {
+                    // Talkback: only ever in feeds with talkback, while pressed.
+                    if talkback_on {
+                        talkback_sig = Some(buf.iter().map(|s| s * g).collect());
+                    }
+                    if post {
+                        tracks.push((i, true, vec![0.0; buf.len()]));
+                    }
+                    continue;
+                }
+                let mut post_buf = if post { vec![0.0f32; buf.len()] } else { Vec::new() };
+                let to_rec = inp.shared.to_recording.load(Ordering::Relaxed);
+                let to_stream = inp.shared.to_stream.load(Ordering::Relaxed);
+                if strip.level == 0.0 && strip.target == 0.0 {
+                    if post {
+                        tracks.push((i, true, post_buf));
+                    }
+                    continue;
+                }
+                let ducked = inp.shared.duck.load(Ordering::Relaxed);
+                let (am_a, am_b) = (db_to_gain(am_from[i]), db_to_gain(strip.am_db));
+                let keep = minus_any & (1u64 << i.min(63)) != 0 && i < 64;
+                let mut mine = if keep { vec![0.0f32; buf.len()] } else { Vec::new() };
+                let frames = buf.len() / 2;
+                for (k, f) in buf.chunks_exact(2).enumerate() {
+                    if strip.level != strip.target {
+                        strip.level = if strip.target > strip.level { (strip.level + strip.step).min(strip.target) } else { (strip.level - strip.step).max(strip.target) };
+                    }
+                    let duck = if ducked { duck_from + (duck_to - duck_from) * (k as f32 / frames as f32) } else { 1.0 };
+                    let am = am_a + (am_b - am_a) * (k as f32 / frames as f32);
+                    let gl = g * strip.level * duck * am;
+                    let (l, r) = (f[0] * gl, f[1] * gl);
+                    if post {
+                        post_buf[2 * k] = l;
+                        post_buf[2 * k + 1] = r;
+                    }
+                    if keep {
+                        mine[2 * k] = l;
+                        mine[2 * k + 1] = r;
+                    }
+                    if to_rec {
+                        rec_mix[2 * k] += l;
+                        rec_mix[2 * k + 1] += r;
+                    }
+                    if to_stream {
+                        stream_mix[2 * k] += l;
+                        stream_mix[2 * k + 1] += r;
+                    }
+                }
                 if post {
                     tracks.push((i, true, post_buf));
                 }
-                continue;
-            }
-            let ducked = inp.shared.duck.load(Ordering::Relaxed);
-            let (am_a, am_b) = (db_to_gain(am_from[i]), db_to_gain(strip.am_db));
-            let keep = minus_any & (1u64 << i.min(63)) != 0 && i < 64;
-            let mut mine = if keep { vec![0.0f32; buf.len()] } else { Vec::new() };
-            let frames = buf.len() / 2;
-            for (k, f) in buf.chunks_exact(2).enumerate() {
-                if strip.level != strip.target {
-                    strip.level = if strip.target > strip.level { (strip.level + strip.step).min(strip.target) } else { (strip.level - strip.step).max(strip.target) };
-                }
-                let duck = if ducked { duck_from + (duck_to - duck_from) * (k as f32 / frames as f32) } else { 1.0 };
-                let am = am_a + (am_b - am_a) * (k as f32 / frames as f32);
-                let gl = g * strip.level * duck * am;
-                let (l, r) = (f[0] * gl, f[1] * gl);
-                if post {
-                    post_buf[2 * k] = l;
-                    post_buf[2 * k + 1] = r;
-                }
                 if keep {
-                    mine[2 * k] = l;
-                    mine[2 * k + 1] = r;
-                }
-                if to_rec {
-                    rec_mix[2 * k] += l;
-                    rec_mix[2 * k + 1] += r;
-                }
-                if to_stream {
-                    stream_mix[2 * k] += l;
-                    stream_mix[2 * k + 1] += r;
+                    contrib.push((i, to_rec, to_stream, mine));
                 }
             }
-            if post {
-                tracks.push((i, true, post_buf));
+            // The mixes before their master sections, for feeds that leave someone out.
+            let (rec_raw, stream_raw) = if minus_any != 0 { (rec_mix.clone(), stream_mix.clone()) } else { (Vec::new(), Vec::new()) };
+            // Integrated loudness restarts with each take / stream.
+            if master.reset_recording.swap(false, Ordering::Relaxed) {
+                rec.meter.reset_integrated();
             }
-            if keep {
-                contrib.push((i, to_rec, to_stream, mine));
+            if master.reset_stream.swap(false, Ordering::Relaxed) {
+                stream.meter.reset_integrated();
             }
-        }
-        // The mixes before their master sections, for feeds that leave someone out.
-        let (rec_raw, stream_raw) = if minus_any != 0 { (rec_mix.clone(), stream_mix.clone()) } else { (Vec::new(), Vec::new()) };
-        // Integrated loudness restarts with each take / stream.
-        if master.reset_recording.swap(false, Ordering::Relaxed) {
-            rec.meter.reset_integrated();
-        }
-        if master.reset_stream.swap(false, Ordering::Relaxed) {
-            stream.meter.reset_integrated();
-        }
-        rec.finish(&mut rec_mix, &master);
-        let levelling = master.levelling.load(Ordering::Relaxed);
-        // (The leveller always runs, so a new stream starts at a settled
-        // level.)
-        if levelling {
-            leveller.process(&mut stream_mix, f32::from_bits(master.target_lufs.load(Ordering::Relaxed)) as f64);
-        }
-        // The stream's limiter and loudness meter, while anyone could hear
-        // or see them; fresh when they come back into use.
-        let stream_used = master.stream_shown.load(Ordering::Relaxed) || taps.lock_ok().iter().any(|(_, k, _)| matches!(k, MixKind::Stream | MixKind::Feed { stream: true, .. }));
-        if stream_used {
-            if !stream_was_used {
-                stream = Master::new();
+            rec.finish(&mut rec_mix, &master);
+            let levelling = master.levelling.load(Ordering::Relaxed);
+            // (The leveller always runs, so a new stream starts at a settled
+            // level.)
+            if levelling {
+                leveller.process(&mut stream_mix, f32::from_bits(master.target_lufs.load(Ordering::Relaxed)) as f64);
             }
-            stream.finish(&mut stream_mix, &master);
-        }
-        stream_was_used = stream_used;
-        let dim = 10f32.powf(f32::from_bits(master.talkback_dim_db.load(Ordering::Relaxed)) / 20.0);
-        let rec_block = AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: rec_mix };
-        let stream_block = AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: stream_mix };
-        // Fade to black: what's recorded and streamed fades too (feeds to
-        // headphones and callers don't).
-        let (g0, g1) = (master.program_gain_at(t), master.program_gain_at(t + BLOCK_NS));
-        // (At full level, the blocks themselves: no copies.)
-        fn faded(b: &AudioBlock, g0: f32, g1: f32) -> std::borrow::Cow<'_, AudioBlock> {
-            if g0 >= 1.0 && g1 >= 1.0 {
-                return std::borrow::Cow::Borrowed(b);
+            // The stream's limiter and loudness meter, while anyone could hear
+            // or see them; fresh when they come back into use.
+            let stream_used = master.stream_shown.load(Ordering::Relaxed) || taps.lock_ok().iter().any(|(_, k, _)| matches!(k, MixKind::Stream | MixKind::Feed { stream: true, .. }));
+            if stream_used {
+                if !stream_was_used {
+                    stream = Master::new();
+                }
+                stream.finish(&mut stream_mix, &master);
             }
-            let n = b.samples.len() / 2;
-            let mut out = b.clone();
-            for (k, f) in out.samples.chunks_exact_mut(2).enumerate() {
-                let g = g0 + (g1 - g0) * (k as f32 / n as f32);
-                f[0] *= g;
-                f[1] *= g;
+            stream_was_used = stream_used;
+            let dim = 10f32.powf(f32::from_bits(master.talkback_dim_db.load(Ordering::Relaxed)) / 20.0);
+            let rec_block = AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: rec_mix };
+            let stream_block = AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: stream_mix };
+            // Fade to black: what's recorded and streamed fades too (feeds to
+            // headphones and callers don't).
+            let (g0, g1) = (master.program_gain_at(t), master.program_gain_at(t + BLOCK_NS));
+            // (At full level, the blocks themselves: no copies.)
+            fn faded(b: &AudioBlock, g0: f32, g1: f32) -> std::borrow::Cow<'_, AudioBlock> {
+                if g0 >= 1.0 && g1 >= 1.0 {
+                    return std::borrow::Cow::Borrowed(b);
+                }
+                let n = b.samples.len() / 2;
+                let mut out = b.clone();
+                for (k, f) in out.samples.chunks_exact_mut(2).enumerate() {
+                    let g = g0 + (g1 - g0) * (k as f32 / n as f32);
+                    f[0] *= g;
+                    f[1] *= g;
+                }
+                std::borrow::Cow::Owned(out)
             }
-            std::borrow::Cow::Owned(out)
-        }
-        let (rec_out, stream_out) = (faded(&rec_block, g0, g1), faded(&stream_block, g0, g1));
-        // Each mix-minus feed worked out (and limited) once a block, however
-        // many guests share it.
-        let mut feeds: std::collections::HashMap<(bool, u64), Vec<f32>> = std::collections::HashMap::new();
-        for (_, kind, tap) in taps.lock_ok().iter() {
-            let block = match kind {
-                MixKind::Recording => rec_out.clone().into_owned(),
-                MixKind::Stream => stream_out.clone().into_owned(),
-                MixKind::Input(i) => match solos.iter().find(|s| s.0 == *i) {
-                    Some((_, s)) => AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: s.clone() },
-                    None => AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: vec![0.0; BLOCK * 2] },
-                },
-                MixKind::Track { input, post_fader } => match tracks.iter().find(|s| s.0 == *input && s.1 == *post_fader) {
-                    Some((_, _, s)) => AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: s.clone() },
-                    None => AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: vec![0.0; BLOCK * 2] },
-                },
-                MixKind::Feed { stream: is_stream, minus, talkback } => {
-                    let mut out = if *minus == 0 {
-                        if *is_stream { stream_block.samples.clone() } else { rec_block.samples.clone() }
-                    } else {
-                        feeds
-                            .entry((*is_stream, *minus))
-                            .or_insert_with(|| {
-                                let mut o = if *is_stream { stream_raw.clone() } else { rec_raw.clone() };
-                                for (i, to_rec, to_stream, c) in &contrib {
-                                    if minus & (1u64 << i) != 0 && (if *is_stream { *to_stream } else { *to_rec }) {
-                                        for (a, b) in o.iter_mut().zip(c) {
-                                            *a -= b;
+            let (rec_out, stream_out) = (faded(&rec_block, g0, g1), faded(&stream_block, g0, g1));
+            // Each mix-minus feed worked out (and limited) once a block, however
+            // many guests share it.
+            let mut feeds: std::collections::HashMap<(bool, u64), Vec<f32>> = std::collections::HashMap::new();
+            for (id, kind, tap) in taps.lock_ok().iter() {
+                let block = match kind {
+                    MixKind::Recording => rec_out.clone().into_owned(),
+                    MixKind::Stream => stream_out.clone().into_owned(),
+                    MixKind::Input(i) => match solos.iter().find(|s| s.0 == *i) {
+                        Some((_, s)) => AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: s.clone() },
+                        None => AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: vec![0.0; BLOCK * 2] },
+                    },
+                    MixKind::Track { input, post_fader } => match tracks.iter().find(|s| s.0 == *input && s.1 == *post_fader) {
+                        Some((_, _, s)) => AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: s.clone() },
+                        None => AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: vec![0.0; BLOCK * 2] },
+                    },
+                    MixKind::Feed { stream: is_stream, minus, talkback } => {
+                        let mut out = if *minus == 0 {
+                            if *is_stream { stream_block.samples.clone() } else { rec_block.samples.clone() }
+                        } else {
+                            feeds
+                                .entry((*is_stream, *minus))
+                                .or_insert_with(|| {
+                                    let mut o = if *is_stream { stream_raw.clone() } else { rec_raw.clone() };
+                                    for (i, to_rec, to_stream, c) in &contrib {
+                                        if minus & (1u64 << i) != 0 && (if *is_stream { *to_stream } else { *to_rec }) {
+                                            for (a, b) in o.iter_mut().zip(c) {
+                                                *a -= b;
+                                            }
                                         }
                                     }
+                                    feed_limiters.entry((*is_stream, *minus)).or_insert_with(|| Limiter::new(-1.0)).process(&mut o);
+                                    o
+                                })
+                                .clone()
+                        };
+                        if *talkback {
+                            if let Some(tb) = &talkback_sig {
+                                for (a, b) in out.iter_mut().zip(tb) {
+                                    *a = *a * dim + b;
                                 }
-                                feed_limiters.entry((*is_stream, *minus)).or_insert_with(|| Limiter::new(-1.0)).process(&mut o);
-                                o
-                            })
-                            .clone()
-                    };
-                    if *talkback {
-                        if let Some(tb) = &talkback_sig {
-                            for (a, b) in out.iter_mut().zip(tb) {
-                                *a = *a * dim + b;
                             }
                         }
+                        AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: out }
                     }
-                    AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: out }
-                }
-            };
-            let _ = tap.try_send(block);
-        }
-        // (Feeds nobody listens to any more are forgotten.)
-        if !feeds.is_empty() || !feed_limiters.is_empty() {
-            feed_limiters.retain(|k, _| feeds.contains_key(k));
-        }
-        n += 1;
-        if n.is_multiple_of(5) {
-            let mut st = status.lock_ok();
-            for (i, s) in strips.iter_mut().enumerate() {
-                if s.aligner.is_some() {
-                    let (peak_db, rms_db) = s.meter.take();
-                    st.meters.insert(format!("a{i}"), Meter { peak_db, rms_db });
+                };
+                if let (Err(crossbeam_channel::TrySendError::Full(_)), MixKind::Recording) = (tap.try_send(block), kind) {
+                    note_tap_drop(*id);
                 }
             }
-            let (peak_db, rms_db) = rec.peaks.take();
-            // (Any block since the last look counts: the peaks are kept.)
-            if peak_db.iter().any(|d| *d > super::health::SILENT_DB) {
-                st.mix_heard = Some(std::time::Instant::now());
+            // (Feeds nobody listens to any more are forgotten.)
+            if !feeds.is_empty() || !feed_limiters.is_empty() {
+                feed_limiters.retain(|k, _| feeds.contains_key(k));
             }
-            st.meters.insert("mix".into(), Meter { peak_db, rms_db });
-            let (peak_db, rms_db) = stream.peaks.take();
-            st.meters.insert("stream".into(), Meter { peak_db, rms_db });
-            st.loudness = MixLoudness { recording: rec.loudness(), stream: stream.loudness(), stream_gain_db: levelling.then_some(leveller.gain_db as f32) };
-        }
-        t += BLOCK_NS;
-        let now = clock::now();
-        if now > t + latency + 500_000_000 {
-            // Fell far behind (machine asleep?): jump to now.
-            t = (now - latency) / BLOCK_NS * BLOCK_NS;
+            n += 1;
+            if n.is_multiple_of(5) {
+                let mut st = status.lock_ok();
+                for (i, s) in strips.iter_mut().enumerate() {
+                    if s.aligner.is_some() {
+                        let (peak_db, rms_db) = s.meter.take();
+                        st.meters.insert(format!("a{i}"), Meter { peak_db, rms_db });
+                    }
+                }
+                let (peak_db, rms_db) = rec.peaks.take();
+                // (Any block since the last look counts: the peaks are kept.)
+                if peak_db.iter().any(|d| *d > super::health::SILENT_DB) {
+                    st.mix_heard = Some(std::time::Instant::now());
+                }
+                st.meters.insert("mix".into(), Meter { peak_db, rms_db });
+                let (peak_db, rms_db) = stream.peaks.take();
+                st.meters.insert("stream".into(), Meter { peak_db, rms_db });
+                st.loudness = MixLoudness { recording: rec.loudness(), stream: stream.loudness(), stream_gain_db: levelling.then_some(leveller.gain_db as f32) };
+            }
+            t += BLOCK_NS;
+            let now = clock::now();
+            if now > t + latency + 500_000_000 {
+                // Fell far behind (machine asleep?): jump to now.
+                t = (now - latency) / BLOCK_NS * BLOCK_NS;
+            }
+        });
+        if !ok {
+            t += BLOCK_NS;
         }
     }
 }
@@ -1429,5 +1469,44 @@ mod tests {
         let (p, r) = m.take();
         assert!((p[0] - -6.02).abs() < 0.1 && p[1].abs() < 0.01);
         assert!((r[0] - -6.02).abs() < 0.1);
+    }
+
+    /// A WAV writer that falls behind (a drive that can't keep up): the
+    /// sound that didn't fit is counted, for the take's problems, rather
+    /// than silently missing.
+    #[test]
+    fn sound_a_writer_couldnt_take_is_counted() {
+        let now = clock::now();
+        let (tx, rx) = crossbeam_channel::bounded(2000);
+        let mut t = now - 300_000_000;
+        while t < now + 2_000_000_000 {
+            tx.send(AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: vec![0.1; BLOCK * 2] }).unwrap();
+            t += BLOCK_NS;
+        }
+        let cfg = crate::config::AudioConfig::default();
+        let shared = InputShared::new(&cfg);
+        // Writers that never read: room for a few blocks only.
+        let (raw_tx, _raw_rx) = crossbeam_channel::bounded(5);
+        shared.start_raw_tap(raw_tx, now);
+        let (mix_tx, _mix_rx) = crossbeam_channel::bounded(5);
+        let id = 0x5107_d215u64;
+        let taps: MixTaps = Arc::new(Mutex::new(vec![(id, MixKind::Recording, mix_tx)]));
+        let inputs = vec![MixInput { rx, left: 1, right: 2, delay: 0, shared: shared.clone(), gaps_expected: false }];
+        let master = MixShared::new(&crate::config::MixConfig::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let st = Arc::new(Mutex::new(Status::default()));
+        let s2 = stop.clone();
+        let th = std::thread::spawn(move || run_mixer(inputs, vec!["In".into()], taps, master, st, s2, 60_000_000));
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(20) && TAP_DROPS.lock_ok().iter().all(|e| e.0 != id || e.1 < 20 * BLOCK_NS) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        stop.store(true, Ordering::Relaxed);
+        th.join().unwrap();
+        let lost_raw = shared.stop_raw_tap();
+        assert!(lost_raw > 0, "the input's lost sound is counted");
+        assert!(tap_drops(id) >= 20 * BLOCK_NS, "and the mix's");
+        assert_eq!(tap_drops(id), 0, "(once)");
+        assert_eq!(shared.stop_raw_tap(), 0);
     }
 }

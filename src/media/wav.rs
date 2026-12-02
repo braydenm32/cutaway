@@ -65,6 +65,9 @@ impl SampleFormat {
     }
 }
 
+/// Samples converted at a time (so the bytes buffer stays small).
+const WRITE_CHUNK: usize = 1 << 16;
+
 // RIFF(12) + JUNK(8+28) + fmt(8+40) + data(8)
 const JUNK_AT: u64 = 12;
 const JUNK_LEN: u32 = 28;
@@ -138,10 +141,6 @@ impl WavWriter {
         Ok(WavWriter { out, format, channels, rate, data_at: h.len() as u64, data_len: 0, since_header: 0, scratch: Vec::new() })
     }
 
-    pub fn channels(&self) -> u16 {
-        self.channels
-    }
-
     /// A problem with the backup copy since last asked.
     pub fn take_backup_error(&mut self) -> Option<String> {
         self.out.get_mut().take_backup_error()
@@ -149,6 +148,31 @@ impl WavWriter {
 
     /// Append interleaved samples (-1.0..1.0).
     pub fn write(&mut self, samples: &[f32]) -> Result<()> {
+        // A piece at a time, so the converted bytes never need much memory.
+        for part in samples.chunks(WRITE_CHUNK) {
+            self.write_part(part)?;
+        }
+        Ok(())
+    }
+
+    /// Append `frames` of silence (a gap in the input), a piece at a time
+    /// from the same small buffer: an hour's gap needs no more memory
+    /// than a moment's.
+    pub fn write_silence(&mut self, frames: u64) -> Result<()> {
+        let mut left = frames * self.channels.max(1) as u64;
+        let bytes = self.format.bytes();
+        while left > 0 {
+            let n = left.min(WRITE_CHUNK as u64) as usize;
+            // (Silence is all zero bytes in every sample format.)
+            self.scratch.clear();
+            self.scratch.resize(n * bytes, 0);
+            self.put_scratch()?;
+            left -= n as u64;
+        }
+        Ok(())
+    }
+
+    fn write_part(&mut self, samples: &[f32]) -> Result<()> {
         self.scratch.clear();
         match self.format {
             SampleFormat::I16 => {
@@ -169,6 +193,11 @@ impl WavWriter {
                 }
             }
         }
+        self.put_scratch()
+    }
+
+    /// Write what's in `scratch` (and refresh the header once a second).
+    fn put_scratch(&mut self) -> Result<()> {
         self.out.write_all(&self.scratch)?;
         self.data_len += self.scratch.len() as u64;
         self.since_header += self.scratch.len() as u64;
@@ -439,6 +468,33 @@ mod tests {
             assert_eq!(got.len(), 9600);
             let err = got.iter().zip(&block).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
             assert!(err < 1e-4, "{fmt:?} {err}");
+            std::fs::remove_file(&p).ok();
+        }
+    }
+
+    /// A long gap is written as silence a piece at a time: the file is
+    /// right, and the writer's buffer stays small (a long dropout used to
+    /// need the whole gap in memory at once).
+    #[test]
+    fn long_silence_in_small_pieces() {
+        for fmt in [SampleFormat::I16, SampleFormat::I24, SampleFormat::F32] {
+            let p = tmp(&format!("gap{fmt:?}.wav"));
+            let mut w = WavWriter::create(&p, fmt, 8, 48000).unwrap();
+            w.write(&[0.5; 16]).unwrap();
+            // Twenty seconds of eight channels: millions of samples.
+            w.write_silence(48000 * 20).unwrap();
+            assert!(w.scratch.capacity() <= WRITE_CHUNK * 4, "{}", w.scratch.capacity());
+            // A big block is converted in pieces too.
+            w.write(&vec![0.25; 48000 * 8 * 3]).unwrap();
+            assert!(w.scratch.capacity() <= WRITE_CHUNK * 4);
+            w.write(&[0.5; 16]).unwrap();
+            w.finish().unwrap();
+            let mut r = WavReader::open(&p).unwrap();
+            assert_eq!((r.channels, r.frames), (8, 2 + 48000 * 20 + 48000 * 3 + 2));
+            let first = r.read(2).unwrap();
+            assert!(first.iter().all(|v| (v - 0.5).abs() < 1e-3), "{first:?}");
+            let gap = r.read(48000).unwrap();
+            assert!(gap.len() == 48000 * 8 && gap.iter().all(|v| *v == 0.0));
             std::fs::remove_file(&p).ok();
         }
     }

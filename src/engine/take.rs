@@ -28,6 +28,14 @@ fn wall_clock_at(t: Ns) -> (chrono::DateTime<chrono::Local>, f64) {
 }
 
 /// Why a take can't start on this drive, if it can't.
+/// A WAV's sound that didn't reach its writer in time, in words.
+pub(crate) fn lost_sound(name: &str, lost: Ns) -> Option<String> {
+    (lost > 0).then(|| {
+        let secs = lost as f64 / NS_PER_SEC as f64;
+        format!("{name}: {} of sound didn't reach its WAV in time because the drive couldn't keep up, so it's silent there", if secs < 60.0 { format!("{secs:.1} s") } else { format!("{} min {} s", secs as u64 / 60, secs as u64 % 60) })
+    })
+}
+
 pub fn space_problem(d: &DiskStatus) -> Option<String> {
     let left = d.seconds_left();
     if d.free < health::MIN_START_BYTES || left.is_some_and(|s| s < health::MIN_START_SECONDS) {
@@ -307,8 +315,10 @@ impl Engine {
         // The mix as a WAV (also the source of the podcast copy).
         let mut wavs = Vec::new();
         let mix_wav = (out.mix_wav || cfg.podcast.enabled) && !self.audio.is_empty();
+        let mut mix_wav_tap = None;
         if mix_wav {
             let rx = tap(audio::MixKind::Recording);
+            mix_wav_tap = mix_tap_ids.last().copied();
             wavs.push(("Mix".to_string(), recorder::spawn_wav(rx, folder.join("Mix"), out.wav_bit_depth, false, t0, t1.clone(), self.status.clone(), opts.clone())));
         }
 
@@ -318,7 +328,7 @@ impl Engine {
             if !a.record {
                 continue;
             }
-            raw_inputs.push(a.shared.clone());
+            raw_inputs.push((a.name.clone(), a.shared.clone()));
             let base = folder.join(format!("Audio_{:02}_{}", raw_inputs.len(), safe_file_name(&a.name)));
             let (wtx, wrx) = bounded(3000);
             wavs.push((a.name.clone(), recorder::spawn_wav(wrx, base, out.wav_bit_depth, a.split, t0, t1.clone(), self.status.clone(), opts.clone())));
@@ -367,6 +377,7 @@ impl Engine {
             writers,
             wavs,
             mix_tap_ids,
+            mix_wav_tap,
             markers,
             opts,
             export_files,
@@ -678,8 +689,16 @@ impl Engine {
                     }
                 }
                 mix_taps.lock_ok().retain(|(i, ..)| !take.mix_tap_ids.contains(i));
-                for i in &inputs {
-                    i.stop_raw_tap();
+                // Sound the WAV writers couldn't take in time (a drive that
+                // can't keep up): silent in their files, so it's said.
+                for (name, i) in &inputs {
+                    problems.extend(lost_sound(name, i.stop_raw_tap()));
+                }
+                for &id in &take.mix_tap_ids {
+                    let lost = audio::tap_drops(id);
+                    if take.mix_wav_tap == Some(id) {
+                        problems.extend(lost_sound("Mix", lost));
+                    }
                 }
                 let t0 = take.t0;
                 let wall = take.wall;
@@ -1237,6 +1256,13 @@ fn remove_marker_in(markers: &mut Vec<Marker>, at: Ns) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lost_sound_in_words() {
+        assert_eq!(lost_sound("Mic", 0), None);
+        assert_eq!(lost_sound("Mic", 300_000_000).unwrap(), "Mic: 0.3 s of sound didn't reach its WAV in time because the drive couldn't keep up, so it's silent there");
+        assert!(lost_sound("Mix", 125 * NS_PER_SEC).unwrap().contains("2 min 5 s"));
+    }
 
     #[test]
     fn csv_names_are_never_formulas() {

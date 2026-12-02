@@ -7,6 +7,7 @@ mod appaudio;
 pub mod aacdec;
 mod camera;
 pub mod pixel_buffer;
+pub mod quit;
 mod screen;
 pub mod speech;
 pub mod vcam;
