@@ -64,9 +64,11 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   "CamStream 4K", "CamStream 4K (2)", "CamStream 4K (3)", and each source
   remembers the exact camera you picked, so every one shows its own picture.
   They're numbered by the USB port they're plugged into: keep each camera in
-  the same port and it keeps its number. Plug one into another port and its
-  source falls back to the camera with the same number, so check the
-  pictures once before the show.
+  the same port and it keeps its number. If one is unplugged, its source
+  waits for that camera (it never shows another source's camera) and goes
+  back to it when it's plugged in again. Plug one into another port and its
+  source finds it by name, or takes the one camera of that kind no other
+  source uses, so check the pictures once before the show.
 - **Check cameras:** in **Sources › Cameras**, **Check cameras…** reads each
   camera's picture, and a sheet of white paper you hold in front of it, and
   says in plain words what to change on each camera so they all match:
@@ -147,7 +149,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   folder, for smooth editing on a laptop.
 - **Backup drive:** optionally write a second copy of every file to another
   drive as it records. If the backup drive fails, the main recording carries
-  on.
+  on. A slow backup drive (a USB stick, an SD card) never holds up the main
+  recording: if it falls too far behind, that file's backup stops and the
+  Log says so.
 - **Timecode:** every file is stamped with time-of-day timecode (and the WAVs
   with Broadcast WAV timestamps), so editors line them up automatically.
 - **Markers:** press `M` (or the Marker button, the remote, MIDI) to mark a
@@ -180,12 +184,17 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   no file there can be bigger than 4 GB, so a long take would stop. The
   backup drive is checked too (its files would stop at 4 GB). Use exFAT,
   APFS or NTFS.
-- **No accidental quits:** closing the window (or Cmd+Q, Alt+F4) while
-  recording or live, or while a recording is still saving, the podcast copy is
-  being made or an upload is running, asks first. Quitting anyway finishes
+- **No accidental quits:** closing the window (or Cmd+Q, Quit in the Dock,
+  Alt+F4) while recording or live, or while a recording is still saving, the
+  podcast copy is being made or an upload is running, asks first, even with
+  the window minimised (it comes back up to ask). Quitting anyway finishes
   and saves the recording and ends the broadcast; a podcast copy being made
   stops and isn't saved (Mix.wav is kept). **Restart to update** waits
-  for all of these too.
+  for all of these too. Logging out or shutting down the Mac doesn't wait
+  for an answer: Cutaway finishes and saves the recording and ends the
+  broadcast, then quits.
+- **Minimised:** a scheduled start, a macro's waits, saving your changes and
+  keeping the computer awake all carry on while the window is minimised.
 - **Desk changes are kept:** fader levels, inputs on or off, the
   transition, the right-hand column and your scene edits are saved a few
   seconds after you make them, so a crash doesn't lose them.
@@ -214,7 +223,8 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   long the recording is, how big (the files it recorded), how many markers it has
   (click them to see them in **Record & stream › Recordings**), and either ✓ All files
   saved or ⚠ what went wrong (dropped or repeated frames, a file that failed,
-  a backup copy that didn't finish). Its buttons: **Open in Resolve** (see
+  a backup copy that didn't finish, a drive that couldn't keep up, sound
+  that didn't reach a WAV in time). Its buttons: **Open in Resolve** (see
   [Editing your recordings](after-the-show.md#editing-your-recordings)), **Show in Finder** (Explorer on
   Windows) and **Upload** (when uploads are set up). When all went well the
   card goes by itself after 20 seconds (hovering over it keeps it; after

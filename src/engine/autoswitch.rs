@@ -227,42 +227,46 @@ impl AutoSwitcher {
         let mut warned_missing = String::new();
         // Off, and its status says so: nothing to do until it's turned on.
         let mut posted_off = false;
+        let mut steady = super::Steady::new("Automatic switching");
+        let status = self.status.clone();
         while !self.stop.load(Ordering::Relaxed) {
-            if posted_off && !self.shared.enabled.load(Ordering::Relaxed) {
-                self.shared.sleep_while_off(&self.stop);
-                // Fresh, as if it had been listening all along with no one
-                // talking (it starts holding for the shortest shot).
-                director = Director::new(Instant::now());
-                posted_off = false;
-                continue;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-            let now = Instant::now();
-            // Only its own settings (this runs twenty times a second).
-            let a = &self.cfg.lock_ok().auto_switch.clone();
-            let enabled = self.shared.enabled.load(Ordering::Relaxed);
-            let pause_left = self.shared.last_manual.lock_ok().map(|m| (a.manual_pause_s - now.duration_since(m).as_secs_f32()).max(0.0)).unwrap_or(0.0);
-            let levels = rule_levels(a, &self.inputs.lock_ok());
-            let live = self.switcher.live();
-            let decision = if enabled {
-                director.decide(&Tick { now, cfg: a, levels: &levels, live: &live.name, manual_pause_left: pause_left })
-            } else {
-                director.decide(&Tick { now, cfg: a, levels: &levels, live: &live.name, manual_pause_left: f32::MAX });
-                None
-            };
-            if let Some(name) = decision {
-                self.take_named(&name, &mut warned_missing);
-            }
-            let st = AutoStatus { enabled, talking: director.talking(now, Duration::from_millis(a.hold_ms as u64)), paused_for: if enabled { pause_left } else { 0.0 } };
-            let changed = st.enabled != last_status.enabled || st.talking != last_status.talking || (st.paused_for > 0.0) != (last_status.paused_for > 0.0);
-            if changed || st.paused_for > 0.0 {
-                self.status.lock_ok().auto_switch = st.clone();
-                if changed {
-                    (self.waker)();
+            steady.step(&status, || {
+                if posted_off && !self.shared.enabled.load(Ordering::Relaxed) {
+                    self.shared.sleep_while_off(&self.stop);
+                    // Fresh, as if it had been listening all along with no one
+                    // talking (it starts holding for the shortest shot).
+                    director = Director::new(Instant::now());
+                    posted_off = false;
+                    return;
                 }
-                last_status = st;
-            }
-            posted_off = !enabled;
+                std::thread::sleep(Duration::from_millis(50));
+                let now = Instant::now();
+                // Only its own settings (this runs twenty times a second).
+                let a = &self.cfg.lock_ok().auto_switch.clone();
+                let enabled = self.shared.enabled.load(Ordering::Relaxed);
+                let pause_left = self.shared.last_manual.lock_ok().map(|m| (a.manual_pause_s - now.duration_since(m).as_secs_f32()).max(0.0)).unwrap_or(0.0);
+                let levels = rule_levels(a, &self.inputs.lock_ok());
+                let live = self.switcher.live();
+                let decision = if enabled {
+                    director.decide(&Tick { now, cfg: a, levels: &levels, live: &live.name, manual_pause_left: pause_left })
+                } else {
+                    director.decide(&Tick { now, cfg: a, levels: &levels, live: &live.name, manual_pause_left: f32::MAX });
+                    None
+                };
+                if let Some(name) = decision {
+                    self.take_named(&name, &mut warned_missing);
+                }
+                let st = AutoStatus { enabled, talking: director.talking(now, Duration::from_millis(a.hold_ms as u64)), paused_for: if enabled { pause_left } else { 0.0 } };
+                let changed = st.enabled != last_status.enabled || st.talking != last_status.talking || (st.paused_for > 0.0) != (last_status.paused_for > 0.0);
+                if changed || st.paused_for > 0.0 {
+                    self.status.lock_ok().auto_switch = st.clone();
+                    if changed {
+                        (self.waker)();
+                    }
+                    last_status = st;
+                }
+                posted_off = !enabled;
+            });
         }
     }
 }

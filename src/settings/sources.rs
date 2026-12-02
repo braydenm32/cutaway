@@ -442,6 +442,8 @@ impl SettingsUi {
         // Which of them record their own file (a close-up can be saved as a crop of those).
         let recorded_wides: Vec<String> = self.draft.sources.iter().filter(|s| s.record && s.cut_from().is_none()).map(|s| s.name.clone()).collect();
         let scene_names: Vec<String> = self.draft.effective_scenes().iter().map(|s| s.name.clone()).collect();
+        // The cameras the other sources have saved (never this one's by name).
+        let claimed: Vec<String> = self.draft.sources.iter().enumerate().filter(|(i, s)| *i != self.sel_source && !s.device_id.trim().is_empty()).map(|(_, s)| s.device_id.trim().to_string()).collect();
         // Other cameras' remembered settings, to copy from.
         let others: Vec<(String, crate::config::CameraNotes)> = self
             .draft
@@ -794,7 +796,8 @@ impl SettingsUi {
         ui.add_space(8.0);
         match kind {
             SourceKind::Device => {
-                if let Some(d) = self.video.iter().find(|d| d.name == src.device) {
+                // (The camera it would really open: by its saved ID first.)
+                if let Some(d) = crate::devices::find_camera(&src.device, &src.device_id, &claimed, &self.video).ok().filter(|_| !src.device.trim().is_empty()) {
                     hint(ui, &format!("Reports: {}", if d.summary.is_empty() { "no format details" } else { &d.summary }));
                 } else if !self.video.is_empty() {
                     ui.label(RichText::new("⚠ This device isn't connected right now. It will connect by itself when plugged in.").color(AMBER));

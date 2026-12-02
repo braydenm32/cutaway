@@ -207,6 +207,42 @@ impl Drop for EarlySound {
     }
 }
 
+/// A file's writer this far behind the recording (seconds): the drive
+/// can't keep up, and what's waiting piles up in memory. Said at once,
+/// and again each time it doubles.
+const LAG_WARN: f64 = 10.0;
+
+/// How far a file's writer is behind what's being recorded: the time since
+/// its first picture against how far into the file it has got. The
+/// smallest difference seen is the encoder's own delay, so only what grows
+/// on top of that counts.
+#[derive(Default)]
+pub struct WriteLag {
+    first: Option<(std::time::Instant, Ns)>,
+    base: Option<f64>,
+    /// The furthest behind it has been (seconds).
+    pub worst: f64,
+    warned: f64,
+}
+
+impl WriteLag {
+    /// A picture at `dts` is being written at `now`. Returns how far
+    /// behind it is (seconds) when that's newly worth a warning.
+    pub fn update(&mut self, now: std::time::Instant, dts: Ns) -> Option<f64> {
+        let (t0, d0) = *self.first.get_or_insert((now, dts));
+        let lag = now.saturating_duration_since(t0).as_secs_f64() - (dts - d0) as f64 / NS_PER_SEC as f64;
+        let base = self.base.map_or(lag, |b| b.min(lag));
+        self.base = Some(base);
+        let behind = lag - base;
+        self.worst = self.worst.max(behind);
+        let next = if self.warned == 0.0 { LAG_WARN } else { self.warned * 2.0 };
+        (behind >= next).then(|| {
+            self.warned = behind;
+            behind
+        })
+    }
+}
+
 /// Writes one MP4/MOV; created when the first video packet arrives (its
 /// decoder configuration is needed for the header).
 #[allow(clippy::too_many_arguments)]
@@ -238,6 +274,8 @@ pub fn spawn_mp4(
             let mut failed: Option<anyhow::Error> = None;
             let mut audio_end = None;
             let mut video_end: Option<Ns> = None;
+            let mut lag = WriteLag::default();
+            let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
             for msg in rx {
                 if let Some(c) = &clips {
                     c.push(&msg);
@@ -283,6 +321,15 @@ pub fn spawn_mp4(
                             w.write(*v, p.dts, &p.data, p.keyframe)?;
                             if p.keyframe {
                                 report_backup(w);
+                            }
+                            // Nothing is dropped from the file: what's waiting
+                            // stays in memory, so it's said long before that
+                            // matters.
+                            if let Some(behind) = lag.update(std::time::Instant::now(), p.dts) {
+                                status.lock_ok().push(
+                                    LogLevel::Warning,
+                                    format!("{label}: the drive ({folder}) can't keep up. The file is {behind:.0} s behind and the rest is waiting in memory. Record to a faster drive, or turn off proxies or some files."),
+                                );
                             }
                         }
                         MuxMsg::Audio(t, _) if video_end.is_some_and(|end| t >= end) => {}
@@ -347,8 +394,9 @@ pub fn spawn_mp4(
                     let chapters = file_chapters(&opts.markers.lock_ok(), opts.starts_at);
                     w.set_chapters(chapters);
                     report_backup(&mut w);
+                    let slow = (lag.worst >= LAG_WARN).then(|| format!("{label}: the drive couldn't keep up and the file fell up to {:.0} s behind while recording (nothing was lost)", lag.worst));
                     match w.finish() {
-                        Ok(size) => Ok(Written { path, size, problem: None }),
+                        Ok(size) => Ok(Written { path, size, problem: slow }),
                         // The very end failed (the disk filled?): mend it.
                         Err(e) if mend(&path) => {
                             let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -644,12 +692,12 @@ pub fn spawn_video(
                     }
                 }
             }
-            if let Some(mut e) = enc {
-                crate::util::guard("the encoder", || e.finish())?;
-            }
+            let finished = enc.map(|mut e| crate::util::guard("the encoder", || e.finish()));
+            // (The proxy is finished even if the main encoder couldn't be.)
             if let Some(mut e) = proxy_enc {
                 let _ = crate::util::guard("the proxy encoder", || e.finish());
             }
+            finished.transpose()?;
             result
         })
         .expect("thread")
@@ -957,9 +1005,11 @@ impl WavJob {
             }
         }
         if silence > 0 {
+            // (Written a piece at a time: a long dropout must not need
+            // gigabytes of memory in one go.)
             let n = silence.min(b.rate as usize * 3600);
             for (_, w) in self.writers.iter_mut() {
-                w.write(&vec![0.0f32; n * w.channels() as usize])?;
+                w.write_silence(n as u64)?;
             }
             self.written += n as u64;
         }
@@ -1020,6 +1070,8 @@ pub struct Take {
     pub writers: Vec<(String, JoinHandle<Result<Written>>)>,
     pub wavs: Vec<(String, JoinHandle<Result<Vec<(PathBuf, u64)>>>)>,
     pub mix_tap_ids: Vec<u64>,
+    /// The tap Mix.wav is written from, if it is.
+    pub mix_wav_tap: Option<u64>,
     pub markers: Markers,
     pub opts: FileOpts,
     /// Every video file, for the editor timelines.
@@ -1029,7 +1081,7 @@ pub struct Take {
     /// The sources and inputs being recorded, as they were when the take
     /// started (they may be removed from the show before it ends).
     pub iso_slots: Vec<(String, Arc<super::sources::SourceSlot>)>,
-    pub raw_inputs: Vec<Arc<super::audio::InputShared>>,
+    pub raw_inputs: Vec<(String, Arc<super::audio::InputShared>)>,
     /// The take's journal (for a rescue after a crash), if it could be written.
     pub journal: Option<Arc<super::journal::Journal>>,
     /// How to make a source's file during the take (one that joins or restarts).
@@ -1239,6 +1291,31 @@ mod tests {
         // The source skipped slot 0: the earlier picture fills it.
         let out = r.push(frame(t0 + 34_000_000));
         assert_eq!(out.iter().map(|o| (o.0, o.1.pts)).collect::<Vec<_>>(), vec![(0, t0 - 30_000_000), (33_333_333, t0 + 34_000_000)]);
+    }
+
+    /// A file's writer that falls behind (a drive that can't keep up) is
+    /// noticed: steady encoder delay doesn't count, a growing lag does,
+    /// once at 10 s and again each time it doubles.
+    #[test]
+    fn a_writer_falling_behind_is_noticed() {
+        let t0 = std::time::Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let mut lag = WriteLag::default();
+        // Keeping up, with half a second of encoder delay after the first.
+        assert_eq!(lag.update(at(0.0), 0), None);
+        for i in 1..300 {
+            assert_eq!(lag.update(at(0.5 + i as f64 / 30.0), i * NS_PER_SEC / 30), None);
+        }
+        assert!(lag.worst < 1.0, "{}", lag.worst);
+        // Then it writes at half speed: 10 s behind after 20 s more.
+        let mut warned = Vec::new();
+        for i in 300..3000 {
+            let written = i as f64 / 30.0;
+            if let Some(b) = lag.update(at(0.5 + 10.0 + (written - 10.0) * 2.0), i * NS_PER_SEC / 30) {
+                warned.push(b.round());
+            }
+        }
+        assert_eq!(warned, [10.0, 20.0, 40.0, 80.0], "{}", lag.worst);
     }
 
     #[test]

@@ -517,6 +517,8 @@ pub struct Engine {
     cutouts: Mutex<Vec<CutoutState>>,
     /// Sound from sources and players, by name (for inputs added later).
     hub: Arc<feed::AudioHub>,
+    /// Every source's saved camera ID, shared with the sources.
+    camera_ids: sources::CameraIds,
     /// The line-up, for the watchdog and health figures.
     lineup: SharedLineup,
     /// The inputs by name, for automatic switching.
@@ -654,7 +656,8 @@ impl Engine {
         };
         let slots: Vec<Arc<SourceSlot>> = cfg.sources.iter().enumerate().map(|(i, sc)| SourceSlot::new(i, delay_of(sc), VIDEO_LATENCY)).collect();
         let peers: Arc<Vec<(String, Arc<SourceSlot>)>> = Arc::new(cfg.sources.iter().zip(&slots).map(|(sc, s)| (sc.name.clone(), s.clone())).collect());
-        let inputs: Vec<Arc<inputs::VideoInput>> = cfg.sources.iter().enumerate().map(|(i, sc)| inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), hub.clone(), peers.clone())).collect();
+        let camera_ids: sources::CameraIds = Arc::new(Mutex::new(sources::camera_ids_of(&cfg.sources)));
+        let inputs: Vec<Arc<inputs::VideoInput>> = cfg.sources.iter().enumerate().map(|(i, sc)| inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), hub.clone(), peers.clone(), camera_ids.clone())).collect();
         let devs: Vec<Vec<crate::devices::DeviceInfo>> = cfg.sources.iter().map(|sc| device_cache.video(&sc.device).to_vec()).collect();
         // Opened side by side: cameras can take a second or more each to
         // start, and the window waits for this.
@@ -933,6 +936,7 @@ impl Engine {
             cutouts: Mutex::new(masks.iter().map(|_| CutoutState::Off).collect()),
             masks,
             hub,
+            camera_ids,
             lineup,
             auto_inputs,
             comp_lineup,
@@ -1443,6 +1447,7 @@ impl Engine {
             None => SourceSlot::new(i, delay_of(sc), VIDEO_LATENCY),
         }).collect();
         let peers: Arc<Vec<(String, Arc<SourceSlot>)>> = Arc::new(new.sources.iter().zip(&slots).map(|(sc, s)| (sc.name.clone(), s.clone())).collect());
+        *self.camera_ids.lock_ok() = sources::camera_ids_of(&new.sources);
         let mut old_handles: Vec<Option<SourceHandle>> = std::mem::take(&mut self.sources).into_iter().map(Some).collect();
         let mut old_masks: Vec<Option<Arc<cutout::MaskSlot>>> = std::mem::take(&mut self.masks).into_iter().map(Some).collect();
         let mut old_cutouts: Vec<Option<CutoutState>> = std::mem::take(&mut *self.cutouts.lock_ok()).into_iter().map(Some).collect();
@@ -1461,7 +1466,7 @@ impl Engine {
                 }
                 None => {
                     keep[i] = None;
-                    let input = inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), self.hub.clone(), peers.clone());
+                    let input = inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), self.hub.clone(), peers.clone(), self.camera_ids.clone());
                     to_open.push(input.clone());
                     sources.push(SourceHandle {
                         uid: sc.uid,
@@ -1599,7 +1604,7 @@ impl Engine {
         for h in &audio_gone {
             let still = new.audio.iter().any(|a| a.uid == h.uid);
             if recording {
-                h.shared.stop_raw_tap();
+                notes.extend(take::lost_sound(&h.name, h.shared.stop_raw_tap()));
             }
             if recording && h.record {
                 notes.push(if still {
@@ -2131,271 +2136,279 @@ impl CompositorLoop {
         let mut warned_stream = false;
         let mut last_behind: Option<Instant> = None;
         let mut serial = 0u64;
+        // (A bug in one frame drops that frame, not the picture for the rest of the show.)
+        let mut steady = Steady::new("The compositor");
+        let status = self.status.clone();
         while !self.stop.load(Ordering::Relaxed) {
-            let t = grid_time(k, fps);
-            clock::sleep_until(t + VIDEO_LATENCY);
-            // Sources added, removed or moved: everything follows at once,
-            // between frames.
-            let lineup = self.lineup.lock_ok().take();
-            if let Some(l) = lineup {
-                self.comp.set_lineup(&l.from, &l.sizes);
-                for (i, why) in self.comp.set_looks(&l.looks, &l.style) {
-                    self.status.lock_ok().push(LogLevel::Warning, format!("Source {}: {why}", i + 1));
-                }
-                self.switcher.remap_sources(&l.from, l.aspects, l.uids);
-                self.slots = l.slots;
-                self.thumbs = l.thumbs;
-                // (New tiles get their thumbnails even if the picture
-                // hasn't changed.)
-                self.comp.forget_thumbs();
-                self.masks = l.masks;
-                self.lineup_done.store(l.generation, Ordering::Release);
-            }
-            {
-                let l = self.looks.lock_ok();
-                if l.generation != self.looks_generation {
-                    self.looks_generation = l.generation;
+            let ok = steady.step(&status, || {
+                let t = grid_time(k, fps);
+                clock::sleep_until(t + VIDEO_LATENCY);
+                // Sources added, removed or moved: everything follows at once,
+                // between frames.
+                let lineup = self.lineup.lock_ok().take();
+                if let Some(l) = lineup {
+                    self.comp.set_lineup(&l.from, &l.sizes);
                     for (i, why) in self.comp.set_looks(&l.looks, &l.style) {
                         self.status.lock_ok().push(LogLevel::Warning, format!("Source {}: {why}", i + 1));
                     }
+                    self.switcher.remap_sources(&l.from, l.aspects, l.uids);
+                    self.slots = l.slots;
+                    self.thumbs = l.thumbs;
+                    // (New tiles get their thumbnails even if the picture
+                    // hasn't changed.)
+                    self.comp.forget_thumbs();
+                    self.masks = l.masks;
+                    self.lineup_done.store(l.generation, Ordering::Release);
                 }
-            }
-            let pw = self.preview_width.load(Ordering::Relaxed);
-            if pw != self.comp.preview_width() {
-                self.comp.set_preview_width(pw);
-            }
-            {
-                let t = self.tall.lock_ok();
-                if t.generation != self.tall_generation {
-                    self.tall_generation = t.generation;
-                    self.tall_on = t.cfg.enabled.then(|| (t.cfg.clone(), vertical::framing(&t.cfg, &t.names)));
-                    self.comp.set_tall(t.cfg.enabled.then(|| t.cfg.size()), t.cfg.graphics);
-                    if !t.cfg.enabled {
-                        self.tall_preview.clear();
-                    }
-                }
-            }
-            // Who wants this frame?
-            let (program_tx, stream, listeners, tall_tx, tall_stream, clean_tx) = {
-                let taps = self.taps.lock_ok();
-                (
-                    taps.program.as_ref().filter(|p| t >= p.from).map(|p| p.tx.clone()),
-                    taps.stream.as_ref().map(|s| (s.tx.clone(), s.from, s.size, s.fps.min(fps).max(1))),
-                    taps.listeners.iter().map(|l| l.1.clone()).collect::<Vec<_>>(),
-                    taps.tall.as_ref().filter(|p| t >= p.from).map(|p| p.tx.clone()),
-                    taps.tall_stream.as_ref().map(|s| (s.tx.clone(), s.from, s.fps.min(fps).max(1))),
-                    taps.clean.as_ref().filter(|p| t >= p.from).map(|p| p.tx.clone()),
-                )
-            };
-            // The vertical stream, on its own frame grid.
-            let mut tall_stream_now = None;
-            match tall_stream.filter(|_| self.tall_on.is_some()) {
-                Some((tx, from, sfps)) => {
-                    if tall_grid.is_none_or(|g| g.0 != from) {
-                        tall_grid = Some((from, 0));
-                    }
-                    let (from, next) = tall_grid.unwrap();
-                    if t >= from + grid_time(next, sfps) {
-                        tall_stream_now = Some(tx);
-                        tall_grid = Some((from, grid_index(t - from + 1, sfps)));
-                    }
-                }
-                None => tall_grid = None,
-            }
-            let tall_tx = tall_tx.filter(|_| self.tall_on.is_some());
-            let mut stream_now = None;
-            match stream {
-                Some((tx, from, size, sfps)) => {
-                    if stream_grid.is_none_or(|g| g.0 != from) {
-                        stream_grid = Some((from, 0));
-                    }
-                    let (from, next) = stream_grid.unwrap();
-                    if t >= from + grid_time(next, sfps) {
-                        stream_now = Some((tx, size));
-                        stream_grid = Some((from, grid_index(t - from + 1, sfps)));
-                    }
-                }
-                None => {
-                    stream_grid = None;
-                    // The next stream warns again if it can't keep up.
-                    warned_stream = false;
-                }
-            }
-            let canvas = self.comp.canvas_size();
-            // (Not when there's something only the stream shows, like
-            // captions kept off the recording: then it gets its own picture.)
-            let stream_extra = self.captions.lock_ok().as_ref().is_some_and(|(_, c)| c.layer().is_some_and(|l| l.stream_only));
-            let stream_is_program = !stream_extra && stream_now.as_ref().is_some_and(|(_, s)| *s == canvas);
-            // Monitor pictures only at full rate while something looks at
-            // them (the window, the second screen, the phone, key pictures);
-            // otherwise once a second.
-            let thumbs: Vec<usize> = if k % thumb_every == 0 {
-                (0..self.slots.len()).filter(|&i| !self.slots[i].stale(1.0) && self.thumbs.get(i).is_some_and(|t| t.wanted())).collect()
-            } else {
-                Vec::new()
-            };
-            let preview_now = k % preview_every == 0;
-            let bus = if preview_now && self.preview_bus.wanted() { self.switcher.preview_states() } else { None };
-            let wants = Wants {
-                program: program_tx.is_some() || stream_is_program || !listeners.is_empty(),
-                stream: stream_now.as_ref().filter(|_| !stream_is_program).map(|(_, s)| *s),
-                preview: preview_now && self.preview.wanted(),
-                preview_bus: bus.is_some(),
-                thumbs,
-                tall: tall_tx.is_some() || tall_stream_now.is_some(),
-                tall_preview: preview_now && self.tall_on.is_some() && self.tall_preview.wanted(),
-                clean: clean_tx.is_some(),
-            };
-            if wants.program || wants.stream.is_some() || wants.preview || wants.preview_bus || !wants.thumbs.is_empty() || wants.tall || wants.tall_preview || wants.clean {
-                self.comp.set_black(self.switcher.black_level());
-                let layout = self.switcher.layout();
-                // The vertical version follows the same scenes.
-                let mut tall_sources = Vec::new();
-                if let Some((cfg, framing)) = &self.tall_on {
-                    let (w, h) = cfg.size();
-                    let aspect = w as f32 / h as f32;
-                    let names = self.tall.lock_ok().names.clone();
-                    let frames_of = |scene: &crate::scene::Scene| {
-                        let l = cfg.layout_of(&scene.name);
-                        let one = names.iter().position(|n| n.eq_ignore_ascii_case(&l.source));
-                        vertical::frames(scene, l.mode, one, aspect, framing)
-                    };
-                    let (from, to, k) = self.switcher.scenes_now();
-                    let to_frames = frames_of(&to);
-                    let frames = match from {
-                        Some(f) => vertical::compose(Some(&frames_of(&f)), &to_frames, k),
-                        None => to_frames,
-                    };
-                    if wants.tall || wants.tall_preview {
-                        tall_sources = frames.iter().filter(|f| f.alpha > 0.001).map(|f| f.source).collect();
-                    }
-                    self.comp.set_tall_frames(frames);
-                }
-                // New pictures, for the sources this frame draws: on air (both
-                // scenes mid-transition), the preview bus, the multiview tiles
-                // and the vertical version. The rest keep their last picture on
-                // the GPU, rather than every camera being copied every frame.
-                let drawn = sources_drawn(self.slots.len(), &layout, bus.as_deref(), &wants.thumbs, &tall_sources);
-                for (i, slot) in self.slots.iter().enumerate() {
-                    if !drawn[i] {
-                        continue;
-                    }
-                    if let Some(f) = slot.pick(t) {
-                        self.comp.upload(i, &f);
-                        // Background removal: the mask made from this picture.
-                        match self.masks.get(i).filter(|m| m.on.load(Ordering::Relaxed)).and_then(|m| m.pick(f.pts)) {
-                            Some((pts, mask)) => self.comp.upload_mask(i, pts, &mask),
-                            None => self.comp.clear_mask(i),
+                {
+                    let l = self.looks.lock_ok();
+                    if l.generation != self.looks_generation {
+                        self.looks_generation = l.generation;
+                        for (i, why) in self.comp.set_looks(&l.looks, &l.style) {
+                            self.status.lock_ok().push(LogLevel::Warning, format!("Source {}: {why}", i + 1));
                         }
                     }
                 }
-                if let switcher::Layout::Stinger { elapsed, .. } = &layout {
-                    let f = self.stinger.frame_at(*elapsed);
-                    self.comp.set_stinger(f.as_ref(), self.stinger.matte());
+                let pw = self.preview_width.load(Ordering::Relaxed);
+                if pw != self.comp.preview_width() {
+                    self.comp.set_preview_width(pw);
                 }
-                match self.replay.frame() {
-                    Some(r) => self.comp.set_replay(Some(&r.frame), r.alpha, self.replay_label.load(Ordering::Relaxed)),
-                    None => self.comp.set_replay(None, 0.0, false),
+                {
+                    let t = self.tall.lock_ok();
+                    if t.generation != self.tall_generation {
+                        self.tall_generation = t.generation;
+                        self.tall_on = t.cfg.enabled.then(|| (t.cfg.clone(), vertical::framing(&t.cfg, &t.names)));
+                        self.comp.set_tall(t.cfg.enabled.then(|| t.cfg.size()), t.cfg.graphics);
+                        if !t.cfg.enabled {
+                            self.tall_preview.clear();
+                        }
+                    }
                 }
-                // Name titles that follow the program name whoever fills it
-                // (mid-mix, the new scene's people from halfway).
-                let leads = self.switcher.filling_now().main_sources();
-                self.graphics.follow(&leads, t, &|id| guests::hub().guest_name(id));
-                let mut graphics = self.graphics.layers(t);
-                if let Some((_, c)) = &*self.captions.lock_ok() {
-                    graphics.extend(c.layer());
+                // Who wants this frame?
+                let (program_tx, stream, listeners, tall_tx, tall_stream, clean_tx) = {
+                    let taps = self.taps.lock_ok();
+                    (
+                        taps.program.as_ref().filter(|p| t >= p.from).map(|p| p.tx.clone()),
+                        taps.stream.as_ref().map(|s| (s.tx.clone(), s.from, s.size, s.fps.min(fps).max(1))),
+                        taps.listeners.iter().map(|l| l.1.clone()).collect::<Vec<_>>(),
+                        taps.tall.as_ref().filter(|p| t >= p.from).map(|p| p.tx.clone()),
+                        taps.tall_stream.as_ref().map(|s| (s.tx.clone(), s.from, s.fps.min(fps).max(1))),
+                        taps.clean.as_ref().filter(|p| t >= p.from).map(|p| p.tx.clone()),
+                    )
+                };
+                // The vertical stream, on its own frame grid.
+                let mut tall_stream_now = None;
+                match tall_stream.filter(|_| self.tall_on.is_some()) {
+                    Some((tx, from, sfps)) => {
+                        if tall_grid.is_none_or(|g| g.0 != from) {
+                            tall_grid = Some((from, 0));
+                        }
+                        let (from, next) = tall_grid.unwrap();
+                        if t >= from + grid_time(next, sfps) {
+                            tall_stream_now = Some(tx);
+                            tall_grid = Some((from, grid_index(t - from + 1, sfps)));
+                        }
+                    }
+                    None => tall_grid = None,
                 }
-                serial += 1;
-                match self.comp.render(&layout, bus.as_deref(), &graphics, t, serial, &wants) {
-                    Ok(r) => {
-                        let mut stream_frame = r.stream;
-                        if let Some(p) = r.program {
-                            if stream_is_program {
-                                stream_frame = Some(p.clone());
+                let tall_tx = tall_tx.filter(|_| self.tall_on.is_some());
+                let mut stream_now = None;
+                match stream {
+                    Some((tx, from, size, sfps)) => {
+                        if stream_grid.is_none_or(|g| g.0 != from) {
+                            stream_grid = Some((from, 0));
+                        }
+                        let (from, next) = stream_grid.unwrap();
+                        if t >= from + grid_time(next, sfps) {
+                            stream_now = Some((tx, size));
+                            stream_grid = Some((from, grid_index(t - from + 1, sfps)));
+                        }
+                    }
+                    None => {
+                        stream_grid = None;
+                        // The next stream warns again if it can't keep up.
+                        warned_stream = false;
+                    }
+                }
+                let canvas = self.comp.canvas_size();
+                // (Not when there's something only the stream shows, like
+                // captions kept off the recording: then it gets its own picture.)
+                let stream_extra = self.captions.lock_ok().as_ref().is_some_and(|(_, c)| c.layer().is_some_and(|l| l.stream_only));
+                let stream_is_program = !stream_extra && stream_now.as_ref().is_some_and(|(_, s)| *s == canvas);
+                // Monitor pictures only at full rate while something looks at
+                // them (the window, the second screen, the phone, key pictures);
+                // otherwise once a second.
+                let thumbs: Vec<usize> = if k % thumb_every == 0 {
+                    (0..self.slots.len()).filter(|&i| !self.slots[i].stale(1.0) && self.thumbs.get(i).is_some_and(|t| t.wanted())).collect()
+                } else {
+                    Vec::new()
+                };
+                let preview_now = k % preview_every == 0;
+                let bus = if preview_now && self.preview_bus.wanted() { self.switcher.preview_states() } else { None };
+                let wants = Wants {
+                    program: program_tx.is_some() || stream_is_program || !listeners.is_empty(),
+                    stream: stream_now.as_ref().filter(|_| !stream_is_program).map(|(_, s)| *s),
+                    preview: preview_now && self.preview.wanted(),
+                    preview_bus: bus.is_some(),
+                    thumbs,
+                    tall: tall_tx.is_some() || tall_stream_now.is_some(),
+                    tall_preview: preview_now && self.tall_on.is_some() && self.tall_preview.wanted(),
+                    clean: clean_tx.is_some(),
+                };
+                if wants.program || wants.stream.is_some() || wants.preview || wants.preview_bus || !wants.thumbs.is_empty() || wants.tall || wants.tall_preview || wants.clean {
+                    self.comp.set_black(self.switcher.black_level());
+                    let layout = self.switcher.layout();
+                    // The vertical version follows the same scenes.
+                    let mut tall_sources = Vec::new();
+                    if let Some((cfg, framing)) = &self.tall_on {
+                        let (w, h) = cfg.size();
+                        let aspect = w as f32 / h as f32;
+                        let names = self.tall.lock_ok().names.clone();
+                        let frames_of = |scene: &crate::scene::Scene| {
+                            let l = cfg.layout_of(&scene.name);
+                            let one = names.iter().position(|n| n.eq_ignore_ascii_case(&l.source));
+                            vertical::frames(scene, l.mode, one, aspect, framing)
+                        };
+                        let (from, to, k) = self.switcher.scenes_now();
+                        let to_frames = frames_of(&to);
+                        let frames = match from {
+                            Some(f) => vertical::compose(Some(&frames_of(&f)), &to_frames, k),
+                            None => to_frames,
+                        };
+                        if wants.tall || wants.tall_preview {
+                            tall_sources = frames.iter().filter(|f| f.alpha > 0.001).map(|f| f.source).collect();
+                        }
+                        self.comp.set_tall_frames(frames);
+                    }
+                    // New pictures, for the sources this frame draws: on air (both
+                    // scenes mid-transition), the preview bus, the multiview tiles
+                    // and the vertical version. The rest keep their last picture on
+                    // the GPU, rather than every camera being copied every frame.
+                    let drawn = sources_drawn(self.slots.len(), &layout, bus.as_deref(), &wants.thumbs, &tall_sources);
+                    for (i, slot) in self.slots.iter().enumerate() {
+                        if !drawn[i] {
+                            continue;
+                        }
+                        if let Some(f) = slot.pick(t) {
+                            self.comp.upload(i, &f);
+                            // Background removal: the mask made from this picture.
+                            match self.masks.get(i).filter(|m| m.on.load(Ordering::Relaxed)).and_then(|m| m.pick(f.pts)) {
+                                Some((pts, mask)) => self.comp.upload_mask(i, pts, &mask),
+                                None => self.comp.clear_mask(i),
                             }
-                            for l in &listeners {
-                                let _ = l.try_send(p.clone());
-                            }
-                            if let Some(tx) = program_tx {
-                                if tx.try_send(p).is_err() && !warned_program {
-                                    warned_program = true;
-                                    self.status.lock_ok().push(
-                                        LogLevel::Warning,
-                                        "Program: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time). Lower the resolution or bitrate.",
-                                    );
+                        }
+                    }
+                    if let switcher::Layout::Stinger { elapsed, .. } = &layout {
+                        let f = self.stinger.frame_at(*elapsed);
+                        self.comp.set_stinger(f.as_ref(), self.stinger.matte());
+                    }
+                    match self.replay.frame() {
+                        Some(r) => self.comp.set_replay(Some(&r.frame), r.alpha, self.replay_label.load(Ordering::Relaxed)),
+                        None => self.comp.set_replay(None, 0.0, false),
+                    }
+                    // Name titles that follow the program name whoever fills it
+                    // (mid-mix, the new scene's people from halfway).
+                    let leads = self.switcher.filling_now().main_sources();
+                    self.graphics.follow(&leads, t, &|id| guests::hub().guest_name(id));
+                    let mut graphics = self.graphics.layers(t);
+                    if let Some((_, c)) = &*self.captions.lock_ok() {
+                        graphics.extend(c.layer());
+                    }
+                    serial += 1;
+                    match self.comp.render(&layout, bus.as_deref(), &graphics, t, serial, &wants) {
+                        Ok(r) => {
+                            let mut stream_frame = r.stream;
+                            if let Some(p) = r.program {
+                                if stream_is_program {
+                                    stream_frame = Some(p.clone());
+                                }
+                                for l in &listeners {
+                                    let _ = l.try_send(p.clone());
+                                }
+                                if let Some(tx) = program_tx {
+                                    if tx.try_send(p).is_err() && !warned_program {
+                                        warned_program = true;
+                                        self.status.lock_ok().push(
+                                            LogLevel::Warning,
+                                            "Program: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time). Lower the resolution or bitrate.",
+                                        );
+                                    }
                                 }
                             }
-                        }
-                        if let (Some(f), Some((tx, _))) = (stream_frame, stream_now) {
-                            if tx.try_send(f).is_err() && !warned_stream {
-                                warned_stream = true;
-                                self.status.lock_ok().push(LogLevel::Warning, "Stream: the encoder can't keep up, frames are being dropped. Lower the stream's size, frame rate or bitrate in Record & stream › Streaming.");
-                            }
-                        }
-                        // The window is woken only for a new picture
-                        // someone is looking at.
-                        let mut fresh = false;
-                        if let Some((w, h, rgba)) = r.preview {
-                            fresh |= self.preview.read_recently();
-                            self.preview.put(Frame { width: w as usize, height: h as usize, rgba });
-                        }
-                        if let Some((w, h, rgba)) = r.preview_bus {
-                            fresh |= self.preview_bus.read_recently();
-                            self.preview_bus.put(Frame { width: w as usize, height: h as usize, rgba });
-                        }
-                        for (i, w, h, rgba) in r.thumbs {
-                            fresh |= self.thumbs[i].read_recently();
-                            self.thumbs[i].put(Frame { width: w as usize, height: h as usize, rgba });
-                        }
-                        // Same picture as last time: still current.
-                        for i in r.thumbs_same {
-                            self.thumbs[i].touch();
-                        }
-                        if let Some((w, h, rgba)) = r.tall_preview {
-                            fresh |= self.tall_preview.read_recently();
-                            self.tall_preview.put(Frame { width: w as usize, height: h as usize, rgba });
-                        }
-                        if let (Some(f), Some(tx)) = (r.clean, &clean_tx) {
-                            if tx.try_send(f).is_err() && !warned_clean {
-                                warned_clean = true;
-                                self.status.lock_ok().push(LogLevel::Warning, "Program without graphics: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
-                            }
-                        }
-                        if let Some(f) = r.tall {
-                            if let Some(tx) = &tall_stream_now {
-                                let _ = tx.try_send(f.clone());
-                            }
-                            if let Some(tx) = &tall_tx {
-                                if tx.try_send(f).is_err() && !warned_tall {
-                                    warned_tall = true;
-                                    self.status.lock_ok().push(LogLevel::Warning, "Vertical version: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
+                            if let (Some(f), Some((tx, _))) = (stream_frame, stream_now) {
+                                if tx.try_send(f).is_err() && !warned_stream {
+                                    warned_stream = true;
+                                    self.status.lock_ok().push(LogLevel::Warning, "Stream: the encoder can't keep up, frames are being dropped. Lower the stream's size, frame rate or bitrate in Record & stream › Streaming.");
                                 }
                             }
+                            // The window is woken only for a new picture
+                            // someone is looking at.
+                            let mut fresh = false;
+                            if let Some((w, h, rgba)) = r.preview {
+                                fresh |= self.preview.read_recently();
+                                self.preview.put(Frame { width: w as usize, height: h as usize, rgba });
+                            }
+                            if let Some((w, h, rgba)) = r.preview_bus {
+                                fresh |= self.preview_bus.read_recently();
+                                self.preview_bus.put(Frame { width: w as usize, height: h as usize, rgba });
+                            }
+                            for (i, w, h, rgba) in r.thumbs {
+                                fresh |= self.thumbs[i].read_recently();
+                                self.thumbs[i].put(Frame { width: w as usize, height: h as usize, rgba });
+                            }
+                            // Same picture as last time: still current.
+                            for i in r.thumbs_same {
+                                self.thumbs[i].touch();
+                            }
+                            if let Some((w, h, rgba)) = r.tall_preview {
+                                fresh |= self.tall_preview.read_recently();
+                                self.tall_preview.put(Frame { width: w as usize, height: h as usize, rgba });
+                            }
+                            if let (Some(f), Some(tx)) = (r.clean, &clean_tx) {
+                                if tx.try_send(f).is_err() && !warned_clean {
+                                    warned_clean = true;
+                                    self.status.lock_ok().push(LogLevel::Warning, "Program without graphics: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
+                                }
+                            }
+                            if let Some(f) = r.tall {
+                                if let Some(tx) = &tall_stream_now {
+                                    let _ = tx.try_send(f.clone());
+                                }
+                                if let Some(tx) = &tall_tx {
+                                    if tx.try_send(f).is_err() && !warned_tall {
+                                        warned_tall = true;
+                                        self.status.lock_ok().push(LogLevel::Warning, "Vertical version: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
+                                    }
+                                }
+                            }
+                            if fresh {
+                                (self.waker)();
+                            }
                         }
-                        if fresh {
+                        Err(e) => {
+                            let mut st = self.status.lock_ok();
+                            st.push(LogLevel::Error, format!("Compositor: {e:#}"));
+                            st.fatal = Some(format!("the GPU compositor stopped: {e:#}"));
+                            drop(st);
                             (self.waker)();
+                            std::thread::sleep(Duration::from_secs(1));
                         }
                     }
-                    Err(e) => {
-                        let mut st = self.status.lock_ok();
-                        st.push(LogLevel::Error, format!("Compositor: {e:#}"));
-                        st.fatal = Some(format!("the GPU compositor stopped: {e:#}"));
-                        drop(st);
-                        (self.waker)();
-                        std::thread::sleep(Duration::from_secs(1));
+                }
+                k += 1;
+                let now = clock::now();
+                if now > grid_time(k, fps) + VIDEO_LATENCY + 4 * frame_ns {
+                    let jump = grid_index(now - VIDEO_LATENCY, fps);
+                    self.skips.fetch_add((jump - k).max(0) as u64, Ordering::Relaxed);
+                    k = jump;
+                    if last_behind.is_none_or(|l| l.elapsed() > Duration::from_secs(30)) {
+                        last_behind = Some(Instant::now());
+                        self.status.lock_ok().push(LogLevel::Warning, "The compositor fell behind and skipped frames (is the computer overloaded?)");
                     }
                 }
-            }
-            k += 1;
-            let now = clock::now();
-            if now > grid_time(k, fps) + VIDEO_LATENCY + 4 * frame_ns {
-                let jump = grid_index(now - VIDEO_LATENCY, fps);
-                self.skips.fetch_add((jump - k).max(0) as u64, Ordering::Relaxed);
-                k = jump;
-                if last_behind.is_none_or(|l| l.elapsed() > Duration::from_secs(30)) {
-                    last_behind = Some(Instant::now());
-                    self.status.lock_ok().push(LogLevel::Warning, "The compositor fell behind and skipped frames (is the computer overloaded?)");
-                }
+            });
+            if !ok {
+                k += 1;
             }
         }
     }
@@ -2431,6 +2444,53 @@ fn sources_drawn(n: usize, layout: &switcher::Layout, bus: Option<&[crate::scene
     drawn
 }
 
+/// Keeps one of the engine's own threads (the mixer, the compositor, the
+/// watchdog, automatic switching) going through a bug in one of its steps:
+/// that step is dropped, the Log says so, and the next one runs as usual,
+/// so one bad moment doesn't silently stop the sound or the picture for
+/// the rest of the show. A step that fails every time is reported as a
+/// fatal problem (restart Cutaway).
+pub struct Steady {
+    what: &'static str,
+    in_a_row: u32,
+    logged: Option<Instant>,
+    /// The pause after a failure, per failure in a row.
+    backoff: Duration,
+}
+
+/// Steps failing one after another before it's reported as fatal.
+const STEADY_GIVE_UP: u32 = 50;
+
+impl Steady {
+    pub fn new(what: &'static str) -> Self {
+        Steady { what, in_a_row: 0, logged: None, backoff: Duration::from_millis(5) }
+    }
+
+    /// Run one step of the loop. False if it failed (it was dropped).
+    pub fn step(&mut self, status: &Mutex<Status>, f: impl FnOnce()) -> bool {
+        let Err(e) = crate::util::guard(self.what, || {
+            f();
+            Ok(())
+        }) else {
+            self.in_a_row = 0;
+            return true;
+        };
+        self.in_a_row += 1;
+        let mut st = status.lock_ok();
+        if self.in_a_row == STEADY_GIVE_UP {
+            st.push(LogLevel::Error, format!("{e:#}, again and again. Save what you can and restart Cutaway."));
+            st.fatal = Some(format!("{} keeps failing: {e:#}", self.what.to_lowercase()));
+        } else if self.logged.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+            self.logged = Some(Instant::now());
+            st.push(LogLevel::Error, format!("{e:#}. It carried on."));
+        }
+        drop(st);
+        // (A step that fails every time mustn't spin.)
+        std::thread::sleep(self.backoff * self.in_a_row.min(40));
+        false
+    }
+}
+
 pub fn fmt_duration(d: Duration) -> String {
     let s = d.as_secs();
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
@@ -2439,6 +2499,33 @@ pub fn fmt_duration(d: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bug in one step of an engine thread drops that step and the loop
+    /// carries on (said once in a while); one that fails every time is
+    /// reported as fatal.
+    #[test]
+    fn a_failing_step_doesnt_stop_the_thread() {
+        let status = Mutex::new(Status::default());
+        let mut steady = Steady::new("The sound mixer");
+        steady.backoff = Duration::ZERO;
+        let mut ran = 0;
+        assert!(steady.step(&status, || ran += 1));
+        assert!(!steady.step(&status, || panic!("index out of bounds")));
+        assert!(steady.step(&status, || ran += 1), "the next step runs as usual");
+        assert_eq!(ran, 2);
+        {
+            let st = status.lock_ok();
+            assert!(st.fatal.is_none());
+            let said: Vec<&String> = st.log.iter().map(|l| &l.text).filter(|t| t.contains("The sound mixer failed unexpectedly: index out of bounds")).collect();
+            assert_eq!(said.len(), 1, "{:?}", st.log);
+        }
+        for _ in 0..STEADY_GIVE_UP {
+            assert!(!steady.step(&status, || panic!("always")));
+        }
+        let st = status.lock_ok();
+        assert!(st.fatal.as_deref().is_some_and(|f| f.starts_with("the sound mixer keeps failing")), "{:?}", st.fatal);
+        assert!(st.log.len() <= 4, "not a line per failure: {}", st.log.len());
+    }
 
     fn tiny() -> Frame {
         Frame { width: 1, height: 1, rgba: vec![0; 4] }

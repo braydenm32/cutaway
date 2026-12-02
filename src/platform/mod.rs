@@ -8,6 +8,7 @@ pub mod capture;
 pub mod displays;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod quit;
 #[cfg(not(target_os = "macos"))]
 pub mod onnx;
 #[cfg(all(not(target_os = "macos"), feature = "whisper"))]
