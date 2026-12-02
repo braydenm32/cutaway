@@ -299,7 +299,7 @@ impl Osc {
                     let Some(parsed) = command_for(&m) else { continue };
                     match parsed {
                         Ok(action) => {
-                            let _ = requests.send(Request { action, reply: None });
+                            let _ = requests.send(Request { action, reply: None, deadline: None });
                             waker();
                         }
                         Err(e) => {

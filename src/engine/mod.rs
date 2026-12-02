@@ -235,6 +235,9 @@ pub struct Status {
     /// Remote guests joining and leaving, for a passing message (taken by
     /// the desk, which knows what's on air).
     pub guest_notes: Vec<GuestNote>,
+    /// The cues of scenes automatic switching took (taken by the desk,
+    /// which runs cues, as for a take by hand).
+    pub auto_cues: Vec<Vec<String>>,
     pub rec: RecState,
     pub last_take: Option<recorder::TakeReport>,
     /// Names of sources/inputs that aren't delivering.
@@ -1296,9 +1299,13 @@ impl Engine {
         Ok(())
     }
 
-    /// The scenes as saved (automatic switching finds them by name).
+    /// The scene bank as it is now (automatic switching finds them by name).
     pub fn set_scenes(&self, scenes: &[crate::scene::Scene]) {
-        self.cfg.lock_ok().scenes = scenes.to_vec();
+        let mut c = self.cfg.lock_ok();
+        // (The desk calls this every frame: only a change is copied.)
+        if c.scenes != scenes {
+            c.scenes = scenes.to_vec();
+        }
     }
 
     /// Apply settings that don't need the engine rebuilt (recording format,
@@ -2286,8 +2293,9 @@ impl CompositorLoop {
                     Some(r) => self.comp.set_replay(Some(&r.frame), r.alpha, self.replay_label.load(Ordering::Relaxed)),
                     None => self.comp.set_replay(None, 0.0, false),
                 }
-                // Name titles that follow the program name whoever fills it.
-                let leads = self.switcher.scenes_now().1.main_sources();
+                // Name titles that follow the program name whoever fills it
+                // (mid-mix, the new scene's people from halfway).
+                let leads = self.switcher.filling_now().main_sources();
                 self.graphics.follow(&leads, t, &|id| guests::hub().guest_name(id));
                 let mut graphics = self.graphics.layers(t);
                 if let Some((_, c)) = &*self.captions.lock_ok() {

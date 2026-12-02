@@ -268,11 +268,22 @@ impl Graphics {
     }
 
     /// Settings changed: redraw graphics whose look changed; on/off states
-    /// carry over by name.
+    /// carry over by name. Titles that follow the program go on naming
+    /// whoever is on air, without a showing by themselves for them (they
+    /// aren't new on air because a graphic was edited).
     pub fn update(&self, cfgs: &[Graphic]) {
+        let person = self.follow.lock_ok().on_air.clone();
         let mut items = self.items.lock_ok();
         let mut old: Vec<Item> = std::mem::take(&mut *items);
         for cfg in cfgs {
+            let named;
+            let cfg = match &person {
+                Some((name, role)) if cfg.kind == GraphicKind::Title && cfg.follow => {
+                    named = Graphic { title: name.clone(), subtitle: role.clone(), ..cfg.clone() };
+                    &named
+                }
+                _ => cfg,
+            };
             let prev = old.iter().position(|o| o.cfg.name == cfg.name).map(|i| old.remove(i));
             let mut item = match prev {
                 Some(mut p) if p.cfg == *cfg => {
@@ -306,10 +317,8 @@ impl Graphics {
             self.log_change(t, &o.cfg.name, false);
         }
         drop(items);
-        // Titles that follow are drawn again for whoever is on air.
-        let mut f = self.follow.lock_ok();
-        f.checked = 0;
-        f.on_air = None;
+        // (Who's on air is looked at again on the next frame.)
+        self.follow.lock_ok().checked = 0;
     }
 
     /// Who's in each source (by position), for titles that follow the
@@ -889,6 +898,34 @@ mod tests {
         assert_eq!(title(&g), "Ana Diaz");
         let log = g.on_air(t, t + 30 * s);
         assert_eq!(log[0].showings.len(), 3);
+    }
+
+    #[test]
+    fn editing_graphics_doesnt_name_someone_again() {
+        let names = Graphic { auto_secs: 5, again_after_min: 0, ..Graphic::names("Names") };
+        let lower = Graphic::title("Lower third", "Episode 12", "");
+        let g = Graphics::new(&[names.clone(), lower.clone()], (1280, 720), Timers::new());
+        g.set_people(vec![Person { name: "Alex Kim".into(), role: "Host".into(), guest: None }, Person { name: "Sam Lee".into(), ..Default::default() }]);
+        let nobody = |_: &str| None;
+        let title = |g: &Graphics| g.items.lock_ok()[0].cfg.title.clone();
+        let on = |g: &Graphics| g.items.lock_ok()[0].visible;
+        let s = 1_000_000_000;
+        let t = clock::now();
+        g.follow(&[0], t, &nobody);
+        assert!(on(&g) && title(&g) == "Alex Kim");
+        g.follow(&[0], t + 6 * s, &nobody);
+        assert!(!on(&g), "off after its seconds");
+        // A typo fixed in the lower third, then the name title's look changed.
+        g.update(&[names.clone(), Graphic::title("Lower third", "Episode 13", "")]);
+        g.follow(&[0], t + 7 * s, &nobody);
+        g.update(&[Graphic { fade_ms: 250, ..names.clone() }, lower.clone()]);
+        assert_eq!(title(&g), "Alex Kim", "still names who's on air");
+        g.follow(&[0], t + 8 * s, &nobody);
+        assert!(!on(&g), "Alex isn't new on air: not named again");
+        assert_eq!(title(&g), "Alex Kim");
+        // Someone new still is.
+        g.follow(&[1], t + 9 * s, &nobody);
+        assert!(on(&g) && title(&g) == "Sam Lee");
     }
 
     #[test]

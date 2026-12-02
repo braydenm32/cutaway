@@ -268,7 +268,7 @@ function onStreamDeck(m) {
         setTimeout(() => render(ctx), 1600);
         break;
       }
-      run(ctx, `audio:${cmdTarget(k.settings.input)}`);
+      run(ctx, micPress(k, cutaway.state));
       break;
     }
     case "propertyInspectorDidAppear":
@@ -488,6 +488,15 @@ function micOffNeedsHold(k, st) {
   return !!input && input.on;
 }
 
+/** A mic key's press: what it means (on or off, from the key's picture,
+ *  as the phone does), never "toggle", so a press just after someone else
+ *  changed it can't flip it back. Toggle only when the input isn't known. */
+function micPress(k, st) {
+  const input = st && st.inputs[indexIn(st.inputs, k.settings.input)];
+  const t = cmdTarget(k.settings.input);
+  return input ? `audio:${t}:${input.on ? "off" : "on"}` : `audio:${t}`;
+}
+
 function press(ctx) {
   const k = keys.get(ctx);
   if (!k) return;
@@ -541,7 +550,7 @@ function press(ctx) {
       run(ctx, `graphic:${cmdTarget(s.graphic)}`);
       break;
     case "audio":
-      run(ctx, `audio:${cmdTarget(s.input)}`);
+      run(ctx, micPress(k, st));
       break;
     case "auto":
       run(ctx, "auto");
@@ -593,7 +602,8 @@ function press(ctx) {
       break;
     }
     case "ftb":
-      run(ctx, "ftb");
+      // A press only ever fades back up (going to black is a hold).
+      run(ctx, "ftb:off");
       break;
     case "replay":
       if (st && st.replaying) run(ctx, "replay:stop");
@@ -666,8 +676,10 @@ function finishHold(ctx) {
   const st = cutaway.state;
   if (k.kind === "record") run(ctx, st && st.recording ? "record:off" : "record:on");
   if (k.kind === "live") run(ctx, st && st.live ? "live:off" : "live:on");
-  if (k.kind === "ftb") run(ctx, "ftb");
-  if (k.kind === "audio") run(ctx, `audio:${cmdTarget(k.settings.input)}`);
+  // What the hold was for, even if someone else got there first (a
+  // toggle would undo it): to black, a mic off.
+  if (k.kind === "ftb") run(ctx, "ftb:on");
+  if (k.kind === "audio") run(ctx, `audio:${cmdTarget(k.settings.input)}:off`);
   render(ctx);
 }
 

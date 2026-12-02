@@ -535,6 +535,9 @@ pub struct App {
     /// Frames left in which to give the output window the keyboard (so Esc
     /// and F reach it once it opens or goes full screen).
     display_focus_frames: u8,
+    /// Keys typed while the output window has the keyboard, other than its
+    /// own (F, Esc, Cmd/Ctrl+W): the desk's shortcuts, run next frame.
+    output_keys: Vec<egui::Event>,
     display_was_open: bool,
     /// Where the output window was put when it opened: the display (by
     /// index, for full screen) and whether it opened full screen. Fixed
@@ -619,6 +622,7 @@ impl App {
             take_rate_estimate: None,
             display_controls_until: None,
             display_focus_frames: 0,
+            output_keys: Vec::new(),
             display_was_open: false,
             display_monitor: None,
             display_open_full: false,
@@ -968,6 +972,16 @@ impl App {
         self.scenes.iter().map(|s| s.name.clone()).collect()
     }
 
+    /// Automatic switching takes scenes from the engine's copy of the
+    /// settings: keep it the bank as it is now (edits and renames are saved
+    /// a while later, and every `update_config` puts the saved ones back).
+    /// Called every frame; it only copies when something changed.
+    fn sync_engine_scenes(&self) {
+        if let Some(e) = &self.engine {
+            e.set_scenes(&self.scenes);
+        }
+    }
+
     /// The scene bank was reordered, or a scene renamed or deleted (it was
     /// `before`, by name): the scenes on air, in preview and last on air take
     /// their new names, and what the show keeps that picks a scene (macros,
@@ -990,12 +1004,16 @@ impl App {
             // (Written with the scenes, so the file never has one without the other.)
             self.scenes_dirty = true;
             if let Some(e) = &self.engine {
-                let _ = e.update_config(&self.cfg);
+                // (With the scenes as they are now, not as last saved.)
+                let _ = e.update_config(&self.live_settings());
             }
             if self.cfg.midi != midi {
                 self.restart_midi();
             }
         }
+        // Automatic switching finds the scenes by their new names now (when
+        // its rules changed, they went with the scenes, just above).
+        self.sync_engine_scenes();
     }
 
     fn log(&mut self, level: LogLevel, text: String) {
@@ -1312,7 +1330,7 @@ impl App {
                 }
             } else {
                 let live = e.switcher.live().name;
-                let on_air = self.scenes.iter().find(|x| x.name == live).or_else(|| self.scenes.iter().find(|x| x.name == s.live)).cloned();
+                let on_air = on_air_after_restore(&self.scenes, &before, &live, &s.live).cloned();
                 if let Some(sc) = on_air {
                     e.switcher.set_live(sc);
                 }
@@ -1435,14 +1453,17 @@ impl App {
         Ok(scene.name)
     }
 
-    /// Preview to program; the old program goes to preview.
+    /// Preview to program; the old program goes to preview, as the bank
+    /// has it now.
     fn take_preview(&mut self, cut: bool) {
         let Some(e) = &self.engine else { return };
         let Some(next) = e.switcher.preview() else { return };
         let old = e.switcher.live();
         self.take_scene(&next, cut);
         if let Some(e) = &self.engine {
-            e.switcher.set_preview(Some(old));
+            let mut back = back_to_preview(&self.scenes, old);
+            back.retain_sources(e.sources.len());
+            e.switcher.set_preview(Some(back));
         }
     }
 
@@ -1940,6 +1961,15 @@ impl App {
 
     fn handle_requests(&mut self) {
         while let Ok(r) = self.requests_rx.try_recv() {
+            if r.too_late(Instant::now()) {
+                // (Its sender has given up, or is about to: it was told
+                // Cutaway didn't answer, so it's left undone.)
+                self.log(LogLevel::Info, format!("\"{}\" from a controller came while Cutaway was busy, so it wasn't done", r.action.describe()));
+                if let Some(reply) = r.reply {
+                    let _ = reply.send(Err("Cutaway was busy, so this wasn't done: try again".into()));
+                }
+                continue;
+            }
             let result = self.run_action(r.action);
             // What couldn't be done shows here too, whoever asked (the phone,
             // a Stream Deck key, MIDI): the person at the laptop needs to
@@ -2257,10 +2287,13 @@ impl App {
     fn handle_keys(&mut self, ctx: &egui::Context) {
         // Let go of held shortcuts (talkback, sound pads), even if a window
         // opened while the key was down.
-        let mut ups: Vec<Key> = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Key { key, pressed: false, .. } = e { Some(*key) } else { None }).collect());
+        // (Keys typed on the second screen count as typed here: it opens
+        // with the keyboard, and keeps only F, Esc and Cmd/Ctrl+W.)
+        let mut from_output = std::mem::take(&mut self.output_keys);
+        let mut ups: Vec<Key> = ctx.input(|i| i.events.iter().chain(&from_output).filter_map(|e| if let egui::Event::Key { key, pressed: false, .. } = e { Some(*key) } else { None }).collect());
         // The window losing focus (another app, ⌘Tab) never sends the key's
         // release: let go of everything held then.
-        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false)))) {
+        if ctx.input(|i| i.events.iter().chain(&from_output).any(|e| matches!(e, egui::Event::WindowFocused(false)))) {
             ups.extend(self.held_keys.iter().map(|(k, _)| *k));
         }
         for k in ups {
@@ -2283,18 +2316,19 @@ impl App {
             return;
         }
         // Edit layout: the arrow keys move the frame that's picked.
-        self.edit_nudge(ctx);
-        let downs: Vec<(KeyCombo, bool)> = ctx.input(|i| {
+        self.edit_nudge(ctx, &mut from_output);
+        let downs: Vec<(KeyCombo, Option<Key>, bool)> = ctx.input(|i| {
             i.events
                 .iter()
+                .chain(&from_output)
                 .filter_map(|e| match e {
                     // (Control on a Mac isn't ⌘, so it's left to the system.)
-                    egui::Event::Key { key, pressed: true, repeat, modifiers, .. } if !(modifiers.ctrl && !modifiers.command) => Some((KeyCombo::new(*key, *modifiers), *repeat)),
+                    egui::Event::Key { key, physical_key, pressed: true, repeat, modifiers } if !(modifiers.ctrl && !modifiers.command) => Some((KeyCombo::new(*key, *modifiers), *physical_key, *repeat)),
                     _ => None,
                 })
                 .collect()
         });
-        for (combo, repeat) in downs {
+        for (combo, physical, repeat) in downs {
             // Shift held with a plain key that has nothing of its own on
             // Shift does what the key does (as it always has: Shift+Space
             // still takes).
@@ -2318,7 +2352,8 @@ impl App {
                 Some(_) => {}
                 // ⌘1–⌘7 to the areas, Esc back to Show (unless given to something else).
                 None if !repeat && self.shell_key(combo, egui::Popup::is_any_open(ctx)) => {}
-                None if !repeat => self.numbered_key(combo),
+                // (By the key's place: Shift+1 types "!".)
+                None if !repeat => self.numbered_key(shortcuts::numbered_combo(combo, physical)),
                 None => {}
             }
         }
@@ -2328,24 +2363,25 @@ impl App {
     /// the program at a time (Shift: ten), and with ✥ Move picture on or
     /// Alt/Option held they move its picture inside it instead. The keys are
     /// taken here, so whatever else they do waits until the editing's done.
-    fn edit_nudge(&mut self, ctx: &egui::Context) {
+    /// (`from_output`: keys typed on the second screen; its arrows are taken too.)
+    fn edit_nudge(&mut self, ctx: &egui::Context, from_output: &mut Vec<egui::Event>) {
         if !self.edit_mode || !self.on_show() {
             return;
         }
         let Some(mut scene) = self.edit_target() else { return };
         let Some(i) = self.selected_layer.filter(|&i| i < scene.layers.len()) else { return };
         let is_arrow = |k: &Key| matches!(k, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown);
-        let presses: Vec<(Key, egui::Modifiers)> = ctx.input_mut(|inp| {
-            let mut v = Vec::new();
-            inp.events.retain(|e| match e {
-                egui::Event::Key { key, pressed: true, modifiers, .. } if is_arrow(key) && !modifiers.command && !modifiers.ctrl => {
-                    v.push((*key, *modifiers));
-                    false
-                }
-                _ => true,
-            });
-            v
-        });
+        let mut v = Vec::new();
+        let mut take = |e: &egui::Event| match e {
+            egui::Event::Key { key, pressed: true, modifiers, .. } if is_arrow(key) && !modifiers.command && !modifiers.ctrl => {
+                v.push((*key, *modifiers));
+                false
+            }
+            _ => true,
+        };
+        ctx.input_mut(|inp| inp.events.retain(&mut take));
+        from_output.retain(&mut take);
+        let presses: Vec<(Key, egui::Modifiers)> = v;
         if presses.is_empty() {
             return;
         }
@@ -2886,6 +2922,11 @@ impl App {
                     self.cfg_dirty = true;
                 }
             }
+        }
+        // Scenes automatic switching took: their cues, as for a take by hand.
+        let cues = std::mem::take(&mut e.status.lock_ok().auto_cues);
+        for c in cues {
+            self.run_cues(&c);
         }
         self.watch_dropped_sources();
         let Some(e) = &self.engine else { return };
@@ -4162,8 +4203,8 @@ impl App {
         match idx {
             Some(idx) => self.press_scene(idx, cut),
             None => {
-                let name = self.cfg.sources.get(i).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {}", i + 1));
-                let scene = Scene { name, layers: vec![Layer::at(i, 0.0, 0.0, 1.0, 1.0)], ..Default::default() };
+                let source = self.cfg.sources.get(i).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {}", i + 1));
+                let scene = Scene { name: shot_name(&self.scenes, &source), layers: vec![Layer::at(i, 0.0, 0.0, 1.0, 1.0)], ..Default::default() };
                 if self.preview_mode() && !cut {
                     if let Some(e) = &self.engine {
                         e.switcher.set_preview(Some(scene));
@@ -5877,8 +5918,13 @@ impl App {
         });
         let mut close = false;
         let mut toggle_full = std::mem::take(&mut self.display_toggle_full);
+        let mut for_desk = Vec::new();
         ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
             let ctx = ui.ctx().clone();
+            // It takes the keyboard when it opens or goes full screen (so
+            // Esc gets you out): the rest of what's typed there is for the
+            // desk's shortcuts (2, Space, ⌘Z…), as if typed on the desk.
+            for_desk = ctx.input(|i| i.events.iter().filter(|e| output_passes_on(e)).cloned().collect());
             // Full screen as the window really is (macOS can also leave it
             // with its own controls).
             actual_full = ctx.input(|i| i.viewport().fullscreen);
@@ -5989,6 +6035,10 @@ impl App {
                 close = true;
             }
         });
+        if !for_desk.is_empty() {
+            self.output_keys.extend(for_desk);
+            ctx.request_repaint();
+        }
         if let Some(f) = actual_full {
             self.display_fullscreen = f;
         }
@@ -6473,6 +6523,8 @@ impl App {
             self.toast(a, true);
         }
         self.guest_notes();
+        // (Last in the frame: whatever it changed in the bank.)
+        self.sync_engine_scenes();
     }
 }
 
@@ -6495,6 +6547,7 @@ impl eframe::App for App {
         if temp_preview_ends(self.edit_restore_preview.is_some(), self.edit_mode, !self.on_show()) {
             self.end_temp_preview();
         }
+        self.sync_engine_scenes();
         self.handle_requests();
         self.poll_status();
         // A comment's time on screen and the prompter's scrolling keep
@@ -6876,6 +6929,27 @@ fn unique_name(scenes: &[Scene], base: &str) -> String {
     (2..).map(|i| format!("{base} {i}")).find(|n| !scenes.iter().any(|s| &s.name == n)).unwrap()
 }
 
+/// The name of a source put on air full screen by itself (no scene in the
+/// bank shows it that way): the source's, unless a scene is called that
+/// (a "Screen" scene with a camera in the corner). Everything finds scenes
+/// by name (the bank's lights, Undo, Edit layout, the phone), so the shot
+/// can't share one with a scene it isn't.
+fn shot_name(scenes: &[Scene], source: &str) -> String {
+    if !scenes.iter().any(|s| s.name == source) {
+        return source.to_string();
+    }
+    unique_name(scenes, &format!("{source} (full screen)"))
+}
+
+/// With Preview off, what goes on air after an Undo or Redo: the bank's
+/// copy of the scene on air (`live`); if the step took that scene out of
+/// the bank (`before`: the bank's names before it), the scene that was on
+/// air when the step was taken. A shot that was never in the bank (a
+/// source put on air by itself) stays on air as it is: None.
+fn on_air_after_restore<'a>(scenes: &'a [Scene], before: &[String], live: &str, then_live: &str) -> Option<&'a Scene> {
+    scenes.iter().find(|x| x.name == live).or_else(|| if before.iter().any(|n| n == live) { scenes.iter().find(|x| x.name == then_live) } else { None })
+}
+
 /// Where a layer's picture goes on a scene thumbnail (x, y, w, h in canvas
 /// pixels) and the part of the source texture shown there: the frame's
 /// placement (fit, fill, zoom) of the picture after the source's own crop.
@@ -6901,6 +6975,28 @@ const PUT_ON_AIR_AFTER: Duration = Duration::from_millis(300);
 
 fn put_on_air_ready(picked_for: Duration) -> bool {
     picked_for >= PUT_ON_AIR_AFTER
+}
+
+/// Whether something that happened in the second screen's window goes on
+/// to the desk's shortcuts: every key but the window's own (F and
+/// double-click for full screen, Esc out of it, Cmd/Ctrl+W to close), and
+/// the window losing the keyboard (keys held there are let go).
+fn output_passes_on(e: &egui::Event) -> bool {
+    match e {
+        egui::Event::Key { key, modifiers, .. } => !matches!(key, Key::F | Key::Escape) && !(*key == Key::W && modifiers.command),
+        egui::Event::WindowFocused(false) => true,
+        _ => false,
+    }
+}
+
+/// What goes to preview after a Take: the scene that was on air, as the
+/// bank has it now. (Taking an edit made in preview leaves the copy from
+/// before the edit on air until the Take; Edit layout then edits what's in
+/// preview and writes it over the bank's scene, so the old copy there would
+/// undo the changes just taken.) A shot that isn't in the bank goes back
+/// as it was.
+fn back_to_preview(scenes: &[Scene], old: Scene) -> Scene {
+    scenes.iter().find(|s| s.name == old.name).cloned().unwrap_or(old)
 }
 
 /// Whether opening Edit layout turns Preview on: only mid-show (recording
@@ -7119,6 +7215,60 @@ mod desk_tests {
         assert!(temp_preview_ends(true, false, false), "Edit layout closed");
         assert!(temp_preview_ends(true, true, true), "went to another area");
         assert!(!temp_preview_ends(false, false, true), "the user's own Preview is left alone");
+    }
+
+    #[test]
+    fn take_puts_the_bank_copy_back_in_preview() {
+        use super::{back_to_preview, Layer, Scene};
+        // Wide edited in preview: the bank has the edit, the program the copy from before it.
+        let wide = |x: f32| Scene { name: "Wide".into(), layers: vec![Layer::at(0, x, 0.0, 0.5, 0.5)], ..Default::default() };
+        let bank = vec![wide(0.25), Scene { name: "Host".into(), ..Default::default() }];
+        let back = back_to_preview(&bank, wide(0.0));
+        assert_eq!(back, bank[0], "the edits just taken, not the copy from before them");
+        // A shot that isn't in the bank comes back as it was.
+        let alone = Scene { name: "Laptop".into(), layers: vec![Layer::at(2, 0.0, 0.0, 1.0, 1.0)], ..Default::default() };
+        assert_eq!(back_to_preview(&bank, alone.clone()), alone);
+    }
+
+    #[test]
+    fn the_second_screen_passes_the_desks_keys_on() {
+        use super::output_passes_on;
+        use eframe::egui::{Event, Key, Modifiers};
+        let key = |key, modifiers| Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers };
+        let cmd = Modifiers { command: true, ..Default::default() };
+        for k in [Key::Num2, Key::Space, Key::Enter, Key::T, Key::Backspace, Key::ArrowLeft, Key::W] {
+            assert!(output_passes_on(&key(k, Modifiers::default())), "{k:?} is the desk's");
+        }
+        assert!(output_passes_on(&key(Key::Z, cmd)), "undo");
+        assert!(output_passes_on(&Event::Key { key: Key::B, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::default() }), "letting go of talkback");
+        assert!(output_passes_on(&Event::WindowFocused(false)), "held keys are let go");
+        // Its own: full screen, out of it, close.
+        assert!(!output_passes_on(&key(Key::F, Modifiers::default())));
+        assert!(!output_passes_on(&key(Key::Escape, Modifiers::default())));
+        assert!(!output_passes_on(&key(Key::W, cmd)));
+        assert!(!output_passes_on(&Event::WindowFocused(true)));
+        assert!(!output_passes_on(&Event::Text("2".into())));
+    }
+
+    #[test]
+    fn a_source_on_air_by_itself_never_takes_a_scenes_name() {
+        use super::{on_air_after_restore, shot_name, Layer, Scene};
+        let named = |n: &str| Scene { name: n.into(), ..Default::default() };
+        // "Screen" with a camera in the corner.
+        let mut bank = vec![named("Wide"), Scene { name: "Screen".into(), layers: vec![Layer::at(2, 0.0, 0.0, 1.0, 1.0), Layer::at(0, 0.7, 0.7, 0.3, 0.3)], ..Default::default() }];
+        assert_eq!(shot_name(&bank, "Laptop"), "Laptop", "a name no scene has stays");
+        assert_eq!(shot_name(&bank, "Screen"), "Screen (full screen)");
+        bank.push(named("Screen (full screen)"));
+        assert_eq!(shot_name(&bank, "Screen"), "Screen (full screen) 2");
+
+        // Undo with Preview off: the bank's copy of what's on air.
+        let names: Vec<String> = bank.iter().map(|s| s.name.clone()).collect();
+        assert_eq!(on_air_after_restore(&bank, &names, "Wide", "Screen").map(|s| s.name.as_str()), Some("Wide"));
+        // A scene the step took away (a duplicate shown on air): back to what was on air then.
+        let with_copy: Vec<String> = names.iter().cloned().chain(["Wide 2".to_string()]).collect();
+        assert_eq!(on_air_after_restore(&bank, &with_copy, "Wide 2", "Wide").map(|s| s.name.as_str()), Some("Wide"));
+        // A source on air by itself is left on air.
+        assert!(on_air_after_restore(&bank, &names, "Screen (full screen) 2", "Wide").is_none());
     }
 
     #[test]
