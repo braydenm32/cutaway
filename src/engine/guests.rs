@@ -1645,7 +1645,8 @@ pub fn start_source(cfg: &SourceConfig, slot: Arc<SourceSlot>, audio: Arc<AudioH
                 }
                 let mut f = shown.as_ref().unwrap().1.detached();
                 f.pts = clock::now();
-                slot.push(f);
+                // (The slate alone leaves the source offline.)
+                slot.push_standin(f);
             }
             std::thread::sleep(Duration::from_millis(400));
         }

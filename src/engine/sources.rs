@@ -76,9 +76,21 @@ impl SourceSlot {
         self.deliver(frame, true);
     }
 
+    /// A stand-in picture (a guest's "waiting for the picture" slate): shown
+    /// like any other, but it doesn't count as the source delivering, so a
+    /// source showing only its slate is offline (its "If it drops" cut and
+    /// the pre-show check see that).
+    pub fn push_standin(&self, frame: VideoFrame) {
+        self.store(frame, false);
+    }
+
     fn deliver(&self, frame: VideoFrame, repeat: bool) {
         self.arrivals.fetch_add(1, Ordering::Relaxed);
         *self.last_arrival.lock_ok() = Some(Instant::now());
+        self.store(frame, repeat);
+    }
+
+    fn store(&self, frame: VideoFrame, repeat: bool) {
         // A delay means many frames held (here and in the recorder, which
         // waits for their time to come); holding that many camera buffers
         // would starve the capture pool, so they're copied.
@@ -388,5 +400,21 @@ mod tests {
         assert_eq!(slot.frames(), 4);
         // The marker a capture sets goes through the same way.
         assert_eq!(VideoFrame::REPEAT, u64::MAX);
+    }
+
+    /// A slate is shown, but a source showing only its slate isn't
+    /// delivering (so it counts as offline).
+    #[test]
+    fn a_standin_picture_is_shown_but_not_counted() {
+        let slot = SourceSlot::new(0, 0, 0);
+        slot.push_standin(frame(1, 10));
+        assert_eq!(slot.pick(i64::MAX).unwrap().pts, 1);
+        assert!(slot.stale(3.0));
+        assert_eq!(slot.frames(), 0);
+        slot.push(frame(2, 20));
+        assert!(!slot.stale(3.0));
+        slot.push_standin(frame(3, 30));
+        assert_eq!(slot.pick(i64::MAX).unwrap().pts, 3);
+        assert_eq!(slot.frames(), 1);
     }
 }
