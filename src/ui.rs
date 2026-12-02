@@ -1312,7 +1312,7 @@ impl App {
                 }
             } else {
                 let live = e.switcher.live().name;
-                let on_air = self.scenes.iter().find(|x| x.name == live).or_else(|| self.scenes.iter().find(|x| x.name == s.live)).cloned();
+                let on_air = on_air_after_restore(&self.scenes, &before, &live, &s.live).cloned();
                 if let Some(sc) = on_air {
                     e.switcher.set_live(sc);
                 }
@@ -4165,8 +4165,8 @@ impl App {
         match idx {
             Some(idx) => self.press_scene(idx, cut),
             None => {
-                let name = self.cfg.sources.get(i).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {}", i + 1));
-                let scene = Scene { name, layers: vec![Layer::at(i, 0.0, 0.0, 1.0, 1.0)], ..Default::default() };
+                let source = self.cfg.sources.get(i).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {}", i + 1));
+                let scene = Scene { name: shot_name(&self.scenes, &source), layers: vec![Layer::at(i, 0.0, 0.0, 1.0, 1.0)], ..Default::default() };
                 if self.preview_mode() && !cut {
                     if let Some(e) = &self.engine {
                         e.switcher.set_preview(Some(scene));
@@ -6879,6 +6879,27 @@ fn unique_name(scenes: &[Scene], base: &str) -> String {
     (2..).map(|i| format!("{base} {i}")).find(|n| !scenes.iter().any(|s| &s.name == n)).unwrap()
 }
 
+/// The name of a source put on air full screen by itself (no scene in the
+/// bank shows it that way): the source's, unless a scene is called that
+/// (a "Screen" scene with a camera in the corner). Everything finds scenes
+/// by name (the bank's lights, Undo, Edit layout, the phone), so the shot
+/// can't share one with a scene it isn't.
+fn shot_name(scenes: &[Scene], source: &str) -> String {
+    if !scenes.iter().any(|s| s.name == source) {
+        return source.to_string();
+    }
+    unique_name(scenes, &format!("{source} (full screen)"))
+}
+
+/// With Preview off, what goes on air after an Undo or Redo: the bank's
+/// copy of the scene on air (`live`); if the step took that scene out of
+/// the bank (`before`: the bank's names before it), the scene that was on
+/// air when the step was taken. A shot that was never in the bank (a
+/// source put on air by itself) stays on air as it is: None.
+fn on_air_after_restore<'a>(scenes: &'a [Scene], before: &[String], live: &str, then_live: &str) -> Option<&'a Scene> {
+    scenes.iter().find(|x| x.name == live).or_else(|| if before.iter().any(|n| n == live) { scenes.iter().find(|x| x.name == then_live) } else { None })
+}
+
 /// Where a layer's picture goes on a scene thumbnail (x, y, w, h in canvas
 /// pixels) and the part of the source texture shown there: the frame's
 /// placement (fit, fill, zoom) of the picture after the source's own crop.
@@ -7145,6 +7166,27 @@ mod desk_tests {
         // A shot that isn't in the bank comes back as it was.
         let alone = Scene { name: "Laptop".into(), layers: vec![Layer::at(2, 0.0, 0.0, 1.0, 1.0)], ..Default::default() };
         assert_eq!(back_to_preview(&bank, alone.clone()), alone);
+    }
+
+    #[test]
+    fn a_source_on_air_by_itself_never_takes_a_scenes_name() {
+        use super::{on_air_after_restore, shot_name, Layer, Scene};
+        let named = |n: &str| Scene { name: n.into(), ..Default::default() };
+        // "Screen" with a camera in the corner.
+        let mut bank = vec![named("Wide"), Scene { name: "Screen".into(), layers: vec![Layer::at(2, 0.0, 0.0, 1.0, 1.0), Layer::at(0, 0.7, 0.7, 0.3, 0.3)], ..Default::default() }];
+        assert_eq!(shot_name(&bank, "Laptop"), "Laptop", "a name no scene has stays");
+        assert_eq!(shot_name(&bank, "Screen"), "Screen (full screen)");
+        bank.push(named("Screen (full screen)"));
+        assert_eq!(shot_name(&bank, "Screen"), "Screen (full screen) 2");
+
+        // Undo with Preview off: the bank's copy of what's on air.
+        let names: Vec<String> = bank.iter().map(|s| s.name.clone()).collect();
+        assert_eq!(on_air_after_restore(&bank, &names, "Wide", "Screen").map(|s| s.name.as_str()), Some("Wide"));
+        // A scene the step took away (a duplicate shown on air): back to what was on air then.
+        let with_copy: Vec<String> = names.iter().cloned().chain(["Wide 2".to_string()]).collect();
+        assert_eq!(on_air_after_restore(&bank, &with_copy, "Wide 2", "Wide").map(|s| s.name.as_str()), Some("Wide"));
+        // A source on air by itself is left on air.
+        assert!(on_air_after_restore(&bank, &names, "Screen (full screen) 2", "Wide").is_none());
     }
 
     #[test]

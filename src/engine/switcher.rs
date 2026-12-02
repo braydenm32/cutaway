@@ -173,8 +173,8 @@ impl Switcher {
     }
 
     /// Sources were added, removed or moved: `from[new] = Some(old)` for
-    /// those kept. What's live, mid-transition and in preview follows them;
-    /// frames of sources that went are dropped.
+    /// those kept. What's live, mid-transition, in preview and last on air
+    /// follows them; frames of sources that went are dropped.
     pub fn remap_sources(&self, from: &[Option<usize>], aspects: Vec<f32>, uids: Vec<u64>) {
         let new_of = |old: usize| from.iter().position(|f| *f == Some(old));
         let mut st = self.state.lock_ok();
@@ -184,6 +184,10 @@ impl Switcher {
             a.to.remap_sources(&new_of);
         }
         if let Some(p) = &mut st.preview {
+            p.remap_sources(&new_of);
+        }
+        // (Back to the last scene puts it on air as it was when it isn't in the bank.)
+        if let Some(p) = &mut st.previous {
             p.remap_sources(&new_of);
         }
         st.aspects = aspects;
@@ -419,6 +423,21 @@ mod tests {
         sw.remap_sources(&[Some(0), Some(2)], vec![16.0 / 9.0; 2], vec![20, 40]);
         assert!(sw.live().layers.is_empty());
         assert_eq!(sw.source_count(), 2);
+    }
+
+    #[test]
+    fn the_last_scene_follows_sources_too() {
+        let names: Vec<String> = ["A", "B", "C"].iter().map(|s| s.to_string()).collect();
+        let scenes = presets(&names);
+        // C on air, then A: C is the last scene.
+        let sw = Switcher::new((1280, 720), vec![16.0 / 9.0; 3], scenes[2].clone());
+        sw.take(scenes[0].clone(), TransitionMode::Cut, 0);
+        // A new source goes first: C is now the fourth.
+        sw.remap_sources(&[None, Some(0), Some(1), Some(2)], vec![16.0 / 9.0; 4], vec![5, 10, 20, 30]);
+        assert_eq!(sw.previous().unwrap().layers.iter().map(|l| l.source).collect::<Vec<_>>(), vec![3], "still C, not B");
+        // C goes: nothing of it is left to go back to.
+        sw.remap_sources(&[Some(0), Some(1), Some(2)], vec![16.0 / 9.0; 3], vec![5, 10, 20]);
+        assert!(sw.previous().unwrap().layers.is_empty());
     }
 
     #[test]
