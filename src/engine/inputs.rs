@@ -100,11 +100,11 @@ impl VideoInput {
         Ok(desc)
     }
 
-    /// Network/NDI inputs reconnect by themselves (and auto-framed sources
-    /// follow their camera); the watchdog only reports them.
+    /// Network/NDI inputs reconnect by themselves (and close-ups, auto-framed
+    /// or aimed, follow their camera); the watchdog only reports them.
     pub fn self_managed(&self) -> bool {
         let d = self.cfg.device.trim().to_lowercase();
-        super::netsrc::is_network(&d) || d.starts_with("ndi:") || d == "media" || d.starts_with("frame:") || d.starts_with("guest:") || d.starts_with("guest-screen:") || d.starts_with("phone:")
+        super::netsrc::is_network(&d) || d.starts_with("ndi:") || d == "media" || d.starts_with("frame:") || d.starts_with("vptz:") || d.starts_with("guest:") || d.starts_with("guest-screen:") || d.starts_with("phone:")
     }
 
     pub fn close(&self) {

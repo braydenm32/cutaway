@@ -6883,7 +6883,17 @@ fn thumb_view(crop: [f32; 4], cropped_aspect: f32, layer: &Layer, canvas: (u32, 
 /// Where to cut when sources on air have just dropped: the first one's
 /// chosen scene, unless it's on already or needs a source with no signal too.
 fn cut_after_drop(dropped: &[String], sources: &[crate::config::SourceConfig], scenes: &[Scene], offline: &[bool], live: &str) -> Option<Scene> {
-    let target = dropped.iter().filter_map(|n| sources.iter().find(|s| &s.name == n)).map(|s| s.on_drop_scene.as_str()).find(|t| !t.is_empty())?;
+    // A close-up is part of its camera: without a setting of its own, it
+    // follows the camera's.
+    let setting = |s: &crate::config::SourceConfig| -> Option<String> {
+        let own = s.on_drop_scene.trim();
+        if !own.is_empty() {
+            return Some(own.to_string());
+        }
+        let from = s.cut_from()?;
+        sources.iter().find(|w| w.name.trim().eq_ignore_ascii_case(from)).map(|w| w.on_drop_scene.trim().to_string()).filter(|t| !t.is_empty())
+    };
+    let target = dropped.iter().filter_map(|n| sources.iter().find(|s| &s.name == n)).find_map(setting)?;
     let scene = scenes.iter().find(|s| s.name == target)?;
     let blind = scene.sources().iter().any(|i| offline.get(*i).copied().unwrap_or(false));
     (scene.name != live && !blind).then(|| scene.clone())
@@ -7078,6 +7088,19 @@ mod desk_tests {
         // A scene that's gone.
         sources[1].on_drop_scene = "Nowhere".into();
         assert!(cut_after_drop(&["Cam 2".into()], &sources, &scenes, &none, &scenes[1].name).is_none());
+        // A close-up of Cam 2 on air when Cam 2 is unplugged: Cam 2's setting
+        // covers it (unless it has its own).
+        sources[1].on_drop_scene = wide.clone();
+        sources.push(SourceConfig { name: "Cam 2 left".into(), device: "vptz:Cam 2".into(), ..Default::default() });
+        sources.push(SourceConfig { name: "Cam 2 follow".into(), device: "frame:cam 2".into(), ..Default::default() });
+        let off = [false, true, false, true, true];
+        for close_up in ["Cam 2 left", "Cam 2 follow"] {
+            assert_eq!(cut_after_drop(&[close_up.into()], &sources, &scenes, &off, &scenes[1].name).map(|s| s.name), Some(wide.clone()), "{close_up}");
+        }
+        sources[3].on_drop_scene = scenes[2].name.clone();
+        assert_eq!(cut_after_drop(&["Cam 2 left".into()], &sources, &scenes, &off, &scenes[1].name).map(|s| s.name), Some(scenes[2].name.clone()));
+        sources[1].on_drop_scene.clear();
+        assert!(cut_after_drop(&["Cam 2 follow".into()], &sources, &scenes, &off, &scenes[1].name).is_none());
     }
 
     #[test]
