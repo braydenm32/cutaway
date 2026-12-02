@@ -414,8 +414,8 @@ mod tests {
         };
         for gone in 0..3 {
             let list = plugged(&[ids[gone]]);
-            for k in 0..3 {
-                let want = (k != gone).then(|| ids[k].to_string());
+            for (k, id) in ids.iter().enumerate() {
+                let want = (k != gone).then(|| id.to_string());
                 assert_eq!(pick(&list, k), want, "card {} out: source {}", gone + 1, k + 1);
             }
         }

@@ -2513,8 +2513,6 @@ impl App {
         }
     }
 
-    /// Going live by itself at the scheduled start time (if Cutaway is open
-    /// then; up to ten minutes late, never later, and only once).
     /// Closing the window (or Cmd+Q / Alt+F4, Quit in the Dock) mid-show
     /// asks first, and so do changes still waiting for Apply (they'd be
     /// lost). Minimised, the window comes back up so it can be answered.
@@ -2545,6 +2543,8 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// Going live by itself at the scheduled start time (if Cutaway is open
+    /// then; up to ten minutes late, never later, and only once).
     fn scheduled_go_live(&mut self, ctx: &egui::Context) {
         let s = &self.cfg.schedule;
         let Some(at) = s.start_time() else { return };
