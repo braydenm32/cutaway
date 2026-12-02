@@ -1506,12 +1506,15 @@ impl App {
     /// A take just started on a FAT32 drive: say so while it's early.
     fn warn_fat_drive(&mut self) {
         // (Looked at on a thread: the drive may be slow to answer; the warning comes a moment later.)
+        // (The backup drive too: its files would stop at 4 GB.)
         let folder = self.cfg.output.folder.clone();
+        let backup = self.cfg.output.backup_folder.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
         let waker = self.waker.clone();
         let spawned = std::thread::Builder::new().name("fat-check".into()).spawn(move || {
-            if crate::engine::health::fat_drive(&folder) {
-                let _ = tx.send(crate::engine::health::fat_warning(&folder));
+            let warnings = crate::engine::health::fat_warnings(&folder, backup.as_deref(), crate::engine::health::fat_drive);
+            if !warnings.is_empty() {
+                let _ = tx.send(warnings.join(". "));
                 waker();
             }
         });

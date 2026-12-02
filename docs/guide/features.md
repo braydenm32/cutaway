@@ -176,8 +176,10 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   filling at the very end) is repaired when the recording stops, so it still
   plays; the recording card says which file and why.
 - **FAT32 drives:** starting a recording on a drive formatted as FAT32 (common on
-  older USB sticks and SD cards) warns straight away: no file there can be
-  bigger than 4 GB, so a long take would stop. Use exFAT, APFS or NTFS.
+  older USB sticks and SD cards) warns straight away, and so does Run checks:
+  no file there can be bigger than 4 GB, so a long take would stop. The
+  backup drive is checked too (its files would stop at 4 GB). Use exFAT,
+  APFS or NTFS.
 - **No accidental quits:** closing the window (or Cmd+Q, Alt+F4) while
   recording or live, or while a recording is still saving, the podcast copy is
   being made or an upload is running, asks first. Quitting anyway finishes

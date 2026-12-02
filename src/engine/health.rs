@@ -191,6 +191,30 @@ pub fn fat_warning(path: &Path) -> String {
     )
 }
 
+/// The same for the backup drive: the main recording is fine, but every
+/// backup file stops at 4 GB.
+pub fn fat_backup_warning(path: &Path) -> String {
+    format!(
+        "The backup drive ({}) is formatted as FAT32, where no file can be bigger than 4 GB: each backup file stops when it gets there (the program often in under half an hour). Back up to another drive, or reformat this one as exFAT (or APFS / NTFS)",
+        path.display()
+    )
+}
+
+/// The FAT32 warnings for a recording to `folder` with backup `backup`
+/// (`is_fat` tells whether a folder's drive is FAT32).
+pub fn fat_warnings(folder: &Path, backup: Option<&Path>, is_fat: impl Fn(&Path) -> bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if is_fat(folder) {
+        out.push(fat_warning(folder));
+    }
+    if let Some(b) = backup.filter(|b| !b.as_os_str().is_empty()) {
+        if is_fat(b) {
+            out.push(fat_backup_warning(b));
+        }
+    }
+    out
+}
+
 /// Bytes per second a take writes with these settings (main drive).
 /// `estimate_rate` for a config's own audio inputs.
 pub fn estimate_for(cfg: &Config) -> f64 {
@@ -608,6 +632,19 @@ impl HealthMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The backup drive is checked for FAT32 too.
+    #[test]
+    fn fat_backup_is_warned_about() {
+        let (main, usb) = (Path::new("/rec"), Path::new("/Volumes/USB"));
+        let fat = |p: &Path| p == usb;
+        assert!(fat_warnings(main, None, fat).is_empty());
+        let w = fat_warnings(main, Some(usb), fat);
+        assert_eq!(w.len(), 1);
+        assert!(w[0].starts_with("The backup drive (/Volumes/USB) is formatted as FAT32"), "{w:?}");
+        assert_eq!(fat_warnings(usb, Some(main), fat).len(), 1);
+        assert!(fat_warnings(main, Some(Path::new("")), |_| true).len() == 1, "no backup set");
+    }
 
     /// Files still open for writing count at their size so far, in
     /// subfolders too.
