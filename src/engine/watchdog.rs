@@ -134,101 +134,105 @@ impl Watchdog {
         let mut outages: HashMap<usize, Outage> = HashMap::new();
         let mut seen = 0u64;
         let mut last_second = Instant::now();
+        let mut steady = super::Steady::new("Reconnecting devices");
+        let status = self.status.clone();
         while !self.stop.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(250));
-            if last_second.elapsed() >= Duration::from_secs(1) {
-                last_second = Instant::now();
-                for f in &mut self.every_second {
-                    f();
+            steady.step(&status, || {
+                std::thread::sleep(Duration::from_millis(250));
+                if last_second.elapsed() >= Duration::from_secs(1) {
+                    last_second = Instant::now();
+                    for f in &mut self.every_second {
+                        f();
+                    }
                 }
-            }
-            // Devices take a moment to deliver their first frames.
-            if started.elapsed() < Duration::from_secs(5) {
-                continue;
-            }
-            let mut cache = DeviceCache::default();
-            let mut changed = false;
-            let devices = self.devices(&mut seen, &mut outages);
-            for dev in &devices {
-                if self.stop.load(Ordering::Relaxed) {
+                // Devices take a moment to deliver their first frames.
+                if started.elapsed() < Duration::from_secs(5) {
                     return;
                 }
-                let Some(out) = outages.get_mut(&key(dev)) else { continue };
-                if out.settle_until.is_some_and(|t| Instant::now() < t) {
-                    continue;
-                }
-                let name = dev.name().to_string();
-                if dev.alive() {
-                    out.ever_alive = true;
-                    if out.down {
-                        let mut st = self.status.lock_ok();
-                        st.offline.remove(&name);
-                        st.why_offline.remove(&name);
-                        st.push(LogLevel::Info, format!("{name}: back"));
-                        *out = Outage { ever_alive: true, ..Default::default() };
-                        changed = true;
+                let mut cache = DeviceCache::default();
+                let mut changed = false;
+                let devices = self.devices(&mut seen, &mut outages);
+                for dev in &devices {
+                    if self.stop.load(Ordering::Relaxed) {
+                        return;
                     }
-                    // On a stand-in camera: back to its own once that's
-                    // plugged in again (looked for now and then: listing
-                    // cameras isn't free, on Windows especially).
-                    let now = Instant::now();
-                    if dev.on_stand_in() && out.next_home_check.is_none_or(|t| now >= t) {
-                        out.next_home_check = Some(now + STAND_IN_CHECK);
-                        if dev.own_is_back(&mut cache) {
-                            match dev.reopen(&mut cache) {
-                                Ok(desc) => self.status.lock_ok().push(LogLevel::Info, format!("{name}: back on its own camera ({desc})")),
-                                Err(e) => self.status.lock_ok().push(LogLevel::Warning, format!("{name}: its own camera is back but didn't open ({e:#})")),
-                            }
-                            // Give it time to deliver before judging it.
-                            out.settle_until = Some(now + Duration::from_secs(6));
+                    let Some(out) = outages.get_mut(&key(dev)) else { continue };
+                    if out.settle_until.is_some_and(|t| Instant::now() < t) {
+                        continue;
+                    }
+                    let name = dev.name().to_string();
+                    if dev.alive() {
+                        out.ever_alive = true;
+                        if out.down {
+                            let mut st = self.status.lock_ok();
+                            st.offline.remove(&name);
+                            st.why_offline.remove(&name);
+                            st.push(LogLevel::Info, format!("{name}: back"));
+                            *out = Outage { ever_alive: true, ..Default::default() };
                             changed = true;
                         }
-                    }
-                    continue;
-                }
-                let managed = dev.self_managed();
-                if !dev.reconnectable() && !managed {
-                    continue;
-                }
-                let now = Instant::now();
-                if !out.down {
-                    out.down = true;
-                    out.next_try = Some(now); // try straight away
-                    let mut st = self.status.lock_ok();
-                    st.offline.insert(name.clone());
-                    if out.ever_alive {
-                        st.push(LogLevel::Warning, if managed { format!("{name}: no signal (waiting for it to come back)") } else { format!("{name}: no signal. Reconnecting automatically…") });
-                    }
-                    changed = true;
-                }
-                if managed {
-                    if changed {
-                        (self.waker)();
-                    }
-                    continue;
-                }
-                if out.next_try.is_some_and(|t| now >= t) {
-                    match dev.reopen(&mut cache) {
-                        Ok(desc) => {
-                            // Give it time to deliver before judging it.
-                            out.attempts = 0;
-                            out.next_try = Some(now + Duration::from_secs(6));
-                            self.status.lock_ok().push(LogLevel::Info, format!("{name}: reopened ({desc})"));
-                        }
-                        Err(e) => {
-                            out.attempts += 1;
-                            out.next_try = Some(now + out.backoff());
-                            if out.attempts == 1 && out.ever_alive {
-                                self.status.lock_ok().push(LogLevel::Warning, format!("{name}: waiting for it to come back ({e:#})"));
+                        // On a stand-in camera: back to its own once that's
+                        // plugged in again (looked for now and then: listing
+                        // cameras isn't free, on Windows especially).
+                        let now = Instant::now();
+                        if dev.on_stand_in() && out.next_home_check.is_none_or(|t| now >= t) {
+                            out.next_home_check = Some(now + STAND_IN_CHECK);
+                            if dev.own_is_back(&mut cache) {
+                                match dev.reopen(&mut cache) {
+                                    Ok(desc) => self.status.lock_ok().push(LogLevel::Info, format!("{name}: back on its own camera ({desc})")),
+                                    Err(e) => self.status.lock_ok().push(LogLevel::Warning, format!("{name}: its own camera is back but didn't open ({e:#})")),
+                                }
+                                // Give it time to deliver before judging it.
+                                out.settle_until = Some(now + Duration::from_secs(6));
+                                changed = true;
                             }
                         }
+                        continue;
                     }
-                    changed = true;
+                    let managed = dev.self_managed();
+                    if !dev.reconnectable() && !managed {
+                        continue;
+                    }
+                    let now = Instant::now();
+                    if !out.down {
+                        out.down = true;
+                        out.next_try = Some(now); // try straight away
+                        let mut st = self.status.lock_ok();
+                        st.offline.insert(name.clone());
+                        if out.ever_alive {
+                            st.push(LogLevel::Warning, if managed { format!("{name}: no signal (waiting for it to come back)") } else { format!("{name}: no signal. Reconnecting automatically…") });
+                        }
+                        changed = true;
+                    }
+                    if managed {
+                        if changed {
+                            (self.waker)();
+                        }
+                        continue;
+                    }
+                    if out.next_try.is_some_and(|t| now >= t) {
+                        match dev.reopen(&mut cache) {
+                            Ok(desc) => {
+                                // Give it time to deliver before judging it.
+                                out.attempts = 0;
+                                out.next_try = Some(now + Duration::from_secs(6));
+                                self.status.lock_ok().push(LogLevel::Info, format!("{name}: reopened ({desc})"));
+                            }
+                            Err(e) => {
+                                out.attempts += 1;
+                                out.next_try = Some(now + out.backoff());
+                                if out.attempts == 1 && out.ever_alive {
+                                    self.status.lock_ok().push(LogLevel::Warning, format!("{name}: waiting for it to come back ({e:#})"));
+                                }
+                            }
+                        }
+                        changed = true;
+                    }
                 }
-            }
-            if changed {
-                (self.waker)();
-            }
+                if changed {
+                    (self.waker)();
+                }
+            });
         }
     }
 }
