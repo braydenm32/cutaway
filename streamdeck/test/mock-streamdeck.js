@@ -103,6 +103,18 @@ function state() {
   });
 }
 
+/** Run a command on Cutaway directly, as the phone or the desk would. */
+function act(cmd) {
+  return new Promise((resolve, reject) => {
+    http
+      .get({ host: cHost, port: Number(cPort), path: "/api/action?do=" + encodeURIComponent(cmd), headers: pin ? { "x-cutaway-pin": pin } : {} }, (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode));
+      })
+      .on("error", reject);
+  });
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function until(what, test, ms = 6000) {
@@ -294,6 +306,20 @@ function check(ok, what) {
       key("keyUp", "k-mic", "audio", micSet);
       await until("the mic back on", micOn, 8000);
       check(true, "a press turns the mic back on");
+      // Turned off elsewhere while the key is held: the hold still means
+      // off (it isn't sent as "the other way"), so the mic stays off.
+      await sleep(600);
+      key("keyDown", "k-mic", "audio", micSet);
+      await sleep(300);
+      await act("audio:#1:off");
+      await until("the mic off from elsewhere", async () => !(await micOn()), 8000);
+      await sleep(1200);
+      key("keyUp", "k-mic", "audio", micSet);
+      await sleep(800);
+      check(!(await micOn()), "holding a mic key just after someone else turned it off leaves it off");
+      key("keyDown", "k-mic", "audio", micSet);
+      key("keyUp", "k-mic", "audio", micSet);
+      await until("the mic back on", micOn, 8000);
     }
     key("keyDown", "k-rec", "record");
     await sleep(1300);
@@ -318,6 +344,20 @@ function check(ok, what) {
     key("keyDown", "k-ftb", "ftb");
     key("keyUp", "k-ftb", "ftb");
     await until("back up", async () => !(await state()).black, 8000);
+    // Faded to black elsewhere while the key is held: the hold still means
+    // black, so it stays black (a toggle would fade it back up).
+    await sleep(600);
+    key("keyDown", "k-ftb", "ftb");
+    await sleep(300);
+    await act("ftb:on");
+    await until("black from elsewhere", async () => (await state()).black, 8000);
+    await sleep(1200);
+    key("keyUp", "k-ftb", "ftb");
+    await sleep(800);
+    check((await state()).black, "holding FTB just after someone else faded to black leaves it black");
+    key("keyDown", "k-ftb", "ftb");
+    key("keyUp", "k-ftb", "ftb");
+    await until("back up again", async () => !(await state()).black, 8000);
     const sz = await state();
     if ((sz.macros || []).length) {
       appear("k-macro", "macro", { macro: "1" });

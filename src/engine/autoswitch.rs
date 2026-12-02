@@ -200,6 +200,27 @@ pub struct AutoSwitcher {
 }
 
 impl AutoSwitcher {
+    /// Take the scene called `name`, as the bank has it now (the desk keeps
+    /// the engine's copy up to date, edits and renames included), and hand
+    /// its cues to the desk, which runs them as for a take by hand.
+    fn take_named(&self, name: &str, warned_missing: &mut String) {
+        let scenes = self.cfg.lock_ok().effective_scenes();
+        match scenes.into_iter().find(|s| s.name.eq_ignore_ascii_case(name)) {
+            Some(scene) => {
+                (self.take)(&scene);
+                if !scene.cues.is_empty() {
+                    self.status.lock_ok().auto_cues.push(scene.cues);
+                    (self.waker)();
+                }
+            }
+            None if warned_missing.as_str() != name => {
+                *warned_missing = name.to_string();
+                self.status.lock_ok().push(LogLevel::Warning, format!("Auto switching: there's no scene called \"{name}\""));
+            }
+            None => {}
+        }
+    }
+
     pub fn run(self) {
         let mut director = Director::new(Instant::now());
         let mut last_status = AutoStatus::default();
@@ -233,15 +254,7 @@ impl AutoSwitcher {
                     None
                 };
                 if let Some(name) = decision {
-                    let scenes = self.cfg.lock_ok().effective_scenes();
-                    match scenes.into_iter().find(|s| s.name.eq_ignore_ascii_case(&name)) {
-                        Some(scene) => (self.take)(&scene),
-                        None if warned_missing != name => {
-                            warned_missing = name.clone();
-                            self.status.lock_ok().push(LogLevel::Warning, format!("Auto switching: there's no scene called \"{name}\""));
-                        }
-                        None => {}
-                    }
+                    self.take_named(&name, &mut warned_missing);
                 }
                 let st = AutoStatus { enabled, talking: director.talking(now, Duration::from_millis(a.hold_ms as u64)), paused_for: if enabled { pause_left } else { 0.0 } };
                 let changed = st.enabled != last_status.enabled || st.talking != last_status.talking || (st.paused_for > 0.0) != (last_status.paused_for > 0.0);
@@ -334,5 +347,44 @@ mod tests {
         let sw = run(&c, &script, 20.0, None);
         let names: Vec<&str> = sw.iter().map(|s| s.1.as_str()).collect();
         assert_eq!(&names[..3], ["Host", "Wide", "Host"], "{sw:?}");
+    }
+
+    #[test]
+    fn takes_the_scene_as_it_is_now_and_hands_over_its_cues() {
+        let scene = |name: &str, cues: &[&str]| Scene { name: name.into(), cues: cues.iter().map(|c| c.to_string()).collect(), ..Default::default() };
+        let mut config = Config::default();
+        config.scenes = vec![scene("Wide", &[]), scene("Host", &["syrinscape:Tavern", "graphic:Logo:on"])];
+        let cfg = Arc::new(Mutex::new(config));
+        let taken = Arc::new(Mutex::new(Vec::<String>::new()));
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let status = Arc::new(Mutex::new(Status::default()));
+        let (t, w) = (taken.clone(), woken.clone());
+        let a = AutoSwitcher {
+            shared: AutoShared::new(true),
+            cfg: cfg.clone(),
+            inputs: Arc::new(Mutex::new(Vec::new())),
+            switcher: Arc::new(Switcher::new((1280, 720), Vec::new(), Scene::default())),
+            take: Box::new(move |s: &Scene| t.lock_ok().push(s.name.clone())),
+            status: status.clone(),
+            stop: Arc::new(AtomicBool::new(false)),
+            waker: Arc::new(move || {
+                w.fetch_add(1, Ordering::Relaxed);
+            }),
+        };
+        let mut warned = String::new();
+        a.take_named("host", &mut warned);
+        assert_eq!(*taken.lock_ok(), ["Host"]);
+        assert_eq!(status.lock_ok().auto_cues, [vec!["syrinscape:Tavern".to_string(), "graphic:Logo:on".to_string()]], "the desk runs them");
+        assert_eq!(woken.load(Ordering::Relaxed), 1);
+        // No cues: nothing to hand over.
+        a.take_named("Wide", &mut warned);
+        assert_eq!(status.lock_ok().auto_cues.len(), 1);
+        // Renamed at the desk (and pushed to the engine): the new name is found, the old one isn't.
+        cfg.lock_ok().scenes[1].name = "Presenter".into();
+        a.take_named("Presenter", &mut warned);
+        assert_eq!(taken.lock_ok().last().map(String::as_str), Some("Presenter"));
+        a.take_named("Host", &mut warned);
+        assert_eq!(taken.lock_ok().len(), 3);
+        assert!(status.lock_ok().log.back().is_some_and(|l| l.text.contains("no scene called \"Host\"")));
     }
 }

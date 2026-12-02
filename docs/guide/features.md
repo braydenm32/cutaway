@@ -354,7 +354,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   titles stand once it has one), or **＋ Name title** there, or the same
   button in the Graphics panel on the desk (the panel is always there;
   **Fixed title** is for typed text). It names whoever fills the program, changing at each
-  cut, and can come on by itself for a few seconds when someone new is on
+  cut (halfway through a mix or wipe), and can come on by itself for a few seconds when someone new is on
   air (not again for the same person for 10 minutes, or as you set). Its
   button keeps it on for as long as you like, and says whose name it shows:
   amber while it's on screen, an amber edge while it's switched on but

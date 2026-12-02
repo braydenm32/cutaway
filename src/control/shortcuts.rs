@@ -136,6 +136,26 @@ pub const DIGITS: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::N
 /// 0: the tenth scene (and Alt+0 the tenth graphic), after 1–9.
 pub const TENTH: Key = Key::Num0;
 
+/// The key the numbered shortcuts see for a press: the number key itself
+/// when it typed a symbol instead. Shift+1 types "!" on most keyboards (and
+/// on a German one Shift+7 types "/", Shift+0 "=" and ⌥5 "["), which egui
+/// reports as that symbol's key; where the key is on the keyboard
+/// (`physical`) still says it's the 1. Anything else stays as it is: a key
+/// that types a digit, and the number pad's arrows with Num Lock off.
+pub fn numbered_combo(combo: KeyCombo, physical: Option<Key>) -> KeyCombo {
+    let is_digit = |k: Key| DIGITS.contains(&k) || k == TENTH;
+    match physical {
+        Some(p) if is_digit(p) && !is_digit(combo.key) && is_symbol(combo.key) => KeyCombo { key: p, ..combo },
+        _ => combo,
+    }
+}
+
+/// Keys egui names after the symbol they type.
+fn is_symbol(key: Key) -> bool {
+    use Key::*;
+    matches!(key, Colon | Comma | Backslash | Slash | Pipe | Questionmark | Exclamationmark | OpenBracket | CloseBracket | OpenCurlyBracket | CloseCurlyBracket | Backtick | Minus | Period | Plus | Equals | Semicolon | Quote)
+}
+
 /// The number key for the i-th scene or graphic (from 0): 1–9, then 0.
 pub fn number_key(i: usize) -> Option<Key> {
     DIGITS.get(i).copied().or((i == 9).then_some(TENTH))
@@ -489,6 +509,29 @@ mod tests {
         assert!(!KeyCombo::parse("Cmd+3").unwrap().is_numbered());
         assert!(!KeyCombo::parse("Shift+F4").unwrap().is_numbered());
         assert!(!KeyCombo::plain(Key::G).is_numbered());
+    }
+
+    #[test]
+    fn shift_and_a_number_is_that_number_key() {
+        let shift = Modifiers { shift: true, ..Default::default() };
+        let alt = Modifiers { alt: true, ..Default::default() };
+        // Shift+1 arrives as "!" (egui's Exclamationmark), with the 1 key's place.
+        let c = numbered_combo(KeyCombo::new(Key::Exclamationmark, shift), Some(Key::Num1));
+        assert_eq!((c.key, c.shift), (Key::Num1, true));
+        assert!(c.is_numbered());
+        // A German keyboard: Shift+7 is "/", Shift+0 "=", and on a Mac ⌥5 is "[".
+        assert_eq!(numbered_combo(KeyCombo::new(Key::Slash, shift), Some(Key::Num7)).key, Key::Num7);
+        assert_eq!(numbered_combo(KeyCombo::new(Key::Equals, shift), Some(Key::Num0)).key, Key::Num0);
+        let g = numbered_combo(KeyCombo::new(Key::OpenBracket, alt), Some(Key::Num5));
+        assert_eq!((g.key, g.alt), (Key::Num5, true));
+        // A French keyboard's 6 key types "-".
+        assert_eq!(numbered_combo(KeyCombo::plain(Key::Minus), Some(Key::Num6)).key, Key::Num6);
+        // Unchanged: a digit typed, other keys, the number pad's arrows (Num Lock off), and no place known.
+        assert_eq!(numbered_combo(KeyCombo::new(Key::Num2, shift), Some(Key::Num2)).key, Key::Num2);
+        assert_eq!(numbered_combo(KeyCombo::plain(Key::Slash), Some(Key::Slash)).key, Key::Slash);
+        assert_eq!(numbered_combo(KeyCombo::plain(Key::End), Some(Key::Num1)).key, Key::End);
+        assert_eq!(numbered_combo(KeyCombo::plain(Key::ArrowLeft), Some(Key::Num4)).key, Key::ArrowLeft);
+        assert_eq!(numbered_combo(KeyCombo::new(Key::Exclamationmark, shift), None).key, Key::Exclamationmark);
     }
 
     #[test]

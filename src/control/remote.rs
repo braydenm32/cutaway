@@ -96,6 +96,8 @@ const READ_TIMEOUT: Duration = Duration::from_secs(40);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Something asked for the state this recently: keep it up to date.
 const DEMAND_FOR: Duration = Duration::from_secs(5);
+/// How long a controller's command waits for the desk to answer.
+const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 /// A phone holding talkback, a pad or a camera move says so every second;
 /// this long without hearing it, Cutaway lets go.
 const HOLD_LEASE: Duration = Duration::from_secs(3);
@@ -353,9 +355,12 @@ impl RemoteShared {
     fn run(&self, cmd: &str) -> Result<String, String> {
         let action = Action::parse(cmd)?;
         let (tx, rx) = bounded(1);
-        self.requests.send(Request { action, reply: Some(tx) }).map_err(|_| "Cutaway is closing".to_string())?;
+        // A scene or take not started by a second before the wait ends
+        // isn't done at all (`Request::too_late`), rather than late.
+        let deadline = Some(Instant::now() + ANSWER_WITHIN - Duration::from_secs(1));
+        self.requests.send(Request { action, reply: Some(tx), deadline }).map_err(|_| "Cutaway is closing".to_string())?;
         (self.waker)();
-        rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| Err("Cutaway didn't answer".into()))
+        rx.recv_timeout(ANSWER_WITHIN).unwrap_or_else(|_| Err("Cutaway didn't answer".into()))
     }
 
     /// The program picture as JPEG, with the frame generation it was made
