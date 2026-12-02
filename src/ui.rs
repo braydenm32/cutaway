@@ -1481,6 +1481,17 @@ impl App {
         (!what.is_empty()).then(|| what.join(" and "))
     }
 
+    /// What must stay awake now (see `platform::awake`).
+    fn awake_level(&self) -> crate::platform::awake::Awake {
+        let on_air = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
+        let saving = self.engine.as_ref().is_some_and(|e| {
+            let st = e.status.lock_ok();
+            matches!(st.rec, RecState::Finalizing { .. }) || st.background.is_some()
+        });
+        let uploading = self.uploads.jobs.lock_ok().iter().any(|j| matches!(j.state, uploads::JobState::Waiting | uploads::JobState::Uploading));
+        crate::platform::awake::awake_for(on_air, saving, uploading)
+    }
+
     fn start_recording_now(&mut self) {
         let Some(e) = &self.engine else { return };
         if let Err(err) = e.start_recording() {
@@ -6530,8 +6541,9 @@ impl eframe::App for App {
         }
         // The latest settings step's result, for an Undo of only that step.
         self.history.settle(&self.cfg);
-        // No sleeping (computer or screens) while recording or live.
-        crate::platform::awake::keep_awake(self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()));
+        // No sleeping (computer or screens) while recording or live; nor the
+        // computer while the take is still saved or uploads go.
+        crate::platform::awake::keep_awake(self.awake_level());
         self.fit_first_window(&ctx);
         self.watch_guest_link();
         if crate::secrets::take_write_failure() {
