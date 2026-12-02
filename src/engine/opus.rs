@@ -94,6 +94,31 @@ impl Decoder {
     }
 }
 
+impl Decoder {
+    /// Sound in place of a lost packet `samples` long (per channel; a
+    /// multiple of 2.5 ms, as Opus needs: see [`lost_packet_samples`]).
+    pub fn decode_lost(&mut self, samples: usize) -> Vec<f32> {
+        let samples = samples.clamp(120, 5760) / 120 * 120;
+        // SAFETY: buf holds 120 ms of stereo, and `samples` is at most that.
+        let n = unsafe { op::opus_decode_float(self.st, std::ptr::null(), 0, self.buf.as_mut_ptr(), samples as i32, 0) };
+        if n <= 0 {
+            return Vec::new();
+        }
+        self.buf[..n as usize * 2].to_vec()
+    }
+}
+
+/// How long each of `lost` missing packets was, from the RTP time between
+/// the packets either side of them (`gap` samples at 48 kHz, covering the
+/// lost ones and the one before): usually 20 ms. A multiple of 2.5 ms.
+pub fn lost_packet_samples(gap: u32, lost: u32) -> usize {
+    let per = gap as usize / (lost as usize + 1);
+    if !(120..=5760).contains(&per) {
+        return 960; // nonsense time: assume the usual 20 ms
+    }
+    per / 120 * 120
+}
+
 impl Drop for Decoder {
     fn drop(&mut self) {
         // SAFETY: created by opus_decoder_create, freed once.
@@ -104,6 +129,17 @@ impl Drop for Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lost_packets_are_as_long_as_the_gap() {
+        // 20 ms packets, one lost: 40 ms between the ones either side.
+        assert_eq!(lost_packet_samples(1920, 1), 960);
+        assert_eq!(lost_packet_samples(960 * 4, 3), 960);
+        assert_eq!(lost_packet_samples(480 * 2, 1), 480);
+        // A time that makes no sense: 20 ms.
+        assert_eq!(lost_packet_samples(0, 1), 960);
+        assert_eq!(lost_packet_samples(4_000_000_000, 1), 960);
+    }
 
     /// A guest's browser sends whatever it likes: random and damaged packets
     /// (real ones with bytes changed, cut short or stretched) must only
@@ -175,5 +211,8 @@ mod tests {
         let rms = (tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt();
         assert!((rms - 0.354).abs() < 0.08, "rms {rms}");
         assert_eq!(dec.decode(None).len() % 2, 0, "concealment for a lost packet");
+        // Concealment as long as the packet that was lost, not 120 ms.
+        assert_eq!(dec.decode_lost(960).len(), 960 * 2);
+        assert_eq!(dec.decode_lost(480).len(), 480 * 2);
     }
 }

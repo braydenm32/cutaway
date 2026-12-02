@@ -1413,29 +1413,36 @@ async fn receive_audio(hub: Arc<GuestHub>, id: String, track: Arc<dyn TrackRemot
     let Ok(mut dec) = super::opus::Decoder::new() else { return };
     let mut clock = RtpClock::new(48_000);
     let mut mix = None;
-    let mut last_seq: Option<u16> = None;
+    let mut last: Option<(u16, u32)> = None;
     while let Some(ev) = track.poll().await {
         let TrackRemoteEvent::OnRtpPacket(packet) = ev else { continue };
-        let seq = packet.header.sequence_number;
-        // A gap: let the decoder fill it in.
-        if let Some(prev) = last_seq {
+        let (seq, ts) = (packet.header.sequence_number, packet.header.timestamp);
+        // A gap: let the decoder fill it in, each lost packet as long as
+        // it was, played just before this one (so the sound stays smooth
+        // and on time).
+        let mut filled = Vec::new();
+        if let Some((prev, prev_ts)) = last {
             let missing = seq.wrapping_sub(prev).wrapping_sub(1);
             if missing > 0 && missing < 5 {
+                let each = super::opus::lost_packet_samples(ts.wrapping_sub(prev_ts), missing as u32);
                 for _ in 0..missing {
-                    let _ = dec.decode(None);
+                    filled.extend(dec.decode_lost(each));
                 }
             } else if missing >= 0x8000 {
                 continue; // old, already played
             }
         }
-        last_seq = Some(seq);
-        let pts = clock.host(packet.header.timestamp);
+        last = Some((seq, ts));
+        let pts = clock.host(ts);
         let pcm = dec.decode(Some(&packet.payload));
-        if pcm.is_empty() {
-            continue;
-        }
         if let Some((feeder, _)) = hub.feeder_of(&id) {
-            feeder.lock_ok().pcm(pts, 48_000, 2, &pcm, &mut mix);
+            let mut f = feeder.lock_ok();
+            if !filled.is_empty() {
+                f.pcm(pts - (filled.len() / 2) as i64 * NS_PER_SEC / 48_000, 48_000, 2, &filled, &mut mix);
+            }
+            if !pcm.is_empty() {
+                f.pcm(pts, 48_000, 2, &pcm, &mut mix);
+            }
         }
     }
 }
