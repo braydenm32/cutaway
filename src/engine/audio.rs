@@ -265,6 +265,8 @@ pub struct RawTap {
     /// the mixer's history, so delayed inputs start on time).
     pub from: Ns,
     pub id: u64,
+    /// Sound that didn't fit (the WAV writer fell behind: a slow drive).
+    pub dropped: Ns,
 }
 
 /// Live controls and taps for one input, shared with the engine.
@@ -321,13 +323,15 @@ impl InputShared {
     }
     pub fn start_raw_tap(&self, tx: Sender<AudioBlock>, from: Ns) {
         let id = self.tap_ids.fetch_add(1, Ordering::Relaxed) + 1;
-        *self.raw_tap.lock_ok() = Some(RawTap { tx, from, id });
+        *self.raw_tap.lock_ok() = Some(RawTap { tx, from, id, dropped: 0 });
     }
     pub fn last_seen(&self) -> Ns {
         self.last_seen.load(Ordering::Relaxed)
     }
-    pub fn stop_raw_tap(&self) {
-        *self.raw_tap.lock_ok() = None;
+    /// Stop sending to the WAV recorder. Returns how much sound didn't
+    /// fit on the way (it fell behind), which is silent in its file.
+    pub fn stop_raw_tap(&self) -> Ns {
+        self.raw_tap.lock_ok().take().map_or(0, |t| t.dropped)
     }
     pub fn set_gain_db(&self, db: f64) {
         self.gain.store((10f64.powf(db / 20.0) as f32).to_bits(), Ordering::Relaxed);
@@ -429,6 +433,27 @@ pub enum MixKind {
 
 /// Consumers of the mixes (recording, streaming, monitoring), by id.
 pub type MixTaps = Arc<Mutex<Vec<(u64, MixKind, Sender<AudioBlock>)>>>;
+
+/// Recording-mix sound that didn't fit in a tap (its writer fell behind:
+/// a slow drive), by tap id, until asked (`tap_drops`).
+static TAP_DROPS: Mutex<Vec<(u64, Ns)>> = Mutex::new(Vec::new());
+
+fn note_tap_drop(id: u64) {
+    let mut d = TAP_DROPS.lock_ok();
+    match d.iter_mut().find(|e| e.0 == id) {
+        Some(e) => e.1 += BLOCK_NS,
+        None => d.push((id, BLOCK_NS)),
+    }
+}
+
+/// How much recording-mix sound didn't fit in tap `id` (forgotten once
+/// asked): it's silent in what that tap records.
+pub fn tap_drops(id: u64) -> Ns {
+    let mut d = TAP_DROPS.lock_ok();
+    let n = d.iter().find(|e| e.0 == id).map_or(0, |e| e.1);
+    d.retain(|e| e.0 != id);
+    n
+}
 
 /// Settings for the master section, shared with the engine.
 pub struct MixShared {
@@ -811,20 +836,26 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
             }
             let block_end = |b: &AudioBlock| b.pts + b.frames() as i64 * NS_PER_SEC / b.rate.max(1) as i64;
             {
-                let tap = inp.shared.raw_tap.lock_ok();
-                match tap.as_ref() {
+                let mut tap = inp.shared.raw_tap.lock_ok();
+                // (A block that doesn't fit is counted: it's silent in the file.)
+                let send = |tap: &mut RawTap, b: &AudioBlock| {
+                    if let Err(crossbeam_channel::TrySendError::Full(_)) = tap.tx.try_send(b.clone()) {
+                        tap.dropped += b.frames() as i64 * NS_PER_SEC / b.rate.max(1) as i64;
+                    }
+                };
+                match tap.as_mut() {
                     Some(tap) if strip.fed != Some(tap.id) => {
                         // New tap: replay what's still in history from `from`.
                         for b in strip.history.iter().chain(fresh.iter()) {
                             if block_end(b) > tap.from {
-                                let _ = tap.tx.try_send(b.clone());
+                                send(tap, b);
                             }
                         }
                         strip.fed = Some(tap.id);
                     }
                     Some(tap) => {
                         for b in fresh.iter() {
-                            let _ = tap.tx.try_send(b.clone());
+                            send(tap, b);
                         }
                     }
                     None => strip.fed = None,
@@ -1055,7 +1086,7 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
         // Each mix-minus feed worked out (and limited) once a block, however
         // many guests share it.
         let mut feeds: std::collections::HashMap<(bool, u64), Vec<f32>> = std::collections::HashMap::new();
-        for (_, kind, tap) in taps.lock_ok().iter() {
+        for (id, kind, tap) in taps.lock_ok().iter() {
             let block = match kind {
                 MixKind::Recording => rec_out.clone().into_owned(),
                 MixKind::Stream => stream_out.clone().into_owned(),
@@ -1097,7 +1128,9 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                     AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: out }
                 }
             };
-            let _ = tap.try_send(block);
+            if let (Err(crossbeam_channel::TrySendError::Full(_)), MixKind::Recording) = (tap.try_send(block), kind) {
+                note_tap_drop(*id);
+            }
         }
         // (Feeds nobody listens to any more are forgotten.)
         if !feeds.is_empty() || !feed_limiters.is_empty() {
@@ -1429,5 +1462,44 @@ mod tests {
         let (p, r) = m.take();
         assert!((p[0] - -6.02).abs() < 0.1 && p[1].abs() < 0.01);
         assert!((r[0] - -6.02).abs() < 0.1);
+    }
+
+    /// A WAV writer that falls behind (a drive that can't keep up): the
+    /// sound that didn't fit is counted, for the take's problems, rather
+    /// than silently missing.
+    #[test]
+    fn sound_a_writer_couldnt_take_is_counted() {
+        let now = clock::now();
+        let (tx, rx) = crossbeam_channel::bounded(2000);
+        let mut t = now - 300_000_000;
+        while t < now + 2_000_000_000 {
+            tx.send(AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: vec![0.1; BLOCK * 2] }).unwrap();
+            t += BLOCK_NS;
+        }
+        let cfg = crate::config::AudioConfig::default();
+        let shared = InputShared::new(&cfg);
+        // Writers that never read: room for a few blocks only.
+        let (raw_tx, _raw_rx) = crossbeam_channel::bounded(5);
+        shared.start_raw_tap(raw_tx, now);
+        let (mix_tx, _mix_rx) = crossbeam_channel::bounded(5);
+        let id = 0x5107_d215u64;
+        let taps: MixTaps = Arc::new(Mutex::new(vec![(id, MixKind::Recording, mix_tx)]));
+        let inputs = vec![MixInput { rx, left: 1, right: 2, delay: 0, shared: shared.clone(), gaps_expected: false }];
+        let master = MixShared::new(&crate::config::MixConfig::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let st = Arc::new(Mutex::new(Status::default()));
+        let s2 = stop.clone();
+        let th = std::thread::spawn(move || run_mixer(inputs, vec!["In".into()], taps, master, st, s2, 60_000_000));
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(20) && TAP_DROPS.lock_ok().iter().all(|e| e.0 != id || e.1 < 20 * BLOCK_NS) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        stop.store(true, Ordering::Relaxed);
+        th.join().unwrap();
+        let lost_raw = shared.stop_raw_tap();
+        assert!(lost_raw > 0, "the input's lost sound is counted");
+        assert!(tap_drops(id) >= 20 * BLOCK_NS, "and the mix's");
+        assert_eq!(tap_drops(id), 0, "(once)");
+        assert_eq!(shared.stop_raw_tap(), 0);
     }
 }

@@ -149,7 +149,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   folder, for smooth editing on a laptop.
 - **Backup drive:** optionally write a second copy of every file to another
   drive as it records. If the backup drive fails, the main recording carries
-  on.
+  on. A slow backup drive (a USB stick, an SD card) never holds up the main
+  recording: if it falls too far behind, that file's backup stops and the
+  Log says so.
 - **Timecode:** every file is stamped with time-of-day timecode (and the WAVs
   with Broadcast WAV timestamps), so editors line them up automatically.
 - **Markers:** press `M` (or the Marker button, the remote, MIDI) to mark a
@@ -212,7 +214,8 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   long the recording is, how big (the files it recorded), how many markers it has
   (click them to see them in **Record & stream › Recordings**), and either ✓ All files
   saved or ⚠ what went wrong (dropped or repeated frames, a file that failed,
-  a backup copy that didn't finish). Its buttons: **Open in Resolve** (see
+  a backup copy that didn't finish, a drive that couldn't keep up, sound
+  that didn't reach a WAV in time). Its buttons: **Open in Resolve** (see
   [Editing your recordings](after-the-show.md#editing-your-recordings)), **Show in Finder** (Explorer on
   Windows) and **Upload** (when uploads are set up). When all went well the
   card goes by itself after 20 seconds (hovering over it keeps it; after

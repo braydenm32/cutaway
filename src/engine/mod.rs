@@ -1593,7 +1593,7 @@ impl Engine {
         for h in &audio_gone {
             let still = new.audio.iter().any(|a| a.uid == h.uid);
             if recording {
-                h.shared.stop_raw_tap();
+                notes.extend(take::lost_sound(&h.name, h.shared.stop_raw_tap()));
             }
             if recording && h.record {
                 notes.push(if still {
