@@ -449,6 +449,13 @@ impl SettingsUi {
             .map(|(_, s)| (s.name.clone(), s.camera.clone()))
             .collect();
         let listeners = self.other_listeners();
+        // A name typed for another source (picked away from) is done.
+        if self.source_rename.as_ref().is_some_and(|(i, _)| *i != self.sel_source) {
+            self.commit_source_rename();
+            self.source_rename_note = None;
+        }
+        let mut name_focused = false;
+        let rename_note = self.source_rename_note.clone();
         let Some(src) = self.draft.sources.get_mut(self.sel_source) else {
             hint(ui, "No sources yet. Add your cameras, capture cards, the screen, a media player or a network input.");
             return;
@@ -478,9 +485,14 @@ impl SettingsUi {
                     }
                 });
             } else {
-                ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut src.name));
+                name_focused = ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut src.name)).has_focus();
             }
             ui.end_row();
+            if let Some(note) = &rename_note {
+                ui.label("");
+                ui.label(RichText::new(format!("⚠ {note}")).color(AMBER));
+                ui.end_row();
+            }
 
             label(ui, "Type");
             let mut chosen = None;
@@ -925,25 +937,56 @@ impl SettingsUi {
                 *out.lock_ok() = Some(r);
             });
         }
-        // Renamed: close-ups cut from this source follow the new name.
-        let new_name = self.draft.sources[self.sel_source].name.clone();
-        if new_name != old_name {
-            for s in &mut self.draft.sources {
-                if s.framed_from().is_some_and(|f| f.eq_ignore_ascii_case(&old_name)) {
-                    s.device = format!("frame:{new_name}");
-                }
-                if s.virtual_ptz_of().is_some_and(|f| f.eq_ignore_ascii_case(&old_name)) {
-                    s.device = format!("vptz:{new_name}");
-                }
+        // Renamed: what refers to it follows once the name is done (the
+        // field let go of), not at every keystroke.
+        if name_focused {
+            if self.source_rename.is_none() {
+                self.source_rename = Some((self.sel_source, old_name));
+                self.source_rename_note = None;
             }
-            // So does sound taken from it.
-            for a in &mut self.draft.audio {
-                if a.device.trim().strip_prefix("source:").is_some_and(|n| n.trim().eq_ignore_ascii_case(&old_name)) {
-                    a.device = format!("source:{new_name}");
-                }
-            }
+        } else {
+            self.commit_source_rename();
         }
     }
+
+    /// A source's new name is done: close-ups cut from it and sound taken
+    /// from it follow it. A name another source already has (or none) is
+    /// refused, and the old name comes back.
+    pub(super) fn commit_source_rename(&mut self) {
+        let Some((i, from)) = self.source_rename.take() else { return };
+        if let Err(why) = follow_source_rename(&mut self.draft, i, &from) {
+            self.source_rename_note = Some(why);
+        }
+    }
+}
+
+/// Source `i` of `cfg` was called `from`: if its new name is free, point
+/// the close-ups cut from it and the sound taken from it at the new name;
+/// otherwise put the old name back and say why.
+fn follow_source_rename(cfg: &mut crate::config::Config, i: usize, from: &str) -> Result<(), String> {
+    let Some(to) = cfg.sources.get(i).map(|s| s.name.clone()) else { return Ok(()) };
+    if to == from {
+        return Ok(());
+    }
+    let taken = cfg.sources.iter().enumerate().any(|(j, s)| j != i && s.name.trim().eq_ignore_ascii_case(to.trim()));
+    if to.trim().is_empty() || taken {
+        cfg.sources[i].name = from.to_string();
+        return Err(if taken { format!("Another source is already called \"{}\", so it's still called \"{from}\".", to.trim()) } else { format!("A source needs a name, so it's still called \"{from}\".") });
+    }
+    for s in &mut cfg.sources {
+        if s.framed_from().is_some_and(|f| f.eq_ignore_ascii_case(from)) {
+            s.device = format!("frame:{to}");
+        }
+        if s.virtual_ptz_of().is_some_and(|f| f.eq_ignore_ascii_case(from)) {
+            s.device = format!("vptz:{to}");
+        }
+    }
+    for a in &mut cfg.audio {
+        if a.device.trim().strip_prefix("source:").is_some_and(|n| n.trim().eq_ignore_ascii_case(from)) {
+            a.device = format!("source:{to}");
+        }
+    }
+    Ok(())
 }
 
 impl SettingsUi {
@@ -1443,7 +1486,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
 
 #[cfg(test)]
 mod tests {
-    use super::{listen_port, with_free_port, SourceKind};
+    use super::{follow_source_rename, listen_port, with_free_port, SourceKind};
 
     /// Every kind you can make here is in the Type menu (or under its
     /// Network feed entry), once.
@@ -1468,6 +1511,29 @@ mod tests {
             assert_eq!(SourceKind::of(&k.default_device(&[])), k, "{}", k.label());
         }
         assert!(!offered.contains(&SourceKind::Guest));
+    }
+
+    /// A finished rename moves what refers to the source; a name another
+    /// source has is refused, and nothing of that other source's moves.
+    #[test]
+    fn a_rename_follows_once_and_never_steals() {
+        use crate::config::{AudioConfig, Config, SourceConfig};
+        let src = |n: &str, d: &str| SourceConfig { name: n.into(), device: d.into(), ..Default::default() };
+        let mut cfg = Config::default();
+        cfg.sources = vec![src("Cam 1", "#1"), src("Cam 2", "#2"), src("Cam 1 close", "vptz:Cam 1"), src("Cam 2 close", "vptz:Cam 2")];
+        cfg.audio = vec![AudioConfig { name: "One".into(), device: "source:Cam 1".into(), ..Default::default() }, AudioConfig { name: "Two".into(), device: "source:Cam 2".into(), ..Default::default() }];
+        // Typed through "Cam 1" on the way to "Cam 1 wide": only the end counts.
+        cfg.sources[1].name = "Cam 1 wide".into();
+        assert!(follow_source_rename(&mut cfg, 1, "Cam 2").is_ok());
+        assert_eq!(cfg.sources[2].device, "vptz:Cam 1");
+        assert_eq!(cfg.sources[3].device, "vptz:Cam 1 wide");
+        assert_eq!((cfg.audio[0].device.as_str(), cfg.audio[1].device.as_str()), ("source:Cam 1", "source:Cam 1 wide"));
+        // Another source's name: refused, the old name back, nothing moved.
+        cfg.sources[1].name = "cam 1".into();
+        assert!(follow_source_rename(&mut cfg, 1, "Cam 1 wide").is_err());
+        assert_eq!(cfg.sources[1].name, "Cam 1 wide");
+        assert_eq!(cfg.sources[2].device, "vptz:Cam 1");
+        assert_eq!(cfg.audio[0].device, "source:Cam 1");
     }
 
     /// A second SRT or RTMP input gets the next free port, not the one the

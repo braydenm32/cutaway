@@ -422,6 +422,12 @@ pub struct SettingsUi {
     /// the scene waiting for "Delete".
     sel_scene: usize,
     scene_rename: Option<(usize, String)>,
+    /// A new source's name being typed: (its index, its name before), so
+    /// what refers to it follows once the new name is done, not at each
+    /// keystroke (which could pass through another source's name).
+    source_rename: Option<(usize, String)>,
+    /// Why the last source rename was undone.
+    source_rename_note: Option<String>,
     confirm_scene_delete: Option<usize>,
     /// Apps that can be listened to (for "Sound from an app").
     apps: Option<Vec<String>>,
@@ -554,6 +560,8 @@ impl SettingsUi {
             sel_macro: 0,
             sel_scene: 0,
             scene_rename: None,
+            source_rename: None,
+            source_rename_note: None,
             confirm_scene_delete: None,
             apps: None,
             resolve_note: None,
@@ -1032,8 +1040,9 @@ impl SettingsUi {
     /// Apply the draft, unless that takes sources or inputs out of a show
     /// that's recording or live, or restarts one: then ask first.
     fn apply(&mut self, info: &SettingsContext) -> SettingsAction {
-        // A scene's name still being typed counts.
+        // A scene's (or source's) name still being typed counts.
         self.commit_scene_rename();
+        self.commit_source_rename();
         if info.recording || info.streaming {
             let (names, on_air) = self.leaving(&info.on_air);
             let restarting = self.restarting();
