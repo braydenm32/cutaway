@@ -205,6 +205,10 @@ fn sample_bytes(s: &IMFSample) -> Result<Vec<u8>> {
     }
 }
 
+/// The longest an asynchronous transform gets to hand over what it still
+/// holds at the end (a hardware encoder takes well under a second).
+const DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// A synchronous or asynchronous transform, driven the same way.
 struct Transform {
     mft: IMFTransform,
@@ -362,12 +366,23 @@ impl Transform {
         if self.events.is_some() {
             self.drained = false;
             self.need_input = 0;
+            // Polled, not waited on: a driver that never says it has
+            // drained mustn't leave the recording "saving" for ever. What
+            // came out by then is in the file, which is finished as usual.
+            let deadline = std::time::Instant::now() + DRAIN_LIMIT;
             while !self.drained {
-                self.pump(true, on)?;
+                self.pump(false, on)?;
                 if self.need_input > 0 && !self.drained {
                     // Input requests during a drain don't count.
                     self.need_input = 0;
                 }
+                if self.drained {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    bail!("the encoder didn't hand over its last frames within {} s, so the file ends just before them", DRAIN_LIMIT.as_secs());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
             Ok(())
         } else {

@@ -681,12 +681,12 @@ pub fn spawn_video(
                     }
                 }
             }
-            if let Some(mut e) = enc {
-                crate::util::guard("the encoder", || e.finish())?;
-            }
+            let finished = enc.map(|mut e| crate::util::guard("the encoder", || e.finish()));
+            // (The proxy is finished even if the main encoder couldn't be.)
             if let Some(mut e) = proxy_enc {
                 let _ = crate::util::guard("the proxy encoder", || e.finish());
             }
+            finished.transpose()?;
             result
         })
         .expect("thread")
