@@ -356,7 +356,9 @@ pub fn open_camera(info: &DeviceInfo, w: u32, h: u32, fps: u32, sink: FrameSink)
             match planes(&sample, ow, oh) {
                 Some((y, uv)) => {
                     delivered += 1;
-                    let frame = VideoFrame::new_nv12(ow & !1, oh & !1, pts, y, uv, 0);
+                    // (An odd-sized mode is cut even, row by row.)
+                    let (y, uv, ew, eh) = crate::media::even_nv12(y, uv, ow as usize, oh as usize);
+                    let frame = VideoFrame::new_nv12(ew as u32, eh as u32, pts, y, uv, 0);
                     sink(if (ow, oh) == (w, h) { frame } else { frame.scaled(w, h) });
                 }
                 None => unusable += 1,
