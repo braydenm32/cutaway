@@ -95,6 +95,24 @@ pub fn fmt_left(secs: f64) -> String {
     }
 }
 
+/// The drive's space available for important use (as Finder counts it:
+/// purgeable space included), if macOS says.
+#[cfg(target_os = "macos")]
+fn mac_free_for_important_use(path: &Path) -> Option<u64> {
+    use objc2_foundation::{NSNumber, NSString, NSURLVolumeAvailableCapacityForImportantUsageKey, NSURL};
+    let path = path.to_str()?;
+    objc2::rc::autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+        let mut value = None;
+        // SAFETY: the key is a Foundation constant; its value is an
+        // NSNumber, which is checked below.
+        unsafe { url.getResourceValue_forKey_error(&mut value, NSURLVolumeAvailableCapacityForImportantUsageKey) }.ok()?;
+        let n = value?.downcast::<NSNumber>().ok()?;
+        let v = n.longLongValue();
+        (v > 0).then_some(v as u64)
+    })
+}
+
 /// Free and total bytes on the drive holding `path` (or its nearest
 /// existing parent).
 pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
@@ -112,7 +130,12 @@ pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
             return None;
         }
         let unit = st.f_frsize as u64;
-        Some((st.f_bavail as u64 * unit, st.f_blocks as u64 * unit))
+        let (free, total) = (st.f_bavail as u64 * unit, st.f_blocks as u64 * unit);
+        // On a Mac, the space Finder shows: what macOS would free up
+        // (snapshots, caches) counts as free, as it's let go of when needed.
+        #[cfg(target_os = "macos")]
+        let free = mac_free_for_important_use(&p).map_or(free, |f| f.max(free).min(total));
+        Some((free, total))
     }
     #[cfg(windows)]
     {
