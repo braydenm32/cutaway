@@ -30,9 +30,12 @@ pub(crate) fn hosts() -> Vec<(cpal::Host, &'static str, bool)> {
     v
 }
 
-pub fn list_audio_devices() -> Vec<DeviceInfo> {
+/// Every input, named as Cutaway lists it (inputs with the same name
+/// numbered, as `devices::list` does), with the device itself and whether
+/// its system stamps audio with the host clock.
+fn inputs() -> Vec<(cpal::Device, DeviceInfo, bool)> {
     let mut out = Vec::new();
-    for (host, prefix, _) in hosts() {
+    for (host, prefix, host_time) in hosts() {
         let Ok(devices) = host.input_devices() else { continue };
         out.extend(devices.filter_map(|d| {
             let name = format!("{prefix}{}", device_name(&d));
@@ -41,17 +44,24 @@ pub fn list_audio_devices() -> Vec<DeviceInfo> {
                 return None;
             }
             let rate = d.default_input_config().map(|c| c.sample_rate()).unwrap_or(48_000);
-            Some(DeviceInfo {
-                summary: format!("{max_channels} in · {} kHz", rate as f64 / 1000.0),
-                id: name.clone(),
-                name,
-                max_channels,
-                rate,
-                modes: Vec::new(),
-            })
+            // The system's own ID (CoreAudio's device UID, the Windows
+            // endpoint ID), which tells identical devices apart; the name
+            // where there isn't one.
+            let id = d.id().map(|i| i.to_string()).unwrap_or_else(|_| name.clone());
+            let info = DeviceInfo { summary: format!("{max_channels} in · {} kHz", rate as f64 / 1000.0), id, name, max_channels, rate, modes: Vec::new() };
+            Some((d, info, host_time))
         }));
     }
+    let mut infos: Vec<DeviceInfo> = out.iter().map(|o| o.1.clone()).collect();
+    crate::devices::number_alike(&mut infos);
+    for (o, info) in out.iter_mut().zip(infos) {
+        o.1 = info;
+    }
     out
+}
+
+pub fn list_audio_devices() -> Vec<DeviceInfo> {
+    inputs().into_iter().map(|(_, info, _)| info).collect()
 }
 
 /// The sample format to open a stream in: f32 when the device offers it at
@@ -127,20 +137,21 @@ impl Drop for InputRunning {
 pub fn open_audio_input(dev: Option<&DeviceInfo>, channels: u32, sink: AudioSink) -> Result<AudioStarted> {
     #[cfg(target_os = "macos")]
     super::macos::check_microphone_access()?;
-    let wanted = dev.map(|d| d.name.clone());
+    let wanted = dev.map(|d| (d.id.clone(), d.name.clone()));
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel::<Result<(String, u32, u16)>>();
     let stop2 = stop.clone();
     let thread = std::thread::Builder::new().name("audio input".into()).spawn(move || {
         let start = || -> Result<(cpal::Stream, String, u32, u16)> {
             let (device, name, host_time) = match &wanted {
-                Some(name) => hosts()
-                    .into_iter()
-                    .find_map(|(host, prefix, host_time)| {
-                        let d = host.input_devices().ok()?.find(|d| format!("{prefix}{}", device_name(d)) == *name)?;
-                        Some((d, name.clone(), host_time))
-                    })
-                    .ok_or_else(|| anyhow!("{name} is no longer connected"))?,
+                // By its ID (inputs with the same name have their own), else
+                // by its name as listed.
+                Some((id, name)) => {
+                    let mut all = inputs();
+                    let at = all.iter().position(|(_, info, _)| info.id == *id).or_else(|| all.iter().position(|(_, info, _)| info.name == *name));
+                    let (d, _, host_time) = at.map(|i| all.swap_remove(i)).ok_or_else(|| anyhow!("{name} is no longer connected"))?;
+                    (d, name.clone(), host_time)
+                }
                 None => {
                     let d = cpal::default_host().default_input_device().ok_or_else(|| anyhow!("there's no default audio input"))?;
                     let n = device_name(&d);

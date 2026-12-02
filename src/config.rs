@@ -1305,6 +1305,11 @@ pub struct AudioConfig {
     pub name: String,
     /// Device name (partial match), "#N", "default", or "test".
     pub device: String,
+    /// The sound input's system ID (set when it's picked in the settings):
+    /// tells inputs with the same name apart (each capture card's sound),
+    /// and finds this one first. When it isn't plugged in, `device` is used.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub device_id: String,
     /// How many channels to capture from the device. Every channel goes into
     /// the WAV file.
     pub channels: u32,
@@ -1436,6 +1441,7 @@ impl Default for AudioConfig {
         Self {
             name: "DAW".into(),
             device: "default".into(),
+            device_id: String::new(),
             channels: 2,
             program_left: 1,
             program_right: 2,

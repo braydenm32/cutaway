@@ -1332,11 +1332,11 @@ impl SettingsUi {
                             |list| {
                                 // A mic not used yet, a USB one before the
                                 // computer's own (guide #2).
-                                let used: Vec<&str> = list.iter().map(|a| a.device.as_str()).collect();
-                                let free: Vec<DeviceInfo> = audio.iter().filter(|d| !used.contains(&d.name.as_str())).cloned().collect();
-                                let device = devices::best_mic(&free).or(audio.first()).map(|d| d.name.clone()).unwrap_or("default".into());
+                                let used: Vec<&str> = list.iter().filter_map(|a| devices::chosen(&a.device, &a.device_id, audio)).map(|d| d.id.as_str()).collect();
+                                let free: Vec<DeviceInfo> = audio.iter().filter(|d| !used.contains(&d.id.as_str())).cloned().collect();
+                                let (device, device_id) = devices::best_mic(&free).or(audio.first()).map(|d| (d.name.clone(), d.id.clone())).unwrap_or(("default".into(), String::new()));
                                 let name = unique(list.iter().map(|a| a.name.clone()).collect(), &crate::config::audio_input_name(&device));
-                                Some(AudioConfig { name, device, ..Default::default() })
+                                Some(AudioConfig { name, device, device_id, ..Default::default() })
                             },
                             |a, list| AudioConfig { uid: 0, name: unique(list.iter().map(|a| a.name.clone()).collect(), &format!("{} copy", a.name)), ..a.clone() },
                         );
@@ -1362,7 +1362,7 @@ impl SettingsUi {
                     return;
                 };
                 let devices = &self.audio;
-                let max = devices.iter().find(|d| d.name == a.device).map(|d| d.max_channels.max(1)).unwrap_or(64).min(64);
+                let max = devices::chosen(&a.device, &a.device_id, devices).map(|d| d.max_channels.max(1)).unwrap_or(64).min(64);
                 let level = input_level(&self.original, &info.input_meters, a.uid);
                 let unapplied = self.original.audio.iter().all(|o| o.uid != a.uid || a.uid == 0);
                 egui::Grid::new("audio_detail").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
@@ -1384,7 +1384,7 @@ impl SettingsUi {
                     ui.end_row();
                     label(ui, "Device");
                     ui.vertical(|ui| {
-                        let opened = audio_device_combo(ui, &mut a.device, devices, &sound_sources, self.apps.as_deref());
+                        let opened = audio_device_combo(ui, &mut a.device, &mut a.device_id, devices, &sound_sources, self.apps.as_deref());
                         if opened && self.apps.is_none() {
                             self.apps = Some(crate::platform::app_audio::list());
                         }
@@ -2509,13 +2509,21 @@ pub(super) fn video_device_combo(ui: &mut egui::Ui, value: &mut String, id: &mut
 }
 
 /// Returns true while the list is open (so the app list can be fetched).
-pub(super) fn audio_device_combo(ui: &mut egui::Ui, value: &mut String, devices: &[DeviceInfo], video_sources: &[String], apps: Option<&[String]>) -> bool {
-    let r = egui::ComboBox::from_id_salt("audio_device").selected_text(short_audio_device(value)).width(300.0).height(420.0).show_ui(ui, |ui| {
+pub(super) fn audio_device_combo(ui: &mut egui::Ui, value: &mut String, id: &mut String, devices: &[DeviceInfo], video_sources: &[String], apps: Option<&[String]>) -> bool {
+    // (Inputs with the same name, like each capture card's sound, are told
+    // apart by their system ID.)
+    let current = crate::devices::chosen(value, id, devices);
+    let shown = current.map(|d| d.name.clone()).unwrap_or_else(|| short_audio_device(value));
+    let before = value.clone();
+    let r = egui::ComboBox::from_id_salt("audio_device").selected_text(shown).width(300.0).height(420.0).show_ui(ui, |ui| {
         if devices.is_empty() {
             ui.label(RichText::new("No audio inputs found").color(TEXT_DIM));
         }
         for d in devices {
-            ui.selectable_value(value, d.name.clone(), &d.name).on_hover_text(&d.summary);
+            let on = current.is_some_and(|c| c.id == d.id);
+            if ui.selectable_label(on, &d.name).on_hover_text(&d.summary).clicked() {
+                (*value, *id) = (d.name.clone(), d.id.clone());
+            }
         }
         ui.separator();
         ui.selectable_value(value, "default".to_string(), "System default input");
@@ -2545,6 +2553,10 @@ pub(super) fn audio_device_combo(ui: &mut egui::Ui, value: &mut String, devices:
             }
         }
     });
+    // Not a device any more: no device ID.
+    if *value != before && !devices.iter().any(|d| d.name == *value) {
+        id.clear();
+    }
     r.inner.is_some()
 }
 

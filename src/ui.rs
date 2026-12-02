@@ -6461,7 +6461,9 @@ impl App {
         // goes the way Edit layout's Delete does it (review D9).
         self.follow_deleted_scenes(&old_names);
         if sources_changed {
-            self.reconcile_scenes();
+            // (A show's own scenes already go with its sources: nothing is new.)
+            let new_uids: Vec<u64> = self.cfg.sources.iter().map(|s| s.uid).filter(|u| !own_scenes && !old_uids.contains(u)).collect();
+            self.reconcile_scenes(&new_uids);
             if let Some(e) = &self.engine {
                 e.set_scenes(&self.cfg.scenes);
             }
@@ -6491,29 +6493,21 @@ impl App {
         Ok(())
     }
 
-    /// Keep user scenes valid after sources were added/removed/renamed.
-    fn reconcile_scenes(&mut self) {
-        let names: Vec<String> = self.cfg.sources.iter().map(|s| s.name.clone()).collect();
+    /// Keep user scenes valid after sources were added/removed/renamed:
+    /// the sources new in this change (by identity) get a scene at the end
+    /// of the bank, and commands that take a scene by number follow any
+    /// that moved (a scene left empty goes).
+    fn reconcile_scenes(&mut self, new_uids: &[u64]) {
         if self.cfg.scenes.is_empty() {
             self.scenes = self.cfg.effective_scenes();
             return;
         }
-        let presets = crate::scene::defaults(&self.cfg.sources);
-        let mut scenes: Vec<Scene> = Vec::new();
-        for mut s in self.cfg.scenes.clone() {
-            s.retain_sources(names.len());
-            if !s.layers.is_empty() {
-                scenes.push(s);
-            }
-        }
-        for (i, p) in presets.iter().take(names.len()).enumerate() {
-            let has = scenes.iter().any(|s| s.layers.len() == 1 && s.layers[0].source == i);
-            if !has {
-                scenes.insert(i.min(scenes.len()), p.clone());
-            }
-        }
+        let before = self.scene_names();
+        let is_new = |i: usize| self.cfg.sources.get(i).is_some_and(|s| new_uids.contains(&s.uid));
+        let scenes = crate::scene::reconcile(&self.cfg.sources, &self.cfg.scenes, &is_new);
         self.scenes = scenes;
         self.cfg.scenes = self.scenes.clone();
+        self.scenes_moved(&before);
     }
 }
 
@@ -7032,7 +7026,17 @@ fn thumb_view(crop: [f32; 4], cropped_aspect: f32, layer: &Layer, canvas: (u32, 
 /// Where to cut when sources on air have just dropped: the first one's
 /// chosen scene, unless it's on already or needs a source with no signal too.
 fn cut_after_drop(dropped: &[String], sources: &[crate::config::SourceConfig], scenes: &[Scene], offline: &[bool], live: &str) -> Option<Scene> {
-    let target = dropped.iter().filter_map(|n| sources.iter().find(|s| &s.name == n)).map(|s| s.on_drop_scene.as_str()).find(|t| !t.is_empty())?;
+    // A close-up is part of its camera: without a setting of its own, it
+    // follows the camera's.
+    let setting = |s: &crate::config::SourceConfig| -> Option<String> {
+        let own = s.on_drop_scene.trim();
+        if !own.is_empty() {
+            return Some(own.to_string());
+        }
+        let from = s.cut_from()?;
+        sources.iter().find(|w| w.name.trim().eq_ignore_ascii_case(from)).map(|w| w.on_drop_scene.trim().to_string()).filter(|t| !t.is_empty())
+    };
+    let target = dropped.iter().filter_map(|n| sources.iter().find(|s| &s.name == n)).find_map(setting)?;
     let scene = scenes.iter().find(|s| s.name == target)?;
     let blind = scene.sources().iter().any(|i| offline.get(*i).copied().unwrap_or(false));
     (scene.name != live && !blind).then(|| scene.clone())
@@ -7249,6 +7253,19 @@ mod desk_tests {
         // A scene that's gone.
         sources[1].on_drop_scene = "Nowhere".into();
         assert!(cut_after_drop(&["Cam 2".into()], &sources, &scenes, &none, &scenes[1].name).is_none());
+        // A close-up of Cam 2 on air when Cam 2 is unplugged: Cam 2's setting
+        // covers it (unless it has its own).
+        sources[1].on_drop_scene = wide.clone();
+        sources.push(SourceConfig { name: "Cam 2 left".into(), device: "vptz:Cam 2".into(), ..Default::default() });
+        sources.push(SourceConfig { name: "Cam 2 follow".into(), device: "frame:cam 2".into(), ..Default::default() });
+        let off = [false, true, false, true, true];
+        for close_up in ["Cam 2 left", "Cam 2 follow"] {
+            assert_eq!(cut_after_drop(&[close_up.into()], &sources, &scenes, &off, &scenes[1].name).map(|s| s.name), Some(wide.clone()), "{close_up}");
+        }
+        sources[3].on_drop_scene = scenes[2].name.clone();
+        assert_eq!(cut_after_drop(&["Cam 2 left".into()], &sources, &scenes, &off, &scenes[1].name).map(|s| s.name), Some(scenes[2].name.clone()));
+        sources[1].on_drop_scene.clear();
+        assert!(cut_after_drop(&["Cam 2 follow".into()], &sources, &scenes, &off, &scenes[1].name).is_none());
     }
 
     #[test]

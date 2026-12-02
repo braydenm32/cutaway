@@ -711,6 +711,7 @@ impl Engine {
             let (tx, rx) = bounded(1000);
             let shared = InputShared::new(ac);
             let input = inputs::AudioInputDev::new(i, ac.clone(), tx, shared.clone(), hub.clone());
+            input.set_claimed(inputs::claimed_by_others(&cfg.audio, i));
             let devs = device_cache.audio(&ac.device).to_vec();
             match input.open(&devs) {
                 Ok((_, Some(note))) => status.lock_ok().push(LogLevel::Warning, format!("{}: {note}", ac.name)),
@@ -1596,6 +1597,9 @@ impl Engine {
                 }
             }
         }
+        for (i, h) in audio.iter().enumerate() {
+            h.input.set_claimed(inputs::claimed_by_others(&new.audio, i));
+        }
         let audio_gone: Vec<AudioHandle> = old_audio.into_iter().flatten().collect();
         for h in &audio_gone {
             let still = new.audio.iter().any(|a| a.uid == h.uid);
@@ -2326,7 +2330,7 @@ impl CompositorLoop {
                                         warned_program = true;
                                         self.status.lock_ok().push(
                                             LogLevel::Warning,
-                                            "Program: the encoder can't keep up, frames are being repeated. Lower the resolution or bitrate.",
+                                            "Program: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time). Lower the resolution or bitrate.",
                                         );
                                     }
                                 }
@@ -2363,7 +2367,7 @@ impl CompositorLoop {
                             if let (Some(f), Some(tx)) = (r.clean, &clean_tx) {
                                 if tx.try_send(f).is_err() && !warned_clean {
                                     warned_clean = true;
-                                    self.status.lock_ok().push(LogLevel::Warning, "Program without graphics: the encoder can't keep up, frames are being repeated.");
+                                    self.status.lock_ok().push(LogLevel::Warning, "Program without graphics: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
                                 }
                             }
                             if let Some(f) = r.tall {
@@ -2373,7 +2377,7 @@ impl CompositorLoop {
                                 if let Some(tx) = &tall_tx {
                                     if tx.try_send(f).is_err() && !warned_tall {
                                         warned_tall = true;
-                                        self.status.lock_ok().push(LogLevel::Warning, "Vertical version: the encoder can't keep up, frames are being repeated.");
+                                        self.status.lock_ok().push(LogLevel::Warning, "Vertical version: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
                                     }
                                 }
                             }

@@ -396,6 +396,29 @@ pub fn missing_defaults(sources: &[crate::config::SourceConfig], existing: &[Sce
     out
 }
 
+/// The bank after the sources changed (scenes already follow the sources
+/// that moved or went): scenes left with nothing in them go, and each
+/// source new in this change (`is_new`) gets a full-screen scene of its own
+/// at the end of the bank, named so it clashes with none. Nothing else
+/// moves, and a full-screen scene the user deleted doesn't come back.
+pub fn reconcile(sources: &[crate::config::SourceConfig], scenes: &[Scene], is_new: &dyn Fn(usize) -> bool) -> Vec<Scene> {
+    let mut out: Vec<Scene> = Vec::new();
+    for s in scenes {
+        let mut s = s.clone();
+        s.retain_sources(sources.len());
+        if !s.layers.is_empty() {
+            out.push(s);
+        }
+    }
+    for (i, d) in defaults(sources).iter().take(sources.len()).enumerate() {
+        if is_new(i) && !out.iter().any(|s| s.layers.len() == 1 && s.layers[0].source == i) {
+            let s = new_scene(Some(d), &out);
+            out.push(s);
+        }
+    }
+    out
+}
+
 /// The defaults for sources with these names, all cameras (for tests).
 #[cfg(test)]
 pub fn presets(names: &[String]) -> Vec<Scene> {
@@ -595,6 +618,62 @@ mod tests {
     use super::*;
 
     const CANVAS: (u32, u32) = (1920, 1080);
+
+    /// The review's scratch cases: touching the sources doesn't reshuffle
+    /// the bank, bring back a scene deleted on purpose, or make a second
+    /// scene with a name that's taken.
+    #[test]
+    fn reconciling_keeps_the_bank_in_its_order() {
+        use crate::config::SourceConfig;
+        let src = |n: &str| SourceConfig { name: n.into(), device: "test".into(), ..Default::default() };
+        let names = |b: &[Scene]| b.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        let show: Vec<SourceConfig> = ["Cam 1", "Cam 2", "Cam 3", "Laptop", "Screen"].iter().map(|n| src(n)).collect();
+        let bank = defaults(&show);
+        assert_eq!(&names(&bank)[..6], ["Cam 1", "Cam 2", "Cam 3", "Laptop", "Screen", "2 cameras"]);
+
+        // Split Cam 2 into two close-ups (they come in after it): the bank
+        // keeps its order, Cam 3's scene follows Cam 3, and the close-ups'
+        // scenes go at the end.
+        let mut split = show.clone();
+        split.insert(2, SourceConfig { name: "Cam 2 left".into(), device: "vptz:Cam 2".into(), ..Default::default() });
+        split.insert(3, SourceConfig { name: "Cam 2 right".into(), device: "vptz:Cam 2".into(), ..Default::default() });
+        let mut moved = bank.clone();
+        for sc in &mut moved {
+            sc.remap_sources(&|old| Some(if old >= 2 { old + 2 } else { old }));
+        }
+        let after = reconcile(&split, &moved, &|i| i == 2 || i == 3);
+        let mut want = names(&bank);
+        want.extend(["Cam 2 left".to_string(), "Cam 2 right".to_string()]);
+        assert_eq!(names(&after), want);
+        assert_eq!(after[2].layers[0].source, 4, "Cam 3's scene still shows Cam 3");
+        assert_eq!(after[after.len() - 2].layers[0].source, 2);
+
+        // Cam 2's full-screen scene deleted on purpose: renaming the
+        // laptop (nothing new) doesn't bring it back.
+        let deleted: Vec<Scene> = bank.iter().filter(|s| s.name != "Cam 2").cloned().collect();
+        let mut renamed = show.clone();
+        renamed[3].name = "MacBook".into();
+        assert_eq!(names(&reconcile(&renamed, &deleted, &|_| false)), names(&deleted));
+
+        // "Screen" with a picture-in-picture: no second "Screen".
+        let mut pip = bank.clone();
+        pip[4].layers.push(Layer::at(0, 0.7, 0.7, 0.25, 0.25));
+        let after = reconcile(&show, &pip, &|_| false);
+        assert_eq!(after.iter().filter(|s| s.name == "Screen").count(), 1);
+        assert_eq!(names(&after), names(&pip));
+
+        // A new source whose name a scene already has: its own scene gets
+        // a name of its own, at the end.
+        let mut more = show.clone();
+        more.push(src("2 cameras"));
+        let after = reconcile(&more, &bank, &|i| i == 5);
+        assert_eq!(after.len(), bank.len() + 1);
+        assert_eq!(after.last().unwrap().name, "2 cameras 2");
+        assert_eq!(after.last().unwrap().layers[0].source, 5);
+        // Scenes left with nothing in them go.
+        let gone = reconcile(&show[..1], &bank, &|_| false);
+        assert!(gone.iter().all(|s| !s.layers.is_empty() && s.layers.iter().all(|l| l.source == 0)));
+    }
 
     #[test]
     fn swapping_a_source_keeps_the_frame_and_trades_with_one_already_there() {

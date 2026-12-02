@@ -150,7 +150,9 @@
   set **Sources › Cameras → If it drops while on air** (on each source's page, under its Name, Type and Device) to a scene
   (say, the wide shot for a close-up camera): it cuts there once, as the
   signal goes, unless that scene also needs a source with no signal. It
-  doesn't switch back when the source returns.
+  doesn't switch back when the source returns. A close-up cut from a camera
+  goes with its camera: when the camera drops, the camera's setting covers
+  the close-up too (unless the close-up has its own).
 - **A crash in one part of Cutaway** doesn't spread to the rest: the other
   parts keep using the shared settings and state it left behind, and the
   crash's details are in the log.

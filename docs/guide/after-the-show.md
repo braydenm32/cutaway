@@ -74,7 +74,8 @@ Cutaway only sees the Drive files it made.
   script can also be installed from Record & stream › Quality and files › Editing, where **a
   project from each recording** saves the file the script needs with every recording.
 - **REAPER:** open the recording's `.rpp`: every WAV is on its own track, lined
-  up, with the markers.
+  up, with the markers. Its timecode counts at the show's frame rate (25 fps
+  for a 25 fps show), so frame numbers match the video's.
 - **Fender Studio Pro (Studio One), Bitwig, Cubase:** open (or import) the
   take's `.dawproject`.
 - **Premiere Pro:** File → Import, and pick the `(Premiere).xml`. The live

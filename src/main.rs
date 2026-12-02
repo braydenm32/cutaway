@@ -465,7 +465,7 @@ fn auto_config() -> Config {
     // guide #2). The guide says which one it is.
     let audio = devices::list(devices::Kind::Audio);
     if let Some(d) = devices::best_mic(&audio) {
-        cfg.audio.push(AudioConfig { name: config::audio_input_name(&d.name), device: d.name.clone(), ..Default::default() });
+        cfg.audio.push(AudioConfig { name: config::audio_input_name(&d.name), device: d.name.clone(), device_id: d.id.clone(), ..Default::default() });
     }
     cfg
 }
@@ -570,8 +570,15 @@ fn headless(cfg: &Config, seconds: f64, switch_every: Option<f64>, stream: bool,
         for (f, size) in &report.files {
             println!("  {}  {}", util::human_size(*size), f.display());
         }
-        if !report.problems.is_empty() {
-            anyhow::bail!("take finished with problems: {}", report.problems.join("; "));
+        // Repeated program frames only mean this computer couldn't draw
+        // every frame in time (a CI runner has no graphics card); the files
+        // still stay in time, so they're noted, not a failure.
+        let (notes, problems): (Vec<&String>, Vec<&String>) = report.problems.iter().partition(|p| engine::recorder::is_repeat_note(p));
+        for n in notes {
+            println!("  note: {n}");
+        }
+        if !problems.is_empty() {
+            anyhow::bail!("take finished with problems: {}", problems.iter().map(|p| p.as_str()).collect::<Vec<_>>().join("; "));
         }
     }
     Ok(())

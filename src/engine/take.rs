@@ -212,12 +212,19 @@ impl Engine {
             stats.push((label.clone(), st.clone()));
             video_jobs.push((
                 label.clone(),
-                recorder::spawn_video(label, vrx, recorder::video_settings(codec, fps, rate, if encode::is_auto(&out.encoder) { "auto" } else { backend }), retimer, t0, t1.clone(), mtx, self.status.clone(), st, proxy),
+                recorder::spawn_video(label, vrx, recorder::video_settings(codec, fps, rate, if encode::is_auto(&out.encoder) { "auto" } else { backend }), retimer, t0, t1.clone(), mtx, self.status.clone(), st.clone(), proxy),
             ));
-            (path, vtx, muxes)
+            (path, vtx, muxes, st)
         };
 
         let program_muxes;
+        // The program's files (Program, clean, vertical) come from the
+        // compositor on the frame grid, but a frame it skips (too busy) or
+        // that the encoder had no room for leaves a gap: the retimer fills
+        // it with the frame before, so the file stays constant frame rate
+        // and in time with everything else, and counts what it filled.
+        let grid = || Some(recorder::Retimer::new(t0, fps, 0));
+        let mut program_stats = Vec::new();
         // Program.
         {
             let (cw, ch) = self.info.canvas;
@@ -225,7 +232,8 @@ impl Engine {
             // Kept for clips and replays, whichever needs more.
             let keep = out.clip_seconds.max(cfg.replay.seconds.ceil() as u32).clamp(5, 600);
             self.clips.start(folder.clone(), fps, brand, audio_cfg.clone(), keep);
-            let (path, vtx, muxes) = add_video("Program".into(), format!("Program.{ext}"), fps, (cw, ch), true, rate, None, (fps as usize / 2).max(8), track_cfgs.clone(), Some(self.clips.clone()));
+            let (path, vtx, muxes, st) = add_video("Program".into(), format!("Program.{ext}"), fps, (cw, ch), true, rate, grid(), (fps as usize / 2).max(8), track_cfgs.clone(), Some(self.clips.clone()));
+            program_stats.push(("Program".to_string(), st));
             export_files.push(ExportFile { path, name: "Program".into(), width: cw, height: ch, fps, has_audio: audio_cfg.is_some(), source: None, tc_frame: tc_for(fps), length: None, clean: false, start: 0, crop: None });
             self.video_taps.lock_ok().program = Some(ProgramTap { tx: vtx, from: t0 });
             program_muxes = muxes;
@@ -235,7 +243,8 @@ impl Engine {
         if out.clean_program {
             let (cw, ch) = self.info.canvas;
             let rate = encode::record_bitrate_kbps(codec, out.program_bitrate_kbps, cw, ch, fps);
-            let (path, vtx, _) = add_video("Program (clean)".into(), format!("Program_Clean.{ext}"), fps, (cw, ch), true, rate, None, (fps as usize / 2).max(8), Vec::new(), None);
+            let (path, vtx, _, st) = add_video("Program (clean)".into(), format!("Program_Clean.{ext}"), fps, (cw, ch), true, rate, grid(), (fps as usize / 2).max(8), Vec::new(), None);
+            program_stats.push(("Program (clean)".to_string(), st));
             export_files.push(ExportFile { path, name: "Program (clean)".into(), width: cw, height: ch, fps, has_audio: audio_cfg.is_some(), source: None, tc_frame: tc_for(fps), length: None, clean: true, start: 0, crop: None });
             self.video_taps.lock_ok().clean = Some(ProgramTap { tx: vtx, from: t0 });
         }
@@ -244,7 +253,8 @@ impl Engine {
         if cfg.vertical.enabled && cfg.vertical.record {
             let (vw, vh) = cfg.vertical.size();
             let rate = encode::record_bitrate_kbps(codec, out.program_bitrate_kbps, vw, vh, fps);
-            let (_, vtx, _) = add_video("Program (vertical)".into(), format!("Program_Vertical.{ext}"), fps, (vw, vh), true, rate, None, (fps as usize / 2).max(8), Vec::new(), None);
+            let (_, vtx, _, st) = add_video("Program (vertical)".into(), format!("Program_Vertical.{ext}"), fps, (vw, vh), true, rate, grid(), (fps as usize / 2).max(8), Vec::new(), None);
+            program_stats.push(("Program (vertical)".to_string(), st));
             self.video_taps.lock_ok().tall = Some(ProgramTap { tx: vtx, from: t0 });
         }
 
@@ -275,7 +285,7 @@ impl Engine {
                 angles.push((s.name.clone(), b.clone(), None));
                 b
             });
-            let (path, vtx, _) = add_video(label, file, s.fps, s.size, with_audio, rate, retimer, 8, Vec::new(), angle);
+            let (path, vtx, _, _) = add_video(label, file, s.fps, s.size, with_audio, rate, retimer, 8, Vec::new(), angle);
             // (By identity: the switch log's angles stay right if sources move.)
             export_files.push(ExportFile { path, name: s.name.clone(), width: s.size.0, height: s.size.1, fps: s.fps, has_audio: with_audio, source: Some(s.uid as usize), tc_frame: tc_for(s.fps), length: None, clean: false, start: 0, crop: None });
             s.slot.start_iso_tap(vtx, t0);
@@ -397,6 +407,7 @@ impl Engine {
             },
             iso_numbers,
             crops,
+            program_stats,
         };
         *self.take_monitor.lock_ok() = Some(TakeMonitor::new(folder.clone(), backup_folder.clone(), stats));
         {
@@ -725,7 +736,12 @@ impl Engine {
                 };
                 // Most of the work: the encoders finish and the files close
                 // (90% of the bar); then the notes and timelines.
+                let program_stats = take.program_stats.clone();
                 let mut report = take.collect_with(|what, f| saving(what, f * 0.9));
+                // (Final once the encoders have finished.)
+                for (label, s) in &program_stats {
+                    problems.extend(recorder::frames_repeated_problem(label, s.repeated.load(Ordering::Relaxed), fps));
+                }
                 *monitor.lock_ok() = None;
                 // The last words of the take, once recognised.
                 let cues = captions.map(|c| {
