@@ -110,6 +110,27 @@ impl SourceKind {
     }
 }
 
+/// The port a network input listens on, if it's one that listens: (SRT
+/// (UDP) or RTMP (TCP), port).
+fn listen_port(device: &str) -> Option<(bool, u16)> {
+    match netsrc::parse_spec(device)? {
+        NetSpec::SrtListen { port, .. } => Some((true, port)),
+        NetSpec::RtmpListen { port, .. } => Some((false, port)),
+        NetSpec::SrtCall { .. } => None,
+    }
+}
+
+/// `device` moved to the next port that no other listener in `taken` has
+/// (two inputs on one port: the second can never start).
+fn with_free_port(device: &str, taken: &[(bool, u16)]) -> String {
+    let Some((srt, port)) = listen_port(device) else { return device.to_string() };
+    if !taken.contains(&(srt, port)) {
+        return device.to_string();
+    }
+    let Some(free) = (port.saturating_add(1)..=65535).find(|p| !taken.contains(&(srt, *p))) else { return device.to_string() };
+    device.replacen(&format!(":{port}"), &format!(":{free}"), 1)
+}
+
 /// A stream key for an RTMP input: random (from the system), long enough
 /// that nobody else on the network can guess it.
 fn random_key() -> String {
@@ -322,6 +343,11 @@ impl SettingsUi {
         });
     }
 
+    /// The listeners other sources than the selected one have: (SRT, port).
+    fn other_listeners(&self) -> Vec<(bool, u16)> {
+        self.draft.sources.iter().enumerate().filter(|(i, _)| *i != self.sel_source).filter_map(|(_, s)| listen_port(&s.device)).collect()
+    }
+
     /// A new source of this kind at the end of the list, picked.
     fn add_source(&mut self, kind: SourceKind, base: &str) {
         let name = unique(self.draft.sources.iter().map(|s| s.name.clone()).collect(), base);
@@ -331,6 +357,8 @@ impl SettingsUi {
             (s.device, s.width, s.height, s.fps, s.network_latency_ms) = (p.device, p.width, p.height, p.fps, p.network_latency_ms);
             self.draft.guests.enabled = true;
         }
+        let taken: Vec<(bool, u16)> = self.draft.sources.iter().filter_map(|s| listen_port(&s.device)).collect();
+        s.device = with_free_port(&s.device, &taken);
         self.draft.sources.push(s);
         self.sel_source = self.draft.sources.len() - 1;
         self.sel_picked = true;
@@ -420,6 +448,7 @@ impl SettingsUi {
             .filter(|(i, s)| *i != self.sel_source && is_camera(s) && !s.camera.filled().is_empty())
             .map(|(_, s)| (s.name.clone(), s.camera.clone()))
             .collect();
+        let listeners = self.other_listeners();
         let Some(src) = self.draft.sources.get_mut(self.sel_source) else {
             hint(ui, "No sources yet. Add your cameras, capture cards, the screen, a media player or a network input.");
             return;
@@ -495,7 +524,7 @@ impl SettingsUi {
                 ui.end_row();
             }
             if let Some(k) = chosen {
-                src.device = k.default_device(devices);
+                src.device = with_free_port(&k.default_device(devices), &listeners);
                 src.device_id = k.default_device_id(devices);
                 if k == SourceKind::Framed {
                     src.device = format!("frame:{}", wides.first().map(|w| w.0.as_str()).unwrap_or(""));
@@ -783,6 +812,10 @@ impl SettingsUi {
                 hint(ui, &format!("To hear its sound, add an audio input set to \"Sound from {}\".", src.name));
             }
             SourceKind::SrtListen | SourceKind::Rtmp => {
+                if let Some((srt, port)) = listen_port(&src.device).filter(|l| listeners.contains(l)) {
+                    let what = if srt { "SRT" } else { "RTMP" };
+                    ui.label(RichText::new(format!("⚠ Another source already listens for {what} on port {port}, so this one can't start. Pick another port.")).color(AMBER));
+                }
                 if let Some(spec) = netsrc::parse_spec(&src.device) {
                     ui.label(RichText::new("Send to:").strong());
                     ui.label(RichText::new(netsrc::sender_address(&spec)).monospace().color(ACCENT));
@@ -1410,7 +1443,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
 
 #[cfg(test)]
 mod tests {
-    use super::SourceKind;
+    use super::{listen_port, with_free_port, SourceKind};
 
     /// Every kind you can make here is in the Type menu (or under its
     /// Network feed entry), once.
@@ -1435,5 +1468,20 @@ mod tests {
             assert_eq!(SourceKind::of(&k.default_device(&[])), k, "{}", k.label());
         }
         assert!(!offered.contains(&SourceKind::Guest));
+    }
+
+    /// A second SRT or RTMP input gets the next free port, not the one the
+    /// first already listens on (SRT is UDP and RTMP TCP: they don't clash).
+    #[test]
+    fn new_listeners_get_a_free_port() {
+        assert_eq!(listen_port("srt-in:9000?passphrase=abcdefghij"), Some((true, 9000)));
+        assert_eq!(listen_port("rtmp-in:1935/key"), Some((false, 1935)));
+        assert_eq!(listen_port("srt://10.0.0.4:9000"), None);
+        let taken = [(true, 9000), (true, 9001), (false, 1935)];
+        assert_eq!(with_free_port("srt-in:9000", &taken), "srt-in:9002");
+        assert_eq!(with_free_port("rtmp-in:1935/abc", &taken), "rtmp-in:1936/abc");
+        assert_eq!(with_free_port("srt-in:1935", &taken), "srt-in:1935");
+        assert_eq!(with_free_port("srt-in:9005", &taken), "srt-in:9005");
+        assert_eq!(with_free_port("FaceTime HD Camera", &taken), "FaceTime HD Camera");
     }
 }
