@@ -139,7 +139,7 @@ impl SettingsUi {
             label(ui, "When");
             ui.vertical(|ui| {
                 ui.radio_value(&mut u.automatic, false, "when I press Upload (it appears as a recording is saved)");
-                ui.radio_value(&mut u.automatic, true, "straight away, as each recording is saved");
+                ui.radio_value(&mut u.automatic, true, "by themselves, as each recording is saved (after the show if you're still streaming)");
             });
             ui.end_row();
         });
