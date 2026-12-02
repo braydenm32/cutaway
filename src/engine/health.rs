@@ -453,12 +453,19 @@ impl TakeMonitor {
 }
 
 /// Everything in a take's folder, its Proxies, Clips and Guests folders
-/// included.
+/// included. Each file's size is asked of the file itself: on Windows the
+/// directory listing's size (`DirEntry::metadata`) is often not updated
+/// for a file still being written, which made the write rate (and "time
+/// left") come out far too low.
 pub fn folder_size(dir: &Path) -> u64 {
     fn walk(dir: &Path, depth: u32) -> u64 {
         let Ok(d) = std::fs::read_dir(dir) else { return 0 };
         d.flatten()
-            .filter_map(|e| Some((e.path(), e.metadata().ok()?)))
+            .filter_map(|e| {
+                let p = e.path();
+                let m = std::fs::symlink_metadata(&p).ok()?;
+                Some((p, m))
+            })
             .map(|(p, m)| if m.is_dir() { if depth < 3 { walk(&p, depth + 1) } else { 0 } } else { m.len() })
             .sum()
     }
@@ -601,6 +608,24 @@ impl HealthMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Files still open for writing count at their size so far, in
+    /// subfolders too.
+    #[test]
+    fn folder_size_counts_files_being_written() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("cutaway-folder-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Proxies")).unwrap();
+        let mut open = std::fs::File::create(dir.join("Cam 1.mp4")).unwrap();
+        open.write_all(&[0; 1000]).unwrap();
+        std::fs::write(dir.join("Proxies").join("Cam 1.mp4"), [0; 200]).unwrap();
+        assert_eq!(folder_size(&dir), 1200);
+        open.write_all(&[0; 500]).unwrap();
+        assert_eq!(folder_size(&dir), 1700);
+        drop(open);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// No sound: counted from the take's start or the last sound, alerted
     /// once, and again only after the sound came back and went again.
