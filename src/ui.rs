@@ -535,6 +535,9 @@ pub struct App {
     /// Frames left in which to give the output window the keyboard (so Esc
     /// and F reach it once it opens or goes full screen).
     display_focus_frames: u8,
+    /// Keys typed while the output window has the keyboard, other than its
+    /// own (F, Esc, Cmd/Ctrl+W): the desk's shortcuts, run next frame.
+    output_keys: Vec<egui::Event>,
     display_was_open: bool,
     /// Where the output window was put when it opened: the display (by
     /// index, for full screen) and whether it opened full screen. Fixed
@@ -619,6 +622,7 @@ impl App {
             take_rate_estimate: None,
             display_controls_until: None,
             display_focus_frames: 0,
+            output_keys: Vec::new(),
             display_was_open: false,
             display_monitor: None,
             display_open_full: false,
@@ -2260,10 +2264,13 @@ impl App {
     fn handle_keys(&mut self, ctx: &egui::Context) {
         // Let go of held shortcuts (talkback, sound pads), even if a window
         // opened while the key was down.
-        let mut ups: Vec<Key> = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Key { key, pressed: false, .. } = e { Some(*key) } else { None }).collect());
+        // (Keys typed on the second screen count as typed here: it opens
+        // with the keyboard, and keeps only F, Esc and Cmd/Ctrl+W.)
+        let mut from_output = std::mem::take(&mut self.output_keys);
+        let mut ups: Vec<Key> = ctx.input(|i| i.events.iter().chain(&from_output).filter_map(|e| if let egui::Event::Key { key, pressed: false, .. } = e { Some(*key) } else { None }).collect());
         // The window losing focus (another app, ⌘Tab) never sends the key's
         // release: let go of everything held then.
-        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false)))) {
+        if ctx.input(|i| i.events.iter().chain(&from_output).any(|e| matches!(e, egui::Event::WindowFocused(false)))) {
             ups.extend(self.held_keys.iter().map(|(k, _)| *k));
         }
         for k in ups {
@@ -2286,18 +2293,19 @@ impl App {
             return;
         }
         // Edit layout: the arrow keys move the frame that's picked.
-        self.edit_nudge(ctx);
-        let downs: Vec<(KeyCombo, bool)> = ctx.input(|i| {
+        self.edit_nudge(ctx, &mut from_output);
+        let downs: Vec<(KeyCombo, Option<Key>, bool)> = ctx.input(|i| {
             i.events
                 .iter()
+                .chain(&from_output)
                 .filter_map(|e| match e {
                     // (Control on a Mac isn't ⌘, so it's left to the system.)
-                    egui::Event::Key { key, pressed: true, repeat, modifiers, .. } if !(modifiers.ctrl && !modifiers.command) => Some((KeyCombo::new(*key, *modifiers), *repeat)),
+                    egui::Event::Key { key, physical_key, pressed: true, repeat, modifiers } if !(modifiers.ctrl && !modifiers.command) => Some((KeyCombo::new(*key, *modifiers), *physical_key, *repeat)),
                     _ => None,
                 })
                 .collect()
         });
-        for (combo, repeat) in downs {
+        for (combo, physical, repeat) in downs {
             // Shift held with a plain key that has nothing of its own on
             // Shift does what the key does (as it always has: Shift+Space
             // still takes).
@@ -2321,7 +2329,8 @@ impl App {
                 Some(_) => {}
                 // ⌘1–⌘7 to the areas, Esc back to Show (unless given to something else).
                 None if !repeat && self.shell_key(combo, egui::Popup::is_any_open(ctx)) => {}
-                None if !repeat => self.numbered_key(combo),
+                // (By the key's place: Shift+1 types "!".)
+                None if !repeat => self.numbered_key(shortcuts::numbered_combo(combo, physical)),
                 None => {}
             }
         }
@@ -2331,24 +2340,25 @@ impl App {
     /// the program at a time (Shift: ten), and with ✥ Move picture on or
     /// Alt/Option held they move its picture inside it instead. The keys are
     /// taken here, so whatever else they do waits until the editing's done.
-    fn edit_nudge(&mut self, ctx: &egui::Context) {
+    /// (`from_output`: keys typed on the second screen; its arrows are taken too.)
+    fn edit_nudge(&mut self, ctx: &egui::Context, from_output: &mut Vec<egui::Event>) {
         if !self.edit_mode || !self.on_show() {
             return;
         }
         let Some(mut scene) = self.edit_target() else { return };
         let Some(i) = self.selected_layer.filter(|&i| i < scene.layers.len()) else { return };
         let is_arrow = |k: &Key| matches!(k, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown);
-        let presses: Vec<(Key, egui::Modifiers)> = ctx.input_mut(|inp| {
-            let mut v = Vec::new();
-            inp.events.retain(|e| match e {
-                egui::Event::Key { key, pressed: true, modifiers, .. } if is_arrow(key) && !modifiers.command && !modifiers.ctrl => {
-                    v.push((*key, *modifiers));
-                    false
-                }
-                _ => true,
-            });
-            v
-        });
+        let mut v = Vec::new();
+        let mut take = |e: &egui::Event| match e {
+            egui::Event::Key { key, pressed: true, modifiers, .. } if is_arrow(key) && !modifiers.command && !modifiers.ctrl => {
+                v.push((*key, *modifiers));
+                false
+            }
+            _ => true,
+        };
+        ctx.input_mut(|inp| inp.events.retain(&mut take));
+        from_output.retain(&mut take);
+        let presses: Vec<(Key, egui::Modifiers)> = v;
         if presses.is_empty() {
             return;
         }
@@ -5880,8 +5890,13 @@ impl App {
         });
         let mut close = false;
         let mut toggle_full = std::mem::take(&mut self.display_toggle_full);
+        let mut for_desk = Vec::new();
         ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
             let ctx = ui.ctx().clone();
+            // It takes the keyboard when it opens or goes full screen (so
+            // Esc gets you out): the rest of what's typed there is for the
+            // desk's shortcuts (2, Space, ⌘Z…), as if typed on the desk.
+            for_desk = ctx.input(|i| i.events.iter().filter(|e| output_passes_on(e)).cloned().collect());
             // Full screen as the window really is (macOS can also leave it
             // with its own controls).
             actual_full = ctx.input(|i| i.viewport().fullscreen);
@@ -5992,6 +6007,10 @@ impl App {
                 close = true;
             }
         });
+        if !for_desk.is_empty() {
+            self.output_keys.extend(for_desk);
+            ctx.request_repaint();
+        }
         if let Some(f) = actual_full {
             self.display_fullscreen = f;
         }
@@ -6927,6 +6946,18 @@ fn put_on_air_ready(picked_for: Duration) -> bool {
     picked_for >= PUT_ON_AIR_AFTER
 }
 
+/// Whether something that happened in the second screen's window goes on
+/// to the desk's shortcuts: every key but the window's own (F and
+/// double-click for full screen, Esc out of it, Cmd/Ctrl+W to close), and
+/// the window losing the keyboard (keys held there are let go).
+fn output_passes_on(e: &egui::Event) -> bool {
+    match e {
+        egui::Event::Key { key, modifiers, .. } => !matches!(key, Key::F | Key::Escape) && !(*key == Key::W && modifiers.command),
+        egui::Event::WindowFocused(false) => true,
+        _ => false,
+    }
+}
+
 /// What goes to preview after a Take: the scene that was on air, as the
 /// bank has it now. (Taking an edit made in preview leaves the copy from
 /// before the edit on air until the Take; Edit layout then edits what's in
@@ -7166,6 +7197,26 @@ mod desk_tests {
         // A shot that isn't in the bank comes back as it was.
         let alone = Scene { name: "Laptop".into(), layers: vec![Layer::at(2, 0.0, 0.0, 1.0, 1.0)], ..Default::default() };
         assert_eq!(back_to_preview(&bank, alone.clone()), alone);
+    }
+
+    #[test]
+    fn the_second_screen_passes_the_desks_keys_on() {
+        use super::output_passes_on;
+        use eframe::egui::{Event, Key, Modifiers};
+        let key = |key, modifiers| Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers };
+        let cmd = Modifiers { command: true, ..Default::default() };
+        for k in [Key::Num2, Key::Space, Key::Enter, Key::T, Key::Backspace, Key::ArrowLeft, Key::W] {
+            assert!(output_passes_on(&key(k, Modifiers::default())), "{k:?} is the desk's");
+        }
+        assert!(output_passes_on(&key(Key::Z, cmd)), "undo");
+        assert!(output_passes_on(&Event::Key { key: Key::B, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::default() }), "letting go of talkback");
+        assert!(output_passes_on(&Event::WindowFocused(false)), "held keys are let go");
+        // Its own: full screen, out of it, close.
+        assert!(!output_passes_on(&key(Key::F, Modifiers::default())));
+        assert!(!output_passes_on(&key(Key::Escape, Modifiers::default())));
+        assert!(!output_passes_on(&key(Key::W, cmd)));
+        assert!(!output_passes_on(&Event::WindowFocused(true)));
+        assert!(!output_passes_on(&Event::Text("2".into())));
     }
 
     #[test]
