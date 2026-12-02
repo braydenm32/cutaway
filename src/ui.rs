@@ -972,6 +972,16 @@ impl App {
         self.scenes.iter().map(|s| s.name.clone()).collect()
     }
 
+    /// Automatic switching takes scenes from the engine's copy of the
+    /// settings: keep it the bank as it is now (edits and renames are saved
+    /// a while later, and every `update_config` puts the saved ones back).
+    /// Called every frame; it only copies when something changed.
+    fn sync_engine_scenes(&self) {
+        if let Some(e) = &self.engine {
+            e.set_scenes(&self.scenes);
+        }
+    }
+
     /// The scene bank was reordered, or a scene renamed or deleted (it was
     /// `before`, by name): the scenes on air, in preview and last on air take
     /// their new names, and what the show keeps that picks a scene (macros,
@@ -994,12 +1004,16 @@ impl App {
             // (Written with the scenes, so the file never has one without the other.)
             self.scenes_dirty = true;
             if let Some(e) = &self.engine {
-                let _ = e.update_config(&self.cfg);
+                // (With the scenes as they are now, not as last saved.)
+                let _ = e.update_config(&self.live_settings());
             }
             if self.cfg.midi != midi {
                 self.restart_midi();
             }
         }
+        // Automatic switching finds the scenes by their new names now (when
+        // its rules changed, they went with the scenes, just above).
+        self.sync_engine_scenes();
     }
 
     fn log(&mut self, level: LogLevel, text: String) {
@@ -2899,6 +2913,11 @@ impl App {
                     self.cfg_dirty = true;
                 }
             }
+        }
+        // Scenes automatic switching took: their cues, as for a take by hand.
+        let cues = std::mem::take(&mut e.status.lock_ok().auto_cues);
+        for c in cues {
+            self.run_cues(&c);
         }
         self.watch_dropped_sources();
         let Some(e) = &self.engine else { return };
@@ -6495,6 +6514,8 @@ impl App {
             self.toast(a, true);
         }
         self.guest_notes();
+        // (Last in the frame: whatever it changed in the bank.)
+        self.sync_engine_scenes();
     }
 }
 
@@ -6517,6 +6538,7 @@ impl eframe::App for App {
         if temp_preview_ends(self.edit_restore_preview.is_some(), self.edit_mode, !self.on_show()) {
             self.end_temp_preview();
         }
+        self.sync_engine_scenes();
         self.handle_requests();
         self.poll_status();
         // A comment's time on screen and the prompter's scrolling keep

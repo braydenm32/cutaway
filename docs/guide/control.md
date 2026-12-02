@@ -216,7 +216,8 @@ goes by name too. A deleted scene's references are left as they were
 
 Scenes and rundown segments can run commands as **cues** when they start
 (Edit layout → Also run…; More › Show tools › Rundown), e.g. a break scene that
-starts a Syrinscape mood and a "Back in" countdown.
+starts a Syrinscape mood and a "Back in" countdown. A scene's cues run however
+it's taken: by hand, from a controller, or by automatic switching.
 
 **MIDI** (macOS and Windows): pick the controller, then **＋ Add a mapping**, press
 **Learn** and hit the pad, key or fader. Pads can run any command above
