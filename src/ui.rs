@@ -575,6 +575,9 @@ impl App {
         cc.egui_ctx.set_zoom_factor(cfg.ui.scale.clamp(0.5, 3.0));
         let ctx = cc.egui_ctx.clone();
         let waker: Waker = Arc::new(move || ctx.request_repaint());
+        // Cmd+Q, Quit in the Dock and logging out come through the same
+        // "Quit while recording?" question as closing the window.
+        crate::platform::quit::install(waker.clone());
         let (requests_tx, requests_rx) = unbounded();
         let remote_shared = remote::RemoteShared::new(requests_tx.clone(), waker.clone());
         let syrinscape = control::syrinscape::Syrinscape::new(&cfg.syrinscape, waker.clone());
@@ -2512,6 +2515,36 @@ impl App {
 
     /// Going live by itself at the scheduled start time (if Cutaway is open
     /// then; up to ten minutes late, never later, and only once).
+    /// Closing the window (or Cmd+Q / Alt+F4, Quit in the Dock) mid-show
+    /// asks first, and so do changes still waiting for Apply (they'd be
+    /// lost). Minimised, the window comes back up so it can be answered.
+    fn close_guard(&mut self, ctx: &egui::Context) {
+        let ask = !self.quit_ok && (self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) || self.busy().is_some() || self.settings.as_ref().is_some_and(|w| w.waiting_for_apply().is_some()));
+        crate::platform::quit::set_ask_first(ask);
+        let window = ctx.input(|i| i.viewport().close_requested());
+        let outside = crate::platform::quit::take_request();
+        if !(window || outside) || self.quit_ok {
+            return;
+        }
+        if !ask {
+            // Quit from outside the window, with nothing running (any more):
+            // close as the window's button does.
+            if outside {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        }
+        if window {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        self.confirm = Some(Confirm::Quit);
+        if ctx.input(|i| i.viewport().minimized == Some(true)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
     fn scheduled_go_live(&mut self, ctx: &egui::Context) {
         let s = &self.cfg.schedule;
         let Some(at) = s.start_time() else { return };
@@ -2519,6 +2552,10 @@ impl App {
         // The countdown in the header ticks.
         if (s.go_live || !s.youtube_id.is_empty()) && left.num_seconds() > 0 && left.num_minutes() < 60 {
             ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        // (Woken in time for it, even minimised: nothing else may ask.)
+        if s.go_live && left.num_seconds() > 0 && self.scheduled_done.as_deref() != Some(s.start.as_str()) {
+            ctx.request_repaint_after(Duration::from_secs(left.num_seconds().clamp(1, 30) as u64));
         }
         if !s.go_live || left.num_seconds() > 0 || self.scheduled_done.as_deref() == Some(s.start.as_str()) {
             return;
@@ -6506,6 +6543,33 @@ impl eframe::App for App {
         if (self.remote.is_some() && self.remote_shared.wanted()) || self.midi.is_some() || self.osc.is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
+        // What has to happen on time, minimised or not: the question before
+        // quitting, keeping the computer awake, the engine finishing its
+        // start, saving settings, a macro's next step after a wait, and the
+        // scheduled start.
+        self.close_guard(ctx);
+        let busy = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
+        // No sleeping (computer or screens) while recording or live.
+        crate::platform::awake::keep_awake(busy);
+        self.tick_starting(ctx);
+        if !self.is_starting() {
+            // (The first look at the devices waits for the engine to finish opening its cameras.)
+            crate::devices::release_catalog();
+        }
+        self.autosave();
+        self.run_queued();
+        if let Some(d) = self.next_queued() {
+            ctx.request_repaint_after(d);
+        }
+        self.scheduled_go_live(ctx);
+        // Minimised, this only runs when something asks: so it's asked
+        // while any of that is still to come.
+        if busy || self.busy().is_some() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+        if let Some(since) = self.dirty_since {
+            ctx.request_repaint_after(Duration::from_secs(3).saturating_sub(since.elapsed()) + Duration::from_millis(50));
+        }
     }
 
     /// Each area's last tab and the first-show guide's progress, beside
@@ -6517,33 +6581,21 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        // Closing the window (or Cmd+Q / Alt+F4) mid-show asks first, and
-        // so do changes still waiting for Apply (they'd be lost).
         self.pass.set(ctx.cumulative_pass_nr());
         if let Some(w) = &self.settings {
             w.begin_pass(ctx.cumulative_pass_nr());
         }
-        let closing = ctx.input(|i| i.viewport().close_requested()) && !self.quit_ok;
-        if closing && (self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) || self.busy().is_some() || self.settings.as_ref().is_some_and(|w| w.waiting_for_apply().is_some())) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm = Some(Confirm::Quit);
-        }
+        // (The question before quitting, keeping awake, the engine's start,
+        // autosave, macro waits and the scheduled start run in `logic`, so
+        // they keep going while the window is minimised.)
         // The latest settings step's result, for an Undo of only that step.
         self.history.settle(&self.cfg);
-        // No sleeping (computer or screens) while recording or live.
-        crate::platform::awake::keep_awake(self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()));
         self.fit_first_window(&ctx);
         self.watch_guest_link();
         if crate::secrets::take_write_failure() {
             let place = if cfg!(windows) { "Credential Manager" } else { "Keychain" };
             self.toast(format!("Cutaway couldn't use the {place}, so your stream keys and passwords are saved in the settings file on this computer. Allow Cutaway to use the {place} to keep them there instead."), true);
         }
-        self.tick_starting(&ctx);
-        if !self.is_starting() {
-            // (The first look at the devices waits for the engine to finish opening its cameras.)
-            crate::devices::release_catalog();
-        }
-        self.autosave();
         if let Some(w) = self.fat_warning.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.fat_warning = None;
             self.toast(w, true);
@@ -6551,12 +6603,8 @@ impl eframe::App for App {
         if let Some(e) = self.saver.take_failure() {
             self.log(LogLevel::Warning, format!("Couldn't save settings: {e}"));
         }
-        // Controllers' commands, the engine's status and the published state
-        // are handled in `logic`, which runs just before this.
-        self.run_queued();
-        if let Some(d) = self.next_queued() {
-            ctx.request_repaint_after(d);
-        }
+        // Controllers' commands, the engine's status, the published state
+        // and queued commands are handled in `logic`, which runs just before this.
         self.tick_uploads();
         self.tick_ndi(&ctx);
         // Edit layout just opened (E, the tab, a link): mid-show it edits
@@ -6573,7 +6621,6 @@ impl eframe::App for App {
         }
         self.handle_keys(&ctx);
         self.run_self_test(&ctx);
-        self.scheduled_go_live(&ctx);
         let busy = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
         if !busy && crate::platform::permissions_changed() {
             self.start_engine();

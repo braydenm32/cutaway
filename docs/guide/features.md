@@ -180,12 +180,17 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
 - **FAT32 drives:** starting a recording on a drive formatted as FAT32 (common on
   older USB sticks and SD cards) warns straight away: no file there can be
   bigger than 4 GB, so a long take would stop. Use exFAT, APFS or NTFS.
-- **No accidental quits:** closing the window (or Cmd+Q, Alt+F4) while
-  recording or live, or while a recording is still saving, the podcast copy is
-  being made or an upload is running, asks first. Quitting anyway finishes
+- **No accidental quits:** closing the window (or Cmd+Q, Quit in the Dock,
+  Alt+F4) while recording or live, or while a recording is still saving, the
+  podcast copy is being made or an upload is running, asks first, even with
+  the window minimised (it comes back up to ask). Quitting anyway finishes
   and saves the recording and ends the broadcast; a podcast copy being made
   stops and isn't saved (Mix.wav is kept). **Restart to update** waits
-  for all of these too.
+  for all of these too. Logging out or shutting down the Mac doesn't wait
+  for an answer: Cutaway finishes and saves the recording and ends the
+  broadcast, then quits.
+- **Minimised:** a scheduled start, a macro's waits, saving your changes and
+  keeping the computer awake all carry on while the window is minimised.
 - **Desk changes are kept:** fader levels, inputs on or off, the
   transition, the right-hand column and your scene edits are saved a few
   seconds after you make them, so a crash doesn't lose them.
