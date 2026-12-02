@@ -718,6 +718,30 @@ pub fn scene_uses(cfg: &Config, names: &[String], i: usize) -> Vec<String> {
 pub struct Request {
     pub action: Action,
     pub reply: Option<Sender<Result<String, String>>>,
+    /// When the one who asked stops waiting for the answer (the phone and
+    /// Stream Deck then say Cutaway didn't answer), if they wait.
+    pub deadline: Option<std::time::Instant>,
+}
+
+impl Request {
+    /// A command for the picture (a scene, a take, the transition, fade to
+    /// black, a macro) that reaches the desk after the one who asked was
+    /// told it didn't answer (the desk was held up, say by a file picker):
+    /// it isn't done late. Three scenes tapped meanwhile would otherwise
+    /// flicker through on air one after another.
+    pub fn too_late(&self, now: std::time::Instant) -> bool {
+        self.deadline.is_some_and(|d| now >= d) && self.action.switches()
+    }
+}
+
+impl Action {
+    /// Changes what's on air or in preview.
+    pub fn switches(&self) -> bool {
+        matches!(
+            self,
+            Action::Scene(_) | Action::CutTo(_) | Action::Preview(_) | Action::Press(_) | Action::PreviewMode(_) | Action::Take | Action::Cut | Action::Back | Action::Transition(_) | Action::Source(_) | Action::Ftb(_) | Action::Macro(_)
+        )
+    }
 }
 
 /// Commands worth offering in pickers (MIDI learn, the remote), as
@@ -806,6 +830,24 @@ pub fn suggestions(cfg: &Config) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn late_switching_requests_are_dropped() {
+        use super::{Action, Request};
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let req = |cmd: &str, deadline| Request { action: Action::parse(cmd).unwrap(), reply: None, deadline };
+        let gone = Some(now - Duration::from_secs(1));
+        for cmd in ["scene:2", "cut:3", "preview:2", "press:1", "take", "cut", "back", "transition:mix", "source:2", "ftb:on", "preview:on", "macro:Intro"] {
+            assert!(req(cmd, gone).too_late(now), "{cmd}");
+            assert!(!req(cmd, Some(now + Duration::from_secs(1))).too_late(now), "{cmd} in time");
+            assert!(!req(cmd, None).too_late(now), "{cmd} from MIDI or OSC: nobody waits");
+        }
+        // Not about the picture: still done.
+        for cmd in ["marker", "record:off", "audio:1:off", "graphic:Logo:on", "pad:1"] {
+            assert!(!req(cmd, gone).too_late(now), "{cmd}");
+        }
+    }
+
     /// The packed plugin people install (and the release carries) is the
     /// plugin folder as it is now: change the folder, run streamdeck/pack.sh.
     #[test]

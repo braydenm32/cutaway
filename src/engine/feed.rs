@@ -71,6 +71,12 @@ fn pacer_room(latency: Ns) -> usize {
     (ms * 60 / 1000 * 5 / 4 + 8).clamp(16, 120)
 }
 
+/// A picture this far ahead of now (more than the buffer, with room for
+/// jitter) has a nonsense time and is dropped.
+fn too_far_ahead(wait: Ns, latency: Ns) -> bool {
+    wait > latency.max(0) + 2 * NS_PER_SEC
+}
+
 impl Pacer {
     pub fn new(slot: Arc<SourceSlot>, stop: Arc<AtomicBool>, latency: Ns) -> Pacer {
         let (tx, rx): (Sender<VideoFrame>, Receiver<VideoFrame>) = bounded(pacer_room(latency));
@@ -79,8 +85,7 @@ impl Pacer {
             .spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     let Ok(f) = rx.recv_timeout(Duration::from_millis(100)) else { continue };
-                    let wait = f.pts - clock::now();
-                    if wait > 2 * NS_PER_SEC {
+                    if too_far_ahead(f.pts - clock::now(), latency) {
                         continue; // nonsense time: drop
                     }
                     clock::sleep_until(f.pts);
@@ -323,5 +328,16 @@ mod tests {
         assert_eq!(pacer_room(500_000_000), 45);
         assert!(pacer_room(1_000_000_000) >= 60 + 8);
         assert_eq!(pacer_room(5_000_000_000), 120);
+    }
+
+    #[test]
+    fn pacer_keeps_pictures_within_a_long_buffer() {
+        // A 3 s buffer puts every picture about 3 s ahead: keep them.
+        assert!(!too_far_ahead(3 * NS_PER_SEC, 3 * NS_PER_SEC));
+        assert!(!too_far_ahead(4_500_000_000, 3 * NS_PER_SEC));
+        assert!(!too_far_ahead(300_000_000, 300_000_000));
+        // Far beyond the buffer is a broken time.
+        assert!(too_far_ahead(2_400_000_000, 300_000_000));
+        assert!(too_far_ahead(6 * NS_PER_SEC, 3 * NS_PER_SEC));
     }
 }

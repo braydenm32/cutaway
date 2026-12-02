@@ -26,15 +26,29 @@ const MF_VERSION: u32 = (0x0002 << 16) | 0x0070;
 pub fn attach_console() {
     use windows::Win32::Foundation::GENERIC_WRITE;
     use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_WRITE, OPEN_EXISTING};
-    use windows::Win32::System::Console::{AttachConsole, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    use windows::Win32::System::Console::{AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
     // SAFETY: plain Win32 calls; the console handle stays open.
     unsafe {
+        // Output already going somewhere (a pipe or a file: the updater
+        // reading a new version's --version) stays there.
+        let unset = |which| GetStdHandle(which).is_err();
+        let (out, err) = (unset(STD_OUTPUT_HANDLE), unset(STD_ERROR_HANDLE));
+        if !out && !err {
+            return;
+        }
         if AttachConsole(ATTACH_PARENT_PROCESS).is_err() {
             return;
         }
         if let Ok(h) = CreateFileW(windows::core::w!("CONOUT$"), GENERIC_WRITE.0, FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None) {
-            let _ = SetStdHandle(STD_OUTPUT_HANDLE, h);
-            let _ = SetStdHandle(STD_ERROR_HANDLE, h);
+            if out {
+                let _ = SetStdHandle(STD_OUTPUT_HANDLE, h);
+            }
+            if err {
+                let _ = SetStdHandle(STD_ERROR_HANDLE, h);
+            }
+        }
+        if !out {
+            return;
         }
     }
     println!();

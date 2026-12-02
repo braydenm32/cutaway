@@ -95,6 +95,24 @@ pub fn fmt_left(secs: f64) -> String {
     }
 }
 
+/// The drive's space available for important use (as Finder counts it:
+/// purgeable space included), if macOS says.
+#[cfg(target_os = "macos")]
+fn mac_free_for_important_use(path: &Path) -> Option<u64> {
+    use objc2_foundation::{NSNumber, NSString, NSURLVolumeAvailableCapacityForImportantUsageKey, NSURL};
+    let path = path.to_str()?;
+    objc2::rc::autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+        let mut value = None;
+        // SAFETY: the key is a Foundation constant; its value is an
+        // NSNumber, which is checked below.
+        unsafe { url.getResourceValue_forKey_error(&mut value, NSURLVolumeAvailableCapacityForImportantUsageKey) }.ok()?;
+        let n = value?.downcast::<NSNumber>().ok()?;
+        let v = n.longLongValue();
+        (v > 0).then_some(v as u64)
+    })
+}
+
 /// Free and total bytes on the drive holding `path` (or its nearest
 /// existing parent).
 pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
@@ -112,7 +130,12 @@ pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
             return None;
         }
         let unit = st.f_frsize as u64;
-        Some((st.f_bavail as u64 * unit, st.f_blocks as u64 * unit))
+        let (free, total) = (st.f_bavail as u64 * unit, st.f_blocks as u64 * unit);
+        // On a Mac, the space Finder shows: what macOS would free up
+        // (snapshots, caches) counts as free, as it's let go of when needed.
+        #[cfg(target_os = "macos")]
+        let free = mac_free_for_important_use(&p).map_or(free, |f| f.max(free).min(total));
+        Some((free, total))
     }
     #[cfg(windows)]
     {
@@ -189,6 +212,30 @@ pub fn fat_warning(path: &Path) -> String {
         "The recording drive ({}) is formatted as FAT32, where no file can be bigger than 4 GB: a recording stops when its first file gets there (often 20 to 40 minutes). Record to another drive, or reformat this one as exFAT (or APFS / NTFS)",
         path.display()
     )
+}
+
+/// The same for the backup drive: the main recording is fine, but every
+/// backup file stops at 4 GB.
+pub fn fat_backup_warning(path: &Path) -> String {
+    format!(
+        "The backup drive ({}) is formatted as FAT32, where no file can be bigger than 4 GB: each backup file stops when it gets there (the program often in under half an hour). Back up to another drive, or reformat this one as exFAT (or APFS / NTFS)",
+        path.display()
+    )
+}
+
+/// The FAT32 warnings for a recording to `folder` with backup `backup`
+/// (`is_fat` tells whether a folder's drive is FAT32).
+pub fn fat_warnings(folder: &Path, backup: Option<&Path>, is_fat: impl Fn(&Path) -> bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if is_fat(folder) {
+        out.push(fat_warning(folder));
+    }
+    if let Some(b) = backup.filter(|b| !b.as_os_str().is_empty()) {
+        if is_fat(b) {
+            out.push(fat_backup_warning(b));
+        }
+    }
+    out
 }
 
 /// Bytes per second a take writes with these settings (main drive).
@@ -453,12 +500,19 @@ impl TakeMonitor {
 }
 
 /// Everything in a take's folder, its Proxies, Clips and Guests folders
-/// included.
+/// included. Each file's size is asked of the file itself: on Windows the
+/// directory listing's size (`DirEntry::metadata`) is often not updated
+/// for a file still being written, which made the write rate (and "time
+/// left") come out far too low.
 pub fn folder_size(dir: &Path) -> u64 {
     fn walk(dir: &Path, depth: u32) -> u64 {
         let Ok(d) = std::fs::read_dir(dir) else { return 0 };
         d.flatten()
-            .filter_map(|e| Some((e.path(), e.metadata().ok()?)))
+            .filter_map(|e| {
+                let p = e.path();
+                let m = std::fs::symlink_metadata(&p).ok()?;
+                Some((p, m))
+            })
             .map(|(p, m)| if m.is_dir() { if depth < 3 { walk(&p, depth + 1) } else { 0 } } else { m.len() })
             .sum()
     }
@@ -601,6 +655,37 @@ impl HealthMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The backup drive is checked for FAT32 too.
+    #[test]
+    fn fat_backup_is_warned_about() {
+        let (main, usb) = (Path::new("/rec"), Path::new("/Volumes/USB"));
+        let fat = |p: &Path| p == usb;
+        assert!(fat_warnings(main, None, fat).is_empty());
+        let w = fat_warnings(main, Some(usb), fat);
+        assert_eq!(w.len(), 1);
+        assert!(w[0].starts_with("The backup drive (/Volumes/USB) is formatted as FAT32"), "{w:?}");
+        assert_eq!(fat_warnings(usb, Some(main), fat).len(), 1);
+        assert!(fat_warnings(main, Some(Path::new("")), |_| true).len() == 1, "no backup set");
+    }
+
+    /// Files still open for writing count at their size so far, in
+    /// subfolders too.
+    #[test]
+    fn folder_size_counts_files_being_written() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("cutaway-folder-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Proxies")).unwrap();
+        let mut open = std::fs::File::create(dir.join("Cam 1.mp4")).unwrap();
+        open.write_all(&[0; 1000]).unwrap();
+        std::fs::write(dir.join("Proxies").join("Cam 1.mp4"), [0; 200]).unwrap();
+        assert_eq!(folder_size(&dir), 1200);
+        open.write_all(&[0; 500]).unwrap();
+        assert_eq!(folder_size(&dir), 1700);
+        drop(open);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// No sound: counted from the take's start or the last sound, alerted
     /// once, and again only after the sound came back and went again.

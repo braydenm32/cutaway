@@ -378,6 +378,18 @@ pub fn screen_key(id: &str) -> String {
     format!("{id}.screen")
 }
 
+/// The hub ids of every guest, phone and guest-screen spot in `sources`.
+fn spot_ids(sources: &[SourceConfig]) -> std::collections::HashSet<String> {
+    sources
+        .iter()
+        .filter_map(|s| match (s.guest_screen_id(), s.link_id()) {
+            (Some(of), _) => Some(screen_key(of)),
+            (None, Some((id, _))) => Some(id.to_string()),
+            (None, None) => None,
+        })
+        .collect()
+}
+
 /// A new link id: 12 random letters and digits.
 pub fn new_id() -> String {
     let mut b = [0u8; 12];
@@ -478,6 +490,19 @@ impl GuestHub {
             return;
         }
         inner.cfg = g;
+        // A guest whose spot was removed (or isn't in this show) is hung up
+        // on: otherwise their call stays open, still hearing and seeing the
+        // show, with nothing on the desk to kick them with.
+        let spots = spot_ids(&cfg.sources);
+        let gone: Vec<String> = inner.conns.keys().filter(|id| !spots.contains(*id)).cloned().collect();
+        let gone: Vec<Conn> = gone.iter().filter_map(|id| inner.conns.remove(id)).collect();
+        drop(inner);
+        if !gone.is_empty() {
+            for c in gone {
+                self.close_conn(c);
+            }
+            self.wake();
+        }
     }
 
     /// Cutaway is quitting: close the tunnel (its program would otherwise
@@ -1388,29 +1413,36 @@ async fn receive_audio(hub: Arc<GuestHub>, id: String, track: Arc<dyn TrackRemot
     let Ok(mut dec) = super::opus::Decoder::new() else { return };
     let mut clock = RtpClock::new(48_000);
     let mut mix = None;
-    let mut last_seq: Option<u16> = None;
+    let mut last: Option<(u16, u32)> = None;
     while let Some(ev) = track.poll().await {
         let TrackRemoteEvent::OnRtpPacket(packet) = ev else { continue };
-        let seq = packet.header.sequence_number;
-        // A gap: let the decoder fill it in.
-        if let Some(prev) = last_seq {
+        let (seq, ts) = (packet.header.sequence_number, packet.header.timestamp);
+        // A gap: let the decoder fill it in, each lost packet as long as
+        // it was, played just before this one (so the sound stays smooth
+        // and on time).
+        let mut filled = Vec::new();
+        if let Some((prev, prev_ts)) = last {
             let missing = seq.wrapping_sub(prev).wrapping_sub(1);
             if missing > 0 && missing < 5 {
+                let each = super::opus::lost_packet_samples(ts.wrapping_sub(prev_ts), missing as u32);
                 for _ in 0..missing {
-                    let _ = dec.decode(None);
+                    filled.extend(dec.decode_lost(each));
                 }
             } else if missing >= 0x8000 {
                 continue; // old, already played
             }
         }
-        last_seq = Some(seq);
-        let pts = clock.host(packet.header.timestamp);
+        last = Some((seq, ts));
+        let pts = clock.host(ts);
         let pcm = dec.decode(Some(&packet.payload));
-        if pcm.is_empty() {
-            continue;
-        }
         if let Some((feeder, _)) = hub.feeder_of(&id) {
-            feeder.lock_ok().pcm(pts, 48_000, 2, &pcm, &mut mix);
+            let mut f = feeder.lock_ok();
+            if !filled.is_empty() {
+                f.pcm(pts - (filled.len() / 2) as i64 * NS_PER_SEC / 48_000, 48_000, 2, &filled, &mut mix);
+            }
+            if !pcm.is_empty() {
+                f.pcm(pts, 48_000, 2, &pcm, &mut mix);
+            }
         }
     }
 }
@@ -1645,7 +1677,8 @@ pub fn start_source(cfg: &SourceConfig, slot: Arc<SourceSlot>, audio: Arc<AudioH
                 }
                 let mut f = shown.as_ref().unwrap().1.detached();
                 f.pts = clock::now();
-                slot.push(f);
+                // (The slate alone leaves the source offline.)
+                slot.push_standin(f);
             }
             std::thread::sleep(Duration::from_millis(400));
         }
@@ -1714,6 +1747,15 @@ mod tests {
         let s = hub().start_server(port, false).expect("the port is free again");
         drop(s);
         assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+    }
+
+    #[test]
+    fn spots_by_their_hub_ids() {
+        let s = |device: &str| SourceConfig { name: device.into(), device: device.into(), ..Default::default() };
+        let ids = spot_ids(&[s("guest:abc"), s("phone:def"), s("guest-screen:abc"), s("FaceTime HD Camera")]);
+        let mut ids: Vec<String> = ids.into_iter().collect();
+        ids.sort();
+        assert_eq!(ids, vec!["abc".to_string(), screen_key("abc"), "def".to_string()]);
     }
 
     #[test]
@@ -1962,6 +2004,14 @@ mod tests {
         assert!(not_the_slate(&slot, 320, 180) >= 4, "the phone's picture");
         let g = h.guests().into_iter().find(|g| g.id == id).unwrap();
         assert!(g.camera);
+        // Settings applied with its spot still there: still on.
+        cfg.sources = vec![src.clone()];
+        h.apply(&cfg, Arc::new(|| {}));
+        assert!(h.guests().into_iter().find(|g| g.id == id).is_some_and(|g| g.connected));
+        // Its spot removed: the phone is hung up on, not left connected.
+        cfg.sources.clear();
+        h.apply(&cfg, Arc::new(|| {}));
+        assert!(h.guests().into_iter().find(|g| g.id == id).is_some_and(|g| !g.connected && !g.connecting));
         cfg.guests.enabled = false;
         h.apply(&cfg, Arc::new(|| {}));
         drop(running);

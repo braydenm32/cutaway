@@ -177,6 +177,20 @@ pub fn readback_nv12(data: &[u8], pitch: usize, w: usize, h: usize, pts: Ns) -> 
     Some(VideoFrame { width: w as u32, height: h as u32, pts, pixels: Arc::new(Pixels::Nv12 { y, y_stride: w, uv, uv_stride: w, recycle: true }), serial: 0 })
 }
 
+/// NV12 planes `w`×`h` (rows `w` bytes; `h / 2` chroma rows) cut to an
+/// even size, as pictures here are: the last column and row of an odd-sized
+/// camera mode go (otherwise the rows would be read at the wrong width and
+/// the picture would come out sheared).
+#[cfg_attr(not(windows), allow(dead_code))] // (used by Windows cameras)
+pub fn even_nv12(y: Vec<u8>, uv: Vec<u8>, w: usize, h: usize) -> (Vec<u8>, Vec<u8>, usize, usize) {
+    let (ew, eh) = (w & !1, h & !1);
+    if (ew, eh) == (w, h) {
+        return (y, uv, w, h);
+    }
+    let rows = |plane: &[u8], n: usize| plane.chunks(w.max(1)).take(n).flat_map(|r| r[..ew.min(r.len())].iter().copied()).collect::<Vec<u8>>();
+    (rows(&y, eh), rows(&uv, eh / 2), ew, eh)
+}
+
 /// Free readback buffers that haven't been needed for a while.
 pub fn trim_readback_buffers() {
     pool::trim();
@@ -693,6 +707,16 @@ mod convert_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn odd_sized_pictures_are_cut_even() {
+        // 3×3: Y rows "abc", chroma one row of 3 bytes.
+        let (y, uv, w, h) = even_nv12(b"abcdefghi".to_vec(), b"UVX".to_vec(), 3, 3);
+        assert_eq!((y.as_slice(), uv.as_slice(), w, h), (&b"abde"[..], &b"UV"[..], 2, 2));
+        // Even already: untouched.
+        let (y, uv, w, h) = even_nv12(vec![1; 8], vec![2; 4], 4, 2);
+        assert_eq!((y.len(), uv.len(), w, h), (8, 4, 4, 2));
+    }
 
     #[test]
     fn readback_nv12_drops_the_row_padding() {

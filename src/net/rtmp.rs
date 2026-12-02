@@ -147,20 +147,27 @@ impl RtmpPublisher {
     pub fn connect(url: &str, timeout: Duration) -> Result<RtmpPublisher> {
         let mut p = Self::open(url, timeout)?;
         let deadline = Instant::now() + timeout;
-        let key = p.url.stream.clone();
-        p.command("releaseStream", &[Amf::Null, Amf::Str(key.clone())], 0)?;
-        p.command("FCPublish", &[Amf::Null, Amf::Str(key.clone())], 0)?;
-        let create = p.command("createStream", &[Amf::Null], 0)?;
-        let reply = p.wait_result(create, deadline).context("createStream failed")?;
-        p.stream_id = reply.get(3).and_then(|v| v.as_f64()).unwrap_or(1.0) as u32;
-        let sid = p.stream_id;
-        p.command("publish", &[Amf::Null, Amf::Str(key), Amf::str("live")], sid)?;
+        p.publish(deadline).map_err(hung_up_on_key)?;
+        p.conn.tcp().set_read_timeout(Some(Duration::from_millis(1)))?;
+        Ok(p)
+    }
+
+    /// Send the stream key and wait for NetStream.Publish.Start.
+    fn publish(&mut self, deadline: Instant) -> Result<()> {
+        let key = self.url.stream.clone();
+        self.command("releaseStream", &[Amf::Null, Amf::Str(key.clone())], 0)?;
+        self.command("FCPublish", &[Amf::Null, Amf::Str(key.clone())], 0)?;
+        let create = self.command("createStream", &[Amf::Null], 0)?;
+        let reply = self.wait_result(create, deadline).context("createStream failed")?;
+        self.stream_id = reply.get(3).and_then(|v| v.as_f64()).unwrap_or(1.0) as u32;
+        let sid = self.stream_id;
+        self.command("publish", &[Amf::Null, Amf::Str(key), Amf::str("live")], sid)?;
         // Wait for NetStream.Publish.Start.
         loop {
             if Instant::now() > deadline {
                 bail!("timed out waiting for the server to accept the stream");
             }
-            let Some(m) = p.read_message(deadline)? else { continue };
+            let Some(m) = self.read_message(deadline)? else { continue };
             if m.kind == MSG_COMMAND {
                 let v = Amf::decode_all(&m.payload);
                 let name = v.first().and_then(|x| x.as_str()).unwrap_or("");
@@ -179,8 +186,7 @@ impl RtmpPublisher {
                 }
             }
         }
-        p.conn.tcp().set_read_timeout(Some(Duration::from_millis(1)))?;
-        Ok(p)
+        Ok(())
     }
 
     /// Connect, handshake and `connect` to the application.
@@ -509,9 +515,32 @@ impl RtmpPublisher {
     }
 }
 
+/// Some services (Twitch among them) refuse a wrong stream key by simply
+/// hanging up once it's sent, without saying why: say that, so it's taken
+/// as a key problem rather than the internet connection.
+fn hung_up_on_key(e: anyhow::Error) -> anyhow::Error {
+    let raw = format!("{e:#}");
+    if raw.contains("the server closed the connection") || raw.contains("connection lost") {
+        anyhow!("the server hung up when it was sent the stream key ({raw})")
+    } else {
+        e
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hanging_up_on_the_key_says_so() {
+        let e = hung_up_on_key(anyhow!("the server closed the connection"));
+        assert!(e.to_string().starts_with("the server hung up when it was sent the stream key"), "{e}");
+        let e = hung_up_on_key(anyhow!("connection lost: connection reset by peer"));
+        assert!(e.to_string().contains("hung up when it was sent the stream key"), "{e}");
+        // Anything else stays as it was.
+        let e = hung_up_on_key(anyhow!("timed out waiting for the server to accept the stream"));
+        assert_eq!(e.to_string(), "timed out waiting for the server to accept the stream");
+    }
 
     #[test]
     fn urls() {

@@ -64,6 +64,59 @@ pub fn list_audio_devices() -> Vec<DeviceInfo> {
     inputs().into_iter().map(|(_, info, _)| info).collect()
 }
 
+/// The sample format to open a stream in: f32 when the device offers it at
+/// this rate (CoreAudio and Windows audio always do), otherwise the
+/// device's own format. ASIO drivers only take their native format,
+/// usually 32-bit integer, and refuse a stream asked for in anything else.
+pub(crate) fn stream_format<I: Iterator<Item = cpal::SupportedStreamConfigRange>>(configs: I, rate: u32, native: cpal::SampleFormat) -> cpal::SampleFormat {
+    let mut configs = configs;
+    if configs.any(|c| c.sample_format() == cpal::SampleFormat::F32 && c.min_sample_rate() <= rate && c.max_sample_rate() >= rate) {
+        cpal::SampleFormat::F32
+    } else {
+        native
+    }
+}
+
+/// Builds an input stream in `format` and hands `data` the samples as f32.
+pub(crate) fn build_input_f32<D, E>(device: &cpal::Device, config: cpal::StreamConfig, format: cpal::SampleFormat, data: D, error: E) -> Result<cpal::Stream>
+where
+    D: FnMut(&[f32], &cpal::InputCallbackInfo) + Send + 'static,
+    E: FnMut(cpal::Error) + Send + 'static,
+{
+    fn typed<T, D, E>(device: &cpal::Device, config: cpal::StreamConfig, mut data: D, error: E) -> Result<cpal::Stream>
+    where
+        T: cpal::SizedSample,
+        f32: cpal::FromSample<T>,
+        D: FnMut(&[f32], &cpal::InputCallbackInfo) + Send + 'static,
+        E: FnMut(cpal::Error) + Send + 'static,
+    {
+        let mut buf: Vec<f32> = Vec::new();
+        let stream = device.build_input_stream::<T, _, _>(
+            config,
+            move |input: &[T], info: &cpal::InputCallbackInfo| {
+                buf.clear();
+                buf.extend(input.iter().map(|&s| <f32 as cpal::FromSample<T>>::from_sample_(s)));
+                data(&buf, info);
+            },
+            error,
+            None,
+        )?;
+        Ok(stream)
+    }
+    use cpal::SampleFormat as F;
+    match format {
+        F::F32 => Ok(device.build_input_stream::<f32, _, _>(config, data, error, None)?),
+        F::F64 => typed::<f64, _, _>(device, config, data, error),
+        F::I32 => typed::<i32, _, _>(device, config, data, error),
+        F::I24 => typed::<cpal::I24, _, _>(device, config, data, error),
+        F::I16 => typed::<i16, _, _>(device, config, data, error),
+        F::I8 => typed::<i8, _, _>(device, config, data, error),
+        F::U16 => typed::<u16, _, _>(device, config, data, error),
+        F::U8 => typed::<u8, _, _>(device, config, data, error),
+        other => Err(anyhow!("its sample format ({other}) isn't supported")),
+    }
+}
+
 /// Keeps the input running; the stream lives on its own thread (CoreAudio
 /// streams must be dropped where they were made).
 struct InputRunning {
@@ -118,9 +171,12 @@ pub fn open_audio_input(dev: Option<&DeviceInfo>, channels: u32, sink: AudioSink
             let config = cpal::StreamConfig { channels: dev_channels, sample_rate: rate, buffer_size: cpal::BufferSize::Default };
             let ch = dev_channels as usize;
             let k = keep as usize;
-            let stream = device.build_input_stream::<f32, _, _>(
+            let format = stream_format(device.supported_input_configs()?, rate, base.sample_format());
+            let stream = build_input_f32(
+                &device,
                 config,
-                move |data, info| {
+                format,
+                move |data: &[f32], info: &cpal::InputCallbackInfo| {
                     let frames = data.len() / ch;
                     // CoreAudio and WASAPI stamp input with host time, the
                     // same clock as everything else; ASIO audio is stamped
@@ -143,7 +199,6 @@ pub fn open_audio_input(dev: Option<&DeviceInfo>, channels: u32, sink: AudioSink
                     sink(AudioBlock { pts, rate, channels: k as u16, samples });
                 },
                 |e| eprintln!("audio input: {e}"),
-                None,
             )?;
             stream.play()?;
             Ok((stream, name, rate, keep))

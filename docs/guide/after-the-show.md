@@ -18,7 +18,9 @@ it: a project, the YouTube Data API and/or Google Drive API turned on, and a
   folder per take (inside a "Cutaway" folder).
 - An **Upload** button appears in the main window's Uploads panel (and on
   the Recording saved card) when a recording is saved (and its podcast made); send an
-  older take from **Record & stream › Recordings**, or uploads start straight away if you choose. They go on in the
+  older take from **Record & stream › Recordings**, or uploads start by themselves if you choose (if you're
+  still streaming, or recording again, they wait until the show ends, so they
+  never take the stream's connection). They go on in the
   background, one at a time, with their progress, and pick up again if the
   connection drops.
 - **Quitting doesn't lose them.** The queue is kept in `uploads.json` beside

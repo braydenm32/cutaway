@@ -705,6 +705,10 @@ pub fn explain_failure(raw: &str, service: Service) -> (String, bool) {
         };
         return (text, true);
     }
+    if has(&["hung up when it was sent the stream key"]) {
+        let text = format!("{name} closed the connection when Cutaway sent the stream key. Check the key: copy a fresh one from {} and paste it in Record & stream › Streaming.", service.key_where());
+        return (text, true);
+    }
     if has(&["the address must", "the address has", "the address needs", "incomplete rtmp address", "bad port"]) {
         return (format!("The server address isn't right ({raw}). Fix it in Record & stream › Streaming."), true);
     }
@@ -973,6 +977,11 @@ mod tests {
         assert!(!hopeless && text.starts_with("Can't find the server"));
         let (_, hopeless) = explain_failure("the address must start with rtmp:// or rtmps://", Service::CustomRtmp);
         assert!(hopeless);
+        // Twitch hangs up on a wrong key without a word: that's the key too.
+        let (text, hopeless) = explain_failure("the server hung up when it was sent the stream key (the server closed the connection)", Service::Twitch);
+        assert!(hopeless && text.starts_with("Twitch closed the connection when Cutaway sent the stream key") && text.contains("Creator Dashboard"), "{text}");
+        let (text, hopeless) = explain_failure("connection lost: broken pipe", Service::Twitch);
+        assert!(!hopeless && text.starts_with("The connection dropped"), "{text}");
         let (text, hopeless) = explain_failure("something odd", Service::CustomRtmp);
         assert_eq!((text.as_str(), hopeless), ("Something odd", false));
     }

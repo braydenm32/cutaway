@@ -266,7 +266,10 @@ pub struct Osc {
     thread: Option<JoinHandle<()>>,
     feedback: Option<(UdpSocket, std::net::SocketAddr)>,
     sent: HashMap<String, Vec<Arg>>,
-    last_full: Instant,
+    /// When everything was last sent (None: not yet). (Not "now minus a
+    /// minute": on Windows that's before the clock starts, soon after boot,
+    /// and panics.)
+    last_full: Option<Instant>,
     pub port: u16,
 }
 
@@ -277,6 +280,11 @@ impl Drop for Osc {
             let _ = t.join();
         }
     }
+}
+
+/// Whether everything is sent again: the first time, then every 5 s.
+fn full_due(last: Option<Instant>) -> bool {
+    last.is_none_or(|t| t.elapsed() > Duration::from_secs(5))
 }
 
 impl Osc {
@@ -299,7 +307,7 @@ impl Osc {
                     let Some(parsed) = command_for(&m) else { continue };
                     match parsed {
                         Ok(action) => {
-                            let _ = requests.send(Request { action, reply: None });
+                            let _ = requests.send(Request { action, reply: None, deadline: None });
                             waker();
                         }
                         Err(e) => {
@@ -327,16 +335,16 @@ impl Osc {
                 .context("no IPv4 address for the OSC feedback host")?;
             Some((UdpSocket::bind(("0.0.0.0", 0))?, addr))
         };
-        Ok(Osc { stop, thread: Some(thread), feedback, sent: HashMap::new(), last_full: Instant::now() - Duration::from_secs(60), port: cfg.port })
+        Ok(Osc { stop, thread: Some(thread), feedback, sent: HashMap::new(), last_full: None, port: cfg.port })
     }
 
     /// Send what changed since last time (everything every few seconds,
     /// for controllers that joined late).
     pub fn feedback(&mut self, s: &ShowState) {
         let Some((sock, to)) = &self.feedback else { return };
-        let full = self.last_full.elapsed() > Duration::from_secs(5);
+        let full = full_due(self.last_full);
         if full {
-            self.last_full = Instant::now();
+            self.last_full = Some(Instant::now());
         }
         for m in state_messages(s) {
             if !full && self.sent.get(&m.addr) == Some(&m.args) {
@@ -352,6 +360,12 @@ impl Osc {
 mod tests {
     use super::super::{MediaCmd, Target, Toggle};
     use super::*;
+
+    #[test]
+    fn everything_is_sent_first_then_every_few_seconds() {
+        assert!(full_due(None));
+        assert!(!full_due(Some(Instant::now())));
+    }
 
     fn m(addr: &str, args: Vec<Arg>) -> Message {
         Message { addr: addr.into(), args }

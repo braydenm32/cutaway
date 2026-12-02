@@ -193,15 +193,18 @@ fn display_of(content: &SCShareableContent, frame: CGRect) -> Option<Retained<SC
     inside.or_else(|| displays.firstObject())
 }
 
-/// A display by the name `displays` gives it (the main one if it's gone).
+/// A display by the name `displays` gives it, or the main one. A chosen
+/// display that's gone is an error, never another screen.
 fn find_display(content: &SCShareableContent, name: Option<&str>) -> Result<Retained<SCDisplay>> {
     let displays = unsafe { content.displays() };
     let list = crate::platform::displays::list();
-    let wanted = name.and_then(|n| list.iter().find(|d| d.name == n)).or_else(|| list.iter().find(|d| d.main)).map(|d| d.id as u32);
-    wanted
-        .and_then(|id| displays.iter().find(|d| unsafe { d.displayID() } == id))
-        .or_else(|| displays.firstObject())
-        .ok_or_else(|| anyhow!("no display found"))
+    let wanted = capture::pick_display(&list, name)?.map(|d| d.id as u32);
+    let found = wanted.and_then(|id| displays.iter().find(|d| unsafe { d.displayID() } == id));
+    match (found, name) {
+        (Some(d), _) => Ok(d),
+        (None, Some(n)) => Err(anyhow!("the display \"{n}\" isn't connected")),
+        (None, None) => displays.firstObject().ok_or_else(|| anyhow!("no display found")),
+    }
 }
 
 /// What to capture, and how big its picture is (in points).
@@ -217,7 +220,7 @@ fn filter_for(content: &SCShareableContent, target: &ScreenTarget) -> Result<(Re
         ScreenTarget::Window { app, title } => {
             let windows: Vec<_> = listable_windows(content).into_iter().filter(|(_, a)| app_id(a) == *app).collect();
             let titled: Vec<(usize, String)> = windows.iter().enumerate().map(|(i, (w, _))| (i, window_title(w))).collect();
-            let i = capture::best_window(&titled, title).ok_or_else(|| anyhow!("{} has no window open", capture::short_app(app)))?;
+            let i = capture::best_window(&titled, title).ok_or_else(|| capture::window_missing(app, title, !titled.is_empty()))?;
             let w = &windows[i].0;
             let size = unsafe { w.frame() }.size;
             Ok((unsafe { SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), w) }, size, true))

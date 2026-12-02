@@ -218,7 +218,7 @@ fn find_item(target: &ScreenTarget) -> Result<Item> {
         ScreenTarget::Main | ScreenTarget::Display(_) => {
             let list = crate::platform::displays::list();
             let name = if let ScreenTarget::Display(n) = target { Some(n.as_str()) } else { None };
-            let d = name.and_then(|n| list.iter().find(|d| d.name == n)).or_else(|| list.iter().find(|d| d.main));
+            let d = capture::pick_display(&list, name)?;
             Ok(Item::Monitor(match d {
                 Some(d) => HMONITOR(d.id as *mut _),
                 // SAFETY: plain call.
@@ -227,7 +227,7 @@ fn find_item(target: &ScreenTarget) -> Result<Item> {
         }
         ScreenTarget::Window { app, title } => {
             let windows: Vec<(HWND, String)> = top_windows().into_iter().filter(|w| w.exe.eq_ignore_ascii_case(app)).map(|w| (w.hwnd, w.title)).collect();
-            capture::best_window(&windows, title).map(Item::Window).ok_or_else(|| anyhow!("{} has no window open", capture::short_app(app)))
+            capture::best_window(&windows, title).map(Item::Window).ok_or_else(|| capture::window_missing(app, title, !windows.is_empty()))
         }
         ScreenTarget::App(app) => top_windows()
             .into_iter()
@@ -294,13 +294,21 @@ pub fn open_screen(target: &ScreenTarget, w: u32, h: u32, fps: u32, sink: FrameS
         while !s2.load(Ordering::Relaxed) {
             // A window that closed: stop, so the source shows no signal and
             // is opened again (finding the window if it comes back).
-            if let Item::Window(hwnd) = item {
-                if clock::now() - checked > NS_PER_SEC / 2 {
-                    checked = clock::now();
+            // A display that was unplugged: the same (it just stops sending
+            // pictures, so the last one would repeat for ever).
+            if clock::now() - checked > NS_PER_SEC / 2 {
+                checked = clock::now();
+                let gone = match item {
                     // SAFETY: plain call; any handle value is allowed.
-                    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
-                        break;
+                    Item::Window(hwnd) => !unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+                    Item::Monitor(m) => {
+                        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                        // SAFETY: the struct is sized as the call expects.
+                        !unsafe { GetMonitorInfoW(m, &mut info) }.as_bool()
                     }
+                };
+                if gone {
+                    break;
                 }
             }
             next += period;

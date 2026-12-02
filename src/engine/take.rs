@@ -152,6 +152,7 @@ impl Engine {
             tc_seconds: out.timecode.then_some(tc_secs),
             tc_date: (wall.format("%Y-%m-%d").to_string(), wall.format("%H:%M:%S").to_string()),
             markers: markers.clone(),
+            starts_at: 0,
         };
         let tc_for = |fps: u32| out.timecode.then(|| recorder::tc_frame(tc_secs, fps));
         let container = out.effective_container();
@@ -453,7 +454,7 @@ impl Engine {
         let file = format!("ISO_{number:02}_{} (from {when}).{}", safe_file_name(&s.name), late.ext);
         let path = take.folder.join(&file);
         let label = format!("ISO {} ({}, from {when})", i + 1, s.name);
-        let mut opts = take.opts.clone();
+        let mut opts = FileOpts { starts_at: offset, ..take.opts.clone() };
         opts.tc_seconds = late.tc_seconds.map(|t| t + offset as f64 / NS_PER_SEC as f64);
         let (mtx, mrx) = unbounded();
         take.writers.push((label.clone(), recorder::spawn_mp4(path.clone(), late.brand, s.fps, None, Vec::new(), mrx, self.status.clone(), label.clone(), opts.clone(), None)));
@@ -1209,10 +1210,15 @@ fn take_info(setup: &str, report: &recorder::TakeReport, markers: &[Marker], tc_
     if chapters {
         s += "  Chapters.txt  (markers as a YouTube chapter list; paste into the video description)\n";
     }
-    if !markers.is_empty() {
-        s += "\nMarkers:\n";
-        for m in markers {
-            s += &format!("  {}  {}  (on air: {})\n", fmt_duration(Duration::from_nanos(m.at as u64)), m.name, m.scene);
+    // Clips apart from the markers: they aren't chapters (the Recordings
+    // list reads the markers back for uploads).
+    for (title, clips) in [("Markers", false), ("Clips", true)] {
+        let listed: Vec<&Marker> = markers.iter().filter(|m| m.clip == clips).collect();
+        if !listed.is_empty() {
+            s += &format!("\n{title}:\n");
+            for m in listed {
+                s += &format!("  {}  {}  (on air: {})\n", fmt_duration(Duration::from_nanos(m.at as u64)), m.name, m.scene);
+            }
         }
     }
     if let Some(lines) = rescued.filter(|l| !l.is_empty()) {
@@ -1281,9 +1287,15 @@ mod tests {
         let report = recorder::TakeReport { duration: Duration::from_secs(1800), ..Default::default() };
         let cfg = crate::config::Config::default();
         let clip = Marker { at: 0, name: "Clip 1".into(), scene: "Wide".into(), clip: true };
-        let s = take_info("", &report, &[clip], 0.0, at, &cfg, false, false, None);
+        let s = take_info("", &report, std::slice::from_ref(&clip), 0.0, at, &cfg, false, false, None);
         assert!(s.contains("Recorded: 2026-10-20 23:50"), "{s}");
         assert!(!s.contains("Chapters.txt") && s.contains("Clip 1"), "the clip is listed, but there are no chapters");
+        // Clips are listed apart from the markers (they aren't chapters).
+        let news = Marker { at: 120 * NS_PER_SEC, name: "News".into(), scene: "Wide".into(), clip: false };
+        let s = take_info("", &report, &[clip, news], 0.0, at, &cfg, false, false, None);
+        let (markers, clips) = s.split_once("\nClips:\n").expect("a Clips section");
+        assert!(markers.contains("\nMarkers:\n  00:02:00  News") && !markers.contains("Clip 1"), "{s}");
+        assert!(clips.starts_with("  00:00:00  Clip 1"), "{s}");
     }
 
     /// A take rescued from its journal gets the same side files a normal

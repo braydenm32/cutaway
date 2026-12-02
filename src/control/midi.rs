@@ -136,7 +136,7 @@ mod imp {
                     *sh.last.lock_ok() = Some((msg, std::time::Instant::now()));
                     for m in map.iter().filter(|m| Msg::parse(&m.message) == Some(msg)) {
                         if let Some(a) = action_for(m, msg, value) {
-                            let _ = tx.send(Request { action: a, reply: None });
+                            let _ = tx.send(Request { action: a, reply: None, deadline: None });
                             wk();
                         }
                     }
