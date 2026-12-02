@@ -983,9 +983,14 @@ pub struct Take {
 /// more than a moment's worth (a second of frames in all). The file stays
 /// in time; those moments just look jerky.
 pub fn frames_repeated_problem(label: &str, repeated: u64, fps: u32) -> Option<String> {
-    (repeated >= fps.max(1) as u64).then(|| {
-        format!("{label}: {repeated} frames couldn't be made in time (the computer was too busy), so the frame before was repeated in their place. The file stays in time with the others.")
-    })
+    (repeated >= fps.max(1) as u64).then(|| format!("{label}: {repeated} frames{REPEAT_NOTE}"))
+}
+
+const REPEAT_NOTE: &str = " couldn't be made in time (the computer was too busy), so the frame before was repeated in their place. The file stays in time with the others.";
+
+/// Whether a take problem is only `frames_repeated_problem`'s note.
+pub fn is_repeat_note(problem: &str) -> bool {
+    problem.ends_with(REPEAT_NOTE)
 }
 
 /// See `Take::crops`.
@@ -1265,6 +1270,7 @@ mod tests {
         assert_eq!(frames_repeated_problem("Program", 4, fps), None);
         let p = frames_repeated_problem("Program", 42, 25).unwrap();
         assert!(p.starts_with("Program: 42 frames") && p.contains("repeated"), "{p}");
+        assert!(is_repeat_note(&p) && !is_repeat_note("Program: the drive is full"));
     }
 
     /// Frames that queued up while the encoder stalled, and a source that
