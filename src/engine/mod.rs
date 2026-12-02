@@ -705,6 +705,7 @@ impl Engine {
             let (tx, rx) = bounded(1000);
             let shared = InputShared::new(ac);
             let input = inputs::AudioInputDev::new(i, ac.clone(), tx, shared.clone(), hub.clone());
+            input.set_claimed(inputs::claimed_by_others(&cfg.audio, i));
             let devs = device_cache.audio(&ac.device).to_vec();
             match input.open(&devs) {
                 Ok((_, Some(note))) => status.lock_ok().push(LogLevel::Warning, format!("{}: {note}", ac.name)),
@@ -1583,6 +1584,9 @@ impl Engine {
                     audio.push(AudioHandle { uid: ac.uid, name: ac.name.clone(), record: ac.record, split: ac.split_channels, shared, input });
                 }
             }
+        }
+        for (i, h) in audio.iter().enumerate() {
+            h.input.set_claimed(inputs::claimed_by_others(&new.audio, i));
         }
         let audio_gone: Vec<AudioHandle> = old_audio.into_iter().flatten().collect();
         for h in &audio_gone {

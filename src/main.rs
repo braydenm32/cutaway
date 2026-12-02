@@ -465,7 +465,7 @@ fn auto_config() -> Config {
     // guide #2). The guide says which one it is.
     let audio = devices::list(devices::Kind::Audio);
     if let Some(d) = devices::best_mic(&audio) {
-        cfg.audio.push(AudioConfig { name: config::audio_input_name(&d.name), device: d.name.clone(), ..Default::default() });
+        cfg.audio.push(AudioConfig { name: config::audio_input_name(&d.name), device: d.name.clone(), device_id: d.id.clone(), ..Default::default() });
     }
     cfg
 }

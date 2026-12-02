@@ -305,7 +305,7 @@ pub struct AudioStarted {
     pub channels: u16,
 }
 
-pub fn start_audio(index: usize, cfg: &AudioConfig, devices: &[DeviceInfo], tx: Sender<AudioBlock>, hub: &Arc<super::feed::AudioHub>) -> Result<AudioStarted> {
+pub fn start_audio(index: usize, cfg: &AudioConfig, claimed: &[String], devices: &[DeviceInfo], tx: Sender<AudioBlock>, hub: &Arc<super::feed::AudioHub>) -> Result<AudioStarted> {
     let lower = cfg.device.trim().to_lowercase();
     if let Some(source) = cfg.device.trim().strip_prefix("source:") {
         // Sound from a media player or network source.
@@ -350,7 +350,7 @@ pub fn start_audio(index: usize, cfg: &AudioConfig, devices: &[DeviceInfo], tx: 
             channels,
         });
     }
-    let dev = if lower == "default" || lower.is_empty() { None } else { Some(crate::devices::find(&cfg.device, devices)?) };
+    let dev = if lower == "default" || lower.is_empty() { None } else { Some(crate::devices::find_input(&cfg.device, &cfg.device_id, claimed, devices)?) };
     let sink: platform::AudioSink = Arc::new(move |b| {
         let _ = tx.send(b);
     });

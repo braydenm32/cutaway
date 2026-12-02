@@ -139,19 +139,32 @@ pub struct AudioInputDev {
     running: Mutex<Option<Box<dyn Running>>>,
     description: Mutex<String>,
     channels: AtomicU32,
+    /// The device IDs the show's other inputs have saved (see `devices::find_input`).
+    claimed: Mutex<Vec<String>>,
+}
+
+/// The device IDs saved by every input but the `i`th.
+pub fn claimed_by_others(list: &[AudioConfig], i: usize) -> Vec<String> {
+    list.iter().enumerate().filter(|(j, a)| *j != i && !a.device_id.trim().is_empty()).map(|(_, a)| a.device_id.trim().to_string()).collect()
 }
 
 impl AudioInputDev {
     pub fn new(index: usize, cfg: AudioConfig, tx: Sender<AudioBlock>, shared: Arc<InputShared>, hub: Arc<AudioHub>) -> Arc<Self> {
         let channels = AtomicU32::new(cfg.channels);
-        Arc::new(AudioInputDev { index, cfg, tx, hub, shared, running: Mutex::new(None), description: Mutex::new("not connected".into()), channels })
+        Arc::new(AudioInputDev { index, cfg, tx, hub, shared, running: Mutex::new(None), description: Mutex::new("not connected".into()), channels, claimed: Mutex::new(Vec::new()) })
+    }
+
+    /// The device IDs the other inputs have saved (when the show's inputs change).
+    pub fn set_claimed(&self, claimed: Vec<String>) {
+        *self.claimed.lock_ok() = claimed;
     }
 
     /// (Re)open the device. Returns a description and, if the device has
     /// fewer channels than configured, a note saying so.
     pub fn open(&self, devices: &[DeviceInfo]) -> Result<(String, Option<String>)> {
         self.close();
-        let started = crate::util::guard("Opening the device", || sources::start_audio(self.index, &self.cfg, devices, self.tx.clone(), &self.hub))?;
+        let claimed = self.claimed.lock_ok().clone();
+        let started = crate::util::guard("Opening the device", || sources::start_audio(self.index, &self.cfg, &claimed, devices, self.tx.clone(), &self.hub))?;
         let desc = format!("{} · {} ch @ {} Hz", started.description, started.channels, started.rate);
         let note = (started.channels as u32 != self.cfg.channels)
             .then(|| format!("the device gives {} channels ({} set)", started.channels, self.cfg.channels));

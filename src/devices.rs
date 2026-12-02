@@ -41,18 +41,16 @@ pub struct DeviceInfo {
     pub modes: Vec<Mode>,
 }
 
-/// List capture devices of one kind. Cameras that share a name get one
-/// of their own ("CamStream 4K", "CamStream 4K (2)", …).
+/// List capture devices of one kind. Cameras (and sound inputs) that
+/// share a name get one of their own ("CamStream 4K", "CamStream 4K (2)", …).
 pub fn list(kind: Kind) -> Vec<DeviceInfo> {
     let found = crate::util::guard("Listing devices", || {
-        Ok(match kind {
-            Kind::Video => {
-                let mut v = crate::platform::list_video_devices();
-                number_alike(&mut v);
-                v
-            }
+        let mut v = match kind {
+            Kind::Video => crate::platform::list_video_devices(),
             Kind::Audio => crate::platform::list_audio_devices(),
-        })
+        };
+        number_alike(&mut v);
+        Ok(v)
     });
     found.unwrap_or_else(|e| {
         eprintln!("{e:#}");
@@ -103,6 +101,55 @@ pub fn find_camera<'a>(spec: &str, id: &str, devices: &'a [DeviceInfo]) -> Resul
         }
     }
     find(spec, devices)
+}
+
+/// The sound input an input's settings point at: the one with its saved ID
+/// when that's plugged in, otherwise by name (`find`), so a mic moved to
+/// another USB port (a new ID) is still found. The name only finds a device
+/// no other input has saved (`claimed`): with identical capture cards, the
+/// others are renumbered while one is unplugged, so its name would
+/// otherwise open another card's sound. (The same rule as for cameras.)
+pub fn find_input<'a>(spec: &str, id: &str, claimed: &[String], devices: &'a [DeviceInfo]) -> Result<&'a DeviceInfo> {
+    let id = id.trim();
+    if !id.is_empty() {
+        if let Some(d) = devices.iter().find(|d| d.id == id) {
+            return Ok(d);
+        }
+    }
+    let d = find(spec, devices)?;
+    if claimed.iter().any(|c| !c.trim().is_empty() && c.trim() == d.id) {
+        anyhow::bail!("{} isn't connected", spec.trim());
+    }
+    Ok(d)
+}
+
+/// The frame rate a new source starts at: the programme's, or the nearest
+/// the device offers at that size (at any size when it has no such mode),
+/// so a 25 fps show's cameras start at 25, not 30.
+pub fn starting_fps(program_fps: u32, modes: &[Mode], size: (u32, u32)) -> u32 {
+    let at_size: Vec<u32> = modes.iter().filter(|m| (m.width, m.height) == size).flat_map(|m| m.fps.iter().copied()).collect();
+    let rates = if at_size.is_empty() { modes.iter().flat_map(|m| m.fps.iter().copied()).collect() } else { at_size };
+    rates.into_iter().filter(|r| *r > 0).min_by_key(|r| (r.abs_diff(program_fps), std::cmp::Reverse(*r))).unwrap_or(program_fps.max(1))
+}
+
+/// How well a camera format fits a source's size and rate (the best is the
+/// largest): the exact size first (else the smallest larger one, else the
+/// largest), then whether it has the frame rate, then its quality (higher
+/// is better: uncompressed before MJPEG). Size before rate, so a rate the
+/// size lacks is converted rather than the picture scaled up. (Used by the
+/// Mac camera code; Windows ranks its modes the same way.)
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn format_rank(size: (u32, u32), want: (u32, u32), has_rate: bool, quality: u8) -> (u8, i64, bool, u8) {
+    let area = size.0 as i64 * size.1 as i64;
+    let fit = if size == want {
+        2
+    } else if size.0 >= want.0 && size.1 >= want.1 {
+        1
+    } else {
+        0
+    };
+    // Among larger formats the smallest wins; among smaller, the largest.
+    (fit, if fit >= 1 { -area } else { area }, has_rate, quality)
 }
 
 /// The listed camera a source's settings point at, if it's plugged in
@@ -364,6 +411,73 @@ mod tests {
         number_alike(&mut odd);
         let names: Vec<&str> = odd.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["X (3)", "X (2)", "X"]);
+    }
+
+    #[test]
+    fn new_sources_start_at_the_programme_rate() {
+        let mode = |w, h, fps: &[u32]| Mode { width: w, height: h, fps: fps.to_vec(), mjpeg_only: false };
+        let card = [mode(3840, 2160, &[24, 25, 30]), mode(1920, 1080, &[25, 30, 50, 60])];
+        assert_eq!(starting_fps(25, &card, (1920, 1080)), 25);
+        assert_eq!(starting_fps(50, &card, (1920, 1080)), 50);
+        assert_eq!(starting_fps(50, &card, (3840, 2160)), 30, "the nearest it has at that size");
+        assert_eq!(starting_fps(25, &[mode(1920, 1080, &[24, 30])], (1920, 1080)), 24);
+        // A size it doesn't list: any of its rates.
+        assert_eq!(starting_fps(60, &card, (1280, 720)), 60);
+        // No device (a screen, a network feed): the programme's.
+        assert_eq!(starting_fps(25, &[], (1920, 1080)), 25);
+    }
+
+    /// A 4K card asked for 30 fps that has 4K only at 25 (and 1080p at
+    /// 30/60) stays 4K; the rate decides only between formats of one size.
+    #[test]
+    fn camera_formats_size_before_rate() {
+        // (size, has 30 fps, quality)
+        let formats = [((3840, 2160), false, 2), ((1920, 1080), true, 2), ((1280, 720), true, 2)];
+        let best = |want: (u32, u32), list: &[((u32, u32), bool, u8)]| list.iter().max_by_key(|f| format_rank(f.0, want, f.1, f.2)).map(|f| (f.0, f.1, f.2));
+        assert_eq!(best((3840, 2160), &formats).unwrap().0, (3840, 2160));
+        assert_eq!(best((1920, 1080), &formats).unwrap().0, (1920, 1080));
+        // No exact size: the smallest larger one, rate or not.
+        assert_eq!(best((2560, 1440), &formats).unwrap().0, (3840, 2160));
+        // Nothing large enough: the largest.
+        assert_eq!(best((7680, 4320), &formats).unwrap().0, (3840, 2160));
+        // Same size: the one with the rate, then the better quality.
+        let same = [((1920, 1080), false, 2), ((1920, 1080), true, 0), ((1920, 1080), true, 1)];
+        assert_eq!(best((1920, 1080), &same), Some(((1920, 1080), true, 1)));
+    }
+
+    /// Three capture cards' sound inputs, all called the same: numbered like
+    /// the cameras, each found by its own ID, and settings saved before (a
+    /// name, no ID) still open the first one.
+    #[test]
+    fn same_named_sound_inputs() {
+        let raw = vec![
+            cam("CamStream 4K", "coreaudio:AppleUSBAudioEngine:CamStream:4K:22000000:1"),
+            cam("MacBook Pro Microphone", "coreaudio:BuiltInMicrophoneDevice"),
+            cam("CamStream 4K", "coreaudio:AppleUSBAudioEngine:CamStream:4K:23000000:1"),
+            cam("CamStream 4K", "coreaudio:AppleUSBAudioEngine:CamStream:4K:21000000:1"),
+        ];
+        let mut list = raw.clone();
+        number_alike(&mut list);
+        let names: Vec<&str> = list.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["CamStream 4K (2)", "MacBook Pro Microphone", "CamStream 4K (3)", "CamStream 4K"]);
+        let id = |n: &str| list.iter().find(|d| d.name == n).unwrap().id.clone();
+        let all: Vec<String> = ["CamStream 4K", "CamStream 4K (2)", "CamStream 4K (3)"].iter().map(|n| id(n)).collect();
+        let others = |mine: &str| all.iter().filter(|i| *i != mine).cloned().collect::<Vec<_>>();
+        // Each by its own ID.
+        for n in ["CamStream 4K", "CamStream 4K (2)", "CamStream 4K (3)"] {
+            assert_eq!(find_input(n, &id(n), &others(&id(n)), &list).unwrap().name, n);
+        }
+        // Saved before IDs were: the first one, as before.
+        assert_eq!(find_input("CamStream 4K", "", &[], &list).unwrap().name, "CamStream 4K");
+        assert_eq!(find_input("CamStream 4K (3)", "", &[], &list).unwrap().name, "CamStream 4K (3)");
+        // A device that moved to another port (a new ID) is found by name.
+        assert_eq!(find_input("MacBook Pro Microphone", "coreaudio:old", &all, &list).unwrap().name, "MacBook Pro Microphone");
+        // Card 1 unplugged: card 2 is renumbered to card 1's name, but card
+        // 1's input doesn't open card 2's sound, and card 2's still does.
+        let mut gone: Vec<DeviceInfo> = raw.iter().filter(|d| d.id != id("CamStream 4K")).cloned().collect();
+        number_alike(&mut gone);
+        assert!(find_input("CamStream 4K", &id("CamStream 4K"), &others(&id("CamStream 4K")), &gone).is_err());
+        assert_eq!(find_input("CamStream 4K (2)", &id("CamStream 4K (2)"), &others(&id("CamStream 4K (2)")), &gone).unwrap().id, id("CamStream 4K (2)"));
     }
 }
 

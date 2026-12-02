@@ -209,24 +209,17 @@ pub fn list_video_devices() -> Vec<DeviceInfo> {
         .collect()
 }
 
-/// The device format closest to what was asked for: the exact size at the
-/// frame rate if possible (uncompressed preferred), otherwise the smallest
-/// larger size, otherwise the largest. AVFoundation scales the rest.
+/// The device format closest to what was asked for: the exact size if
+/// there is one (else the smallest larger size, else the largest), at the
+/// frame rate if that size offers it, uncompressed preferred. Size comes
+/// first, as on Windows: a 4K camera asked for a rate its 4K mode lacks
+/// stays 4K and has its rate converted, not captured at 1080p and scaled
+/// up. AVFoundation scales the rest.
 fn pick_format(list: &[FormatInfo], w: u32, h: u32, fps: u32) -> Option<&FormatInfo> {
-    let score = |f: &FormatInfo| -> (bool, u8, u8, i64) {
-        let area = f.width as i64 * f.height as i64;
-        let size = if f.width == w && f.height == h {
-            2
-        } else if f.width >= w && f.height >= h {
-            1
-        } else {
-            0
-        };
+    list.iter().max_by_key(|f| {
         let quality = if f.nv12 { 2 } else if f.mjpeg { 0 } else { 1 };
-        // Among larger formats the smallest wins; among smaller, the largest.
-        (supports(f, fps), size, quality, if size >= 1 { -area } else { area })
-    };
-    list.iter().max_by_key(|f| score(f))
+        crate::devices::format_rank((f.width, f.height), (w, h), supports(f, fps), quality)
+    })
 }
 
 struct CamIvars {

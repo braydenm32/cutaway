@@ -426,6 +426,12 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
 - **DAW audio.** Each audio input is recorded to WAV (multichannel, or one mono
   file per channel). You pick which two channels feed the mix. Interfaces with
   their own clock are kept locked to the video for hours (drift correction).
+- **Several of the same input.** Sound inputs that share a name (each
+  identical capture card's sound, say) are numbered like cameras:
+  "CamStream 4K", "CamStream 4K (2)", "CamStream 4K (3)". Each input
+  remembers the exact one you picked, so every card's sound comes from that
+  card. If the one you picked is unplugged, the input waits for it rather
+  than taking another card's sound.
 - **Sound › Mixer** lists every input with its meter, its fader (−60 to
   +12 dB, the same range as the desk, MIDI and the `gain` command) and ON,
   above the limiter, stream loudness, automatic mic mixing and ducking.

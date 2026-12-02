@@ -326,6 +326,9 @@ impl SettingsUi {
     fn add_source(&mut self, kind: SourceKind, base: &str) {
         let name = unique(self.draft.sources.iter().map(|s| s.name.clone()).collect(), base);
         let mut s = SourceConfig { name, device: kind.default_device(&self.video), device_id: kind.default_device_id(&self.video), record: kind != SourceKind::Media, ..Default::default() };
+        // The show's frame rate (or the nearest the camera has), not a fixed 30.
+        let modes = devices::chosen(&s.device, &s.device_id, &self.video).map(|d| d.modes.clone()).unwrap_or_default();
+        s.fps = devices::starting_fps(self.draft.program.fps, &modes, (s.width, s.height));
         if kind == SourceKind::Phone {
             let p = super::guests::phone_source(&s.name);
             (s.device, s.width, s.height, s.fps, s.network_latency_ms) = (p.device, p.width, p.height, p.fps, p.network_latency_ms);
