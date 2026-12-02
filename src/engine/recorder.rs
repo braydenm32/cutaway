@@ -484,8 +484,10 @@ pub struct VideoStats {
     pub failed: AtomicBool,
 }
 
-/// Encodes frames for one file. With a retimer the input is raw captured
-/// frames; without, frames are already on the grid (the program).
+/// Encodes frames for one file. With a retimer, each slot of the file's
+/// frame grid gets exactly one frame (raw captured frames for a source; the
+/// program's frames, which are on the grid already but can have gaps);
+/// without, frames are written at their own times.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_video(
     label: String,
@@ -971,6 +973,19 @@ pub struct Take {
     /// shot is noted as it moves) and the shots so far (from the start of
     /// the take).
     pub crops: Vec<CropLog>,
+    /// The program's files (Program, clean, vertical) and their figures:
+    /// frames repeated there are frames the computer couldn't make in time.
+    pub program_stats: Vec<(String, Arc<VideoStats>)>,
+}
+
+/// For the take's problems: a program file that had to repeat frames
+/// (the compositor skipped them, or the encoder had no room) once that's
+/// more than a moment's worth (a second of frames in all). The file stays
+/// in time; those moments just look jerky.
+pub fn frames_repeated_problem(label: &str, repeated: u64, fps: u32) -> Option<String> {
+    (repeated >= fps.max(1) as u64).then(|| {
+        format!("{label}: {repeated} frames couldn't be made in time (the computer was too busy), so the frame before was repeated in their place. The file stays in time with the others.")
+    })
 }
 
 /// See `Take::crops`.
@@ -1197,6 +1212,55 @@ mod tests {
             assert_eq!(out.last().map(|o| (o.0, o.1.pts)), Some((slot(back), back)));
             assert_eq!(r.dropped, 0);
         }
+    }
+
+    /// The program's frames come on the grid, but with gaps when the
+    /// computer is too busy (the compositor skips ahead, or the encoder's
+    /// queue is full). Its file still gets one frame for every slot, the
+    /// frame before repeated in each gap and counted, so it stays constant
+    /// frame rate and in time with the camera files and the WAVs.
+    #[test]
+    fn program_files_keep_a_constant_frame_rate() {
+        let fps = 30;
+        let t0 = crate::media::clock::now() - 10 * NS_PER_SEC;
+        let slot = |k: i64| k * NS_PER_SEC / fps as i64;
+        let (tx, rx) = crossbeam_channel::bounded(100);
+        let (mtx, mrx) = crossbeam_channel::unbounded();
+        let t1 = Arc::new(AtomicI64::new(i64::MAX));
+        let stats = Arc::new(VideoStats::default());
+        let job = spawn_video(
+            "Program".into(),
+            rx,
+            video_settings(crate::media::VideoCodec::H264, fps, 1_000, "auto"),
+            Some(Retimer::new(t0, fps, 0)),
+            t0,
+            t1.clone(),
+            mtx,
+            Arc::new(Mutex::new(Status::default())),
+            stats.clone(),
+            None,
+        );
+        // 30 slots; the compositor missed 5, 6, 7 and 20.
+        let missing = [5, 6, 7, 20];
+        for k in (0..30).filter(|k| !missing.contains(k)) {
+            let (w, h) = (320, 180);
+            tx.send(VideoFrame::new_nv12(w, h, t0 + slot(k), vec![k as u8; (w * h) as usize], vec![128; (w * h / 2) as usize], k as u64)).unwrap();
+        }
+        t1.store(t0 + slot(30), Ordering::Relaxed);
+        drop(tx);
+        if let Err(e) = job.join().unwrap() {
+            eprintln!("skipping: no video encoder here ({e:#})");
+            return;
+        }
+        let mut pts: Vec<Ns> = mrx.try_iter().filter_map(|m| if let MuxMsg::Video(p) = m { Some(p.pts) } else { None }).collect();
+        pts.sort();
+        assert_eq!(pts, (0..30).map(slot).collect::<Vec<_>>(), "a frame for every slot, evenly spaced");
+        assert_eq!(stats.repeated.load(Ordering::Relaxed), 4);
+        assert_eq!(stats.encoded.load(Ordering::Relaxed), 30);
+        // Enough to mention after the take (a second's worth or more).
+        assert_eq!(frames_repeated_problem("Program", 4, fps), None);
+        let p = frames_repeated_problem("Program", 42, 25).unwrap();
+        assert!(p.starts_with("Program: 42 frames") && p.contains("repeated"), "{p}");
     }
 
     /// Frames that queued up while the encoder stalled, and a source that

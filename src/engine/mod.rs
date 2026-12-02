@@ -2309,7 +2309,7 @@ impl CompositorLoop {
                                     warned_program = true;
                                     self.status.lock_ok().push(
                                         LogLevel::Warning,
-                                        "Program: the encoder can't keep up, frames are being repeated. Lower the resolution or bitrate.",
+                                        "Program: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time). Lower the resolution or bitrate.",
                                     );
                                 }
                             }
@@ -2346,7 +2346,7 @@ impl CompositorLoop {
                         if let (Some(f), Some(tx)) = (r.clean, &clean_tx) {
                             if tx.try_send(f).is_err() && !warned_clean {
                                 warned_clean = true;
-                                self.status.lock_ok().push(LogLevel::Warning, "Program without graphics: the encoder can't keep up, frames are being repeated.");
+                                self.status.lock_ok().push(LogLevel::Warning, "Program without graphics: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
                             }
                         }
                         if let Some(f) = r.tall {
@@ -2356,7 +2356,7 @@ impl CompositorLoop {
                             if let Some(tx) = &tall_tx {
                                 if tx.try_send(f).is_err() && !warned_tall {
                                     warned_tall = true;
-                                    self.status.lock_ok().push(LogLevel::Warning, "Vertical version: the encoder can't keep up, frames are being repeated.");
+                                    self.status.lock_ok().push(LogLevel::Warning, "Vertical version: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
                                 }
                             }
                         }
