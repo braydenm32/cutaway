@@ -270,7 +270,9 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   (**＋ New scene** in Show › Edit layout or Scenes › Scenes), and put the
   scene buttons in the order you want (drag them in Edit layout, or ↑ ↓ in
   Scenes › Scenes): keys 1–9 take the first nine, and 0 the tenth. The Scenes pages save as
-  you go, with Undo.
+  you go, with Undo. A source you add (or a close-up you split off) gets a
+  full-screen scene of its own at the end of the bank, so the other scene
+  buttons keep their numbers; a scene you deleted stays deleted.
 - **Default layouts.** A new show starts with each source full screen, then
   a layout for each number of cameras it has enough of:
   - **2 cameras:** side by side, half the picture each.

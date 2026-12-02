@@ -6360,7 +6360,9 @@ impl App {
         // goes the way Edit layout's Delete does it (review D9).
         self.follow_deleted_scenes(&old_names);
         if sources_changed {
-            self.reconcile_scenes();
+            // (A show's own scenes already go with its sources: nothing is new.)
+            let new_uids: Vec<u64> = self.cfg.sources.iter().map(|s| s.uid).filter(|u| !own_scenes && !old_uids.contains(u)).collect();
+            self.reconcile_scenes(&new_uids);
             if let Some(e) = &self.engine {
                 e.set_scenes(&self.cfg.scenes);
             }
@@ -6390,29 +6392,21 @@ impl App {
         Ok(())
     }
 
-    /// Keep user scenes valid after sources were added/removed/renamed.
-    fn reconcile_scenes(&mut self) {
-        let names: Vec<String> = self.cfg.sources.iter().map(|s| s.name.clone()).collect();
+    /// Keep user scenes valid after sources were added/removed/renamed:
+    /// the sources new in this change (by identity) get a scene at the end
+    /// of the bank, and commands that take a scene by number follow any
+    /// that moved (a scene left empty goes).
+    fn reconcile_scenes(&mut self, new_uids: &[u64]) {
         if self.cfg.scenes.is_empty() {
             self.scenes = self.cfg.effective_scenes();
             return;
         }
-        let presets = crate::scene::defaults(&self.cfg.sources);
-        let mut scenes: Vec<Scene> = Vec::new();
-        for mut s in self.cfg.scenes.clone() {
-            s.retain_sources(names.len());
-            if !s.layers.is_empty() {
-                scenes.push(s);
-            }
-        }
-        for (i, p) in presets.iter().take(names.len()).enumerate() {
-            let has = scenes.iter().any(|s| s.layers.len() == 1 && s.layers[0].source == i);
-            if !has {
-                scenes.insert(i.min(scenes.len()), p.clone());
-            }
-        }
+        let before = self.scene_names();
+        let is_new = |i: usize| self.cfg.sources.get(i).is_some_and(|s| new_uids.contains(&s.uid));
+        let scenes = crate::scene::reconcile(&self.cfg.sources, &self.cfg.scenes, &is_new);
         self.scenes = scenes;
         self.cfg.scenes = self.scenes.clone();
+        self.scenes_moved(&before);
     }
 }
 
