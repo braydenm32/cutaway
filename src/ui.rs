@@ -1435,14 +1435,17 @@ impl App {
         Ok(scene.name)
     }
 
-    /// Preview to program; the old program goes to preview.
+    /// Preview to program; the old program goes to preview, as the bank
+    /// has it now.
     fn take_preview(&mut self, cut: bool) {
         let Some(e) = &self.engine else { return };
         let Some(next) = e.switcher.preview() else { return };
         let old = e.switcher.live();
         self.take_scene(&next, cut);
         if let Some(e) = &self.engine {
-            e.switcher.set_preview(Some(old));
+            let mut back = back_to_preview(&self.scenes, old);
+            back.retain_sources(e.sources.len());
+            e.switcher.set_preview(Some(back));
         }
     }
 
@@ -6903,6 +6906,16 @@ fn put_on_air_ready(picked_for: Duration) -> bool {
     picked_for >= PUT_ON_AIR_AFTER
 }
 
+/// What goes to preview after a Take: the scene that was on air, as the
+/// bank has it now. (Taking an edit made in preview leaves the copy from
+/// before the edit on air until the Take; Edit layout then edits what's in
+/// preview and writes it over the bank's scene, so the old copy there would
+/// undo the changes just taken.) A shot that isn't in the bank goes back
+/// as it was.
+fn back_to_preview(scenes: &[Scene], old: Scene) -> Scene {
+    scenes.iter().find(|s| s.name == old.name).cloned().unwrap_or(old)
+}
+
 /// Whether opening Edit layout turns Preview on: only mid-show (recording
 /// or live) with Preview off, where it would otherwise edit the scene on air.
 fn edit_turns_preview_on(recording_or_live: bool, preview_on: bool) -> bool {
@@ -7119,6 +7132,19 @@ mod desk_tests {
         assert!(temp_preview_ends(true, false, false), "Edit layout closed");
         assert!(temp_preview_ends(true, true, true), "went to another area");
         assert!(!temp_preview_ends(false, false, true), "the user's own Preview is left alone");
+    }
+
+    #[test]
+    fn take_puts_the_bank_copy_back_in_preview() {
+        use super::{back_to_preview, Layer, Scene};
+        // Wide edited in preview: the bank has the edit, the program the copy from before it.
+        let wide = |x: f32| Scene { name: "Wide".into(), layers: vec![Layer::at(0, x, 0.0, 0.5, 0.5)], ..Default::default() };
+        let bank = vec![wide(0.25), Scene { name: "Host".into(), ..Default::default() }];
+        let back = back_to_preview(&bank, wide(0.0));
+        assert_eq!(back, bank[0], "the edits just taken, not the copy from before them");
+        // A shot that isn't in the bank comes back as it was.
+        let alone = Scene { name: "Laptop".into(), layers: vec![Layer::at(2, 0.0, 0.0, 1.0, 1.0)], ..Default::default() };
+        assert_eq!(back_to_preview(&bank, alone.clone()), alone);
     }
 
     #[test]
