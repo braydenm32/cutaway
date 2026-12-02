@@ -1519,9 +1519,11 @@ mod tests {
     fn a_rename_follows_once_and_never_steals() {
         use crate::config::{AudioConfig, Config, SourceConfig};
         let src = |n: &str, d: &str| SourceConfig { name: n.into(), device: d.into(), ..Default::default() };
-        let mut cfg = Config::default();
-        cfg.sources = vec![src("Cam 1", "#1"), src("Cam 2", "#2"), src("Cam 1 close", "vptz:Cam 1"), src("Cam 2 close", "vptz:Cam 2")];
-        cfg.audio = vec![AudioConfig { name: "One".into(), device: "source:Cam 1".into(), ..Default::default() }, AudioConfig { name: "Two".into(), device: "source:Cam 2".into(), ..Default::default() }];
+        let mut cfg = Config {
+            sources: vec![src("Cam 1", "#1"), src("Cam 2", "#2"), src("Cam 1 close", "vptz:Cam 1"), src("Cam 2 close", "vptz:Cam 2")],
+            audio: vec![AudioConfig { name: "One".into(), device: "source:Cam 1".into(), ..Default::default() }, AudioConfig { name: "Two".into(), device: "source:Cam 2".into(), ..Default::default() }],
+            ..Default::default()
+        };
         // Typed through "Cam 1" on the way to "Cam 1 wide": only the end counts.
         cfg.sources[1].name = "Cam 1 wide".into();
         assert!(follow_source_rename(&mut cfg, 1, "Cam 2").is_ok());

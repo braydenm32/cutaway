@@ -1271,7 +1271,7 @@ mod tests {
         let report = recorder::TakeReport { duration: Duration::from_secs(1800), ..Default::default() };
         let cfg = crate::config::Config::default();
         let clip = Marker { at: 0, name: "Clip 1".into(), scene: "Wide".into(), clip: true };
-        let s = take_info("", &report, &[clip.clone()], 0.0, at, &cfg, false, false, None);
+        let s = take_info("", &report, std::slice::from_ref(&clip), 0.0, at, &cfg, false, false, None);
         assert!(s.contains("Recorded: 2026-10-20 23:50"), "{s}");
         assert!(!s.contains("Chapters.txt") && s.contains("Clip 1"), "the clip is listed, but there are no chapters");
         // Clips are listed apart from the markers (they aren't chapters).
