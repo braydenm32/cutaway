@@ -6632,6 +6632,14 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        // Quitting cleanly soon after an update shows the new version
+        // started: say so now, or the update helper takes the quit for a
+        // crash and goes back to the old version.
+        if self.settle_at.take().is_some() {
+            if let Ok(me) = crate::net::self_update::Install::here() {
+                crate::net::self_update::settled(&me, env!("CARGO_PKG_VERSION"));
+            }
+        }
         // A change still in a box on a page that saves as you go is kept.
         if let Some(SettingsAction::Live { cfg, base, .. }) = self.settings.as_mut().and_then(|w| w.take_live()) {
             self.cfg = self.cfg.with_edits(&base, &cfg);
