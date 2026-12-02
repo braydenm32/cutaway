@@ -514,6 +514,8 @@ pub struct Engine {
     cutouts: Mutex<Vec<CutoutState>>,
     /// Sound from sources and players, by name (for inputs added later).
     hub: Arc<feed::AudioHub>,
+    /// Every source's saved camera ID, shared with the sources.
+    camera_ids: sources::CameraIds,
     /// The line-up, for the watchdog and health figures.
     lineup: SharedLineup,
     /// The inputs by name, for automatic switching.
@@ -651,7 +653,8 @@ impl Engine {
         };
         let slots: Vec<Arc<SourceSlot>> = cfg.sources.iter().enumerate().map(|(i, sc)| SourceSlot::new(i, delay_of(sc), VIDEO_LATENCY)).collect();
         let peers: Arc<Vec<(String, Arc<SourceSlot>)>> = Arc::new(cfg.sources.iter().zip(&slots).map(|(sc, s)| (sc.name.clone(), s.clone())).collect());
-        let inputs: Vec<Arc<inputs::VideoInput>> = cfg.sources.iter().enumerate().map(|(i, sc)| inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), hub.clone(), peers.clone())).collect();
+        let camera_ids: sources::CameraIds = Arc::new(Mutex::new(sources::camera_ids_of(&cfg.sources)));
+        let inputs: Vec<Arc<inputs::VideoInput>> = cfg.sources.iter().enumerate().map(|(i, sc)| inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), hub.clone(), peers.clone(), camera_ids.clone())).collect();
         let devs: Vec<Vec<crate::devices::DeviceInfo>> = cfg.sources.iter().map(|sc| device_cache.video(&sc.device).to_vec()).collect();
         // Opened side by side: cameras can take a second or more each to
         // start, and the window waits for this.
@@ -929,6 +932,7 @@ impl Engine {
             cutouts: Mutex::new(masks.iter().map(|_| CutoutState::Off).collect()),
             masks,
             hub,
+            camera_ids,
             lineup,
             auto_inputs,
             comp_lineup,
@@ -1435,6 +1439,7 @@ impl Engine {
             None => SourceSlot::new(i, delay_of(sc), VIDEO_LATENCY),
         }).collect();
         let peers: Arc<Vec<(String, Arc<SourceSlot>)>> = Arc::new(new.sources.iter().zip(&slots).map(|(sc, s)| (sc.name.clone(), s.clone())).collect());
+        *self.camera_ids.lock_ok() = sources::camera_ids_of(&new.sources);
         let mut old_handles: Vec<Option<SourceHandle>> = std::mem::take(&mut self.sources).into_iter().map(Some).collect();
         let mut old_masks: Vec<Option<Arc<cutout::MaskSlot>>> = std::mem::take(&mut self.masks).into_iter().map(Some).collect();
         let mut old_cutouts: Vec<Option<CutoutState>> = std::mem::take(&mut *self.cutouts.lock_ok()).into_iter().map(Some).collect();
@@ -1453,7 +1458,7 @@ impl Engine {
                 }
                 None => {
                     keep[i] = None;
-                    let input = inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), self.hub.clone(), peers.clone());
+                    let input = inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), self.hub.clone(), peers.clone(), self.camera_ids.clone());
                     to_open.push(input.clone());
                     sources.push(SourceHandle {
                         uid: sc.uid,

@@ -40,12 +40,16 @@ pub struct VideoInput {
     /// Connection state, for network and NDI inputs.
     pub net: NetStatus,
     links: sources::Links,
+    /// The camera it has open (its system ID).
+    camera: Mutex<Option<String>>,
 }
 
 impl VideoInput {
     /// `peers`: every source's frames by name (auto-framed sources are cut
     /// from one of them).
-    pub fn new(index: usize, cfg: SourceConfig, slot: Arc<SourceSlot>, hub: Arc<AudioHub>, peers: Arc<Vec<(String, Arc<SourceSlot>)>>) -> Arc<Self> {
+    /// `camera_ids`: every source's saved camera ID (a camera another
+    /// source owns is never taken by name).
+    pub fn new(index: usize, cfg: SourceConfig, slot: Arc<SourceSlot>, hub: Arc<AudioHub>, peers: Arc<Vec<(String, Arc<SourceSlot>)>>, camera_ids: sources::CameraIds) -> Arc<Self> {
         let framing = cfg.framed_from().is_some().then(|| super::framing::FramingShared::new(&cfg.framing));
         let ptz = super::ptz::PtzCamera::for_source(&cfg);
         Arc::new(VideoInput {
@@ -57,7 +61,8 @@ impl VideoInput {
             description: Mutex::new("not connected".into()),
             player: Mutex::new(None),
             net: Default::default(),
-            links: sources::Links { peers, framing, ptz: Mutex::new(ptz) },
+            links: sources::Links { peers, framing, ptz: Mutex::new(ptz), camera_ids },
+            camera: Mutex::new(None),
         })
     }
 
@@ -97,7 +102,21 @@ impl VideoInput {
         *self.running.lock_ok() = Some(running);
         *self.description.lock_ok() = desc.clone();
         *self.player.lock_ok() = extras.player;
+        *self.camera.lock_ok() = extras.camera_id;
         Ok(desc)
+    }
+
+    /// Open on a camera found by name, while the one it saved isn't
+    /// plugged in (moved to another port, or a spare of the same kind).
+    pub fn on_stand_in(&self) -> bool {
+        let own = self.cfg.device_id.trim();
+        !own.is_empty() && self.camera.lock_ok().as_deref().is_some_and(|c| c != own)
+    }
+
+    /// Its own camera (the saved ID) is plugged in.
+    pub fn own_camera_listed(&self, cache: &mut DeviceCache) -> bool {
+        let own = self.cfg.device_id.trim();
+        !own.is_empty() && cache.video(&self.cfg.device).iter().any(|d| d.id == own)
     }
 
     /// Network/NDI inputs reconnect by themselves (and auto-framed sources

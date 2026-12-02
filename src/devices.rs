@@ -95,14 +95,40 @@ pub fn number_alike(devices: &mut [DeviceInfo]) {
 /// The camera a source uses: the one with its saved ID when that's plugged
 /// in, otherwise by name (`find`), so a camera moved to another USB port
 /// (which gives it a new ID) is still found.
-pub fn find_camera<'a>(spec: &str, id: &str, devices: &'a [DeviceInfo]) -> Result<&'a DeviceInfo> {
+///
+/// `claimed` are the IDs the other sources have saved. A camera one of
+/// them owns is never taken by name: with identical cards ("CamStream 4K",
+/// "CamStream 4K (2)", …) unplugging one renumbers the rest, and its
+/// source's name then points at another source's card. That source waits
+/// for its own card instead (an error here; the watchdog keeps trying).
+pub fn find_camera<'a>(spec: &str, id: &str, claimed: &[String], devices: &'a [DeviceInfo]) -> Result<&'a DeviceInfo> {
     let id = id.trim();
     if !id.is_empty() {
         if let Some(d) = devices.iter().find(|d| d.id == id) {
             return Ok(d);
         }
     }
-    find(spec, devices)
+    let by_name = find(spec, devices)?;
+    let free = |d: &DeviceInfo| d.id.is_empty() || !claimed.iter().any(|c| c.trim() == d.id);
+    if free(by_name) {
+        return Ok(by_name);
+    }
+    // Moved to another port with others like it: the one of its kind
+    // that no other source has saved, if there's exactly one.
+    let family = unnumbered(spec.trim());
+    let mut spare = devices.iter().filter(|d| free(d) && unnumbered(&d.name).eq_ignore_ascii_case(family));
+    match (spare.next(), spare.next()) {
+        (Some(d), None) => Ok(d),
+        _ => Err(anyhow!("not plugged in (\"{}\" is now another source's camera)", by_name.name)),
+    }
+}
+
+/// A name without the " (2)" that `number_alike` adds.
+fn unnumbered(name: &str) -> &str {
+    name.strip_suffix(')')
+        .and_then(|n| n.rsplit_once(" ("))
+        .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(name, |(base, _)| base)
 }
 
 /// The listed camera a source's settings point at, if it's plugged in
@@ -351,11 +377,11 @@ mod tests {
         let names: Vec<&str> = list.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["CamStream 4K (2)", "MacBook Pro Camera", "CamStream 4K (3)", "CamStream 4K"]);
         // By ID first…
-        assert_eq!(find_camera("CamStream 4K", "0x23000007ca2113", &list).unwrap().name, "CamStream 4K (3)");
+        assert_eq!(find_camera("CamStream 4K", "0x23000007ca2113", &[], &list).unwrap().name, "CamStream 4K (3)");
         // …by name when that ID isn't plugged in (moved to another port).
-        assert_eq!(find_camera("CamStream 4K (2)", "0x99000007ca2113", &list).unwrap().id, "0x22000007ca2113");
+        assert_eq!(find_camera("CamStream 4K (2)", "0x99000007ca2113", &[], &list).unwrap().id, "0x22000007ca2113");
         // Settings from before IDs were saved: the first one, as before.
-        assert_eq!(find_camera("CamStream 4K", "", &list).unwrap().id, "0x21000007ca2113");
+        assert_eq!(find_camera("CamStream 4K", "", &[], &list).unwrap().id, "0x21000007ca2113");
         assert_eq!(chosen("CamStream 4K", "0x22000007ca2113", &list).unwrap().name, "CamStream 4K (2)");
         assert_eq!(chosen("CamStream 4K (3)", "", &list).unwrap().id, "0x23000007ca2113");
         assert!(chosen("Elgato", "", &list).is_none());
@@ -364,6 +390,49 @@ mod tests {
         number_alike(&mut odd);
         let names: Vec<&str> = odd.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["X (3)", "X (2)", "X"]);
+    }
+
+    /// Three identical cards, each saved by its own source. One comes
+    /// out: the others are renumbered, and its source must not pick up
+    /// another source's card by name (it waits for its own).
+    #[test]
+    fn an_unplugged_card_doesnt_take_another_sources_camera() {
+        let ids = ["0x21000007ca2113", "0x22000007ca2113", "0x23000007ca2113"];
+        let plugged = |gone: &[&str]| {
+            let mut v: Vec<DeviceInfo> = ids.iter().filter(|i| !gone.contains(i)).map(|i| cam("CamStream 4K", i)).collect();
+            v.push(cam("MacBook Pro Camera", "built-in"));
+            number_alike(&mut v);
+            v
+        };
+        // The sources as saved with all three in: (name, ID).
+        let all = plugged(&[]);
+        let saved: Vec<(String, String)> = ids.iter().map(|i| (all.iter().find(|d| d.id == *i).unwrap().name.clone(), i.to_string())).collect();
+        assert_eq!(saved.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["CamStream 4K", "CamStream 4K (2)", "CamStream 4K (3)"]);
+        let pick = |list: &[DeviceInfo], k: usize| {
+            let others: Vec<String> = saved.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, s)| s.1.clone()).collect();
+            find_camera(&saved[k].0, &saved[k].1, &others, list).map(|d| d.id.clone()).ok()
+        };
+        for gone in 0..3 {
+            let list = plugged(&[ids[gone]]);
+            for k in 0..3 {
+                let want = (k != gone).then(|| ids[k].to_string());
+                assert_eq!(pick(&list, k), want, "card {} out: source {}", gone + 1, k + 1);
+            }
+        }
+        // Two out at once (a hub dropping): still nobody shows another's.
+        let list = plugged(&[ids[0], ids[1]]);
+        assert_eq!((pick(&list, 0), pick(&list, 1), pick(&list, 2)), (None, None, Some(ids[2].to_string())));
+        // Card 1 moved to a new port (a new ID nobody has saved): found, as before.
+        let mut moved = plugged(&[ids[0]]);
+        moved.push(cam("CamStream 4K", "0x24000007ca2113"));
+        number_alike(&mut moved);
+        assert_eq!(pick(&moved, 0).as_deref(), Some("0x24000007ca2113"));
+        assert_eq!(pick(&moved, 1).as_deref(), Some(ids[1]));
+        // And a camera on its own that moved port, by its name.
+        let solo = vec![cam("Elgato Facecam", "new")];
+        assert_eq!(find_camera("Elgato Facecam", "old", &["other".into()], &solo).unwrap().id, "new");
+        assert_eq!(unnumbered("CamStream 4K (12)"), "CamStream 4K");
+        assert_eq!(unnumbered("Cam (left)"), "Cam (left)");
     }
 }
 

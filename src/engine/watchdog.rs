@@ -19,7 +19,13 @@ struct Outage {
     next_try: Option<Instant>,
     /// Just added (and being opened): left alone until then.
     settle_until: Option<Instant>,
+    /// When to look again for a camera's own device while it's on a
+    /// stand-in.
+    next_home_check: Option<Instant>,
 }
+
+/// How often a camera on a stand-in looks for its own device.
+const STAND_IN_CHECK: Duration = Duration::from_secs(10);
 
 impl Outage {
     fn backoff(&self) -> Duration {
@@ -36,6 +42,15 @@ pub trait Device {
         false
     }
     fn reopen(&self, cache: &mut DeviceCache) -> anyhow::Result<String>;
+    /// Working, but on a stand-in (a camera found by name) while its own
+    /// device wasn't plugged in.
+    fn on_stand_in(&self) -> bool {
+        false
+    }
+    /// Its own device is plugged in (again).
+    fn own_is_back(&self, _cache: &mut DeviceCache) -> bool {
+        false
+    }
 }
 
 impl Device for VideoInput {
@@ -54,6 +69,12 @@ impl Device for VideoInput {
     fn reopen(&self, cache: &mut DeviceCache) -> anyhow::Result<String> {
         let devs = cache.video(&self.cfg.device).to_vec();
         self.open(&devs)
+    }
+    fn on_stand_in(&self) -> bool {
+        VideoInput::on_stand_in(self)
+    }
+    fn own_is_back(&self, cache: &mut DeviceCache) -> bool {
+        self.own_camera_listed(cache)
     }
 }
 
@@ -146,6 +167,22 @@ impl Watchdog {
                         st.push(LogLevel::Info, format!("{name}: back"));
                         *out = Outage { ever_alive: true, ..Default::default() };
                         changed = true;
+                    }
+                    // On a stand-in camera: back to its own once that's
+                    // plugged in again (looked for now and then: listing
+                    // cameras isn't free, on Windows especially).
+                    let now = Instant::now();
+                    if dev.on_stand_in() && out.next_home_check.is_none_or(|t| now >= t) {
+                        out.next_home_check = Some(now + STAND_IN_CHECK);
+                        if dev.own_is_back(&mut cache) {
+                            match dev.reopen(&mut cache) {
+                                Ok(desc) => self.status.lock_ok().push(LogLevel::Info, format!("{name}: back on its own camera ({desc})")),
+                                Err(e) => self.status.lock_ok().push(LogLevel::Warning, format!("{name}: its own camera is back but didn't open ({e:#})")),
+                            }
+                            // Give it time to deliver before judging it.
+                            out.settle_until = Some(now + Duration::from_secs(6));
+                            changed = true;
+                        }
                     }
                     continue;
                 }

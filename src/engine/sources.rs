@@ -200,6 +200,17 @@ fn start_test_video(pattern: &str, cfg: &SourceConfig, slot: Arc<SourceSlot>) ->
 #[derive(Default)]
 pub struct Extras {
     pub player: Option<Arc<super::player::PlayerControl>>,
+    /// The camera it opened (its system ID).
+    pub camera_id: Option<String>,
+}
+
+/// Every source's saved camera ID, by source (`SourceConfig::uid`): a
+/// source never takes another's camera by name.
+pub type CameraIds = Arc<Mutex<Vec<(u64, String)>>>;
+
+/// The saved camera IDs of the sources.
+pub fn camera_ids_of(sources: &[SourceConfig]) -> Vec<(u64, String)> {
+    sources.iter().filter(|s| !s.device_id.trim().is_empty()).map(|s| (s.uid, s.device_id.trim().to_string())).collect()
 }
 
 /// What a source may need from the rest of the engine.
@@ -213,6 +224,8 @@ pub struct Links {
     /// PTZ controls: a virtual camera's state, or the moves an NDI
     /// receiver passes on.
     pub ptz: Mutex<Option<Arc<super::ptz::PtzCamera>>>,
+    /// Every source's saved camera ID (kept up to date by the engine).
+    pub camera_ids: CameraIds,
 }
 
 /// Start a video source. Returns the running source and a description.
@@ -278,8 +291,11 @@ pub fn start_video(
         let r = platform::open_screen(&target, cfg.width, cfg.height, cfg.fps, sink)?;
         return Ok((r, target.describe()));
     }
-    let dev = crate::devices::find_camera(spec, &cfg.device_id, devices)?;
+    let own = cfg.device_id.trim();
+    let claimed: Vec<String> = links.camera_ids.lock_ok().iter().filter(|(uid, id)| *uid != cfg.uid && id != own).map(|(_, id)| id.clone()).collect();
+    let dev = crate::devices::find_camera(spec, own, &claimed, devices)?;
     let r = platform::open_camera(dev, cfg.width, cfg.height, cfg.fps, sink)?;
+    extras.camera_id = Some(dev.id.clone());
     Ok((r, dev.name.clone()))
 }
 

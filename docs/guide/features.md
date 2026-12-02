@@ -64,9 +64,11 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   "CamStream 4K", "CamStream 4K (2)", "CamStream 4K (3)", and each source
   remembers the exact camera you picked, so every one shows its own picture.
   They're numbered by the USB port they're plugged into: keep each camera in
-  the same port and it keeps its number. Plug one into another port and its
-  source falls back to the camera with the same number, so check the
-  pictures once before the show.
+  the same port and it keeps its number. If one is unplugged, its source
+  waits for that camera (it never shows another source's camera) and goes
+  back to it when it's plugged in again. Plug one into another port and its
+  source finds it by name, or takes the one camera of that kind no other
+  source uses, so check the pictures once before the show.
 - **Check cameras:** in **Sources › Cameras**, **Check cameras…** reads each
   camera's picture, and a sheet of white paper you hold in front of it, and
   says in plain words what to change on each camera so they all match:
