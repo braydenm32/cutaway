@@ -6,7 +6,7 @@
 //! device is opened once and its stream fills every feed's channels.
 
 use crate::util::LockExt;
-use super::audio_in::hosts;
+use super::audio_in::{hosts, stream_format};
 use crate::devices::DeviceInfo;
 use crate::engine::sources::Running;
 use crate::media::AudioBlock;
@@ -107,6 +107,49 @@ fn find_device(wanted: &str) -> Result<(cpal::Device, String)> {
     partial.ok_or_else(|| anyhow!("{wanted} isn't connected"))
 }
 
+/// Builds an output stream in `format`; `data` fills f32 samples, which are
+/// converted to the device's format (ASIO drivers take only their own).
+fn build_output_f32<D, E>(device: &cpal::Device, config: cpal::StreamConfig, format: cpal::SampleFormat, mut data: D, error: E) -> Result<cpal::Stream>
+where
+    D: FnMut(&mut [f32]) + Send + 'static,
+    E: FnMut(cpal::Error) + Send + 'static,
+{
+    fn typed<T, D, E>(device: &cpal::Device, config: cpal::StreamConfig, mut data: D, error: E) -> Result<cpal::Stream>
+    where
+        T: cpal::SizedSample + cpal::FromSample<f32>,
+        D: FnMut(&mut [f32]) + Send + 'static,
+        E: FnMut(cpal::Error) + Send + 'static,
+    {
+        let mut buf: Vec<f32> = Vec::new();
+        let stream = device.build_output_stream::<T, _, _>(
+            config,
+            move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
+                buf.clear();
+                buf.resize(out.len(), 0.0);
+                data(&mut buf);
+                for (o, &s) in out.iter_mut().zip(buf.iter()) {
+                    *o = <T as cpal::FromSample<f32>>::from_sample_(s.clamp(-1.0, 1.0));
+                }
+            },
+            error,
+            None,
+        )?;
+        Ok(stream)
+    }
+    use cpal::SampleFormat as F;
+    match format {
+        F::F32 => Ok(device.build_output_stream::<f32, _, _>(config, move |out: &mut [f32], _: &cpal::OutputCallbackInfo| data(out), error, None)?),
+        F::F64 => typed::<f64, _, _>(device, config, data, error),
+        F::I32 => typed::<i32, _, _>(device, config, data, error),
+        F::I24 => typed::<cpal::I24, _, _>(device, config, data, error),
+        F::I16 => typed::<i16, _, _>(device, config, data, error),
+        F::I8 => typed::<i8, _, _>(device, config, data, error),
+        F::U16 => typed::<u16, _, _>(device, config, data, error),
+        F::U8 => typed::<u8, _, _>(device, config, data, error),
+        other => Err(anyhow!("its sample format ({other}) isn't supported")),
+    }
+}
+
 /// Open `wanted` (if it isn't already), on its own thread: CoreAudio
 /// streams must be dropped where they were made.
 fn open_device(wanted: &str) -> Result<DeviceOut> {
@@ -130,9 +173,12 @@ fn open_device(wanted: &str) -> Result<DeviceOut> {
             let config = cpal::StreamConfig { channels, sample_rate: rate, buffer_size: cpal::BufferSize::Default };
             let ch = channels as usize;
             let feeds = feeds2.clone();
-            let stream = device.build_output_stream::<f32, _, _>(
+            let format = stream_format(device.supported_output_configs()?, rate, base.sample_format());
+            let stream = build_output_f32(
+                &device,
                 config,
-                move |data, _| {
+                format,
+                move |data: &mut [f32]| {
                     data.fill(0.0);
                     let mut feeds = feeds.lock_ok();
                     for f in feeds.iter_mut() {
@@ -155,7 +201,6 @@ fn open_device(wanted: &str) -> Result<DeviceOut> {
                     }
                 },
                 |e| eprintln!("audio output: {e}"),
-                None,
             )?;
             stream.play()?;
             Ok((stream, rate, ch))

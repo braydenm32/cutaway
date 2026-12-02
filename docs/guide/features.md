@@ -162,7 +162,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   can re-balance the show without the WAVs.
 - **No sleeping mid-show:** while recording or live, the computer and its
   screens stay awake, even when you only switch from a Stream Deck or the
-  phone remote and nobody touches the laptop.
+  phone remote and nobody touches the laptop. After Stop, the computer (not
+  the screens) stays awake until the recording is saved, its podcast made and
+  its uploads sent.
 - **Crash rescue:** the video files are written so that if Cutaway closes
   mid-recording everything up to about the last second is still there, and
   every file is put on the disk every few seconds as it records, so a power
@@ -178,8 +180,10 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   filling at the very end) is repaired when the recording stops, so it still
   plays; the recording card says which file and why.
 - **FAT32 drives:** starting a recording on a drive formatted as FAT32 (common on
-  older USB sticks and SD cards) warns straight away: no file there can be
-  bigger than 4 GB, so a long take would stop. Use exFAT, APFS or NTFS.
+  older USB sticks and SD cards) warns straight away, and so does Run checks:
+  no file there can be bigger than 4 GB, so a long take would stop. The
+  backup drive is checked too (its files would stop at 4 GB). Use exFAT,
+  APFS or NTFS.
 - **No accidental quits:** closing the window (or Cmd+Q, Quit in the Dock,
   Alt+F4) while recording or live, or while a recording is still saving, the
   podcast copy is being made or an upload is running, asks first, even with

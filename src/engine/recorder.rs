@@ -67,6 +67,15 @@ pub struct FileOpts {
     /// Date and time of the first frame, for broadcast WAV ("YYYY-MM-DD", "HH:MM:SS").
     pub tc_date: (String, String),
     pub markers: Markers,
+    /// Where this file starts in the take (0, or later for a camera that
+    /// joined or came back mid-take): its chapters count from there.
+    pub starts_at: Ns,
+}
+
+/// A file's chapters from the take's markers (clips aren't chapters): the
+/// ones from `starts_at` on, timed from the file's own start.
+pub fn file_chapters(markers: &[Marker], starts_at: Ns) -> Vec<(Ns, String)> {
+    markers.iter().filter(|m| !m.clip && m.at >= starts_at).map(|m| (m.at - starts_at, m.name.clone())).collect()
 }
 
 impl FileOpts {
@@ -382,7 +391,7 @@ pub fn spawn_mp4(
                             w.set_duration(id, ns);
                         }
                     }
-                    let chapters = opts.markers.lock_ok().iter().filter(|m| !m.clip).map(|m| (m.at, m.name.clone())).collect();
+                    let chapters = file_chapters(&opts.markers.lock_ok(), opts.starts_at);
                     w.set_chapters(chapters);
                     report_backup(&mut w);
                     let slow = (lag.worst >= LAG_WARN).then(|| format!("{label}: the drive couldn't keep up and the file fell up to {:.0} s behind while recording (nothing was lost)", lag.worst));
@@ -804,7 +813,7 @@ pub fn spawn_wav(
         .name("write wav".into())
         .spawn(move || {
             let label = base.file_name().unwrap_or_default().to_string_lossy().to_string();
-            let mut w = WavJob { base, format: SampleFormat::from_bits(bits), split, t0, writers: Vec::new(), scratch: Vec::new(), written: 0, fmt: None, opts };
+            let mut w = WavJob { base, format: SampleFormat::from_bits(bits), split, t0, writers: Vec::new(), scratch: Vec::new(), written: 0, fmt: None, opts, easing: false };
             // Blocks are written once their time has come (a delayed input
             // runs ahead of the clock), so nothing past the end gets in.
             let mut held: VecDeque<AudioBlock> = VecDeque::new();
@@ -872,6 +881,42 @@ struct WavJob {
     /// The file's rate and channels (from its first block).
     fmt: Option<(u32, u16)>,
     opts: FileOpts,
+    /// Easing the file back to the clock (it drifted more than the jitter
+    /// allows), until it's close again.
+    easing: bool,
+}
+
+/// `samples` (`ch` channels) stretched or squeezed to `frames` frames,
+/// by straight-line interpolation: a small, smooth change of speed
+/// instead of a jump (which clicks).
+fn stretch(samples: &[f32], ch: usize, frames: usize) -> Vec<f32> {
+    let n = samples.len() / ch.max(1);
+    if n == 0 || frames == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(frames * ch);
+    let step = n as f64 / frames as f64;
+    for k in 0..frames {
+        let pos = k as f64 * step;
+        let i = (pos as usize).min(n - 1);
+        let j = (i + 1).min(n - 1);
+        let f = (pos - i as f64) as f32;
+        for c in 0..ch {
+            let (a, b) = (samples[i * ch + c], samples[j * ch + c]);
+            out.push(a + (b - a) * f);
+        }
+    }
+    out
+}
+
+/// How many frames to add (or, below 0, take away) to a block of `frames`
+/// to ease a file `err` frames behind the clock back to it: the error
+/// spread over about two seconds, at most 2% of the block.
+fn ease_by(err: i64, frames: usize, rate: u32) -> i64 {
+    let most = (frames as i64 / 50).max(1);
+    let d = (err as f64 * frames as f64 / (2.0 * rate as f64)).round() as i64;
+    let d = if d == 0 { err.signum() } else { d };
+    d.clamp(-most, most)
 }
 
 impl WavJob {
@@ -900,19 +945,42 @@ impl WavJob {
         // differences are just clock jitter.
         let block_start = ((b.pts - self.t0) as i128 * b.rate as i128 + NS_PER_SEC as i128 / 2).div_euclid(NS_PER_SEC as i128) as i64;
         let at = block_start + r.start as i64;
+        // A clock drifting by a little (a USB mic's) is eased back by
+        // stretching or squeezing the sound very slightly, which can't be
+        // heard; a jump of silence or skipped samples would click. Only a
+        // real gap (or a burst) is filled or skipped at once.
         let tolerance = (b.rate / 50) as i64; // 20 ms
+        let close = (b.rate / 200) as i64; // 5 ms
+        let gap = (b.rate * 3 / 50) as i64; // 60 ms
         let pushed = self.written as i64;
+        let err = at - pushed;
         let mut silence = 0usize;
         let mut skip = 0usize;
-        if at > pushed + tolerance {
-            silence = (at - pushed) as usize;
-        } else if at + tolerance < pushed {
-            skip = ((pushed - at) as usize).min(r.len());
+        if err.abs() > gap {
+            self.easing = false;
+            if err > 0 {
+                silence = err as usize;
+            } else {
+                skip = ((-err) as usize).min(r.len());
+            }
+        } else if err.abs() > tolerance {
+            self.easing = true;
+        } else if err.abs() < close {
+            self.easing = false;
         }
         let r = (r.start + skip)..r.end;
         if r.is_empty() {
             return Ok(());
         }
+        let eased;
+        let (b, r) = if self.easing && silence == 0 {
+            let frames = r.len();
+            let to = (frames as i64 + ease_by(err, frames, b.rate)).max(1) as usize;
+            eased = AudioBlock { pts: b.pts, rate: b.rate, channels: b.channels, samples: stretch(&b.samples[r.start * ch..r.end * ch], ch, to) };
+            (&eased, 0..to)
+        } else {
+            (b, r)
+        };
         if self.writers.is_empty() {
             let bext = self.opts.tc_seconds.map(|secs| Bext {
                 description: format!("Cutaway {}", self.base.file_name().unwrap_or_default().to_string_lossy()),
@@ -1110,6 +1178,16 @@ pub fn video_settings(codec: crate::media::VideoCodec, fps: u32, bitrate_kbps: u
 mod tests {
     use super::*;
 
+    /// A file that started mid-take gets chapters from its own start; the
+    /// markers before it aren't in it, and clips never are.
+    #[test]
+    fn a_late_file_counts_its_chapters_from_its_start() {
+        let m = |s: i64, n: &str, clip: bool| Marker { at: s * NS_PER_SEC, name: n.into(), scene: "Wide".into(), clip };
+        let markers = vec![m(60, "Intro", false), m(600, "News", false), m(700, "Clip 1", true), m(1500, "Guest", false)];
+        assert_eq!(file_chapters(&markers, 0).len(), 3);
+        assert_eq!(file_chapters(&markers, 500 * NS_PER_SEC), vec![(100 * NS_PER_SEC, "News".to_string()), (1000 * NS_PER_SEC, "Guest".to_string())]);
+    }
+
     #[test]
     fn conforms_a_block_to_the_file() {
         let b = AudioBlock { pts: 0, rate: 24_000, channels: 1, samples: vec![0.0, 1.0, 0.0, 1.0] };
@@ -1154,7 +1232,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("ISO_01_Cam.mp4");
             let tmp = dir.join(format!("ISO_01_Cam.mp4{EARLY_SUFFIX}"));
-            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default() };
+            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0 };
             let (tx, rx) = crossbeam_channel::unbounded();
             let h = spawn_mp4(path.clone(), Brand::Mp4, 30, Some(audio_config()), Vec::new(), rx, Arc::new(Mutex::new(Status::default())), "ISO 1".into(), opts, None);
             let frame = AAC_FRAME as i64 * NS_PER_SEC / 48_000;
@@ -1330,9 +1408,9 @@ mod tests {
         for step in [9_900_000i64, 10_100_000] {
             let dir = std::env::temp_dir().join(format!("cutaway-wav-clock-{}-{step}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
-            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default() };
+            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0 };
             let t0 = 1_000_000_000;
-            let mut job = WavJob { base: dir.join("Audio_01_Mic"), format: SampleFormat::from_bits(16), split: false, t0, writers: Vec::new(), scratch: Vec::new(), written: 0, fmt: None, opts };
+            let mut job = WavJob { base: dir.join("Audio_01_Mic"), format: SampleFormat::from_bits(16), split: false, t0, writers: Vec::new(), scratch: Vec::new(), written: 0, fmt: None, opts, easing: false };
             let blocks = 6000; // about a minute
             for i in 0..blocks {
                 let b = AudioBlock { pts: t0 + i * step, rate: 48000, channels: 1, samples: vec![0.1; 480] };
@@ -1343,6 +1421,39 @@ mod tests {
             assert!(off < 0.025, "{step}: {} samples written for {want}: {off} s off", job.written);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A slightly fast or slow clock is eased back smoothly: no silence
+    /// or skipped samples (clicks), and the file stays with the clock.
+    #[test]
+    fn input_wavs_ease_back_without_jumps() {
+        for step in [9_999_000i64, 10_001_000, 9_990_000, 10_010_000] {
+            let dir = std::env::temp_dir().join(format!("cutaway-wav-ease-{}-{step}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0 };
+            let t0 = 1_000_000_000;
+            let mut job = WavJob { base: dir.join("Audio_01_Mic"), format: SampleFormat::from_bits(16), split: false, t0, writers: Vec::new(), scratch: Vec::new(), written: 0, fmt: None, opts, easing: false };
+            let mut worst = 0i64;
+            for i in 0..30_000 {
+                let before = job.written as i64;
+                let b = AudioBlock { pts: t0 + i * step, rate: 48000, channels: 1, samples: vec![0.1; 480] };
+                job.write(&b, i64::MAX).unwrap();
+                // Each block is 480 samples give or take 2%: never a jump.
+                let n = job.written as i64 - before;
+                assert!((470..=490).contains(&n), "{step}: block {i} wrote {n}");
+                let want = ((i + 1) * step) as f64 / 1e9 * 48000.0;
+                worst = worst.max((job.written as f64 - want).abs() as i64);
+            }
+            assert!(worst < 48 * 25, "{step}: up to {worst} samples off the clock");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        // The stretch itself is smooth.
+        let ease = stretch(&[0.0, 1.0, 2.0, 3.0], 1, 8);
+        assert_eq!(ease.len(), 8);
+        assert!(ease.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] <= 0.5), "{ease:?}");
+        assert_eq!(ease_by(960, 480, 48000), 5);
+        assert_eq!(ease_by(-960, 480, 48000), -5);
+        assert_eq!(ease_by(2880, 480, 48000), 9, "at most 2%");
     }
 
     #[test]

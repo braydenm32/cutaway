@@ -110,6 +110,27 @@ impl SourceKind {
     }
 }
 
+/// The port a network input listens on, if it's one that listens: (SRT
+/// (UDP) or RTMP (TCP), port).
+fn listen_port(device: &str) -> Option<(bool, u16)> {
+    match netsrc::parse_spec(device)? {
+        NetSpec::SrtListen { port, .. } => Some((true, port)),
+        NetSpec::RtmpListen { port, .. } => Some((false, port)),
+        NetSpec::SrtCall { .. } => None,
+    }
+}
+
+/// `device` moved to the next port that no other listener in `taken` has
+/// (two inputs on one port: the second can never start).
+fn with_free_port(device: &str, taken: &[(bool, u16)]) -> String {
+    let Some((srt, port)) = listen_port(device) else { return device.to_string() };
+    if !taken.contains(&(srt, port)) {
+        return device.to_string();
+    }
+    let Some(free) = (port.saturating_add(1)..=65535).find(|p| !taken.contains(&(srt, *p))) else { return device.to_string() };
+    device.replacen(&format!(":{port}"), &format!(":{free}"), 1)
+}
+
 /// A stream key for an RTMP input: random (from the system), long enough
 /// that nobody else on the network can guess it.
 fn random_key() -> String {
@@ -322,6 +343,11 @@ impl SettingsUi {
         });
     }
 
+    /// The listeners other sources than the selected one have: (SRT, port).
+    fn other_listeners(&self) -> Vec<(bool, u16)> {
+        self.draft.sources.iter().enumerate().filter(|(i, _)| *i != self.sel_source).filter_map(|(_, s)| listen_port(&s.device)).collect()
+    }
+
     /// A new source of this kind at the end of the list, picked.
     fn add_source(&mut self, kind: SourceKind, base: &str) {
         let name = unique(self.draft.sources.iter().map(|s| s.name.clone()).collect(), base);
@@ -331,6 +357,8 @@ impl SettingsUi {
             (s.device, s.width, s.height, s.fps, s.network_latency_ms) = (p.device, p.width, p.height, p.fps, p.network_latency_ms);
             self.draft.guests.enabled = true;
         }
+        let taken: Vec<(bool, u16)> = self.draft.sources.iter().filter_map(|s| listen_port(&s.device)).collect();
+        s.device = with_free_port(&s.device, &taken);
         self.draft.sources.push(s);
         self.sel_source = self.draft.sources.len() - 1;
         self.sel_picked = true;
@@ -422,6 +450,14 @@ impl SettingsUi {
             .filter(|(i, s)| *i != self.sel_source && is_camera(s) && !s.camera.filled().is_empty())
             .map(|(_, s)| (s.name.clone(), s.camera.clone()))
             .collect();
+        let listeners = self.other_listeners();
+        // A name typed for another source (picked away from) is done.
+        if self.source_rename.as_ref().is_some_and(|(i, _)| *i != self.sel_source) {
+            self.commit_source_rename();
+            self.source_rename_note = None;
+        }
+        let mut name_focused = false;
+        let rename_note = self.source_rename_note.clone();
         let Some(src) = self.draft.sources.get_mut(self.sel_source) else {
             hint(ui, "No sources yet. Add your cameras, capture cards, the screen, a media player or a network input.");
             return;
@@ -451,9 +487,14 @@ impl SettingsUi {
                     }
                 });
             } else {
-                ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut src.name));
+                name_focused = ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut src.name)).has_focus();
             }
             ui.end_row();
+            if let Some(note) = &rename_note {
+                ui.label("");
+                ui.label(RichText::new(format!("⚠ {note}")).color(AMBER));
+                ui.end_row();
+            }
 
             label(ui, "Type");
             let mut chosen = None;
@@ -497,7 +538,7 @@ impl SettingsUi {
                 ui.end_row();
             }
             if let Some(k) = chosen {
-                src.device = k.default_device(devices);
+                src.device = with_free_port(&k.default_device(devices), &listeners);
                 src.device_id = k.default_device_id(devices);
                 if k == SourceKind::Framed {
                     src.device = format!("frame:{}", wides.first().map(|w| w.0.as_str()).unwrap_or(""));
@@ -786,6 +827,10 @@ impl SettingsUi {
                 hint(ui, &format!("To hear its sound, add an audio input set to \"Sound from {}\".", src.name));
             }
             SourceKind::SrtListen | SourceKind::Rtmp => {
+                if let Some((srt, port)) = listen_port(&src.device).filter(|l| listeners.contains(l)) {
+                    let what = if srt { "SRT" } else { "RTMP" };
+                    ui.label(RichText::new(format!("⚠ Another source already listens for {what} on port {port}, so this one can't start. Pick another port.")).color(AMBER));
+                }
                 if let Some(spec) = netsrc::parse_spec(&src.device) {
                     ui.label(RichText::new("Send to:").strong());
                     ui.label(RichText::new(netsrc::sender_address(&spec)).monospace().color(ACCENT));
@@ -895,25 +940,56 @@ impl SettingsUi {
                 *out.lock_ok() = Some(r);
             });
         }
-        // Renamed: close-ups cut from this source follow the new name.
-        let new_name = self.draft.sources[self.sel_source].name.clone();
-        if new_name != old_name {
-            for s in &mut self.draft.sources {
-                if s.framed_from().is_some_and(|f| f.eq_ignore_ascii_case(&old_name)) {
-                    s.device = format!("frame:{new_name}");
-                }
-                if s.virtual_ptz_of().is_some_and(|f| f.eq_ignore_ascii_case(&old_name)) {
-                    s.device = format!("vptz:{new_name}");
-                }
+        // Renamed: what refers to it follows once the name is done (the
+        // field let go of), not at every keystroke.
+        if name_focused {
+            if self.source_rename.is_none() {
+                self.source_rename = Some((self.sel_source, old_name));
+                self.source_rename_note = None;
             }
-            // So does sound taken from it.
-            for a in &mut self.draft.audio {
-                if a.device.trim().strip_prefix("source:").is_some_and(|n| n.trim().eq_ignore_ascii_case(&old_name)) {
-                    a.device = format!("source:{new_name}");
-                }
-            }
+        } else {
+            self.commit_source_rename();
         }
     }
+
+    /// A source's new name is done: close-ups cut from it and sound taken
+    /// from it follow it. A name another source already has (or none) is
+    /// refused, and the old name comes back.
+    pub(super) fn commit_source_rename(&mut self) {
+        let Some((i, from)) = self.source_rename.take() else { return };
+        if let Err(why) = follow_source_rename(&mut self.draft, i, &from) {
+            self.source_rename_note = Some(why);
+        }
+    }
+}
+
+/// Source `i` of `cfg` was called `from`: if its new name is free, point
+/// the close-ups cut from it and the sound taken from it at the new name;
+/// otherwise put the old name back and say why.
+fn follow_source_rename(cfg: &mut crate::config::Config, i: usize, from: &str) -> Result<(), String> {
+    let Some(to) = cfg.sources.get(i).map(|s| s.name.clone()) else { return Ok(()) };
+    if to == from {
+        return Ok(());
+    }
+    let taken = cfg.sources.iter().enumerate().any(|(j, s)| j != i && s.name.trim().eq_ignore_ascii_case(to.trim()));
+    if to.trim().is_empty() || taken {
+        cfg.sources[i].name = from.to_string();
+        return Err(if taken { format!("Another source is already called \"{}\", so it's still called \"{from}\".", to.trim()) } else { format!("A source needs a name, so it's still called \"{from}\".") });
+    }
+    for s in &mut cfg.sources {
+        if s.framed_from().is_some_and(|f| f.eq_ignore_ascii_case(from)) {
+            s.device = format!("frame:{to}");
+        }
+        if s.virtual_ptz_of().is_some_and(|f| f.eq_ignore_ascii_case(from)) {
+            s.device = format!("vptz:{to}");
+        }
+    }
+    for a in &mut cfg.audio {
+        if a.device.trim().strip_prefix("source:").is_some_and(|n| n.trim().eq_ignore_ascii_case(from)) {
+            a.device = format!("source:{to}");
+        }
+    }
+    Ok(())
 }
 
 impl SettingsUi {
@@ -1413,7 +1489,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
 
 #[cfg(test)]
 mod tests {
-    use super::SourceKind;
+    use super::{follow_source_rename, listen_port, with_free_port, SourceKind};
 
     /// Every kind you can make here is in the Type menu (or under its
     /// Network feed entry), once.
@@ -1438,5 +1514,45 @@ mod tests {
             assert_eq!(SourceKind::of(&k.default_device(&[])), k, "{}", k.label());
         }
         assert!(!offered.contains(&SourceKind::Guest));
+    }
+
+    /// A finished rename moves what refers to the source; a name another
+    /// source has is refused, and nothing of that other source's moves.
+    #[test]
+    fn a_rename_follows_once_and_never_steals() {
+        use crate::config::{AudioConfig, Config, SourceConfig};
+        let src = |n: &str, d: &str| SourceConfig { name: n.into(), device: d.into(), ..Default::default() };
+        let mut cfg = Config {
+            sources: vec![src("Cam 1", "#1"), src("Cam 2", "#2"), src("Cam 1 close", "vptz:Cam 1"), src("Cam 2 close", "vptz:Cam 2")],
+            audio: vec![AudioConfig { name: "One".into(), device: "source:Cam 1".into(), ..Default::default() }, AudioConfig { name: "Two".into(), device: "source:Cam 2".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        // Typed through "Cam 1" on the way to "Cam 1 wide": only the end counts.
+        cfg.sources[1].name = "Cam 1 wide".into();
+        assert!(follow_source_rename(&mut cfg, 1, "Cam 2").is_ok());
+        assert_eq!(cfg.sources[2].device, "vptz:Cam 1");
+        assert_eq!(cfg.sources[3].device, "vptz:Cam 1 wide");
+        assert_eq!((cfg.audio[0].device.as_str(), cfg.audio[1].device.as_str()), ("source:Cam 1", "source:Cam 1 wide"));
+        // Another source's name: refused, the old name back, nothing moved.
+        cfg.sources[1].name = "cam 1".into();
+        assert!(follow_source_rename(&mut cfg, 1, "Cam 1 wide").is_err());
+        assert_eq!(cfg.sources[1].name, "Cam 1 wide");
+        assert_eq!(cfg.sources[2].device, "vptz:Cam 1");
+        assert_eq!(cfg.audio[0].device, "source:Cam 1");
+    }
+
+    /// A second SRT or RTMP input gets the next free port, not the one the
+    /// first already listens on (SRT is UDP and RTMP TCP: they don't clash).
+    #[test]
+    fn new_listeners_get_a_free_port() {
+        assert_eq!(listen_port("srt-in:9000?passphrase=abcdefghij"), Some((true, 9000)));
+        assert_eq!(listen_port("rtmp-in:1935/key"), Some((false, 1935)));
+        assert_eq!(listen_port("srt://10.0.0.4:9000"), None);
+        let taken = [(true, 9000), (true, 9001), (false, 1935)];
+        assert_eq!(with_free_port("srt-in:9000", &taken), "srt-in:9002");
+        assert_eq!(with_free_port("rtmp-in:1935/abc", &taken), "rtmp-in:1936/abc");
+        assert_eq!(with_free_port("srt-in:1935", &taken), "srt-in:1935");
+        assert_eq!(with_free_port("srt-in:9005", &taken), "srt-in:9005");
+        assert_eq!(with_free_port("FaceTime HD Camera", &taken), "FaceTime HD Camera");
     }
 }

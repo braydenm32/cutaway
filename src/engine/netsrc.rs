@@ -248,10 +248,23 @@ fn feeder_codec(f: &Feeder) -> VideoCodec {
     f.codec().unwrap_or(VideoCodec::H264)
 }
 
+/// How far behind real time the feeder plays a stream out. SRT already
+/// holds every packet for the Buffer (its latency) before handing it over,
+/// so the feeder only adds a little to absorb decoding jitter; RTMP has no
+/// buffer of its own, so the feeder holds the whole Buffer.
+const SRT_JITTER_MS: u32 = 80;
+
+fn feeder_latency_ms(spec: &NetSpec, buffer_ms: u32) -> u32 {
+    match spec {
+        NetSpec::RtmpListen { .. } => buffer_ms,
+        NetSpec::SrtListen { .. } | NetSpec::SrtCall { .. } => SRT_JITTER_MS,
+    }
+}
+
 pub fn start(cfg: &SourceConfig, slot: Arc<SourceSlot>, hub: Arc<AudioHub>, state: NetStatus) -> Result<(Box<dyn Running>, String)> {
     let spec = parse_spec(&cfg.device).ok_or_else(|| anyhow!("\"{}\" isn't a network input", cfg.device))?;
     let stop = Arc::new(AtomicBool::new(false));
-    let feeder = Feeder::new(&cfg.name, slot, hub, (cfg.width, cfg.height), cfg.network_latency_ms, stop.clone());
+    let feeder = Feeder::new(&cfg.name, slot, hub, (cfg.width, cfg.height), feeder_latency_ms(&spec, cfg.network_latency_ms), stop.clone());
     let desc = match &spec {
         NetSpec::SrtListen { port, passphrase } => format!("SRT input on port {port}{}", if passphrase.is_some() { " (encrypted)" } else { "" }),
         NetSpec::SrtCall { url } => format!("SRT from {url}"),
@@ -282,5 +295,17 @@ mod tests {
         assert_eq!(parse_spec("rtmp-in:1935/abc"), Some(NetSpec::RtmpListen { port: 1935, key: "abc".into() }));
         assert_eq!(parse_spec("rtmp-in:1936"), Some(NetSpec::RtmpListen { port: 1936, key: String::new() }));
         assert_eq!(parse_spec("FaceTime HD Camera"), None);
+    }
+
+    #[test]
+    fn srt_buffer_is_not_applied_twice() {
+        // SRT holds packets for the Buffer itself; the feeder adds only a
+        // little. RTMP has no buffer of its own.
+        let srt = parse_spec("srt-in:9000").unwrap();
+        let call = parse_spec("srt://10.0.0.4:9000").unwrap();
+        let rtmp = parse_spec("rtmp-in:1935/abc").unwrap();
+        assert_eq!(feeder_latency_ms(&srt, 2000), SRT_JITTER_MS);
+        assert_eq!(feeder_latency_ms(&call, 300), SRT_JITTER_MS);
+        assert_eq!(feeder_latency_ms(&rtmp, 2000), 2000);
     }
 }

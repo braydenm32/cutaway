@@ -633,6 +633,14 @@ mod tests {
         assert_eq!(fmt_length(Duration::from_secs(3600 + 2 * 60 + 59)), "1h 02m");
     }
 
+    /// Clips in Take.txt aren't markers, so they never become chapters.
+    #[test]
+    fn clips_are_not_read_back_as_markers() {
+        let note = "Cutaway take\nLength: 00:42:10\n\nMarkers:\n  00:02:00  News  (on air: Wide)\n\nClips:\n  00:02:05  Clip 1  (on air: Wide)\n";
+        let (t, _) = read_note(Path::new("/x"), note);
+        assert_eq!(t.markers, vec![(120.0, "News".to_string())]);
+    }
+
     #[test]
     fn recent_takes_from_their_notes() {
         let root = std::env::temp_dir().join(format!("cutaway-recent-{}", std::process::id()));

@@ -148,6 +148,9 @@ pub struct Uploads {
     seen: Option<PathBuf>,
     /// A saved take waiting for its Upload button.
     pub offer: Option<TakeReport>,
+    /// Takes to send by themselves once nothing is recording or streaming:
+    /// an upload would take the live stream's connection.
+    after_show: Vec<TakeReport>,
 }
 
 fn client_of(u: &UploadConfig) -> Client {
@@ -326,6 +329,26 @@ fn run(job: &Job, update: &dyn Fn(u64, u64), note: &dyn Fn(Note)) -> Result<Stri
 }
 
 impl Uploads {
+    /// An automatic upload: now, or (`busy`: recording or streaming) when
+    /// the show ends.
+    fn send_when_free(&mut self, report: TakeReport, busy: bool) -> Option<TakeReport> {
+        if busy {
+            self.after_show.push(report);
+            None
+        } else {
+            Some(report)
+        }
+    }
+
+    /// The takes held back for the show, once it has ended.
+    fn released(&mut self, busy: bool) -> Vec<TakeReport> {
+        if busy {
+            Vec::new()
+        } else {
+            std::mem::take(&mut self.after_show)
+        }
+    }
+
     /// Keep the queue in `file`, and offer what was left in it.
     pub fn load(&mut self, file: PathBuf) {
         *self.resume.lock_ok() = load_queue(&file);
@@ -441,6 +464,11 @@ impl App {
     /// A take was just saved: offer it, or send it.
     pub(super) fn tick_uploads(&mut self) {
         let Some(engine) = &self.engine else { return };
+        let busy = engine.is_recording() || engine.is_streaming();
+        for r in self.uploads.released(busy) {
+            self.upload_take(r);
+        }
+        let Some(engine) = &self.engine else { return };
         let report = {
             let st = engine.status.lock_ok();
             match &st.last_take {
@@ -454,7 +482,11 @@ impl App {
             return;
         }
         if self.cfg.upload.automatic {
-            self.upload_take(report);
+            // Not during a show (a take stopped while still streaming, or
+            // before the next one): the stream needs the connection.
+            if let Some(r) = self.uploads.send_when_free(report, busy) {
+                self.upload_take(r);
+            }
         } else {
             self.uploads.offer = Some(report);
         }
@@ -476,12 +508,19 @@ impl App {
         let jobs = self.uploads.jobs.lock_ok().clone();
         let offer = self.uploads.offer.clone();
         let left = self.uploads.unfinished();
-        if jobs.is_empty() && offer.is_none() && left == 0 {
+        let held = self.uploads.after_show.len();
+        if jobs.is_empty() && offer.is_none() && left == 0 && held == 0 {
             return;
         }
         ui.add_space(4.0);
         if !self.section_heading(ui, "uploads", "UPLOADS", Section::Upload) {
             return;
+        }
+        if held > 0 {
+            let text = if held == 1 { "1 recording uploads when the show ends".to_string() } else { format!("{held} recordings upload when the show ends") };
+            ui.label(RichText::new(text).size(TEXT_BODY).color(TEXT_DIM))
+                .on_hover_text("Uploads start once nothing is recording or streaming, so they don't take the live stream's connection.");
+            ui.add_space(4.0);
         }
         if left > 0 {
             let (mut go, mut forget) = (false, false);
@@ -636,6 +675,21 @@ mod tests {
         let names: Vec<String> = out.iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().to_string()).collect();
         assert_eq!(names, vec!["Program.mp4", "Wide.mp4"]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn automatic_uploads_wait_for_the_show_to_end() {
+        let mut u = Uploads::default();
+        let r = |n: &str| TakeReport { folder: PathBuf::from(n), ..Default::default() };
+        // Nothing on: straight away.
+        assert!(u.send_when_free(r("a"), false).is_some());
+        // Still streaming (or recording the next take): held back.
+        assert!(u.send_when_free(r("b"), true).is_none());
+        assert!(u.send_when_free(r("c"), true).is_none());
+        assert!(u.released(true).is_empty());
+        let out: Vec<PathBuf> = u.released(false).into_iter().map(|r| r.folder).collect();
+        assert_eq!(out, vec![PathBuf::from("b"), PathBuf::from("c")]);
+        assert!(u.released(false).is_empty());
     }
 
     fn take(dir: &Path) -> TakeReport {

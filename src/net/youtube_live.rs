@@ -134,13 +134,18 @@ pub fn schedule(auth: &mut Auth, p: &Plan) -> Result<Scheduled> {
     Ok(Scheduled { url: watch_url(&id), id, ingest, note })
 }
 
+/// A stream's (server, key): the encrypted RTMPS address when YouTube
+/// gives one (as Cutaway's own YouTube default is), so the key isn't sent
+/// in the clear and networks that block port 1935 still work.
+fn ingest_of(i: &Value) -> (String, String) {
+    let server = ["rtmpsIngestionAddress", "ingestionAddress"].iter().find_map(|k| i[*k].as_str().filter(|a| !a.trim().is_empty())).unwrap_or(crate::config::Service::Youtube.default_server());
+    (server.to_string(), i["streamName"].as_str().unwrap_or("").to_string())
+}
+
 /// The stream with this key (so Cutaway's key stays), or a new one.
 /// Returns its id and (server, key).
 fn find_or_make_stream(auth: &mut Auth, api: &str, key: Option<&str>) -> Result<(String, (String, String))> {
-    let ingest = |s: &Value| {
-        let i = &s["cdn"]["ingestionInfo"];
-        (i["ingestionAddress"].as_str().unwrap_or("rtmp://a.rtmp.youtube.com/live2").to_string(), i["streamName"].as_str().unwrap_or("").to_string())
-    };
+    let ingest = |s: &Value| ingest_of(&s["cdn"]["ingestionInfo"]);
     if let Some(key) = key.map(str::trim).filter(|k| !k.is_empty()) {
         let mut page = String::new();
         for _ in 0..10 {
@@ -222,6 +227,15 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
+    #[test]
+    fn ingest_prefers_rtmps() {
+        let i = json!({"ingestionAddress": "rtmp://a.rtmp.youtube.com/live2", "rtmpsIngestionAddress": "rtmps://a.rtmps.youtube.com/live2", "streamName": "k"});
+        assert_eq!(ingest_of(&i), ("rtmps://a.rtmps.youtube.com/live2".to_string(), "k".to_string()));
+        let i = json!({"ingestionAddress": "rtmp://a.rtmp.youtube.com/live2", "streamName": "k"});
+        assert_eq!(ingest_of(&i).0, "rtmp://a.rtmp.youtube.com/live2");
+        assert_eq!(ingest_of(&json!({})).0, "rtmps://a.rtmps.youtube.com:443/live2");
+    }
+
     /// A stand-in for YouTube: (method, path and query, body) of each
     /// request, and answers by path.
     fn fake(streams: Value) -> (u16, Arc<Mutex<Vec<(String, String, String)>>>) {
@@ -264,7 +278,7 @@ mod tests {
                     ("POST", "/yt/liveBroadcasts") => r#"{"id":"ev1"}"#.to_string(),
                     ("PUT", "/yt/liveBroadcasts") => r#"{"id":"ev1"}"#.to_string(),
                     ("GET", "/yt/liveStreams") => streams.to_string(),
-                    ("POST", "/yt/liveStreams") => r#"{"id":"st-new","cdn":{"ingestionInfo":{"ingestionAddress":"rtmp://a.rtmp.youtube.com/live2","streamName":"new-key"}}}"#.to_string(),
+                    ("POST", "/yt/liveStreams") => r#"{"id":"st-new","cdn":{"ingestionInfo":{"ingestionAddress":"rtmp://a.rtmp.youtube.com/live2","rtmpsIngestionAddress":"rtmps://a.rtmps.youtube.com/live2","streamName":"new-key"}}}"#.to_string(),
                     ("POST", "/yt/liveBroadcasts/bind") => r#"{"id":"ev1"}"#.to_string(),
                     ("POST", "/thumbs") => "{}".to_string(),
                     _ => r#"{"error":{"message":"not here"}}"#.to_string(),
@@ -325,7 +339,8 @@ mod tests {
     fn makes_a_key_when_needed_and_changes_an_event() {
         let (port, log) = fake(json!({"items":[]}));
         let s = schedule(&mut auth(port), &plan()).unwrap();
-        assert_eq!(s.ingest, Some(("rtmp://a.rtmp.youtube.com/live2".into(), "new-key".into())));
+        // The encrypted address, not plain RTMP.
+        assert_eq!(s.ingest, Some(("rtmps://a.rtmps.youtube.com/live2".into(), "new-key".into())));
         assert!(log.lock_ok().iter().any(|r| r.1.contains("streamId=st-new")));
         // Changing it later: the same event, no new stream.
         log.lock_ok().clear();

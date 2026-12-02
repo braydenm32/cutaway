@@ -156,8 +156,9 @@ pub struct CaptureTarget {
 
 /// Of the windows `(id, title)` an app has open, the one that best fits a
 /// remembered title: the same title, else the one sharing the most words
-/// with it (a document's name stays while "— Edited" comes and goes), else
-/// the first (usually the frontmost).
+/// with it (a document's name stays while "— Edited" comes and goes). None
+/// when no window shares a word with it: another of the app's windows
+/// (presenter notes, a different document) must not go on air instead.
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub fn best_window<T: Copy>(windows: &[(T, String)], title: &str) -> Option<T> {
     if let Some((id, _)) = windows.iter().find(|(_, t)| t == title) {
@@ -167,7 +168,30 @@ pub fn best_window<T: Copy>(windows: &[(T, String)], title: &str) -> Option<T> {
     let want = words(title);
     let score = |t: &str| words(t).iter().filter(|w| want.contains(w)).count();
     let best = windows.iter().enumerate().max_by_key(|(i, (_, t))| (score(t), std::cmp::Reverse(*i)));
-    best.map(|(_, (id, _))| *id)
+    best.filter(|(_, (_, t))| score(t) > 0).map(|(_, (id, _))| *id)
+}
+
+/// Why a window source can't find its window: the app has none open, or
+/// none like the one chosen.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+pub fn window_missing(app: &str, title: &str, app_has_windows: bool) -> anyhow::Error {
+    if app_has_windows {
+        anyhow::anyhow!("the {} window \"{title}\" isn't open", short_app(app))
+    } else {
+        anyhow::anyhow!("{} has no window open", short_app(app))
+    }
+}
+
+/// The display a screen source captures, from `list`: the one with the
+/// chosen name, or the main one for the main display. A chosen display
+/// that isn't connected is an error (the source shows no signal), never
+/// another screen: that could put someone's desktop on air.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+pub fn pick_display<'a>(list: &'a [crate::platform::displays::Display], name: Option<&str>) -> anyhow::Result<Option<&'a crate::platform::displays::Display>> {
+    match name {
+        Some(n) => list.iter().find(|d| d.name == n).map(Some).ok_or_else(|| anyhow::anyhow!("the display \"{n}\" isn't connected")),
+        None => Ok(list.iter().find(|d| d.main)),
+    }
 }
 
 /// Where a `(w, h)` picture goes, aspect kept, inside a `(fw, fh)` frame:
@@ -367,8 +391,29 @@ mod tests {
         let w = vec![(1, "Untitled".to_string()), (2, "Budget 2026.xlsx — Edited".to_string()), (3, "Notes".to_string())];
         assert_eq!(best_window(&w, "Notes"), Some(3));
         assert_eq!(best_window(&w, "Budget 2026.xlsx"), Some(2));
-        assert_eq!(best_window(&w, "Something else"), Some(1));
+        // Nothing like it open: no window, not another of the app's.
+        assert_eq!(best_window(&w, "Something else"), None);
+        assert_eq!(best_window(&w, "Slides.key"), None);
         assert_eq!(best_window::<u32>(&[], "x"), None);
+    }
+
+    #[test]
+    fn a_missing_display_is_not_swapped_for_the_main_one() {
+        use crate::platform::displays::Display;
+        let d = |name: &str, main: bool, id: u64| Display { name: name.into(), x: 0.0, y: 0.0, w: 100.0, h: 50.0, pixels: (100, 50), main, id };
+        let list = vec![d("Built-in Display", true, 1), d("DELL U2720Q", false, 2)];
+        assert_eq!(pick_display(&list, Some("DELL U2720Q")).unwrap().map(|d| d.id), Some(2));
+        assert_eq!(pick_display(&list, None).unwrap().map(|d| d.id), Some(1));
+        let unplugged = vec![d("Built-in Display", true, 1)];
+        assert!(pick_display(&unplugged, Some("DELL U2720Q")).is_err());
+        assert_eq!(pick_display(&unplugged, None).unwrap().map(|d| d.id), Some(1));
+        assert!(pick_display(&[], None).unwrap().is_none());
+    }
+
+    #[test]
+    fn says_why_the_window_is_missing() {
+        assert_eq!(window_missing("com.apple.Keynote", "Slides.key", true).to_string(), "the Keynote window \"Slides.key\" isn't open");
+        assert_eq!(window_missing("POWERPNT.EXE", "Deck", false).to_string(), "POWERPNT has no window open");
     }
 
     #[test]
