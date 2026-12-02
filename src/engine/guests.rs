@@ -1027,12 +1027,25 @@ impl GuestHub {
     }
 
     fn connection_changed(&self, id: &str, gen: u64, state: RTCPeerConnectionState) {
-        let mut inner = self.inner.lock_ok();
+        // The hub's lock is handed over and is always gone by the time
+        // this wakes the desk: waking takes the same lock, and holding it
+        // there froze the whole app the moment a guest's Wi-Fi dropped.
+        if self.connection_state(self.inner.lock_ok(), id, gen, state) {
+            self.wake();
+        }
+    }
+
+    /// What a change in a guest's connection means, with the hub locked
+    /// (`inner`, let go before anything else takes it). Whether it was
+    /// theirs (not an old connection's).
+    fn connection_state(&self, mut inner: std::sync::MutexGuard<'_, Inner>, id: &str, gen: u64, state: RTCPeerConnectionState) -> bool {
         let source = inner.slots.get(id).map(|s| s.source.clone()).unwrap_or_default();
-        let Some(c) = inner.conns.get_mut(id).filter(|c| c.gen == gen) else { return };
+        let Some(c) = inner.conns.get_mut(id).filter(|c| c.gen == gen) else { return false };
         match state {
             RTCPeerConnectionState::Connected => {
-                let first = !c.connected;
+                // They joined the first time they connect: a link that
+                // drops for a moment and comes back isn't a second join.
+                let first = c.since.is_none();
                 c.connected = true;
                 c.since.get_or_insert_with(Instant::now);
                 let who = if c.guest_name.is_empty() { "A guest".to_string() } else { c.guest_name.clone() };
@@ -1059,6 +1072,7 @@ impl GuestHub {
             }
             RTCPeerConnectionState::Disconnected => {
                 c.connected = false;
+                drop(inner);
             }
             RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => {
                 let c = inner.conns.remove(id).unwrap();
@@ -1074,9 +1088,9 @@ impl GuestHub {
                     self.log(LogLevel::Warning, format!("{who} couldn't connect to {source}: their network blocks direct connections. A TURN server (Sources › Guests) gets round that."));
                 }
             }
-            _ => {}
+            _ => drop(inner),
         }
-        self.wake();
+        true
     }
 
     /// Run `f` on the guest source's decoder, if the engine has it.
@@ -2047,6 +2061,51 @@ mod tests {
         assert_eq!(i.shown, LinkQuality::Weak, "a relapse starts the wait again");
         assert!(i.current(t0 + Duration::from_secs(19)).is_some());
         assert!(i.current(t0 + Duration::from_secs(40)).is_none(), "old news counts for nothing");
+    }
+
+    /// A guest whose connection just stops (their Wi-Fi drops, the laptop
+    /// sleeps): WebRTC says "disconnected" first. That used to leave the
+    /// hub locked for good, freezing the desk, every other guest and the
+    /// recording controls. And a link that comes back isn't a second join.
+    #[test]
+    fn a_guest_dropping_out_leaves_the_hub_working() {
+        struct Quiet;
+        #[async_trait::async_trait]
+        impl PeerConnectionEventHandler for Quiet {}
+        let _turn = turn();
+        let id = "droptester";
+        let src = SourceConfig { name: "Guest D".into(), device: format!("guest:{id}"), width: 320, height: 180, fps: 30, ..Default::default() };
+        let running = start_source(&src, SourceSlot::new(0, 0, 0), AudioHub::new()).unwrap();
+        let h = hub();
+        let status = Arc::new(Mutex::new(Status::default()));
+        h.attach_engine(EngineLink { mix_taps: Arc::new(Mutex::new(Vec::new())), video_taps: Arc::new(Mutex::new(VideoTaps::default())), inputs: Vec::new(), status: status.clone(), waker: Arc::new(|| {}) });
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let pc: Arc<dyn PeerConnection> = Arc::new(rt.block_on(PeerConnectionBuilder::new().with_handler(Arc::new(Quiet)).with_udp_addrs(vec!["127.0.0.1:0"]).build()).unwrap());
+        let gen = h.gens.fetch_add(1, Ordering::Relaxed);
+        let stop = Arc::new(AtomicBool::new(false));
+        h.inner.lock_ok().conns.insert(id.to_string(), Conn { gen, pc, guest_name: "Dana".into(), connected: false, since: None, video_out: None, stop, link: None });
+
+        // Each change on its own thread: one that never finishes is the freeze.
+        let change = |state: RTCPeerConnectionState| {
+            let (tx, rx) = bounded(1);
+            let h = h.clone();
+            std::thread::spawn(move || {
+                h.connection_changed(id, gen, state);
+                let _ = tx.send(h.guests().into_iter().find(|g| g.id == id).map(|g| g.connected));
+            });
+            rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("the guest hub locked up after {state:?}"))
+        };
+        let notes = |left: bool| status.lock_ok().guest_notes.iter().filter(|n| n.left == left).count();
+        assert_eq!(change(RTCPeerConnectionState::Connected), Some(true));
+        assert_eq!(change(RTCPeerConnectionState::Disconnected), Some(false), "their Wi-Fi dropped");
+        assert_eq!(change(RTCPeerConnectionState::Connected), Some(true), "and came back");
+        assert_eq!((notes(false), notes(true)), (1, 0), "joined once: {:?}", status.lock_ok().guest_notes);
+        assert_eq!(change(RTCPeerConnectionState::Disconnected), Some(false));
+        assert_eq!(change(RTCPeerConnectionState::Failed), Some(false), "gone for good");
+        assert!(!h.inner.lock_ok().conns.contains_key(id));
+        assert_eq!((notes(false), notes(true)), (1, 1), "and left once: {:?}", status.lock_ok().guest_notes);
+        h.detach_engine();
+        drop(running);
     }
 
     /// Backup recordings: pieces arrive in order into the take's Guests
