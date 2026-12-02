@@ -41,6 +41,19 @@ pub struct Session {
     pub fps: u32,
 }
 
+/// REAPER's project frame rate, as its TIMEMODE line writes it: (the
+/// Project Settings menu entry, whole frames per second, 0 for a whole rate).
+/// The menu has 23.976 (0), 24 (1), 25 (2), 29.97 DF (3), 29.97 ND (4), 30 (5),
+/// 75 (6), 48 (7), 50 (8) and 60 (9); 23.976 and 29.97 are written as 24/30
+/// with a flag (2 = non-drop, 1 = drop frame). A take's rate is always a
+/// whole number, so the flag stays 0; a rate REAPER doesn't list gets the
+/// nearest one it does.
+fn reaper_frame_rate(fps: u32) -> (u32, u32, u32) {
+    const RATES: [(u32, u32); 7] = [(24, 1), (25, 2), (30, 5), (48, 7), (50, 8), (60, 9), (75, 6)];
+    let (whole, preset) = RATES.iter().copied().min_by_key(|(r, _)| r.abs_diff(fps)).unwrap_or((30, 5));
+    (preset, whole, 0)
+}
+
 /// "Audio_02_Guest_ch3.wav" -> "Guest 3"; "Mix.wav" -> "Mix".
 fn track_name(file: &str) -> String {
     let stem = file.trim_end_matches(".wav");
@@ -84,7 +97,8 @@ impl Session {
         let rate = self.tracks.first().map(|t| t.rate).unwrap_or(48_000);
         let _ = writeln!(s, "  SAMPLERATE {rate} 0 0");
         let _ = writeln!(s, "  PROJOFFS {:.6} 0 0", self.start_tc.unwrap_or(0.0));
-        let _ = writeln!(s, "  TIMEMODE 5 5 -1 30 0 0 -1");
+        let (preset, whole, flag) = reaper_frame_rate(self.fps);
+        let _ = writeln!(s, "  TIMEMODE 5 {preset} -1 {whole} {flag} 0 -1");
         for (i, (t, n)) in self.markers.iter().enumerate() {
             let _ = writeln!(s, "  MARKER {} {t:.6} \"{}\" 0 0 1", i + 1, q(n));
         }
@@ -658,6 +672,7 @@ mod tests {
         assert!(rpp.contains("FILE \"Audio_02_Guest_ch10.wav\""));
         assert!(rpp.contains("MARKER 1 1.500000 \"Intro & 'hello'\""));
         assert!(rpp.contains("PROJOFFS 72000.000000"));
+        assert!(rpp.contains("TIMEMODE 5 5 -1 30 0 0 -1"), "the ruler counts 30 fps frames");
         // Balanced blocks.
         assert_eq!(rpp.matches('<').count(), rpp.lines().filter(|l| l.trim() == ">").count());
 
@@ -675,6 +690,24 @@ mod tests {
         assert!(!lua.contains("edit = {"), "no cut list: the script imports the .fcpxml");
         assert!(lua.contains("fps = 30,") && lua.contains("width = 1920,") && lua.contains("height = 1080,") && lua.contains("Program.mp4") && lua.contains("frame = 45"));
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    /// The ruler's frames match the take's: a 25 fps show is 25 fps in
+    /// REAPER too, not 30.
+    #[test]
+    fn reaper_counts_the_takes_frames() {
+        let line = |fps| {
+            let s = Session { name: "T".into(), tracks: vec![], video: None, markers: vec![], start_tc: None, fps };
+            s.reaper().lines().find(|l| l.trim_start().starts_with("TIMEMODE")).unwrap().trim().to_string()
+        };
+        assert_eq!(line(25), "TIMEMODE 5 2 -1 25 0 0 -1");
+        assert_eq!(line(50), "TIMEMODE 5 8 -1 50 0 0 -1");
+        assert_eq!(line(24), "TIMEMODE 5 1 -1 24 0 0 -1");
+        assert_eq!(line(30), "TIMEMODE 5 5 -1 30 0 0 -1");
+        assert_eq!(line(60), "TIMEMODE 5 9 -1 60 0 0 -1");
+        // Not in REAPER's menu: the nearest that is.
+        assert_eq!(line(0), "TIMEMODE 5 1 -1 24 0 0 -1");
+        assert_eq!(line(120), "TIMEMODE 5 6 -1 75 0 0 -1");
     }
 
     #[test]
