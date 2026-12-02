@@ -2539,6 +2539,16 @@ pub(super) fn audio_device_combo(ui: &mut egui::Ui, value: &mut String, devices:
     r.inner.is_some()
 }
 
+/// The frame rate to keep when a capture mode with these rates is picked:
+/// the current one if the mode has it, else its fastest up to 60, else its
+/// first; the current one when the mode lists none.
+fn mode_fps(rates: &[u32], current: u32) -> u32 {
+    if rates.is_empty() || rates.contains(&current) {
+        return current;
+    }
+    rates.iter().copied().filter(|f| *f <= 60).max().or(rates.first().copied()).unwrap_or(current)
+}
+
 pub(super) fn mode_combo(ui: &mut egui::Ui, modes: &[Mode], src: &mut SourceConfig) {
     let current = modes.iter().find(|m| m.width == src.width && m.height == src.height);
     let text = current.map(|m| m.label()).unwrap_or_else(|| "custom".into());
@@ -2547,9 +2557,7 @@ pub(super) fn mode_combo(ui: &mut egui::Ui, modes: &[Mode], src: &mut SourceConf
             if ui.selectable_label(current == Some(m), m.label()).clicked() {
                 src.width = m.width;
                 src.height = m.height;
-                if !m.fps.contains(&src.fps) {
-                    src.fps = *m.fps.iter().filter(|f| **f <= 60).max().unwrap_or(&m.fps[0]);
-                }
+                src.fps = mode_fps(&m.fps, src.fps);
             }
         }
     });
@@ -2909,6 +2917,15 @@ pub fn qr_code(ui: &mut egui::Ui, text: &str, size: f32) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mode that lists no frame rates doesn't crash the menu.
+    #[test]
+    fn picking_a_mode_keeps_a_sensible_rate() {
+        assert_eq!(mode_fps(&[25, 30, 60], 30), 30);
+        assert_eq!(mode_fps(&[25, 50, 120], 30), 50);
+        assert_eq!(mode_fps(&[120, 240], 30), 120);
+        assert_eq!(mode_fps(&[], 30), 30);
+    }
 
     fn ctx(recording: bool) -> SettingsContext {
         SettingsContext {
