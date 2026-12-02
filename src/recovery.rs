@@ -156,7 +156,12 @@ pub fn repair(take: &Unfinished, mut on_file: impl FnMut(usize, &str)) -> bool {
     }
     let journal = crate::engine::journal::read(&take.dir);
     // Chapters in the files, as Stop puts them there.
-    let chapters: Vec<(i64, String)> = journal.as_ref().map(|j| j.markers.iter().filter(|m| !m.clip).map(|m| (m.at, m.name.clone())).collect()).unwrap_or_default();
+    // (A file that started mid-take counts its chapters from its own start.)
+    let chapters_for = |p: &Path| -> Vec<(i64, String)> {
+        let Some(j) = journal.as_ref() else { return Vec::new() };
+        let start = j.files.iter().find(|f| f.path.file_name().is_some() && f.path.file_name() == p.file_name()).map(|f| f.start).unwrap_or(0);
+        crate::engine::recorder::file_chapters(&j.markers, start)
+    };
     let mut lines = Vec::new();
     // The files that play, their sizes, and how long each is.
     let mut good: Vec<(PathBuf, u64)> = Vec::new();
@@ -166,7 +171,7 @@ pub fn repair(take: &Unfinished, mut on_file: impl FnMut(usize, &str)) -> bool {
         on_file(i, &name);
         // A damaged file mustn't stop the rest (or the rescue screen).
         let length = if is_media(p, &["mp4", "mov"]) {
-            match crate::util::guard("repairing a recording", || mp4::recover_with(p, &chapters)) {
+            match crate::util::guard("repairing a recording", || mp4::recover_with(p, &chapters_for(p))) {
                 Ok(mp4::Recovery::Recovered { seconds }) => {
                     lines.push(format!("  {name}: recovered {seconds:.1} s"));
                     Some(seconds)

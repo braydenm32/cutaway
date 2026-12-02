@@ -67,6 +67,15 @@ pub struct FileOpts {
     /// Date and time of the first frame, for broadcast WAV ("YYYY-MM-DD", "HH:MM:SS").
     pub tc_date: (String, String),
     pub markers: Markers,
+    /// Where this file starts in the take (0, or later for a camera that
+    /// joined or came back mid-take): its chapters count from there.
+    pub starts_at: Ns,
+}
+
+/// A file's chapters from the take's markers (clips aren't chapters): the
+/// ones from `starts_at` on, timed from the file's own start.
+pub fn file_chapters(markers: &[Marker], starts_at: Ns) -> Vec<(Ns, String)> {
+    markers.iter().filter(|m| !m.clip && m.at >= starts_at).map(|m| (m.at - starts_at, m.name.clone())).collect()
 }
 
 impl FileOpts {
@@ -335,7 +344,7 @@ pub fn spawn_mp4(
                             w.set_duration(id, ns);
                         }
                     }
-                    let chapters = opts.markers.lock_ok().iter().filter(|m| !m.clip).map(|m| (m.at, m.name.clone())).collect();
+                    let chapters = file_chapters(&opts.markers.lock_ok(), opts.starts_at);
                     w.set_chapters(chapters);
                     report_backup(&mut w);
                     match w.finish() {
@@ -1058,6 +1067,16 @@ pub fn video_settings(codec: crate::media::VideoCodec, fps: u32, bitrate_kbps: u
 mod tests {
     use super::*;
 
+    /// A file that started mid-take gets chapters from its own start; the
+    /// markers before it aren't in it, and clips never are.
+    #[test]
+    fn a_late_file_counts_its_chapters_from_its_start() {
+        let m = |s: i64, n: &str, clip: bool| Marker { at: s * NS_PER_SEC, name: n.into(), scene: "Wide".into(), clip };
+        let markers = vec![m(60, "Intro", false), m(600, "News", false), m(700, "Clip 1", true), m(1500, "Guest", false)];
+        assert_eq!(file_chapters(&markers, 0).len(), 3);
+        assert_eq!(file_chapters(&markers, 500 * NS_PER_SEC), vec![(100 * NS_PER_SEC, "News".to_string()), (1000 * NS_PER_SEC, "Guest".to_string())]);
+    }
+
     #[test]
     fn conforms_a_block_to_the_file() {
         let b = AudioBlock { pts: 0, rate: 24_000, channels: 1, samples: vec![0.0, 1.0, 0.0, 1.0] };
@@ -1102,7 +1121,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("ISO_01_Cam.mp4");
             let tmp = dir.join(format!("ISO_01_Cam.mp4{EARLY_SUFFIX}"));
-            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default() };
+            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0 };
             let (tx, rx) = crossbeam_channel::unbounded();
             let h = spawn_mp4(path.clone(), Brand::Mp4, 30, Some(audio_config()), Vec::new(), rx, Arc::new(Mutex::new(Status::default())), "ISO 1".into(), opts, None);
             let frame = AAC_FRAME as i64 * NS_PER_SEC / 48_000;
@@ -1253,7 +1272,7 @@ mod tests {
         for step in [9_900_000i64, 10_100_000] {
             let dir = std::env::temp_dir().join(format!("cutaway-wav-clock-{}-{step}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
-            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default() };
+            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0 };
             let t0 = 1_000_000_000;
             let mut job = WavJob { base: dir.join("Audio_01_Mic"), format: SampleFormat::from_bits(16), split: false, t0, writers: Vec::new(), scratch: Vec::new(), written: 0, fmt: None, opts };
             let blocks = 6000; // about a minute

@@ -152,6 +152,7 @@ impl Engine {
             tc_seconds: out.timecode.then_some(tc_secs),
             tc_date: (wall.format("%Y-%m-%d").to_string(), wall.format("%H:%M:%S").to_string()),
             markers: markers.clone(),
+            starts_at: 0,
         };
         let tc_for = |fps: u32| out.timecode.then(|| recorder::tc_frame(tc_secs, fps));
         let container = out.effective_container();
@@ -442,7 +443,7 @@ impl Engine {
         let file = format!("ISO_{number:02}_{} (from {when}).{}", safe_file_name(&s.name), late.ext);
         let path = take.folder.join(&file);
         let label = format!("ISO {} ({}, from {when})", i + 1, s.name);
-        let mut opts = take.opts.clone();
+        let mut opts = FileOpts { starts_at: offset, ..take.opts.clone() };
         opts.tc_seconds = late.tc_seconds.map(|t| t + offset as f64 / NS_PER_SEC as f64);
         let (mtx, mrx) = unbounded();
         take.writers.push((label.clone(), recorder::spawn_mp4(path.clone(), late.brand, s.fps, None, Vec::new(), mrx, self.status.clone(), label.clone(), opts.clone(), None)));
