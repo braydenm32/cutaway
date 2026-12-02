@@ -1254,7 +1254,11 @@ mod tests {
         }
         let mut pts: Vec<Ns> = mrx.try_iter().filter_map(|m| if let MuxMsg::Video(p) = m { Some(p.pts) } else { None }).collect();
         pts.sort();
-        assert_eq!(pts, (0..30).map(slot).collect::<Vec<_>>(), "a frame for every slot, evenly spaced");
+        // (Windows encoders keep time in 100 ns units, so allow that much.)
+        assert_eq!(pts.len(), 30, "a frame for every slot: {pts:?}");
+        for (k, p) in pts.iter().enumerate() {
+            assert!((p - slot(k as i64)).abs() < 100, "evenly spaced: slot {k} at {p}, not {}", slot(k as i64));
+        }
         assert_eq!(stats.repeated.load(Ordering::Relaxed), 4);
         assert_eq!(stats.encoded.load(Ordering::Relaxed), 30);
         // Enough to mention after the take (a second's worth or more).
