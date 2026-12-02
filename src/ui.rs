@@ -1961,6 +1961,15 @@ impl App {
 
     fn handle_requests(&mut self) {
         while let Ok(r) = self.requests_rx.try_recv() {
+            if r.too_late(Instant::now()) {
+                // (Its sender has given up, or is about to: it was told
+                // Cutaway didn't answer, so it's left undone.)
+                self.log(LogLevel::Info, format!("\"{}\" from a controller came while Cutaway was busy, so it wasn't done", r.action.describe()));
+                if let Some(reply) = r.reply {
+                    let _ = reply.send(Err("Cutaway was busy, so this wasn't done: try again".into()));
+                }
+                continue;
+            }
             let result = self.run_action(r.action);
             // What couldn't be done shows here too, whoever asked (the phone,
             // a Stream Deck key, MIDI): the person at the laptop needs to
