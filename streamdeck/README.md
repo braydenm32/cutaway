@@ -74,6 +74,7 @@ node test/mock-streamdeck.js 127.0.0.1:8790 1234       # end-to-end test against
 The test stands in for the Stream Deck app: it takes scene 2, starts a
 recording, checks a short press doesn't stop it but a held one does, turns a
 dial, plays a pad, talks back, steps the rundown, starts a timer, saves a
-clip, fades to black and back, rolls the prompter, recalls a PTZ preset, and
-checks the key pictures and the settings panel (the pad, talkback, rundown,
+clip, fades to black and back (and checks that a held FTB or mic key still
+fades out or turns the mic off when someone else got there first), rolls the
+prompter, recalls a PTZ preset, and checks the key pictures and the settings panel (the pad, talkback, rundown,
 timer, macro, prompter and PTZ checks run when the show has them).
