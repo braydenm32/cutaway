@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Mutex;
 use windows::core::{implement, w, ComObject, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    LocalFree, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, ERROR_SET_NOT_FOUND, E_POINTER, HANDLE, HLOCAL, HMODULE, INVALID_HANDLE_VALUE, S_FALSE, S_OK, TRUE,
+    CloseHandle, LocalFree, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, ERROR_SET_NOT_FOUND, E_POINTER, HANDLE, HLOCAL, HMODULE, INVALID_HANDLE_VALUE, S_FALSE, S_OK, TRUE,
 };
 use windows::Win32::Media::KernelStreaming::{IKsControl, IKsControl_Impl, KSIDENTIFIER, PINNAME_VIDEO_CAPTURE};
 use windows::Win32::Media::MediaFoundation::*;
@@ -14,7 +14,7 @@ use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToS
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
-use windows::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, OpenFileMappingW, FILE_MAP_ALL_ACCESS, PAGE_READWRITE};
+use windows::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
 const CLSID: GUID = GUID::from_u128(shared::CLSID_U128);
@@ -483,6 +483,21 @@ impl Default for Frames {
     }
 }
 
+/// Each session (an app opening the camera) lets go of its view of the
+/// shared memory and its handle when it ends.
+impl Drop for Frames {
+    fn drop(&mut self) {
+        if let Some((h, base)) = self.view.take() {
+            // SAFETY: the view and handle were made by `open` and are let
+            // go of once, here.
+            unsafe {
+                let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: base as *mut c_void });
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+}
+
 impl Frames {
     /// Make (or open) the shared memory, at most once a second.
     fn open(&mut self, now: u64) {
@@ -508,6 +523,8 @@ impl Frames {
                 let v = MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, shared::SIZE);
                 if !v.Value.is_null() {
                     self.view = Some((h, v.Value as usize));
+                } else {
+                    let _ = CloseHandle(h);
                 }
             }
         }
