@@ -488,6 +488,22 @@ pub struct Context {
     pub show_fps: u32,
 }
 
+/// The mains frequency the room's lights most likely run on (50 or 60),
+/// and whether that's known (the camera notes say) rather than guessed:
+/// from the notes' System Frequency ("50 Hz, 25p"), else the camera's own
+/// rate, else the show's (25 and 50 fps are what 50 Hz countries use).
+fn mains_hz(frequency: &str, camera_fps: Option<u32>, show_fps: u32) -> (u32, bool) {
+    let f = frequency.to_lowercase();
+    let said = f.split(',').next().filter(|p| p.contains("hz")).and_then(number_in);
+    match said {
+        Some(hz) if (45.0..55.0).contains(&hz) => return (50, true),
+        Some(hz) if (55.0..65.0).contains(&hz) => return (60, true),
+        _ => {}
+    }
+    let rate = camera_fps.filter(|&c| c > 0).unwrap_or(show_fps);
+    (if rate > 0 && rate.is_multiple_of(25) { 50 } else { 60 }, false)
+}
+
 /// A number in some text: "4300K" → 4300.
 fn number_in(s: &str) -> Option<f32> {
     let digits: String = s.chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit() || *c == '.').collect();
@@ -715,13 +731,21 @@ pub fn advise(cam: &Camera, reference: Option<&Camera>, cx: &Context) -> Vec<Fin
             Finding::new(Check::Flicker, Mark::Skipped, "Not enough different pictures to tell (is the picture frozen?).", None)
         } else if amount > 0.012 {
             let kind = if s.bands >= s.pulse { "Bands are rolling through the picture" } else { "The picture is pulsing brighter and darker" };
-            // At 25 or 50 fps, lights flickering at 60 Hz mains; otherwise 50 Hz.
-            let fix = if cx.show_fps.is_multiple_of(25) {
-                "This is usually 60 Hz mains lighting: set the shutter to 1/60 or 1/120, and run the show at 30 fps.".to_string()
+            // Which mains the lights run on: the camera notes' System
+            // Frequency if set, else guessed from the camera's and the
+            // show's rates (people run 25/50 where mains is 50 Hz).
+            let (hz, sure) = mains_hz(&cam.notes.frequency, camera_fps, cx.show_fps);
+            let fix = if hz == 50 {
+                format!(
+                    "This is usually 50 Hz mains lighting (Australia, the UK, Europe): set the shutter to 1/50 or 1/100{}, with the camera at 25p (or 50p) and the show at 25 or 50 fps (Scenes › Program picture).{}",
+                    if lumix { " (or turn on Flicker Decrease at 1/100), set System Frequency to 50 Hz" } else { "" },
+                    if sure { "" } else { " (Where mains power is 60 Hz: 1/60 or 1/120, with the camera at 30p and the show at 30 fps.)" }
+                )
             } else {
                 format!(
-                    "This is usually 50 Hz mains lighting (Australia, the UK, Europe): set the shutter to 1/50 or 1/100{}, and run the show at 25 fps (Scenes › Program picture) with the camera at 25p.",
-                    if lumix { " (or turn on Flicker Decrease at 1/100), set System Frequency to 50 Hz" } else { "" }
+                    "This is usually 60 Hz mains lighting (the Americas, parts of Asia): set the shutter to 1/60 or 1/120{}, with the camera at 30p (or 60p) and the show at 30 or 60 fps (Scenes › Program picture).{}",
+                    if lumix { ", set System Frequency to 59.94 Hz" } else { "" },
+                    if sure { "" } else { " (Where mains power is 50 Hz: 1/50 or 1/100, with the camera at 25p and the show at 25 fps.)" }
                 )
             };
             Finding::new(Check::Flicker, if amount > 0.03 { Mark::Bad } else { Mark::Warn }, format!("{kind}: the lights and the camera's shutter are out of step (unless something was moving in the shot: check again with it still)."), Some(fix))
@@ -1028,12 +1052,31 @@ mod tests {
         let notes = CameraNotes::default();
         let s = Scene { bands: 0.02, ..scene().unwrap() };
         let cam = Camera { name: "Cam 1", model: CameraModel::LumixG85, notes: &notes, look: &look, page: None, scene: Some(s) };
+        let fix = |notes: &CameraNotes, show_fps| {
+            let cam = Camera { name: "Cam 1", model: CameraModel::LumixG85, notes, look: &look, page: None, scene: Some(s) };
+            advise(&cam, None, &Context { show_fps }).into_iter().find(|f| f.check == Check::Flicker).unwrap().fix.unwrap()
+        };
         let at30 = advise(&cam, None, &Context { show_fps: 30 });
         let f = at30.iter().find(|f| f.check == Check::Flicker).unwrap();
         assert_eq!(f.mark, Mark::Warn);
-        assert!(f.fix.as_deref().unwrap().contains("1/50"));
-        let at25 = advise(&cam, None, &Context { show_fps: 25 });
-        assert!(at25.iter().find(|f| f.check == Check::Flicker).unwrap().fix.as_deref().unwrap().contains("1/60"));
+        // Nothing known but the show's rate: 30 fps is a 60 Hz country's.
+        assert!(f.fix.as_deref().unwrap().starts_with("This is usually 60 Hz"), "{:?}", f.fix);
+        // A 25 fps show (Australia): 50 Hz advice, never "run the show at 30".
+        let f25 = fix(&notes, 25);
+        assert!(f25.starts_with("This is usually 50 Hz") && f25.contains("1/50 or 1/100") && f25.contains("25p"), "{f25}");
+        // The camera still at 30p in a 25 fps show, its notes saying 50 Hz:
+        // set it to 25p and 1/50 or 1/100, said for sure.
+        let notes50 = CameraNotes { frequency: "50 Hz, 30p".into(), ..Default::default() };
+        let f = fix(&notes50, 25);
+        assert!(f.starts_with("This is usually 50 Hz") && f.contains("25p") && !f.contains("Where mains power is 60 Hz"), "{f}");
+        // Notes saying 60 Hz win over the show's rate.
+        let notes60 = CameraNotes { frequency: "60 Hz, 30p".into(), ..Default::default() };
+        assert!(fix(&notes60, 25).starts_with("This is usually 60 Hz"));
+        // The camera's rate (no Hz noted) decides before the show's.
+        let only_rate = CameraNotes { frequency: ", 25p".into(), ..Default::default() };
+        assert!(fix(&only_rate, 30).starts_with("This is usually 50 Hz"));
+        assert_eq!(mains_hz("", None, 50), (50, false));
+        assert_eq!(mains_hz("59.94Hz, 30p", None, 25), (60, true));
         // No page: the page checks are skipped, not failed.
         assert_eq!(at30.iter().find(|f| f.check == Check::Colour).unwrap().mark, Mark::Skipped);
         // A camera at 25p in a 30 fps show judders.

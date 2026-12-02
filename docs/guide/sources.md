@@ -144,7 +144,7 @@ What it checks:
 | Colour | The page should come out white, and the same as on the reference camera: warmer, cooler, greener or pinker says which way to move white balance |
 | Brightness match | How bright the page is compared with the reference, in stops |
 | Too dark or bright | Pure white areas, and how bright faces are |
-| Flicker | Bands rolling through the picture, or the whole picture pulsing, when the lights and the shutter are out of step. Where mains power is 50 Hz (Australia, the UK, Europe) use a 1/50 or 1/100 shutter and run the show at 25 fps; where it's 60 Hz, 1/60 or 1/120 and 30 fps |
+| Flicker | Bands rolling through the picture, or the whole picture pulsing, when the lights and the shutter are out of step. Where mains power is 50 Hz (Australia, the UK, Europe) use a 1/50 or 1/100 shutter, the camera at 25p and the show at 25 fps; where it's 60 Hz, 1/60 or 1/120 and 30. Which one it suggests comes from the System Frequency in the camera's notes, else from the camera's and the show's frame rates |
 | Black level | Blacks that look grey (or crushed) next to the other cameras, usually a camera and capture card disagreeing about the video range (16-235 or 0-255) |
 | Focus and grain | How crisp it is and how grainy, compared with the reference and with the last check |
 
