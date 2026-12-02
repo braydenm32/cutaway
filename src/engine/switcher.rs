@@ -92,6 +92,15 @@ pub struct Switcher {
     black: Mutex<Fade>,
 }
 
+/// Of the scenes in a transition `t` of the way along (`from` None: none
+/// under way), the one that fills more of the picture.
+fn filling(from: Option<Scene>, to: Scene, t: f32) -> Scene {
+    match from {
+        Some(f) if t < 0.5 => f,
+        _ => to,
+    }
+}
+
 fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -317,6 +326,14 @@ impl Switcher {
         }
     }
 
+    /// The scene that fills the picture now: mid-transition, the one being
+    /// left until halfway, then the one coming in (a stinger's at its cut
+    /// point). Name titles that follow the program change name there.
+    pub fn filling_now(&self) -> Scene {
+        let (from, to, t) = self.scenes_now();
+        filling(from, to, t)
+    }
+
     /// The scene that is live (or about to be, mid-transition).
     pub fn live(&self) -> Scene {
         let st = self.state.lock_ok();
@@ -423,6 +440,24 @@ mod tests {
         sw.remap_sources(&[Some(0), Some(2)], vec![16.0 / 9.0; 2], vec![20, 40]);
         assert!(sw.live().layers.is_empty());
         assert_eq!(sw.source_count(), 2);
+    }
+
+    #[test]
+    fn the_scene_filling_the_picture_changes_halfway() {
+        let scenes = presets(&["A".to_string(), "B".to_string()]);
+        let (a, b) = (scenes[0].clone(), scenes[1].clone());
+        assert_eq!(filling(Some(a.clone()), b.clone(), 0.1).name, a.name);
+        assert_eq!(filling(Some(a.clone()), b.clone(), 0.49).name, a.name);
+        assert_eq!(filling(Some(a.clone()), b.clone(), 0.5).name, b.name);
+        assert_eq!(filling(None, b.clone(), 1.0).name, b.name);
+        // A long mix just started: still A. A cut: B at once.
+        let sw = Switcher::new((1280, 720), vec![16.0 / 9.0; 2], a.clone());
+        sw.take(b.clone(), TransitionMode::Mix, 60_000);
+        assert_eq!(sw.filling_now().name, a.name);
+        assert_eq!(sw.live().name, b.name, "though B is the scene going on air");
+        sw.take(a.clone(), TransitionMode::Cut, 0);
+        sw.take(b.clone(), TransitionMode::Cut, 0);
+        assert_eq!(sw.filling_now().name, b.name);
     }
 
     #[test]

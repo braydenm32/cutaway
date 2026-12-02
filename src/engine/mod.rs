@@ -2293,8 +2293,9 @@ impl CompositorLoop {
                     Some(r) => self.comp.set_replay(Some(&r.frame), r.alpha, self.replay_label.load(Ordering::Relaxed)),
                     None => self.comp.set_replay(None, 0.0, false),
                 }
-                // Name titles that follow the program name whoever fills it.
-                let leads = self.switcher.scenes_now().1.main_sources();
+                // Name titles that follow the program name whoever fills it
+                // (mid-mix, the new scene's people from halfway).
+                let leads = self.switcher.filling_now().main_sources();
                 self.graphics.follow(&leads, t, &|id| guests::hub().guest_name(id));
                 let mut graphics = self.graphics.layers(t);
                 if let Some((_, c)) = &*self.captions.lock_ok() {
