@@ -260,9 +260,7 @@ impl SignIn {
     fn answer(&self, mut conn: TcpStream) -> Result<Option<Result<String>>> {
         conn.set_nonblocking(false)?;
         conn.set_read_timeout(Some(Duration::from_secs(5)))?;
-        let mut buf = [0u8; 8192];
-        let n = conn.read(&mut buf).unwrap_or(0);
-        let head = String::from_utf8_lossy(&buf[..n]).to_string();
+        let head = read_head(&mut conn);
         let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
         let query = target.split_once('?').map(|q| q.1).unwrap_or("");
         let get = |k: &str| query.split('&').filter_map(|kv| kv.split_once('=')).find(|(a, _)| *a == k).map(|(_, v)| decode(v));
@@ -290,6 +288,20 @@ impl SignIn {
         reply(&mut conn, page("Signed in", "You can close this tab and go back to Cutaway."));
         Ok(Some(Ok(code)))
     }
+}
+
+/// An HTTP request's head, read until its blank line (a read can return
+/// only part of it), the connection ends, or it stops coming.
+fn read_head(conn: &mut impl Read) -> String {
+    let mut head = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 16 * 1024 {
+        match conn.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => head.extend_from_slice(&buf[..n]),
+        }
+    }
+    String::from_utf8_lossy(&head).to_string()
 }
 
 /// Access with a refresh token: a fresh access token, refreshed as needed.
@@ -579,6 +591,27 @@ pub fn mime(path: &Path) -> &'static str {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// The browser's request may come in pieces: all of its head is read.
+    #[test]
+    fn reads_a_request_that_comes_in_pieces() {
+        struct Pieces(Vec<&'static [u8]>);
+        impl Read for Pieces {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                if self.0.is_empty() {
+                    return Ok(0);
+                }
+                let p = self.0.remove(0);
+                out[..p.len()].copy_from_slice(p);
+                Ok(p.len())
+            }
+        }
+        let mut r = Pieces(vec![b"GET /?state=ab", b"c&code=xyz HTTP/1.1\r\nHost: 127.0.0.1\r\n", b"\r\n", b"never read"]);
+        let head = read_head(&mut r);
+        assert!(head.starts_with("GET /?state=abc&code=xyz HTTP/1.1\r\n") && head.ends_with("\r\n\r\n"), "{head}");
+        let mut r = Pieces(vec![b"GET /?code=1"]);
+        assert_eq!(read_head(&mut r), "GET /?code=1");
+    }
     use crate::util::LockExt;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
