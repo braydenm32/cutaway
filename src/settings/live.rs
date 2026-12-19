@@ -583,7 +583,7 @@ impl SettingsUi {
             ([], []) if lp.streaming != o.streaming || lp.schedule != o.schedule => "Streaming settings".into(),
             ([], []) if lp.vertical != o.vertical => "Vertical version".into(),
             ([], []) if lp.upload != o.upload => "Upload settings".into(),
-            ([], []) if lp.display != o.display || lp.ndi_out != o.ndi_out => "Screens & webcam".into(),
+            ([], []) if lp.display != o.display || lp.ndi_out != o.ndi_out => "Screens & virtual camera".into(),
             ([], []) if lp.ui != o.ui => "General settings".into(),
             ([], []) => "Settings change".into(),
             ([], _) => "Sound inputs".into(),

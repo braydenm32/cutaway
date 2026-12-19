@@ -78,7 +78,7 @@ Remove my settings and keys…** closes Cutaway and removes the settings,
 saved shows, stream keys and passwords, and the log (your recordings stay).
 To remove Cutaway itself, also delete the app (or the Windows folder). On
 Windows, remove the virtual camera first if you installed it (**Record &
-stream › Screens & webcam → Remove**). More in [Privacy](privacy.md).
+stream › Screens & virtual camera → Remove**). More in [Privacy](privacy.md).
 
 ## What Cutaway sends over the internet
 

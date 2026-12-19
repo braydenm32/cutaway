@@ -12,7 +12,7 @@ Cutaway is a single native app for **macOS** (Apple Silicon) and **Windows
 11**. Capture, GPU compositing, hardware encoding, file writing, streaming,
 the web remote and MIDI are all built in, using the media frameworks that
 come with each system. There is nothing else to install: no GStreamer, no
-FFmpeg, no drivers. (NDI sources and the virtual webcam are optional extras;
+FFmpeg, no drivers. (NDI sources and the virtual camera are optional extras;
 see [Installing Cutaway](docs/guide/install.md).)
 
 ![Cutaway recording and live on three destinations](docs/screenshot.png)
@@ -82,9 +82,9 @@ can't change its own folder (an account without administrator rights on a
 Mac, say), the notice takes you to the download page instead; on Windows,
 moving the Cutaway folder somewhere of your own (Documents, the Desktop) lets
 it update itself again. If an update can't go in (another program such as
-OBS or Zoom is holding Cutaway's webcam, say), Cutaway says what to do. On Windows, an
+OBS or Zoom is holding Cutaway's virtual camera, say), Cutaway says what to do. On Windows, an
 update that changes the virtual camera asks you to reinstall it (Record & stream ›
-Screens & webcam), which needs administrator rights once.
+Screens & virtual camera), which needs administrator rights once.
 Your settings, shows and recordings stay as they are when you update.
 If Cutaway can't reach its releases page at all, **Updates & about** says it
 can't check, rather than that you're up to date.

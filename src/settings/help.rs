@@ -351,7 +351,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Graphics, "Name line") => "The title's top line, usually a name. Change it live from the title's button (✎), handy between guests.",
         (Graphics, "Second line") => "The line underneath: a role, a topic or a handle.",
         (Graphics, "Shows") => "What the clock shows: the time of day, a countdown to a time, a countdown, a stopwatch, or the time left in the rundown segment.",
-        (Graphics, "Format") => "With or without seconds. 12-hour or 24-hour is the show's one setting, used for the top bar's clock, clock graphics, the second screen and scheduled times: change it at the top of Graphics › Clocks & timers, in More › App › General, or under the status light (top right).",
+        (Graphics, "Format") => "With or without seconds. 12-hour or 24-hour is the show's one setting, used for the top bar's clock, clock graphics, the second screen and scheduled times: change it at the top of Graphics › Clocks & timers, or in More › App › General.",
         (Graphics, "Counting down to") => "The time of day it counts down to, like 19:30 or 7:30 pm, by this computer's clock. Once that time has gone by (for more than an hour), it counts to the same time the next day, so a countdown to 00:30 set at 23:50 shows 40:00. For the hour after, it rests at 0:00.",
         (Graphics, "From") => "Where the countdown starts. Start, pause and reset it with ▶ Start and ⟲ at the top of its page in Graphics › Clocks & timers, with ▶ / ⏸ and ⟲ beside its button on the desk (right-click the button for Stop and reset), a Stream Deck Timer key, or the timer commands.",
         (Graphics, "Colours") => "The text colour, the box colour, and how solid the box behind the text is.",
@@ -386,7 +386,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Switching, "Its sound") => "The stinger's volume. It plays through the Sound pads input.",
         (Switching, "Fade length") => "How long Fade to black takes. Hold Fade to black at the end of the transitions for a second (or use ftb from the Stream Deck, MIDI or the remote) and it fades everything, graphics included; click Fade up to come back.",
         (Switching, "Sound fades too") => "The recording and the stream fade out with the picture. Headphones and callers keep hearing.",
-        (Switching, "Replay the last") => "How much of the program a replay plays again. Press ⟲ Replay under the status light (top right) while recording (or replay from the Stream Deck, MIDI or the remote); it fades in over the live picture while the show's sound carries on.",
+        (Switching, "Replay the last") => "How much of the program a replay plays again. Press ⋯ beside CUT / MIX on the Show screen, then ⟲ Replay, while recording (or replay from the Stream Deck, MIDI or the remote); it fades in over the live picture while the show's sound carries on.",
         (Switching, "Shows") => "What ⟲ Replay plays again: the program as it went out, one camera (from its own recording, so a moment the program missed), or up to four cameras at once in a grid. Right-click ⟲ Replay to pick another each time. Cameras need \"Record to its own file\" on, and files that aren't ProRes (a close-up saved as a crop replays as its shot, cut from its camera's recording).",
         (Switching, "Slow motion") => "The speed of a slow-motion replay (right-click ⟲ Replay, or replay:slow).",
         (Switching, "Label") => "Shows REPLAY in the corner while a replay plays.",
@@ -509,8 +509,8 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Upload, "Folder") => "A folder in My Drive; each recording gets its own folder inside it.",
         (Upload, "When") => "Upload as each recording is saved, or wait for you to press Upload. Uploads go one at a time in the background, and pick up again if the connection drops.",
 
-        // ---- Screens & webcam
-        (Outputs, "Show") => "What the second-screen window shows: the program, the multiview or the teleprompter. It opens on the screen chosen below. Double-click it (or press F) to fill the screen; Esc leaves full screen, and Esc again (or its ✕) closes it. Your other keys work there as on the desk (a number takes a scene, Space takes). Second screen under the status light (top right) turns it on and off.",
+        // ---- Screens & virtual camera
+        (Outputs, "Show") => "What the second-screen window shows: the program, the multiview or the teleprompter. It opens on the screen chosen below. Double-click it (or press F) to fill the screen; Esc leaves full screen, and Esc again (or its ✕) closes it. Your other keys work there as on the desk (a number takes a scene, Space takes). To turn it on and off from the Show screen: ⋯ beside CUT / MIX, then Second screen (ticked while it's on), or click the SCREEN chip on the program to turn it off. The screen command does the same from a key of your own, the Stream Deck, MIDI or OSC.",
         (Outputs, "Full screen") => "Opens it filling its screen. Never over Cutaway itself: on the screen Cutaway is on (or with only one screen) it opens in a window.",
         (Outputs, "Clocks") => "Shows the time and the rundown segment's time left, on this screen only: for presenters, not viewers.",
         (Outputs, "Program") => "Sends the program, with the recording mix, as an NDI source that other computers, OBS, vMix, NDI Studio Monitor and NDI recorders on the network can use.",

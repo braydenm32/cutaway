@@ -63,9 +63,9 @@ impl SettingsUi {
                 }
                 ui.label("(tap to roll or pause).");
             });
-            hint(ui, "On the second screen: choose \"The teleprompter\" in Screens & webcam.");
+            hint(ui, "On the second screen: choose \"The teleprompter\" in Screens & virtual camera.");
         } else {
-            hint(ui, "To use it on a tablet or phone, turn on Remote control (More › Control) first. On the second screen: choose \"The teleprompter\" in Screens & webcam.");
+            hint(ui, "To use it on a tablet or phone, turn on Remote control (More › Control) first. On the second screen: choose \"The teleprompter\" in Screens & virtual camera.");
         }
     }
 }

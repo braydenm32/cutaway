@@ -433,7 +433,7 @@ impl SettingsUi {
                             label(ui, "Format");
                             ui.horizontal(|ui| {
                                 ui.checkbox(&mut g.show_seconds, "seconds");
-                                hint(ui, if twelve { "12-hour, as the show's clock (Graphics › Clocks & timers, or under the status light)" } else { "24-hour, as the show's clock (Graphics › Clocks & timers, or under the status light)" });
+                                hint(ui, if twelve { "12-hour, as the show's clock (Graphics › Clocks & timers, or More › App › General)" } else { "24-hour, as the show's clock (Graphics › Clocks & timers, or More › App › General)" });
                             });
                             ui.end_row();
                         }

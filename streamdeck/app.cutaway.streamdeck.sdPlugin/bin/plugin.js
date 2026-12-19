@@ -3,7 +3,7 @@
 // Keys and dials that run Cutaway: scenes and sources with live pictures
 // and tally colours, take/cut, transitions, record, go live, markers,
 // graphics, audio inputs (Stream Deck+ dials too), auto-switching,
-// captions, media players, sound pads, Syrinscape, talkback, clips,
+// captions, the virtual camera, media players, sound pads, Syrinscape, talkback, clips,
 // timers, the rundown, guests, fade to black, instant replay, macros, PTZ
 // cameras, the teleprompter, viewer comments and any Cutaway command.
 //
@@ -558,6 +558,9 @@ function press(ctx) {
     case "captions":
       run(ctx, "captions");
       break;
+    case "vcam":
+      run(ctx, "vcam");
+      break;
     case "media":
       run(ctx, `media:${cmdTarget(s.player)}:${s.button || "toggle"}`);
       break;
@@ -792,6 +795,7 @@ function offline(k) {
     audio: "Audio",
     auto: "Auto",
     captions: "CC",
+    vcam: "Virtual cam",
     media: "Media",
     command: "Command",
     pad: "Pad",
@@ -924,6 +928,13 @@ function draw(k) {
       const avail = st.captions_available;
       const cc = `<rect x="38" y="36" width="68" height="46" rx="8" fill="none" stroke="${on ? C.text : C.dim}" stroke-width="5"/>` + label("CC", 69, 24, on ? C.text : C.dim);
       return { image: svg(cc + label(avail ? (on ? "on" : "off") : "unavailable", 112, 16, avail ? C.text : C.amber, 400), { bg: on ? C.accent : C.bg }) };
+    }
+    case "vcam": {
+      const on = st.vcam;
+      const avail = st.vcam_available;
+      const ink = on ? C.text : C.dim;
+      const cam = `<rect x="34" y="38" width="52" height="40" rx="7" fill="none" stroke="${ink}" stroke-width="5"/><path d="M90 52 L110 42 L110 74 L90 64 Z" fill="${ink}"/>`;
+      return { image: svg(cam + label(avail ? (on ? "camera on" : "camera off") : "unavailable", 112, 16, avail ? C.text : C.amber, 400), { bg: on ? C.accent : C.bg }) };
     }
     case "media": {
       const p = (st.players || []).find((x) => String(x.source) === target(s.player) || String(x.name).toLowerCase() === target(s.player).toLowerCase());

@@ -156,7 +156,7 @@ pub mod vcam {
     /// Whether this copy can offer the virtual camera at all. On a Mac it
     /// needs the camera extension, which only a copy signed with an Apple
     /// Developer account can carry: the Mac download leaves it out, so
-    /// there's no Webcam button there.
+    /// there's no Virtual camera switch there.
     pub fn available() -> bool {
         #[cfg(target_os = "macos")]
         {
@@ -171,7 +171,7 @@ pub mod vcam {
     /// Why there's no virtual camera, in a line, when there isn't one.
     pub fn missing_note() -> &'static str {
         if cfg!(target_os = "macos") {
-            "The virtual camera (Cutaway as a webcam in Zoom, Teams or Meet) isn't in this copy of Cutaway. The download from the Releases page has it; a copy you build yourself needs a Developer ID signature for it (see Installing Cutaway › Virtual camera)."
+            "The virtual camera (Cutaway as a camera in Zoom, Teams or Meet) isn't in this copy of Cutaway. The download from the Releases page has it; a copy you build yourself needs a Developer ID signature for it (see Installing Cutaway › Virtual camera)."
         } else {
             "The virtual camera needs macOS or Windows 11."
         }

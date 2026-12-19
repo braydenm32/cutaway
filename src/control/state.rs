@@ -28,6 +28,12 @@ pub struct ShowState {
     /// Live captions on (and whether they can be turned on at all).
     pub captions: bool,
     pub captions_available: bool,
+    /// The virtual camera (the program as a camera in other apps) is on,
+    /// and whether this computer has one at all.
+    pub vcam: bool,
+    pub vcam_available: bool,
+    /// The second screen is on.
+    pub screen: bool,
     /// The latest caption text (for prompters and remotes).
     pub caption_text: String,
     pub markers: usize,

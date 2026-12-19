@@ -403,7 +403,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   just for the presenters.
 - **One clock format:** 24-hour or 12-hour is one setting for the whole
   show: the top bar's clock, clock graphics, the second screen and
-  scheduled times all follow it. Choose under the status light, at the top
+  scheduled times all follow it. Choose at the top
   of **Graphics › More ▾ › Clocks & timers** or in **More › App › General**. (A show from before this keeps the format its on-air clock
   had.)
 - **The Graphics area:** **Titles & overlays** lists every graphic in the
@@ -540,13 +540,15 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   picture of your displays (or leave it on Automatic: any screen but
   Cutaway's). It never fills the screen Cutaway is on by itself, and Esc
   always gets you out: once to leave full screen, twice to close it.
-  **Record & stream › Screens & webcam** says what it's showing, with **Full screen**
+  **Record & stream › Screens & virtual camera** says what it's showing, with **Full screen**
   and **Close** buttons (and **Show the program there** while it's off).
 - **Live captions:** speech recognised on the Mac (nothing leaves it),
   shown on the stream (and optionally burned into the recording), from the
   mix or any one input.
-- **Virtual webcam:** the program as a "Cutaway" camera in Zoom, Teams, Meet
-  and others. On Windows 11, and on the Mac from 0.9.12 (see
+- **Virtual camera:** the program as a "Cutaway" camera in Zoom, Teams, Meet
+  and others. Turn it on and off with **⋯** beside CUT / MIX › **Virtual
+  camera**, a key of your own, a Stream Deck key, the phone remote or the
+  `vcam` command. On Windows 11, and on the Mac from 0.9.12 (see
   [Virtual camera](install.md#virtual-camera)).
 
 ### Control

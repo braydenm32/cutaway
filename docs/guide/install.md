@@ -45,23 +45,23 @@ cargo run --release
 
 ### Virtual camera
 
-On Windows 11, see the Windows install steps: **Record & stream › Screens & webcam ›
+On Windows 11, see the Windows install steps: **Record & stream › Screens & virtual camera ›
 Install…** asks for administrator rights once.
 
 On a Mac (the download, 0.9.12 and later):
 
 1. Make sure **Cutaway.app** is in **Applications**; macOS only loads camera
    extensions from there.
-2. Choose **Record & stream › Screens & webcam › Install…**. Approve the
+2. Choose **Record & stream › Screens & virtual camera › Install…**. Approve the
    extension in System Settings if asked (Privacy & Security on macOS 13–14;
    General → Login Items & Extensions on macOS 15 and later).
-3. Press **Webcam** under the status light (top right). In the video-call app,
+3. On the Show screen, press **⋯** beside CUT / MIX and tick **Virtual camera**. In the video-call app,
    choose the **Cutaway** camera, and your interface or a loopback device as
    the microphone.
 
 macOS only runs camera extensions from apps signed with a paid Apple
 Developer account. The download is; a copy you build yourself isn't, so it
-has no **Webcam** button. If you build Cutaway yourself and have such an
+has no **Virtual camera** switch. If you build Cutaway yourself and have such an
 account, this is the one-time signing step:
 
 1. In your [Apple Developer account](https://developer.apple.com/account),
@@ -75,11 +75,11 @@ account, this is the one-time signing step:
    ./macos/virtualcam/build.sh "Developer ID Application: Your Name (TEAMID)" TEAMID ~/Downloads/Cutaway.provisionprofile
    ```
 4. Copy `target/Cutaway.app` to `/Applications` (camera extensions only load
-   from there), open it, and choose **Record & stream › Screens & webcam ›
+   from there), open it, and choose **Record & stream › Screens & virtual camera ›
    Install…**. Approve the extension in System Settings if asked (Privacy &
    Security on macOS 13–14; General → Login Items & Extensions on macOS 15
    and later).
-5. Press **Webcam** under the status light (top right). In the video-call app, choose the
+5. On the Show screen, press **⋯** beside CUT / MIX and tick **Virtual camera**. In the video-call app, choose the
    **Cutaway** camera, and your interface or a loopback device as the
    microphone.
 
@@ -88,7 +88,7 @@ account, this is the one-time signing step:
 NDI is optional, and Cutaway doesn't include it. Choose **NDI** as a
 source's type in **Sources › Network & phone feeds** and pick from the senders it
 finds. To send the program (and, if you like, every source) to the network
-as NDI, turn it on in **Record & stream › Screens & webcam › NDI output**; it shows
+as NDI, turn it on in **Record & stream › Screens & virtual camera › NDI output**; it shows
 how many receivers are watching. PTZ cameras on NDI can be steered from
 Cutaway (see [PTZ cameras](sources.md#ptz-cameras)).
 
@@ -156,7 +156,7 @@ Settings are in `%APPDATA%\Cutaway\config.toml`, recordings go to
 | Audio | CoreAudio | Windows audio (WASAPI) and **ASIO** (interfaces show as "ASIO: …", every channel) |
 | Live captions | Apple's speech recognition | **Whisper**, on the PC: the speech model downloads once from Graphics › More ▾ › Captions (57 MB Fast, 181 MB Accurate) |
 | Auto-framing, background removal | Apple's Vision | Open models (YuNet, PP-HumanSeg) on the graphics card through ONNX Runtime and DirectML |
-| Virtual webcam | A camera extension: **Record & stream › Screens & webcam › Install…** once, with Cutaway in Applications (not in builds you make yourself unless you sign them) | Windows 11's virtual camera: **Record & stream › Screens & webcam › Install…** asks for administrator rights once |
+| Virtual camera | A camera extension: **Record & stream › Screens & virtual camera › Install…** once, with Cutaway in Applications (not in builds you make yourself unless you sign them) | Windows 11's virtual camera: **Record & stream › Screens & virtual camera › Install…** asks for administrator rights once |
 | Log | `~/Library/Logs/Cutaway` | `%LOCALAPPDATA%\Cutaway\Logs` |
 
 Everything else (switching, graphics, the mixer, recording formats,
