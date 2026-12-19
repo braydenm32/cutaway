@@ -90,7 +90,7 @@
   you type in a box. Esc goes back to Show.
 - **More** (the last area on the rail) holds the rest, in three tabs:
   **Control** (Phone remote, Stream Deck, OSC and MIDI, Shortcuts), **Show
-  tools** (Rundown, Macros, Teleprompter, Viewer comments, Replay) and
+  tools** (Rundown, Macros, Teleprompter, Viewer comments) and
   **App** (Shows, General, Diagnostics, Updates & about, Help & first-show
   guide). Viewer comments is always there, so you can set them up before
   streaming. The rundown segment and macro you had picked are picked again

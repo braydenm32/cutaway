@@ -105,7 +105,6 @@ const SETTING_HOME: &[(Section, &str, &str)] = &[
 
 /// Folded parts that no section opens by itself: the section they're on.
 const PART_HOME: &[(&str, &str)] = &[
-    ("ftb", "scenes/stinger/stinger"),
     ("midi", "more/control/oscmidi"),
     ("mix_talk", "sound/phones/phones"),
     ("mix_outs", "sound/phones/phones"),
@@ -119,6 +118,10 @@ const FOLDS: &[(&str, Section, &str)] = &[
     ("For editing", Section::Recording, "rec_editing"),
     ("Podcast", Section::Recording, "rec_podcast"),
     ("Scheduled stream", Section::Streaming, "scheduled"),
+    ("Transition and Preview", Section::Switching, "transition"),
+    ("Stinger", Section::Switching, "stinger"),
+    ("Fade to black", Section::Switching, "ftb"),
+    ("Instant replay", Section::Switching, "replay"),
 ];
 
 /// Routes drawn inside a folded part of their section's page: the part to
@@ -613,8 +616,16 @@ mod tests {
         lands("scheduled", streaming, "scheduled");
         lands("scheduled go-live", streaming, "scheduled");
         lands("schedule", streaming, "scheduled");
+        // Scenes › Switching is one page too: the stinger, Fade to black and replay are folds of it.
+        let switching = at("scenes/switching/transition").unwrap();
+        lands("stinger", switching, "stinger");
+        lands("fade to black", switching, "ftb");
+        lands("replay", switching, "replay");
+        lands("instant replay", switching, "replay");
+        lands("slow motion", switching, "replay");
+        lands("transition", switching, "transition");
         // Every name in the table is the name on a fold of that page, and the page's home shows it.
-        let pages = [(Section::Recording, include_str!("../settings/mod.rs")), (Section::Streaming, include_str!("../settings/scheduled.rs"))];
+        let pages = [(Section::Recording, include_str!("../settings/mod.rs")), (Section::Streaming, include_str!("../settings/scheduled.rs")), (Section::Switching, include_str!("../settings/switching.rs"))];
         for (name, page, part) in FOLDS {
             let src = pages.iter().find(|(p, _)| p == page).unwrap().1;
             assert!(src.contains(&format!("part(ui, \"{part}\", \"{name}\"")), "{name} isn't the fold {part}");
@@ -626,6 +637,8 @@ mod tests {
         }
         // No tab or section of its own any more.
         assert!(nav::area("record").unwrap().tabs.iter().all(|t| t.id != "scheduled" && t.sections.iter().all(|s| !["editing", "podcast"].contains(&s.id))));
+        assert!(nav::area("scenes").unwrap().tabs.iter().all(|t| t.id != "stinger"));
+        assert!(nav::area("more").unwrap().tabs.iter().flat_map(|t| t.sections).all(|s| s.id != "replay"));
     }
 
     /// Every route a person could look for is found by its own name.
@@ -659,10 +672,13 @@ mod tests {
         assert_eq!(setting_at(Section::Recording, "Timecode"), (at("record/recording/quality").unwrap(), Some("rec_editing")));
         assert_eq!(setting_at(Section::Recording, "Podcast copy"), (at("record/recording/quality").unwrap(), Some("rec_podcast")));
         assert_eq!(setting_at(Section::Streaming, "At the start time"), (at("record/streaming/where").unwrap(), Some("scheduled")));
-        // The old Switching page, in four (Scenes › Switching shows only the transition).
-        assert_eq!(breadcrumb(setting_at(Section::Switching, "Length").0), "Scenes › Switching");
-        assert_eq!(breadcrumb(setting_at(Section::Switching, "Fade length").0), "Scenes › Stinger & fade to black");
+        // Scenes › Switching is one page with four folds; Auto-switching keeps its own.
+        let switching = at("scenes/switching/transition").unwrap();
+        assert_eq!(breadcrumb(switching), "Scenes › Switching");
+        assert_eq!(setting_at(Section::Switching, "Length"), (switching, Some("transition")));
+        assert_eq!(setting_at(Section::Switching, "Video"), (switching, Some("stinger")));
+        assert_eq!(setting_at(Section::Switching, "Fade length"), (switching, Some("ftb")));
+        assert_eq!(setting_at(Section::Switching, "Slow motion"), (switching, Some("replay")));
         assert_eq!(breadcrumb(setting_at(Section::Switching, "Wide shot").0), "Scenes › Auto-switching");
-        assert_eq!(breadcrumb(setting_at(Section::Switching, "Slow motion").0), "More › Show tools › Replay");
     }
 }
