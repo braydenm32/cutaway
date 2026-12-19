@@ -1710,15 +1710,11 @@ impl SettingsUi {
         .collect();
         let state = if extras.is_empty() { "nothing extra".to_string() } else { extras.join(", ") };
         part(ui, "rec_editing", "For editing", &state, false, |ui| {
+            // What a video editor opens, together: the timelines, and the
+            // Resolve script's file with the button that installs the script.
             egui::Grid::new("rec_editing_grid").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
-                label(ui, "Timecode");
-                ui.checkbox(&mut o.timecode, "the time of day, in every file");
-                ui.end_row();
                 label(ui, "Editor timelines");
                 ui.checkbox(&mut o.export_timelines, "Final Cut Pro, DaVinci Resolve and Premiere Pro");
-                ui.end_row();
-                label(ui, "Audio sessions");
-                ui.checkbox(&mut o.daw_sessions, "REAPER and other music apps");
                 ui.end_row();
                 label(ui, "DaVinci Resolve");
                 ui.vertical(|ui| {
@@ -1739,6 +1735,17 @@ impl SettingsUi {
                         ui.label(RichText::new(note).color(if *err { AMBER } else { GREEN }).size(TEXT_BODY));
                     }
                 });
+                ui.end_row();
+            });
+            ui.add_space(2.0);
+            hint(ui, editing_saves(o.export_timelines, o.resolve_project));
+            ui.add_space(8.0);
+            egui::Grid::new("rec_editing_more_grid").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
+                label(ui, "Timecode");
+                ui.checkbox(&mut o.timecode, "the time of day, in every file");
+                ui.end_row();
+                label(ui, "Audio sessions");
+                ui.checkbox(&mut o.daw_sessions, "REAPER and other music apps");
                 ui.end_row();
                 label(ui, "Proxy files");
                 ui.horizontal(|ui| {
@@ -2057,6 +2064,8 @@ impl SettingsUi {
             if let Some(s) = picked {
                 self.add_destination(s);
             }
+            ui.add_space(14.0);
+            ui.add(egui::Label::new(RichText::new("Once there's a destination, this page also has Scheduled stream: set the next show up ahead and go live by itself at the start time.").size(TEXT_BODY).color(TEXT_DIM)).wrap());
         });
     }
 
@@ -2241,6 +2250,22 @@ pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::De
     });
     ui.add_space(4.0);
     r.body_returned
+}
+
+/// Record & stream › Quality and files, For editing: what each recording
+/// saves for a video editor with these two choices, in one line. It says
+/// what engine/take.rs writes when a take ends: with Editor timelines,
+/// "<take>.fcpxml" and "<take> (Premiere).xml"; with DaVinci Resolve,
+/// "<take> (Resolve).lua" (with the cut list either way). Open in Resolve
+/// on a recording without that file writes it then, from the Premiere
+/// timeline (engine/sessions.rs, prepare_resolve_take).
+pub(super) fn editing_saves(timelines: bool, resolve: bool) -> &'static str {
+    match (timelines, resolve) {
+        (true, true) => "With these choices each recording saves: a timeline for Final Cut Pro and DaVinci Resolve (.fcpxml), a timeline for Premiere Pro (.xml), and the file Cutaway's Resolve script builds a project from (.lua).",
+        (true, false) => "With these choices each recording saves: a timeline for Final Cut Pro and DaVinci Resolve (.fcpxml) and a timeline for Premiere Pro (.xml). Open in Resolve still works: it makes the Resolve script's file from the Premiere timeline when you press it.",
+        (false, true) => "With these choices each recording saves: the file Cutaway's Resolve script builds a project from (.lua), with your cuts. No timelines for Final Cut Pro or Premiere Pro.",
+        (false, false) => "With these choices each recording saves no timeline and no Resolve file: only the video and sound files, so an editor starts without your cuts.",
+    }
 }
 
 pub(super) fn subtitle(ui: &mut egui::Ui, text: &str) {

@@ -138,13 +138,14 @@ pub const AREAS: &[Area] = &[
         Tab { id: "takes", label: "Recordings", more: false, sections: &[
             Sect { id: "takes", label: "Your recordings", help: &[], routes: &["main.rec.recent"] } ]},
         Tab { id: "recording", label: "Quality and files", more: false, sections: &[
-            Sect { id: "quality", label: "Quality", help: &[Page::Recording], routes: &["set.output.recording"] },
-            Sect { id: "editing", label: "Editing", help: &[Page::Recording], routes: &[] },
-            Sect { id: "podcast", label: "Podcast", help: &[Page::Recording], routes: &[] },
+            // One page: its folds (Formats and quality, For editing, Podcast)
+            // are found by ⌘K search, not by sections that all drew it.
+            Sect { id: "quality", label: "Recording settings", help: &[Page::Recording], routes: &["set.output.recording"] },
             Sect { id: "check", label: "Before you start", help: &[Page::General], routes: &["dlg.precheck"] } ]},
-        // always a tab; an empty state until a destination exists
+        // always a tab; an empty state until a destination exists. The
+        // scheduled stream is a fold at the end of it, not a tab of its own.
         Tab { id: "streaming", label: "Streaming", more: false, sections: &[
-            Sect { id: "where", label: "Where to stream", help: &[Page::Streaming], routes: &["set.output.streaming", "main.stream.setup"] } ]},
+            Sect { id: "where", label: "Where to stream", help: &[Page::Streaming], routes: &["set.output.streaming", "main.stream.setup", "main.stream.scheduled"] } ]},
         // rank 19
         Tab { id: "screens", label: "Screens & webcam", more: true, sections: &[
             Sect { id: "screens", label: "Second screen and webcam", help: &[Page::Outputs], routes: &["set.output.outputs", "win.display", "main.header.screen", "main.header.webcam"] } ]},
@@ -152,8 +153,6 @@ pub const AREAS: &[Area] = &[
             Sect { id: "upload", label: "Upload after the show", help: &[Page::Upload], routes: &["set.output.upload"] } ]},
         Tab { id: "vertical", label: "Vertical version", more: true, sections: &[
             Sect { id: "vertical", label: "Vertical version", help: &[Page::Vertical], routes: &["set.output.vertical"] } ]},
-        Tab { id: "scheduled", label: "Scheduled", more: true, sections: &[
-            Sect { id: "scheduled", label: "Scheduled go-live", help: &[Page::Streaming], routes: &["main.stream.scheduled"] } ]},
     ]},
     Area { id: "more", label: "More", icon: Icon::Dots, key: Some(7), tabs: &[
         Tab { id: "control", label: "Control", more: false, sections: &[

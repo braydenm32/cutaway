@@ -71,8 +71,11 @@ Cutaway only sees the Drive files it made.
   If Resolve isn't installed in the usual place (`/Applications` on a Mac,
   `Program Files\Blackmagic Design` on Windows), the `.fcpxml`'s path is
   copied (File → Import → Timeline, and paste) and a line says so. The
-  script can also be installed from Record & stream › Quality and files › Editing, where **a
-  project from each recording** saves the file the script needs with every recording.
+  script can also be installed from Record & stream › Quality and files, under **For editing**:
+  **Editor timelines** and **DaVinci Resolve** sit together there, and a line under them says
+  exactly what each recording saves with your choices. **A project from each recording** saves
+  the file the script needs with every recording; with Editor timelines on you don't need it
+  for Open in Resolve, which makes that file itself.
 - **REAPER:** open the recording's `.rpp`: every WAV is on its own track, lined
   up, with the markers. Its timecode counts at the show's frame rate (25 fps
   for a 25 fps show), so frame numbers match the video's.

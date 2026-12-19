@@ -90,7 +90,7 @@ impl SettingsUi {
             ui.checkbox(&mut u.youtube, "upload the program");
             ui.end_row();
             if u.youtube {
-                label(ui, "Visibility");
+                label(ui, "Who can watch");
                 ui.horizontal(|ui| {
                     for p in YoutubePrivacy::ALL {
                         ui.radio_value(&mut u.youtube_privacy, p, p.label());
