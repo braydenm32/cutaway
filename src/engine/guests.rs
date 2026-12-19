@@ -1472,6 +1472,26 @@ fn respond(conn: &mut TcpStream, status: &str, ctype: &str, body: &[u8]) -> std:
     conn.write_all(body)
 }
 
+/// Answer a POST we won't take, then read off what they are still sending
+/// (up to `left` bytes, for a few seconds at most) before the connection
+/// closes. Closing with their body unread makes the system reset the
+/// connection, and the reset can reach them before our answer does: they'd
+/// see a network error instead of the reason.
+fn refuse(conn: &mut TcpStream, left: usize, status: &str, msg: &[u8]) -> std::io::Result<()> {
+    respond(conn, status, "text/plain", msg)?;
+    let _ = conn.shutdown(std::net::Shutdown::Write);
+    let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut left = left.min(4 * 1024 * 1024);
+    let mut sink = [0u8; 16 * 1024];
+    while left > 0 {
+        match conn.read(&mut sink) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => left = left.saturating_sub(n),
+        }
+    }
+    Ok(())
+}
+
 fn handle(mut conn: TcpStream, hub: &Arc<GuestHub>) -> std::io::Result<()> {
     conn.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut buf = Vec::with_capacity(8192);
@@ -1512,11 +1532,12 @@ fn handle(mut conn: TcpStream, hub: &Arc<GuestHub>) -> std::io::Result<()> {
             None => respond(&mut conn, "404 Not Found", "text/plain", b"this link isn't active"),
         },
         ("POST", Some("backup")) => {
+            let unread = length.saturating_sub(buf.len() - head_end);
             if length > MAX_PIECE {
-                return respond(&mut conn, "413 Too Large", "text/plain", b"too large");
+                return refuse(&mut conn, unread, "413 Too Large", b"too large");
             }
             if let Err((status, msg)) = hub.backup_wanted(&id, query.get("take").copied().unwrap_or("")) {
-                return respond(&mut conn, status, "text/plain", msg.as_bytes());
+                return refuse(&mut conn, unread, status, msg.as_bytes());
             }
             conn.set_read_timeout(Some(Duration::from_secs(60)))?;
             let mut body = buf[head_end..].to_vec();
