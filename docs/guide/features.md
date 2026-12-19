@@ -279,16 +279,21 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
 
 ### Switching and graphics
 
-- **Scenes.** Default scenes plus your own: drag and resize frames live,
-  then save them. Start a new scene blank or from one of the default layouts
+- **Scenes.** A scene is what you switch to. A new show starts with a set
+  made from the ready-made layouts, and you add your own: drag and resize
+  frames live, and every change is saved as you make it. Start a new scene
+  blank or from a layout
   (**＋ New scene** in Show › Edit layout or Scenes › Scenes), and put the
   scene buttons in the order you want (drag them in Edit layout, or ↑ ↓ in
-  Scenes › Scenes): keys 1–9 take the first nine, and 0 the tenth. The Scenes pages save as
-  you go, with Undo. A source you add (or a close-up you split off) gets a
+  Scenes › Scenes): keys 1–9 take the first nine, and 0 the tenth. Both
+  places offer the same things in the same words: new, duplicate, delete,
+  rename, reorder, the layouts, and a scene's **Audio** and **Also run…**.
+  Both save as you go, with Undo. A source you add (or a close-up you split off) gets a
   full-screen scene of its own at the end of the bank, so the other scene
   buttons keep their numbers; a scene you deleted stays deleted.
-- **Default layouts.** A new show starts with each source full screen, then
-  a layout for each number of cameras it has enough of:
+- **Layouts.** A layout is a ready-made arrangement of frames to make a
+  scene from. A new show starts with each source full screen, then
+  a scene from the layout for each number of cameras it has enough of:
   - **2 cameras:** side by side, half the picture each.
   - **3 cameras:** three across, each as tall as the picture.
   - **4 cameras:** a 2 × 2 grid.
@@ -302,13 +307,14 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   The cameras go in in the order of your sources. A wide camera that you cut
   close-ups from is left out, because its close-ups take its place. Screen
   captures go in the screen's place. Pictures are cropped to fill their
-  tiles, with a 20-pixel gap between them and gently rounded corners (a new
+  frames, with a 20-pixel gap between them and gently rounded corners (a new
   show starts at 16 px: **Scenes › Program picture › Rounded corners**).
-  Change any tile in Edit layout.
-  A scene made from a default layout remembers it: **Reset to default** (in
+  Change any frame in Edit layout.
+  A scene made from a layout remembers it: **Reset scene to layout** (in
   Show › Edit layout, or under the scene in Scenes › Scenes) puts its frames
-  back, keeping its name, sound and cues. **Add default scenes** in
-  Scenes › Scenes adds back any default scene your show doesn't have, at the
+  back, keeping its name, sound and cues. **Add missing layouts** (under the
+  list in Scenes › Scenes, and at the end of **＋ New scene** in Edit layout)
+  adds a scene for each layout your show has none for, at the
   end, and leaves your other scenes as they are.
 - **Fine moves and swapping sources.** In Edit layout, the arrow keys move
   the picked frame a pixel at a time (Shift: ten), or its picture inside it

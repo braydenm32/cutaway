@@ -951,7 +951,7 @@ impl App {
     }
 
     /// Rename the scene whose new name is being typed in the edit bar,
-    /// before its box was left (Done or Save pressed straight away).
+    /// before its box was left (Done pressed straight away).
     fn commit_scene_name(&mut self) {
         let Some((of, text)) = self.scene_name_edit.take() else { return };
         let text = text.trim().to_string();
@@ -1092,24 +1092,25 @@ impl App {
     }
 
     /// Changes made at the desk (levels, inputs on or off, the transition,
-    /// layout) are written a few seconds after the last one, so a crash
-    /// doesn't lose them. Scene edits wait until Edit layout is done.
+    /// layout) and to scenes (in Edit layout too, as each is made) are
+    /// written a few seconds after the first one waiting, so a crash doesn't
+    /// lose them. Undo and Redo are changes like any other: what they put
+    /// back is written the same way.
     fn autosave(&mut self) {
         // A scene name typed in the edit bar when Edit layout was left (Done, E).
         if !self.edit_mode && self.scene_name_edit.is_some() {
             self.commit_scene_name();
         }
-        let pending = self.cfg_dirty || (self.scenes_dirty && !self.edit_mode);
-        if !pending {
+        if !self.cfg_dirty && !self.scenes_dirty {
             self.dirty_since = None;
             return;
         }
         let since = *self.dirty_since.get_or_insert_with(Instant::now);
-        if since.elapsed() < Duration::from_secs(3) {
+        if !autosave_due(self.cfg_dirty, self.scenes_dirty, since.elapsed()) {
             return;
         }
         self.dirty_since = None;
-        if self.scenes_dirty && !self.edit_mode {
+        if self.scenes_dirty {
             self.cfg.scenes = self.scenes.clone();
             self.scenes_dirty = false;
             if let Some(e) = &self.engine {
@@ -3622,8 +3623,9 @@ impl App {
         let mut new_scene: Option<Scene> = None;
         // A frame given another source (its own undo step).
         let mut swapped = false;
-        // ＋ New scene: blank or from a layout.
-        let mut fresh: Option<Scene> = None;
+        // ＋ New scene: blank or from a layout (or every layout the show
+        // has no scene for, at once).
+        let mut fresh: Vec<Scene> = Vec::new();
         let mut delete = false;
         let (mut undo_clicked, mut redo_clicked) = (false, false);
         let old_name = scene.name.clone();
@@ -3634,19 +3636,12 @@ impl App {
         let (take_key, cut_key) = (self.key_hint(Builtin::Take), self.key_hint(Builtin::CutPreview));
         let mut take_clicked: Option<bool> = None;
         // What's being edited (red ON AIR with Preview off: forensics edit
-        // #1), then Undo / Redo / Save / Done.
+        // #1), then Undo / Redo / Done. (No Save: scene edits save as you go,
+        // like every other page.)
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Done").on_hover_text("Back to Switch (Esc)").clicked() {
+                if ui.button("Done").on_hover_text("Back to Switch (Esc). Your changes are saved as you make them.").clicked() {
                     self.edit_mode = false;
-                }
-                if ui.add_enabled(self.scenes_dirty || self.scene_name_edit.is_some(), egui::Button::new("Save scenes")).on_hover_text("Write the scenes to the settings file now (they're also saved a few seconds after Done)").clicked() {
-                    self.commit_scene_name();
-                    self.save_config();
-                }
-                if self.scenes_dirty {
-                    let chip = egui::Button::new(RichText::new("Unsaved").size(TEXT_BODY).color(Color32::BLACK)).fill(AMBER).sense(Sense::hover());
-                    ui.add(chip).on_hover_text("Changes to scenes not written to disk yet");
                 }
                 if ui.add_enabled(self.history.can_redo().is_some(), egui::Button::new("↷ Redo")).on_hover_text(match self.history.can_redo() {
                     Some(l) => format!("Redo: {l}{redo_key}"),
@@ -3715,11 +3710,11 @@ impl App {
                     Some(i) => &mut scene.layers[i],
                     None => &mut none,
                 };
-                if ui.add_enabled(on, egui::Button::selectable(!l.fill && on, "Fit")).on_hover_text("Show the whole picture (bars where the frame is another shape)").on_disabled_hover_text("Click a frame first").clicked() {
+                if ui.add_enabled(on, egui::Button::selectable(!l.fill && on, "Fit in frame")).on_hover_text("Show the whole picture inside its frame (bars where the frame is another shape)").on_disabled_hover_text("Click a frame first").clicked() {
                     l.fill = false;
                     changed = true;
                 }
-                if ui.add_enabled(on, egui::Button::selectable(l.fill, "Fill")).on_hover_text("Fill the frame, cropping the picture to its shape (or double-click the frame)").on_disabled_hover_text("Click a frame first").clicked() {
+                if ui.add_enabled(on, egui::Button::selectable(l.fill, "Fill frame")).on_hover_text("The picture fills its frame, cropped to the frame's shape (or double-click the frame). The frame stays the size it is: Whole screen, under FRAME, makes the frame itself bigger.").on_disabled_hover_text("Click a frame first").clicked() {
                     l.fill = true;
                     changed = true;
                 }
@@ -3728,11 +3723,11 @@ impl App {
                 }
                 // Moving the picture inside its frame, without holding Alt
                 // (route map #5): on until clicked again.
-                let pan_tip = format!("Drag inside a frame to move the picture in it, once it's zoomed or set to Fill (or hold {} while dragging). Click again to move frames.", if cfg!(target_os = "macos") { "Option" } else { "Alt" });
+                let pan_tip = format!("Drag inside a frame to move the picture in it, once it's zoomed or set to Fill frame (or hold {} while dragging). Click again to move frames.", if cfg!(target_os = "macos") { "Option" } else { "Alt" });
                 if ui.selectable_label(self.pan_tool, "✥ Move picture").on_hover_text(pan_tip).clicked() {
                     self.pan_tool = !self.pan_tool;
                 }
-                if ui.add_enabled(on && (l.crops() || l.focus != [0.5, 0.5]), egui::Button::new("Reset")).on_hover_text("Fit, no zoom, centred").clicked() {
+                if ui.add_enabled(on && (l.crops() || l.focus != [0.5, 0.5]), egui::Button::new("Reset picture")).on_hover_text("This frame's picture back to Fit in frame, no zoom, centred. The frame and the rest of the scene stay as they are.").clicked() {
                     (l.fill, l.zoom, l.focus) = (false, 1.0, [0.5, 0.5]);
                     changed = true;
                 }
@@ -3740,8 +3735,8 @@ impl App {
             if new_row[1] {
                 ui.end_row();
             }
-            // Scene: its name, its sources, sound and what else it runs, and
-            // the scene itself.
+            // Scene: its name, sound and what else it runs, and the scene
+            // itself. (Its sources are frames: FRAME, below.)
             measured[1] = tool_group(ui, "SCENE", |ui| {
                 let mut name = match &self.scene_name_edit {
                     Some((of, text)) if *of == old_name => text.clone(),
@@ -3764,100 +3759,18 @@ impl App {
                         }
                     }
                 }
-                // A source's frame (each source once per scene: the program
-                // has one picture of each).
-                egui::ComboBox::from_id_salt("add_layer").selected_text("Add source").show_ui(ui, |ui| {
-                    for (i, n) in names.iter().enumerate() {
-                        let there = scene.layers.iter().any(|l| l.source == i);
-                        if ui.add_enabled(!there, egui::Button::selectable(false, n)).on_disabled_hover_text("Already in this scene").clicked() {
-                            scene.layers.push(Layer::at(i, 0.3, 0.3, 0.4, 0.4));
-                            changed = true;
-                        }
-                    }
-                });
-                // Scene audio: inputs this scene turns on or off.
-                let n_audio = scene.audio_on.len() + scene.audio_off.len();
-                ui.menu_button(if n_audio > 0 { format!("Audio ({n_audio})") } else { "Audio".into() }, |ui| {
-                    ui.label(RichText::new("When this scene is taken:").strong());
-                    for input in &inputs {
-                        let state = if scene.audio_on.iter().any(|a| a.eq_ignore_ascii_case(input)) {
-                            1
-                        } else if scene.audio_off.iter().any(|a| a.eq_ignore_ascii_case(input)) {
-                            2
-                        } else {
-                            0
-                        };
-                        let mut new_state = state;
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(input).strong());
-                            ui.selectable_value(&mut new_state, 0, "leave");
-                            ui.selectable_value(&mut new_state, 1, "turn on");
-                            ui.selectable_value(&mut new_state, 2, "turn off");
-                        });
-                        if new_state != state {
-                            scene.audio_on.retain(|a| !a.eq_ignore_ascii_case(input));
-                            scene.audio_off.retain(|a| !a.eq_ignore_ascii_case(input));
-                            match new_state {
-                                1 => scene.audio_on.push(input.clone()),
-                                2 => scene.audio_off.push(input.clone()),
-                                _ => {}
-                            }
-                            changed = true;
-                        }
-                    }
-                    ui.label(RichText::new("e.g. a break scene that mutes the mics and brings up the music. Changes land with the picture and fade with mixes.").size(TEXT_SMALL).color(TEXT_DIM));
-                })
-                .response
-                .on_hover_text("Scene audio: inputs this scene turns on or off");
-                // Also run: commands run when the scene is taken (its cues).
-                let n_cues = scene.cues.len();
-                ui.menu_button(if n_cues > 0 { format!("Also run ({n_cues})") } else { "Also run…".into() }, |ui| {
-                    ui.set_min_width(300.0);
-                    ui.label(RichText::new("When this scene is taken, also:").strong());
-                    let label_of = |c: &str| cue_suggestions.iter().find(|(cmd, _)| cmd.eq_ignore_ascii_case(c)).map(|(_, l)| l.clone()).or_else(|| Action::parse(c).ok().map(|a| a.describe())).unwrap_or_else(|| c.to_string());
-                    let mut remove = None;
-                    for (i, c) in scene.cues.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label(label_of(c));
-                            if ui.small_button("✕").clicked() {
-                                remove = Some(i);
-                            }
-                        });
-                    }
-                    if let Some(i) = remove {
-                        scene.cues.remove(i);
-                        changed = true;
-                    }
-                    ui.menu_button("＋ Add", |ui| {
-                        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                            let skip = |c: &str| ["scene:", "cut:", "preview:", "source:", "rundown:"].iter().any(|p| c.starts_with(p)) || c == "take" || c == "cut";
-                            for (cmd, l) in cue_suggestions.iter().filter(|(c, _)| !skip(c)) {
-                                if ui.button(l).clicked() {
-                                    scene.cues.push(cmd.clone());
-                                    changed = true;
-                                    ui.close();
-                                }
-                            }
-                        });
-                    });
-                    ui.label(RichText::new("e.g. start a Syrinscape mood, play a pad, show a title. Pick from ＋ Add; ✕ takes one off. Several run in order.").size(TEXT_SMALL).color(TEXT_DIM));
-                })
-                .response
-                .on_hover_text("Also run when this scene is taken: show a title, play a pad, start a mood…");
-                if let Some(s) = crate::settings::new_scene_menu(ui, &self.cfg.sources, &self.scenes) {
-                    fresh = Some(s);
-                }
-                // From a default layout: put its frames back (Undo brings
-                // the edit back).
+                // Scene audio (inputs it turns on or off) and Also run (its
+                // cues): the same menus as Scenes › Scenes.
+                changed |= crate::settings::scene_audio_menu(ui, &mut scene, &inputs);
+                changed |= crate::settings::scene_cues_menu(ui, &mut scene, &cue_suggestions);
+                fresh = crate::settings::new_scene_menu(ui, &self.cfg.sources, &self.scenes, true);
+                // From a layout: put its frames back (Undo brings the edit
+                // back).
                 if let Some(p) = scene.preset {
                     let back = crate::scene::reset_layers(&scene, &self.cfg.sources);
                     let differs = back.as_ref().is_some_and(|l| *l != scene.layers);
-                    let tip = match &back {
-                        None => format!("The {} layout needs {}", p.name(), p.needs()),
-                        Some(_) if !differs => "It's as the default layout has it".to_string(),
-                        Some(_) => "Put the frames back as the default layout has them (its name, sound and cues stay; Undo brings your edit back)".to_string(),
-                    };
-                    if ui.add_enabled(differs, egui::Button::new("Reset to default")).on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
+                    let tip = crate::settings::reset_to_layout_tip(p, back.is_some(), differs, true);
+                    if ui.add_enabled(differs, egui::Button::new(crate::settings::RESET_TO_LAYOUT)).on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
                         if let Some(layers) = back {
                             scene.layers = layers;
                             self.selected_layer = None;
@@ -3884,14 +3797,28 @@ impl App {
         } else {
             format!("Drag a frame to move it, or arrow keys for a pixel (Shift: 10) · corner to resize (Shift keeps shape) · scroll to zoom · double-click to fit or fill · right-click to swap the source · ✥ or {alt}-drag moves the picture · Esc when done")
         };
-        // One line, always as tall: FRAME and its buttons when a frame is
-        // selected, then what the mouse does. (Its height never changes, so
-        // the picture doesn't move under the mouse as you pick a frame.)
+        // One line, always as tall: FRAME with Add source, and beside it
+        // Remove and the rest when a frame is selected, then what the mouse
+        // does. (Its height never changes, so the picture doesn't move under
+        // the mouse as you pick a frame.)
         ui.horizontal(|ui| {
             ui.set_min_height(26.0);
+            ui.label(RichText::new("FRAME").color(TEXT_DIM).size(TEXT_SMALL).strong());
+            // A source's frame (each source once per scene: the program
+            // has one picture of each).
+            egui::ComboBox::from_id_salt("add_layer").selected_text("Add source").show_ui(ui, |ui| {
+                for (i, n) in names.iter().enumerate() {
+                    let there = scene.layers.iter().any(|l| l.source == i);
+                    if ui.add_enabled(!there, egui::Button::selectable(false, n)).on_disabled_hover_text("Already in this scene").clicked() {
+                        scene.layers.push(Layer::at(i, 0.3, 0.3, 0.4, 0.4));
+                        changed = true;
+                    }
+                }
+            })
+            .response
+            .on_hover_text("A new frame in this scene, showing the source you pick");
             if let Some(i) = sel {
-                ui.label(RichText::new("FRAME").color(TEXT_DIM).size(TEXT_SMALL).strong());
-                if ui.button("Remove").on_hover_text("Take this frame out of the scene").clicked() {
+                if ui.button("Remove").on_hover_text("Take this frame (and its source) out of the scene").clicked() {
                     scene.layers.remove(i);
                     self.selected_layer = None;
                     changed = true;
@@ -3902,7 +3829,7 @@ impl App {
                         self.selected_layer = Some(scene.layers.len() - 1);
                         changed = true;
                     }
-                    if ui.button("Full frame").on_hover_text("Fill the whole picture").clicked() {
+                    if ui.button("Whole screen").on_hover_text("Make this frame cover the whole program picture").clicked() {
                         let l = &mut scene.layers[self.selected_layer.unwrap_or(i)];
                         (l.x, l.y, l.w, l.h) = (0.0, 0.0, 1.0, 1.0);
                         changed = true;
@@ -3919,13 +3846,23 @@ impl App {
                     }
                 }
                 ui.add_space(6.0);
+            } else {
+                ui.add_space(6.0);
             }
             ui.add(egui::Label::new(RichText::new(hint.clone()).color(TEXT_DIM).size(TEXT_SMALL)).truncate()).on_hover_text(hint);
         });
         if let Some(n) = rename_clash {
             self.toast(format!("There's already a scene called {n}"), true);
         }
-        if let Some(s) = fresh {
+        if fresh.len() > 1 {
+            // Add missing layouts: all at the end, one step to undo. What's
+            // being edited stays as it is.
+            self.remember(undo::Kind::Scenes, "Add missing layouts");
+            let n = fresh.len();
+            self.scenes.extend(fresh);
+            self.scenes_dirty = true;
+            self.toast(format!("{n} scenes added at the end of the scenes"), false);
+        } else if let Some(s) = fresh.pop() {
             // Added at the end, so no scene's number changes. With Preview on
             // it goes in preview to edit; never on air.
             self.remember(undo::Kind::Scenes, format!("New scene {}", s.name));
@@ -6629,7 +6566,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
         if let Some(since) = self.dirty_since {
-            ctx.request_repaint_after(Duration::from_secs(3).saturating_sub(since.elapsed()) + Duration::from_millis(50));
+            ctx.request_repaint_after(AUTOSAVE_AFTER.saturating_sub(since.elapsed()) + Duration::from_millis(50));
         }
     }
 
@@ -7080,6 +7017,17 @@ fn edit_turns_preview_on(recording_or_live: bool, preview_on: bool) -> bool {
 
 /// Whether the Preview turned on just for an edit goes back now: Edit
 /// layout has closed, or the Show area has been left .
+/// How long a change waits before it's written (more made meanwhile go
+/// with it).
+const AUTOSAVE_AFTER: Duration = Duration::from_secs(3);
+
+/// Whether the autosave writes now: something changed at the desk or in the
+/// scenes, `waited` ago. Scene edits count while Edit layout is still open
+/// (they used to wait for Done, so a crash mid-edit lost them).
+fn autosave_due(cfg_dirty: bool, scenes_dirty: bool, waited: Duration) -> bool {
+    (cfg_dirty || scenes_dirty) && waited >= AUTOSAVE_AFTER
+}
+
 fn temp_preview_ends(temporary: bool, edit_mode: bool, away_from_show: bool) -> bool {
     temporary && (!edit_mode || away_from_show)
 }
@@ -7292,6 +7240,22 @@ mod desk_tests {
         assert!(!put_on_air_ready(Duration::from_millis(250)));
         assert!(put_on_air_ready(Duration::from_millis(300)));
         assert!(put_on_air_ready(Duration::from_secs(5)));
+    }
+
+    /// Scene edits save as you go: with Edit layout still open they're
+    /// written a few seconds after they're made, the same as a fader moved
+    /// on the desk (no Save button, nothing held back until Done).
+    #[test]
+    fn scene_edits_save_as_you_go() {
+        use super::{autosave_due, AUTOSAVE_AFTER};
+        let soon = AUTOSAVE_AFTER - Duration::from_millis(1);
+        assert!(!autosave_due(false, false, AUTOSAVE_AFTER * 10), "nothing changed");
+        assert!(!autosave_due(false, true, soon), "more edits may follow: one write for the lot");
+        assert!(autosave_due(false, true, AUTOSAVE_AFTER), "a scene edit alone is written, whether or not Edit layout is open");
+        assert!(autosave_due(true, false, AUTOSAVE_AFTER));
+        assert!(autosave_due(true, true, AUTOSAVE_AFTER));
+        // (The Save scenes button it replaced is gone from the route map too.)
+        assert!(crate::ui::routes::route("edit.save_scenes").is_none());
     }
 
     #[test]

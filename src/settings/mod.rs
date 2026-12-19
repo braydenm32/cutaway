@@ -341,7 +341,7 @@ pub struct SettingsContext {
 }
 
 pub use preview::Picture;
-pub(crate) use scenes::new_scene_menu;
+pub(crate) use scenes::{new_scene_menu, reset_to_layout_tip, scene_audio_menu, scene_cues_menu, RESET_TO_LAYOUT};
 
 /// Applying would take sources or inputs out of a show that's recording or
 /// live: asked first.

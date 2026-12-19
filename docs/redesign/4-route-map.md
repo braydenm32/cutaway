@@ -50,7 +50,7 @@ Every place a user can go and every action they can take, each with a stable id.
 - `mon.edit.overlay`: Edit layout overlay (edit_overlay ui.rs:3028). Drag to move, drag a corner to resize, Shift keeps the shape, scroll to zoom, double-click to fill/fit, Alt-drag to pan. [edit mode]
 - `mon.edit.toolbar`: Edit toolbar (edit_toolbar ui.rs:3190). [edit mode]
 - `edit.done`: Done (ui.rs:3208).
-- `edit.save_scenes`: Save scenes (ui.rs:3219).
+- `edit.save_scenes`: Save scenes (ui.rs:3219). Removed in December 2026: scene edits save as you go, so there is no Save button.
 - `edit.redo`: Redo (ui.rs:3227). Also Cmd+Shift+Z or Ctrl+Y.
 - `edit.undo`: Undo (ui.rs:3233). Also Cmd/Ctrl+Z.
 - `edit.frame.add`: Add source (ui.rs:3250).
