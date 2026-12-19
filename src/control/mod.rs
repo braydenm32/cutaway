@@ -508,7 +508,7 @@ impl Action {
             Action::Scene(x) => format!("Take scene {x}"),
             Action::CutTo(x) => format!("Cut to scene {x}"),
             Action::Preview(x) => format!("Preview scene {x}"),
-            Action::Press(x) => format!("Scene {x} (as the desk: preview with Preview on)"),
+            Action::Press(x) => format!("Scene {x} (as its button on the Show screen: preview with Preview on)"),
             Action::PreviewMode(x) => t(x, "Preview on", "Preview off", "Preview on/off"),
             Action::Take => "Take".into(),
             Action::Cut => "Cut".into(),

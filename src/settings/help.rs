@@ -171,17 +171,17 @@ const PARTS: &[(Section, &str, &[&str])] = &[
     (Section::Recording, "rec_editing", &["Editor timelines", "DaVinci Resolve", "Timecode", "Audio sessions", "Proxy files", "Each input on its own track", "Input tracks", "Program without graphics", "Mix WAV"]),
     (Section::Recording, "rec_podcast", &["Podcast copy", "Loudness", "Channels", "Podcast name", "Episode title", "Author"]),
     (Section::Streaming, "stream_quality", &["Size", "Frame rate", "Video bitrate", "Audio bitrate", "Encoder"]),
-    (Section::Streaming, "stream_rel", &["If a connection drops", "Give up after", "When going live", "Slow connection"]),
+    (Section::Streaming, "stream_rel", &["If a connection drops", "Give up after", "When going live", "Ask before", "Slow connection"]),
     (Section::Outputs, "screen2", &["Show", "Full screen", "Clocks"]),
     (Section::Outputs, "ndi_out", &["Program", "Name", "Sources"]),
-    (Section::Outputs, "vcam", &["At start"]),
+    (Section::Outputs, "vcam", &["When Cutaway starts"]),
     (Section::Graphics, "rotations", &["Group name", "Graphics", "How often", "Runs"]),
     (Section::Streaming, "scheduled", &["Title", "Description", "Starts", "Picture", "Who can watch", "At the start time"]),
     (Section::Switching, "transition", &["Transition", "Length", "Wipes and pushes go", "Dip through", "Preview, then take"]),
     (Section::Switching, "stinger", &["Video", "See-through parts", "Change scenes at", "Its sound"]),
     (Section::Switching, "ftb", &["Fade length", "Sound fades too"]),
-    (Section::Switching, "replay", &["Replay the last", "Slow motion", "Shows", "Label"]),
-    (Section::Switching, "auto", &["At start", "Counts as talking above", "Talking for at least", "Shortest shot", "Wide shot", "When several talk at once", "After one person for", "After you switch by hand"]),
+    (Section::Switching, "replay", &["Replay the last", "Slow motion", "Plays back", "Label"]),
+    (Section::Switching, "auto", &["When Cutaway starts", "Counts as talking above", "Talking for at least", "Shortest shot", "Wide shot", "When several talk at once", "After one person for", "After you switch by hand"]),
 ];
 
 /// The folded part this setting is drawn in, if it's in one.
@@ -205,12 +205,13 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
     let text = match (page, name) {
         // ---- General & shows
         (General, "Interface size") => "Makes everything in Cutaway's window bigger or smaller: text, buttons and monitors. Handy on a big screen across the room, or a small laptop. It changes when you let go of the slider. It's this computer's setting: switching shows leaves it as it is.",
-        (General, "Ask before") => "Asks you to confirm before a live stream ends, so a stray click or key can't end the show. A recording is always protected: hold the REC pill (top right) for a second to stop it, and its key (Cmd/Ctrl+R) asks first. Taps that can't be taken back, such as fade to black and turning a mic off while live, take a one-second hold on the desk, the phone and the Stream Deck.",
+        (General, "Program monitor quality") => "How sharp the program monitor is in this window. Recordings aren't affected; lower it on a slower computer. It restarts the cameras for a moment, so it waits for Apply at the bottom of the page. It's saved with the show.",
+        (General, "Multiview quality") => "How sharp each source's monitor is in this window. Recordings aren't affected; lower it with many sources or a slower computer. It restarts the cameras for a moment, so it waits for Apply at the bottom of the page. It's saved with the show.",
         (General, "Updates") => "When Cutaway starts, it asks GitHub whether there's a newer release and tells you if there is, with a blue dot on More in the rail (nothing about you or your show is sent). Update now in More › App › Updates & about downloads it and puts it in. With the second box ticked, Cutaway downloads it by itself and puts it in the next time you close Cutaway, keeping your settings and shows.",
 
         // ---- Video sources
         (Sources, "Name") => "What this source is called on its button, in the multiview and scenes, and in the name of its own file (ISO_01_Name: the recorded sources are numbered 01, 02, 03… in order, with no gaps). Once a source is running, it's renamed in Sources › People & names (a new name restarts it for a moment).",
-        (Sources, "Name title") => "Who's in each picture and their role, set in Sources › People & names (saved as you type), for a name title that names whoever is on air (＋ Make a name title there, or on Graphics › All graphics). For a camera split into close-ups, set each close-up to its own person. A guest spot left empty uses the name the guest types.",
+        (Sources, "Who's in each picture") => "Who's in each picture and their role, set in Sources › People & names (saved as you type), for a name title that names whoever is on air (＋ Make a name title there, or on Graphics › All graphics). For a camera split into close-ups, set each close-up to its own person. A guest spot left empty uses the name the guest types.",
         (Sources, "Feed") => "How the network feed arrives. SRT (wait for a sender): another computer or app sends to this one. SRT (pull from an address): Cutaway fetches it from an address you type. RTMP: point OBS, a phone app or an encoder at Cutaway's own RTMP server.",
         (Sources, "Type") => "Where the picture comes from, in groups: cameras and screens on this computer (or a phone), close-ups of part of a camera, feeds from the network (SRT or RTMP, picked under Network feed, or NDI), and a media player or test picture. Two people on one camera? Use a close-up you aim, or one that follows people; Sources › Close-ups & PTZ says which to use when. To add a new one, ＋ Add under the list in Sources › All sources offers every kind.",
         (Sources, "Device") => "Which camera or capture card. If it's unplugged, the source waits and connects by itself when it's back. Cameras with the same name are listed as \"Name\", \"Name (2)\", \"Name (3)\" and each source keeps the one you picked (numbered by the USB port they're in, so keep each in its port). A source never takes another source's camera while its own is unplugged.",
@@ -235,13 +236,13 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Sources, "Delay") => "Holds this source back, to line it up with slower sources or with the sound. Measure lip sync (Sound › Inputs) works it out with a clap.",
         (Sources, "Controlled by") => "How Cutaway moves the camera. Most network PTZ cameras use VISCA, a common control protocol (the camera's manual says which kind and port); NDI PTZ cameras can be moved through NDI itself.",
         (Sources, "Camera's address") => "The camera's IP address on your network (a port is optional), and its VISCA number: 1 unless cameras are daisy-chained.",
-        (Sources, "Speed") => "How fast pans, tilts and zooms move from the Close-ups & PTZ panel on Show, Stream Deck dials and the remote. In the panel, Save here ▾ keeps the current shot as a preset, and ⌂ Home (on its own row, away from Zoom out) needs a one-second hold while that camera is on air.",
+        (Sources, "Speed") => "How fast pans, tilts and zooms move from the Close-ups & PTZ panel on the Show screen, Stream Deck dials and the remote. In the panel, Save here ▾ keeps the current shot as a preset, and ⌂ Home (on its own row, away from Zoom out) needs a one-second hold while that camera is on air.",
         (Sources, "Mounted upside down") => "Flips the directions for a camera hung upside down, so left on the panel still moves the picture left.",
         (Sources, "Follow") => "Who the close-up keeps in shot: everyone, the closest person, or whoever's on the left, in the middle or on the right.",
         (Sources, "Shot") => "How tight it frames them: close-up is tightest, wide keeps more of the room.",
         (Sources, "Moves take") => "How long each move to keep people in the picture glides for. Longer is calmer, like a patient camera operator; shorter keeps up with people who move a lot.",
         (Sources, "Loop") => "After the last file, start again from the first.",
-        (Sources, "At start") => "Start playing as soon as Cutaway starts, instead of waiting for Play.",
+        (Sources, "When Cutaway starts") => "Start playing as soon as Cutaway starts, instead of waiting for Play.",
         (Sources, "When taken") => "Start from the beginning whenever a scene with this player goes on air, for videos that should always run from the top.",
         (Sources, "Show images for") => "How long each still image stays up before the next file.",
         (Sources, "Crop left / right") | (Sources, "Crop top / bottom") => "Trims the edges off this source's picture: black bars, a desk edge, a stand. The program only; its own file stays whole.",
@@ -267,11 +268,11 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
 
         // ---- Sound › Inputs
         (Audio, "Name") => "What this input is called on its strip and in the mixes, and in its WAV file's name.",
-        (Audio, "Level") => "How loud this input is now, the same meter as its strip on the desk, on the phone and in the pre-show check: the loudest channel going to the mixes, after voice processing and before the fader. It shows once the input is open; a new input says \"Apply (below) to hear it\". In the list, ↑ and ↓ move the input: the order of the strips in the mixer.",
+        (Audio, "Level") => "How loud this input is now, the same meter as its strip on the Show screen, on the phone and in the pre-show check: the loudest channel going to the mixes, after voice processing and before the fader. It shows once the input is open; a new input says \"Apply (below) to hear it\". In the list, ↑ and ↓ move the input: the order of the strips in the mixer.",
         (Audio, "Device") => "Where the sound comes from (a new device waits for Apply on the bar below, as it restarts the input): an audio interface, or a virtual device that passes sound back in (such as BlackHole), the sound of a media player or network source (\"Sound from …\"), another app's sound, the sound pads, or a test tone. Inputs with the same name (like each capture card's sound) are listed as \"Name\", \"Name (2)\", \"Name (3)\" and each input keeps the one you picked.",
         (Audio, "Channels to capture") => "Under Advanced. How many of the device's channels to take in. Every one is recorded to the WAV; pick which ones feed the mix below.",
         (Audio, "Program left / right") => "Under Advanced. Which captured channels make the left and right of the mix. Pick the same channel for both to put a mono mic in the middle.",
-        (Audio, "Gain") => "This input's level: the same as its fader on the desk and in Sound › Mixer, from −60 dB (silent) to +12 dB, saved as you move it. Set it so speech peaks well below 0 dB on the meter. Type an exact value in the box; double-click for 0 dB.",
+        (Audio, "Fader") => "How loud this input is in the mixes: the same fader as on its strip on the Show screen and in Sound › Mixer, from −60 dB (silent) to +12 dB, saved as you move it. Set it so speech peaks well below 0 dB on the meter. Type an exact value in the box; double-click for 0 dB.",
         (Audio, "On") => "Whether this input is heard in the mixes at all, the same as its ON button. Its WAV records either way.",
         (Audio, "Heard in") => "Which mixes it goes into. Leave music out of the recording to add it in the edit, or keep a talkback mic out of the stream.",
         (Audio, "Auto-mix") => "Under Advanced. Makes this mic one of the ones the automatic mixer shares out: up while this person talks, down while someone else does. Turn automatic mixing on in Sound › Mixer.",
@@ -288,7 +289,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Audio, "De-esser") => "Softens harsh 's' and 'sh' sounds louder than this.",
 
         // ---- Remote guests
-        (Guests, "Guests") => "Turns on the guest page, so people can join from a browser with a link: no app, no account. Each joins a guest spot below. The desk shows a short message as each one joins or leaves (a warning if they leave while their spot is on air).",
+        (Guests, "Guests") => "Turns on the guest page, so people can join from a browser with a link: no app, no account. Each joins a guest spot below. Cutaway shows a short message as each one joins or leaves (a warning if they leave while their spot is on air).",
         (Guests, "Reached through") => "How guests' browsers find Cutaway. The free Cloudflare tunnel needs nothing set up, but its address is new each time Cutaway starts or its connection restarts (Cutaway tells you when), so send links on the day. Tailscale Funnel gives an address that stays the same, so links can go out days ahead: install Tailscale and sign in (free) once. Or use your own https:// address forwarded to this computer.",
         (Guests, "Port") => "The port the guest page runs on, on this computer. With the tunnel or Tailscale only this computer uses it; with your own address, forward it here.",
         (Guests, "Guests see") => "Sends guests a small copy of the program, so they can see what's on air without much of their connection.",
@@ -302,7 +303,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Mixing, "Limiter") => "Catches peaks, so the recording and stream mixes never clip. The ceiling is the loudest they can get; −1 dB is a safe choice.",
         (Mixing, "Stream loudness") => "Levels the stream mix slowly toward this loudness. YouTube, Spotify and most platforms play everything at about −14 LUFS, so this gets you there without riding faders. It works slowly (no pumping), and the recording stays as mixed.",
         (Mixing, "Output") => "The device your headphones are on. You hear the mix in sync with the program picture, a few frames behind live.",
-        (Mixing, "Listen to") => "What you hear: the recording mix, the stream mix, or one input on its own. The 🎧 buttons on the desk's audio strips solo an input quickly too (until an output is chosen here, they open this page instead).",
+        (Mixing, "Listen to") => "What you hear: the recording mix, the stream mix, or one input on its own. The 🎧 buttons on the Show screen's audio strips solo an input quickly too (until an output is chosen here, they open this page instead).",
         (Mixing, "Volume") => "Headphone level only; no mix changes.",
         (Mixing, "Ducking") => "Turns music, pads and ambience down while people talk, and back up in the pauses. Tick which inputs go down; everything else counts as voices.",
         (Mixing, "Automatic mixing") => "Shares one level between the ticked mics, the way broadcast automixers do: each gets its share of how loud they all are, so the talker is up and the others drop away (up to 30 dB). Unlike a gate, nothing is ever switched off, so the start of a word is never lost.",
@@ -324,7 +325,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         // ---- Sound › Pads
         (Pads, "Key") => "The keyboard key that plays it: F1 to F12 for the first twelve pads.",
         (Pads, "Plays") => "Play once (press again to stop it early), loop until pressed again, or play only while the key or button is held.",
-        (Pads, "Level") => "This pad's own volume, before the Sound pads fader.",
+        (Pads, "Volume") => "This pad's own volume, before the Sound pads fader.",
         (Pads, "Fade out") => "When it's stopped, it fades out over this long instead of cutting off.",
 
         // ---- Syrinscape
@@ -336,8 +337,6 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Program, "Frame rate") => "Frames per second of the program: 25 or 50 in PAL countries, 30 or 60 elsewhere, 24 for a film look. Sources at other rates are converted.",
         (Program, "Background colour") => "What shows where no source covers the picture: around picture-in-picture frames, or behind people with the background removed.",
         (Program, "Background image") => "A picture behind everything instead of the colour (PNG or JPEG), filling the frame.",
-        (Program, "Program monitor quality") => "How sharp the program monitor is in this window. Recordings aren't affected; lower it on a slower computer.",
-        (Program, "Multiview quality") => "How sharp each source's monitor is in this window. Recordings aren't affected; lower it with many sources or a slower computer.",
         (Program, "Rounded corners") => "Rounds the corners of frames that don't fill the screen (picture in picture, side by side, grids), in pixels of the program picture. A new show starts at 16. Full-screen shots stay clean.",
         (Program, "Border") => "A line around those frames, and its colour.",
         (Program, "Drop shadow") => "A soft shadow under those frames, so they lift off the background.",
@@ -351,15 +350,15 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Graphics, "Page size") => "The size the page is laid out at, in pixels: usually the program's size, for a page made for a whole screen. Width (below) sets how big it is on the picture.",
         (Graphics, "Drawn by") => "Web pages are drawn by Chrome or Edge, run hidden in the background (nothing opens on screen). Install one if none is found.",
         (Graphics, "Image") => "The picture to show. A PNG with a transparent background works best for logos.",
-        (Graphics, "Names") => "A title can show fixed text, or name whoever is on air: the person set on the source that fills most of the program, changing at each cut (halfway through a mix or wipe). Two or three people side by side are named together, like \"Maya Chen & Sam Lee\". With nobody named on air it stays off until someone is. Its button on the desk shows an amber edge while it waits, and amber while it's on screen. A show with no graphics yet gets one from ＋ Make a name title.",
+        (Graphics, "Names") => "A title can show fixed text, or name whoever is on air: the person set on the source that fills most of the program, changing at each cut (halfway through a mix or wipe). Two or three people side by side are named together, like \"Maya Chen & Sam Lee\". With nobody named on air it stays off until someone is. Its button on the Show screen shows an amber edge while it waits, and amber while it's on screen. A show with no graphics yet gets one from ＋ Make a name title.",
         (Graphics, "By itself") => "Brings the name on by itself for a few seconds when someone new comes on air, like a broadcast name strap, so you never have to press it. It won't name the same person again until the minutes you set have passed (0 for every time). Its button still shows and hides it whenever you like.",
         (Graphics, "Sample") => "Text to show in the preview here. On air, the title shows whoever is on.",
         (Graphics, "Name line") => "The title's top line, usually a name. Change it live from the title's button (✎), handy between guests.",
         (Graphics, "Second line") => "The line underneath: a role, a topic or a handle.",
-        (Graphics, "Shows") => "What the clock shows: the time of day, a countdown to a time, a countdown, a stopwatch, or the time left in the rundown segment.",
+        (Graphics, "Displays") => "What the clock shows: the time of day, a countdown to a time, a countdown, a stopwatch, or the time left in the rundown segment.",
         (Graphics, "Format") => "With or without seconds. 12-hour or 24-hour is the show's one setting, used for the top bar's clock, clock graphics, the second screen and scheduled times: change it at the top of Graphics › Clocks & timers, or in More › App › General.",
         (Graphics, "Counting down to") => "The time of day it counts down to, like 19:30 or 7:30 pm, by this computer's clock. Once that time has gone by (for more than an hour), it counts to the same time the next day, so a countdown to 00:30 set at 23:50 shows 40:00. For the hour after, it rests at 0:00.",
-        (Graphics, "From") => "Where the countdown starts. Start, pause and reset it with ▶ Start and ⟲ at the top of its page in Graphics › Clocks & timers, with ▶ / ⏸ and ⟲ beside its button on the desk (right-click the button for Stop and reset), a Stream Deck Timer key, or the timer commands.",
+        (Graphics, "From") => "Where the countdown starts. Start, pause and reset it with ▶ Start and ⇤ at the top of its page in Graphics › Clocks & timers, with ▶ / ⏸ and ⇤ beside its button on the Show screen (right-click the button for Stop and reset), a Stream Deck Timer key, or the timer commands.",
         (Graphics, "Colours") => "The text colour, the box colour, and how solid the box behind the text is.",
         (Graphics, "Font") => "A font file (TTF or OTF) for the text, or the built-in one.",
         (Graphics, "Position") => "Where the graphic's top-left corner sits: across and down, as a share of the picture.",
@@ -367,7 +366,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Graphics, "Width") => "How wide it is, as a share of the picture; the height follows.",
         (Graphics, "Opacity") => "How solid it is. Lower lets the picture show through, as for a watermark.",
         (Graphics, "Comes on") => "How it arrives and leaves: a fade, a slide in from the nearer side, a wipe from left to right, a gentle rise, or a pop. And how long that takes (0 for straight on and off).",
-        (Graphics, "Showing at start") => "Whether it's on screen when Cutaway starts. Its button (or Alt + its number) turns it on and off.",
+        (Graphics, "When Cutaway starts") => "Whether it's on screen when Cutaway starts. Its button (or Alt + its number) turns it on and off.",
 
         // ---- Captions
         (Captions, "Live captions") => "Turns speech into captions on the program, live, about a second behind. Recognition runs on this computer; nothing is sent anywhere. The operator sees the captions over the program monitor either way.",
@@ -376,13 +375,13 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Captions, "Language") => "The language spoken. On a Mac, if on-device recognition isn't available for it, turn on Dictation for that language in System Settings → Keyboard, which downloads it.",
         (Captions, "Speech model") => "Windows only: the speech model, downloaded once from Hugging Face (OpenAI's Whisper, open-source). Fast suits any recent computer; Accurate makes fewer mistakes but needs a strong processor.",
         (Captions, "Show on") => "On the stream only, the recording stays clean and gets caption files instead (import the .srt into your editor or YouTube). Or put them on both.",
-        (Captions, "On screen at start") => "Whether captions are showing when Cutaway starts. The CC button and the C key turn them on and off.",
+        (Captions, "When Cutaway starts") => "Whether captions are showing when Cutaway starts. The CC button and the C key turn them on and off.",
         (Captions, "Look") => "Text size, how many lines show at once, and whether they sit at the bottom or the top.",
         (Captions, "Transcript") => "Saves what was said with every recording: Transcript.txt, and Captions.srt and Captions.vtt for an editor or YouTube.",
 
         // ---- Switching
-        (Switching, "Transition") => "How scenes change. Cut is instant; Mix glides frames to their new places and cross-fades; Wipe and Push bring the new picture in from a side; Dip goes through a colour; Stinger plays a video over the change. It's the same setting as CUT, MIX and ⋯ beside the scenes on Show: change either and both change. T switches between Cut and this.",
-        (Switching, "Length") => "How long a transition takes (Mix, Wipe, Push and Dip): the same length as the one beside CUT and MIX on Show. A cut is instant and a stinger lasts as long as its video, so the length is greyed for those, here and on Show.",
+        (Switching, "Transition") => "How scenes change. Cut is instant; Mix glides frames to their new places and cross-fades; Wipe and Push bring the new picture in from a side; Dip goes through a colour; Stinger plays a video over the change. It's the same setting as CUT, MIX and ⋯ beside the scenes on the Show screen: change either and both change. T switches between Cut and this.",
+        (Switching, "Length") => "How long a transition takes (Mix, Wipe, Push and Dip): the same length as the one beside CUT and MIX on the Show screen. A cut is instant and a stinger lasts as long as its video, so the length is greyed for those, here and on the Show screen.",
         (Switching, "Wipes and pushes go") => "Which way wipes and pushes move.",
         (Switching, "Dip through") => "The colour a Dip passes through between scenes.",
         (Switching, "Preview, then take") => "Pick the next scene in a preview monitor first, then send it to air with Take (Space) or Cut (Enter). Without it, clicking a scene takes it straight to air.",
@@ -392,11 +391,11 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Switching, "Its sound") => "The stinger's volume. It plays through the Sound pads input.",
         (Switching, "Fade length") => "How long Fade to black takes. Hold Fade to black at the end of the transitions for a second (or use ftb from the Stream Deck, MIDI or the remote) and it fades everything, graphics included; click Fade up to come back.",
         (Switching, "Sound fades too") => "The recording and the stream fade out with the picture. Headphones and callers keep hearing.",
-        (Switching, "Replay the last") => "How much of the program a replay plays again. Press Replay beside the scenes on Show while recording (or replay from the Stream Deck, MIDI or the remote); it fades in over the live picture while the show's sound carries on.",
-        (Switching, "Shows") => "What Replay plays again: the program as it went out, one camera (from its own recording, so a moment the program missed), or up to four cameras at once in a grid. Right-click Replay to pick another each time. Cameras need \"Record to its own file\" on, and files that aren't ProRes (a close-up saved as a crop replays as its shot, cut from its camera's recording).",
+        (Switching, "Replay the last") => "How much of the program a replay plays again. Press Replay beside the scenes on the Show screen while recording (or replay from the Stream Deck, MIDI or the remote); it fades in over the live picture while the show's sound carries on.",
+        (Switching, "Plays back") => "What Replay plays again: the program as it went out, one camera (from its own recording, so a moment the program missed), or up to four cameras at once in a grid. Right-click Replay to pick another each time. Cameras need \"Record to its own file\" on, and files that aren't ProRes (a close-up saved as a crop replays as its shot, cut from its camera's recording).",
         (Switching, "Slow motion") => "The speed of a slow-motion replay (tick Slow in Replay's right-click menu, or replay:slow).",
         (Switching, "Label") => "Shows REPLAY in the corner while a replay plays.",
-        (Switching, "At start") => "Whether automatic switching is on when Cutaway starts. The AUTO button and the A key turn it on and off (AUTO is greyed until there are rules below).",
+        (Switching, "When Cutaway starts") => "Whether automatic switching is on when Cutaway starts. The AUTO button and the A key turn it on and off (AUTO is greyed until there are rules below).",
         (Switching, "Counts as talking above") => "How loud a mic has to be to count as talking. Set it just above the level each mic shows while that person is quiet (the live levels beside the rules help).",
         (Switching, "Talking for at least") => "How long someone has to talk before the shot changes to them, so a cough doesn't cut.",
         (Switching, "Shortest shot") => "The least time a shot stays up before it can change again.",
@@ -410,13 +409,13 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Rundown, "Length") => "How long it's planned to run. It counts down and turns red when it runs over; 0 is open-ended and counts up.",
         (Rundown, "Scene") => "The scene to take when the segment starts, or stay on the one that's on.",
         (Rundown, "Cues") => "Commands run as the segment starts: show a title or clock, play a pad, start a Syrinscape mood or a countdown, mute a mic… The scene's own cues run too.",
-        (Rundown, "Notes") => "Talking points, who's on, what to set up: shown with the rundown in the main window, and on the teleprompter when it follows the rundown.",
+        (Rundown, "Notes") => "Talking points, who's on, what to set up: shown with the rundown on the Show screen, and on the teleprompter when it follows the rundown.",
         (Rundown, "Chapters") => "Adds a marker as each segment starts, so it becomes a chapter in the files and the podcast. Add your own while recording with M or ◆ Marker; Shift+M adds one and opens a small box under ◆ Marker for its name, while the scene buttons keep working.",
 
         // ---- Scenes
         (Scenes, "Name") => "What the scene's button says. Renamed when you leave the box; what goes by its name (the rundown, \"if it drops, cut to\", automatic switching, scene:Name commands) follows the new name.",
         (Scenes, "Number key") => "The key that takes it: 1–9 for the first nine scenes, in order, and 0 for the tenth. Use ↑ and ↓ (or drag the scene buttons in Show › Edit layout) to put the ones you use most first. Stream Deck keys, the remote and scene:3 from MIDI or OSC also go by place.",
-        (Scenes, "Shows") => "Its frames and which source is in each. Move and resize them in Show › Edit layout (E), where the arrow keys move a picked frame a pixel at a time (Shift: ten) and right-clicking a frame swaps in another source in the same place: \"Edit its layout\" opens it there, in preview, so the program stays as it is until you Take. If the scene isn't on air and Preview is off, it goes in preview just for the edit, and Preview turns off again when you leave Edit layout. A scene made from a layout (2, 3, 4 or 5 cameras, screen and cameras, picture in picture, or a source full screen) has Reset scene to layout: its frames go back as that layout has them, with your sources now. Its name, sound and cues stay. Add missing layouts (under the list, and in ＋ New scene in Edit layout) adds a scene for each layout your show has none for.",
+        (Scenes, "Layout") => "Its frames and which source is in each. Move and resize them in Show › Edit layout (E), where the arrow keys move a picked frame a pixel at a time (Shift: ten) and right-clicking a frame swaps in another source in the same place: \"Edit its layout\" opens it there, in preview, so the program stays as it is until you Take. If the scene isn't on air and Preview is off, it goes in preview just for the edit, and Preview turns off again when you leave Edit layout. A scene made from a layout (2, 3, 4 or 5 cameras, screen and cameras, picture in picture, or a source full screen) has Reset scene to layout: its frames go back as that layout has them, with your sources now. Its name, sound and cues stay. Add missing layouts (under the list, and in ＋ New scene in Edit layout) adds a scene for each layout your show has none for.",
         (Scenes, "Sound and cues") => "Audio: the inputs this scene turns on or off when it's taken (a break scene that mutes the mics and brings up the music). Also run…: commands it runs when it's taken, such as showing a title or playing a pad. The same two menus are in Show › Edit layout, under SCENE; set them in either place. They save as you go.",
 
         // ---- Macros
@@ -444,7 +443,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
 
         // ---- Recording
         (Recording, "Save recordings in") => "The folder where each recording gets a folder of its own. Use a fast drive with plenty of room. After each recording a Recording saved card shows under REC: when all went well it goes by itself after 20 seconds (90 while it shows the next step for DaVinci Resolve); one with a ⚠ stays until you close it. Every file is put on the disk every few seconds as it records, so even a power cut loses only the last few seconds. Every recording stays in Record & stream › Recordings.",
-        (Recording, "Take name") => "The start of each recording's folder name; the date and time follow. Leave it as \"Take\" (or empty) and, with a show chosen, recordings are named after the show instead (e.g. My_Show_2026-10-16_19-30-02); the Resolve project gets the same name.",
+        (Recording, "Recording name") => "The start of each recording's folder name; the date and time follow. Leave it as \"Take\" (or empty) and, with a show chosen, recordings are named after the show instead (e.g. My_Show_2026-10-16_19-30-02); the Resolve project gets the same name.",
         (Recording, "File format") => "MP4 opens everywhere; MOV suits Final Cut Pro. ProRes always records as MOV.",
         (Recording, "Codec") => "H.264 plays anywhere; H.265 makes smaller files (good for 4K); ProRes (on a Mac) is the easiest to edit, but the files are very large.",
         (Recording, "Encoder") => "What encodes the video: the computer's built-in hardware encoder when there is one (fast, and leaves the processor free), or software. On Automatic, a file whose encoder won't start moves to the next one on the list, and the Log says so. The pre-show check starts them all at once to be sure.",
@@ -493,6 +492,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Streaming, "If a connection drops") => "Reconnects a destination by itself if its connection drops. A destination that fails never affects the others, the program or your recordings. If the service refuses the stream key, retrying can't help, so it stops after three tries and asks you to paste a fresh key.",
         (Streaming, "Give up after") => "How many reconnection attempts before giving up on a destination (0: keep trying). A refused stream key always stops after three tries.",
         (Streaming, "When going live") => "Starts recording too whenever you go live, so a stream that drops still leaves a full copy here. It's ticked when you add your first destination; untick it if you don't want that.",
+        (Streaming, "Ask before") => "Asks you to confirm before a live stream ends, so a stray click or key can't end the show. A recording is always protected: hold the REC pill (top right) for a second to stop it, and its key (Cmd/Ctrl+R) asks first. Taps that can't be taken back, such as fade to black and turning a mic off while live, take a one-second hold on the Show screen, the phone and the Stream Deck.",
         (Streaming, "Slow connection") => "Lowers the video bitrate while the connection can't keep up, and brings it back after (adaptive bitrate): fewer freezes for viewers.",
 
         // ---- Vertical version
@@ -516,13 +516,13 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Upload, "When") => "Upload as each recording is saved, or wait for you to press Upload. Uploads go one at a time in the background, and pick up again if the connection drops.",
 
         // ---- Screens & virtual camera
-        (Outputs, "Show") => "What the second-screen window shows: the program, the multiview or the teleprompter. It opens on the screen chosen below. Double-click it (or press F) to fill the screen; Esc leaves full screen, and Esc again (or its ✕) closes it. Your other keys work there as on the desk (a number takes a scene, Space takes). To turn it on and off from the Show screen: ⋯ beside CUT / MIX, then Second screen (ticked while it's on), or click the SCREEN chip on the program to turn it off. The screen command does the same from a key of your own, the Stream Deck, MIDI or OSC.",
+        (Outputs, "Show") => "What the second-screen window shows: the program, the multiview or the teleprompter. It opens on the screen chosen below. Double-click it (or press F) to fill the screen; Esc leaves full screen, and Esc again (or its ✕) closes it. Your other keys work there as on the Show screen (a number takes a scene, Space takes). To turn it on and off from the Show screen: ⋯ beside CUT / MIX, then Second screen (ticked while it's on), or click the SCREEN chip on the program to turn it off. The screen command does the same from a key of your own, the Stream Deck, MIDI or OSC.",
         (Outputs, "Full screen") => "Opens it filling its screen. Never over Cutaway itself: on the screen Cutaway is on (or with only one screen) it opens in a window.",
         (Outputs, "Clocks") => "Shows the time and the rundown segment's time left, on this screen only: for presenters, not viewers.",
         (Outputs, "Program") => "Sends the program, with the recording mix, as an NDI source that other computers, OBS, vMix, NDI Studio Monitor and NDI recorders on the network can use.",
         (Outputs, "Name") => "Its NDI name (NDI adds this computer's name in front).",
         (Outputs, "Sources") => "Also sends every source on its own, as NDI sources named after it.",
-        (Outputs, "At start") => "Turns the virtual camera on when Cutaway starts, so video-call apps can pick the \"Cutaway\" camera straight away.",
+        (Outputs, "When Cutaway starts") => "Turns the virtual camera on when Cutaway starts, so video-call apps can pick the \"Cutaway\" camera straight away.",
 
         // ---- Remote & MIDI
         // ---- Graphics taking turns
@@ -531,10 +531,10 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Graphics, "How often") => "How often the next graphic comes on, and how long it stays. If it stays on longer than the gap, they follow straight on from each other.",
         (Graphics, "Runs") => "When it starts and stops by itself. Its button beside the graphics starts or stops it any time, and so do the remote, Stream Deck, MIDI and keys (rotation:Name).",
 
-        (Control, "Remote control") => "Lets phones, tablets, the Stream Deck, Companion and scripts on this network run the show through a web page. Set a PIN (below) first; the phone's address is on More › Remote control › Phone remote. Taps you can't take back, like stopping or going live, need a one-second hold. Keep screen on (the phone's More tab) is off until you turn it on; a tally light page always keeps its screen on. If the phone loses touch it says Reconnecting…, or \"Cutaway isn't updating\" if Cutaway itself has stopped. For the quickest response, keep Cutaway open behind other windows rather than minimised: a minimised window can take up to a tenth of a second longer to act on a tap.",
+        (Control, "Remote control") => "Lets phones, tablets, the Stream Deck, Companion and scripts on this network run the show through a web page. They need the PIN below (there's always one: Cutaway makes it if the box is empty); the phone's address is on More › Remote control › Phone remote. Taps you can't take back, like stopping or going live, need a one-second hold. Keep screen on (the phone's More tab) is off until you turn it on; a tally light page always keeps its screen on. If the phone loses touch it says Reconnecting…, or \"Cutaway isn't updating\" if Cutaway itself has stopped. For the quickest response, keep Cutaway open behind other windows rather than minimised: a minimised window can take up to a tenth of a second longer to act on a tap.",
         (Control, "Port") => "The port the remote runs on. A new port takes effect when you let go of it (or leave the box); phones then need the new address.",
         (Control, "PIN") => "The code every phone, Stream Deck and script needs to use the remote. There's always one: Cutaway makes a six-digit PIN if this is empty. A device that gets it wrong five times in a row has to wait a minute before trying again.",
-        (Control, "Quick marker names") => "Names you can give a marker with one tap, so you don't type mid-show: the phone's ◆ ▾ lists them, and a Stream Deck Marker key can use one. Separate them with commas, for example Good, Retake, Cut here. They become chapter and timeline marker names, as a named marker from the desk does.",
+        (Control, "Quick marker names") => "Names you can give a marker with one tap, so you don't type mid-show: the phone's ◆ ▾ lists them, and a Stream Deck Marker key can use one. Separate them with commas, for example Good, Retake, Cut here. They become chapter and timeline marker names, as a named marker from the Show screen does.",
         (Control, "OSC") => "Accepts OSC commands over the network: QLab, Companion, TouchOSC, lighting desks.",
         (Control, "From other devices") => "Lets QLab, Companion, TouchOSC or a lighting desk on another computer or tablet send OSC. Off, only programs on this computer can. OSC has no PIN, so with this on anything on the same network can start or stop the stream and recording: turn it on only on a network you trust.",
         (Control, "Listen on UDP port") => "The port OSC commands arrive on. A new port takes effect when you let go of it.",
@@ -658,12 +658,12 @@ mod tests {
         // The table is read as it is: a few known entries, the "|" one with both names.
         let all = entries();
         assert!(all.len() > 200, "{}", all.len());
-        assert!(all.iter().any(|e| e.page == Section::Sources && e.label == "Name title" && e.text.contains("on air")));
+        assert!(all.iter().any(|e| e.page == Section::Sources && e.label == "Who's in each picture" && e.text.contains("on air")));
         assert!(all.iter().any(|e| e.page == Section::Sources && e.label == "Crop top / bottom"));
         assert!(all.iter().any(|e| e.page == Section::Upload && e.label == "Client secret" && e.text.starts_with("From the OAuth")));
         // Names first.
-        let hits = search("name title", 8);
-        assert_eq!(hits[0], Hit { page: Section::Sources, label: Some("Name title".into()) });
+        let hits = search("each picture", 8);
+        assert_eq!(hits[0], Hit { page: Section::Sources, label: Some("Who's in each picture".into()) });
         // A page by its name.
         assert!(search("streaming", 8).contains(&Hit { page: Section::Streaming, label: None }));
         // By what the help says (not in any name).

@@ -198,7 +198,7 @@ impl SettingsUi {
             ("F1 – F12", if cfg!(target_os = "macos") { "Sound pads 1–12 (hold for \"while held\" pads). On a MacBook, hold Fn too (see below)" } else { "Sound pads 1–12 (hold for \"while held\" pads)" }),
             ("Click a source", "Pick it, then Put on air (with Preview on: to preview). Shift+click cuts to it"),
             ("⋯ on a tile, or right-click", "Playlist, who to follow, split into close-ups"),
-            ("Esc", "Leave a page, back to Show"),
+            ("Esc", "Leave a page, back to the Show screen"),
             ("F / Esc", "On the second-screen window: full screen / leave full screen"),
         ];
         egui::Grid::new("fixed_keys").num_columns(2).spacing(FORM_GAP).striped(true).show(ui, |ui| {

@@ -225,7 +225,7 @@
   <div class="grid" id="scenes"></div>
   <details class="more" id="moresw"><summary id="moreswsum">Auto, captions, fade to black ▾</summary>
     <div class="row">
-      <button class="toggle" id="auto">Auto switching</button>
+      <button class="toggle" id="auto">Auto-switching</button>
       <button class="toggle" id="cc_btn">CC</button>
       <button class="ftb" id="ftb">Fade to black</button>
     </div>
@@ -238,14 +238,14 @@
   <div class="row" id="syrin" style="margin-top:8px"></div>
   <button class="talk" id="talk">TALK (hold)</button>
   <div id="audiowrap"><h2>Mics and inputs</h2><div id="audio"></div></div>
-  <div class="empty" id="soundempty" hidden>No sound pads or mics yet. Add them on the desk in Sound › Pads and Sound › Inputs.</div>
+  <div class="empty" id="soundempty" hidden>No sound pads or mics yet. Add them in Cutaway, in Sound › Pads and Sound › Inputs.</div>
 </section>
 
 <section id="tab-titles" hidden>
   <div class="onair-line" data-onair></div>
   <div id="gfxwrap"><h2>Titles and graphics</h2><div class="grid" id="graphics"></div></div>
   <div id="clockwrap"><h2>Timers</h2><div id="clocks"></div></div>
-  <div class="empty" id="titlesempty" hidden>No titles yet. Add them on the desk in Graphics › All graphics.</div>
+  <div class="empty" id="titlesempty" hidden>No titles yet. Add them in Cutaway, in Graphics › All graphics.</div>
 </section>
 
 <section id="tab-more" hidden>
@@ -255,7 +255,7 @@
     <div id="comments"></div>
     <div class="empty" id="nocomments" hidden>No comments yet</div>
     <div class="row" style="margin-top:4px"><button id="cnext">Show next</button><button class="toggle on" id="chide">Hide</button></div></div>
-  <div id="replaywrap"><h2>Replay</h2><div class="row"><button class="replay" id="replay">⟲ Replay</button></div></div>
+  <div id="replaywrap"><h2>Replay</h2><div class="row"><button class="replay" id="replay">Replay</button></div></div>
   <div id="rundownwrap"><h2>Rundown</h2><div class="segment" id="segment"><div class="big"></div><div></div><small class="muted"></small></div>
     <div class="row" style="margin-top:8px"><button id="rdback">◀ Previous</button><button class="take" id="nextseg">Next ▶</button><button id="rdstop">■ Stop</button></div></div>
   <div id="macrowrap"><h2>Macros</h2><div class="grid" id="macros"></div></div>
@@ -592,11 +592,11 @@ function renderTop(s) {
     const lines = pc.items.map(i => (i.level === 'fail' ? '✖ ' : '⚠ ') + i.what + ': ' + i.detail);
     const done = pc.waiting === 0;
     const next = !done ? 'Checking' + (pc.waiting ? ' (contacting ' + pc.waiting + ' stream server' + (pc.waiting > 1 ? 's' : '') + ')' : '') + '…'
-      : pc.then ? 'Start or cancel here, or on the desk.' : 'Open on the desk.';
+      : pc.then ? 'Start or cancel here, or on the computer.' : 'Open on the computer.';
     const key = [what, pc.verdict, next, pc.level].concat(lines).join('\n');
     if (box._key !== key) {
       box._key = key; box.innerHTML = '';
-      box.append(el('div', 'title', what + ' · ' + (done ? pc.verdict : 'checking on the desk')));
+      box.append(el('div', 'title', what + ' · ' + (done ? pc.verdict : 'checking on the computer')));
       if (lines.length) { const ul = el('ul'); lines.forEach(l => ul.append(el('li', l.startsWith('✖') ? 'failtext' : 'warntext', l))); box.append(ul); }
       box.append(el('div', 'muted', next));
       // Answer it from here: the desk's Start (anyway) and Cancel.
@@ -857,7 +857,7 @@ function renderMore(s) {
   // Replay (while recording).
   showIf($('replaywrap'), s.recording || s.replaying);
   setClass($('replay'), 'replay' + (s.replaying ? ' on' : ''));
-  setText($('replay'), s.replaying ? '■ Stop replay' : '⟲ Replay');
+  setText($('replay'), s.replaying ? '■ Stop replay' : 'Replay');
   // The virtual camera (where the computer has one).
   showIf($('vcamwrap'), !!s.vcam_available);
   setClass($('vcam'), 'toggle' + (s.vcam ? ' on' : ''));
@@ -884,7 +884,7 @@ function renderMore(s) {
   list($('media'), s.players, p => p.name, () => {
     const r = el('div', 'row'); r.style.marginBottom = '8px';
     r.append(el('div', 'rowlabel'));
-    [['⏮', 'previous'], ['▶ Play', 'toggle'], ['⟲ Restart', 'restart'], ['⏭', 'next']].forEach(([t, c]) => r.append(onTap(el('button', '', t), () => act('media:' + r._name + ':' + c))));
+    [['⏮', 'previous'], ['▶ Play', 'toggle'], ['Restart', 'restart'], ['⏭', 'next']].forEach(([t, c]) => r.append(onTap(el('button', '', t), () => act('media:' + r._name + ':' + c))));
     return r;
   }, (r, p) => {
     r._name = p.name;

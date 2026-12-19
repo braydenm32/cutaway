@@ -5,7 +5,7 @@
 ## Replay, macros, ticker, comments and the teleprompter
 
 - **Instant replay:** while recording, a **Replay** button appears beside
-  the scenes on Show, under the transitions. It plays the last few
+  the scenes on the Show screen, under the transitions. It plays the last few
   seconds (Scenes › Switching, under **Instant replay**, sets how many, and
   the slow motion speed) over the program, labelled "REPLAY", and fades
   back to live; while one plays the button reads **Stop replay**.
@@ -14,13 +14,13 @@
     and **the last 5 / 10 / 20 / 30 s**. Pick a
     camera to see
     the moment from its angle, even one the program wasn't showing, or
-    **Every angle** (2 to 4 cameras, in a grid). **Shows** in
+    **Every angle** (2 to 4 cameras, in a grid). **Plays back** in
     the replay settings sets what a plain click plays. It uses each camera's
     own file, so the camera needs **Record to its own file** on (and files
     that aren't ProRes, which are too big to keep in memory).
 - **Macros:** **More › Show tools › Macros:** a name, a colour and a list of commands
-  (any from the table above, with `wait:` between). They're buttons in the
-  main window, Stream Deck keys and remote buttons, and can be cues.
+  (any from the table above, with `wait:` between). They're buttons on the
+  Show screen, Stream Deck keys and remote buttons, and can be cues.
 - **Scrolling ticker:** **Graphics › Other ▾ › Tickers & web overlays → ＋ Scrolling ticker:** the text, a label
   and the speed. ✎ on its button changes the text live.
 - **Web page overlays:** **Graphics › Other ▾ › Tickers & web overlays → ＋ Web page:** an address
@@ -32,7 +32,7 @@
   Windows PC has Edge. A page's sound isn't heard.
 - **Viewer comments:** **More › Show tools › Viewer comments:** your Twitch channel
   (no sign-in needed) and/or a YouTube live video with a YouTube API key.
-  Comments appear in the main window's **Comments** panel; click one to put
+  Comments appear in the Show screen's **Comments** panel; click one to put
   it on screen (styled in those settings), or **Show next**. The Comments panel
   appears on **Show** once you've set a Twitch channel or a YouTube stream
   here. The page itself is always there, so you can set it up before going live.

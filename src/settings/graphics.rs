@@ -430,7 +430,7 @@ impl SettingsUi {
                     text_style(ui, g);
                 }
                 GraphicKind::Clock => {
-                    label(ui, "Shows");
+                    label(ui, "Displays");
                     egui::ComboBox::from_id_salt("clock_kind").selected_text(g.clock.label()).width(240.0).show_ui(ui, |ui| {
                         for k in ClockKind::ALL {
                             ui.selectable_value(&mut g.clock, k, k.label());
@@ -521,20 +521,20 @@ impl SettingsUi {
                 ui.add(egui::DragValue::new(&mut g.fade_ms).range(0..=3000).speed(10).suffix(" ms"));
             });
             ui.end_row();
-            label(ui, "Showing at start");
-            ui.checkbox(&mut g.visible, "");
+            label(ui, "When Cutaway starts");
+            ui.checkbox(&mut g.visible, "showing");
             ui.end_row();
         });
         if g.kind == GraphicKind::Web {
-            hint(ui, "The page runs all the time, so it's ready the moment it goes on; ⟳ Load again (here, or beside its button on the desk) loads it again. It's see-through wherever the page has no background. Its sound isn't heard.");
+            hint(ui, "The page runs all the time, so it's ready the moment it goes on; ⟳ Load again (here, or beside its button on the Show screen) loads it again. It's see-through wherever the page has no background. Its sound isn't heard.");
         } else if g.kind == GraphicKind::Ticker {
-            hint(ui, "Change the text live from its button on the desk (✎).");
+            hint(ui, "Change the text live from its button on the Show screen (✎).");
         } else if g.kind == GraphicKind::Clock && g.clock.is_timer() {
-            hint(ui, &format!("Start, pause and reset it here, with ▶ and ⟲ beside its button on the desk, a Stream Deck Timer key, or the commands timer:{0}:start, timer:{0}:pause and timer:{0}:reset.", g.name));
+            hint(ui, &format!("Start, pause and reset it here, with ▶ and ⇤ beside its button on the Show screen, a Stream Deck Timer key, or the commands timer:{0}:start, timer:{0}:pause and timer:{0}:reset.", g.name));
         } else if g.kind == GraphicKind::Clock && g.clock == ClockKind::Segment {
             hint(ui, "Counts down the rundown segment that's on, and shows in red how far over it runs.");
         } else {
-            hint(ui, "Edit a title's words live from the desk (✎ on the title's button).");
+            hint(ui, "Edit a title's words live from the Show screen (✎ on the title's button).");
         }
     }
 
@@ -659,7 +659,7 @@ impl SettingsUi {
                         if ui.add(egui::Button::new(t).min_size(vec2(0.0, 28.0))).clicked() {
                             self.pending = Some(SettingsAction::Run(crate::control::Action::Timer(target.clone(), cmd)));
                         }
-                        let back = if g.clock == ClockKind::Countdown { "⟲ Back to the start" } else { "⟲ Back to zero" };
+                        let back = if g.clock == ClockKind::Countdown { "⇤ Back to the start" } else { "⇤ Back to zero" };
                         if ui.add(egui::Button::new(back).min_size(vec2(0.0, 28.0))).clicked() {
                             self.pending = Some(SettingsAction::Run(crate::control::Action::Timer(target.clone(), TimerCmd::Reset)));
                         }

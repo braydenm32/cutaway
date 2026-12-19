@@ -215,7 +215,7 @@ impl AutoSwitcher {
             }
             None if warned_missing.as_str() != name => {
                 *warned_missing = name.to_string();
-                self.status.lock_ok().push(LogLevel::Warning, format!("Auto switching: there's no scene called \"{name}\""));
+                self.status.lock_ok().push(LogLevel::Warning, format!("Auto-switching: there's no scene called \"{name}\""));
             }
             None => {}
         }

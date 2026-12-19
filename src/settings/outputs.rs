@@ -142,8 +142,8 @@ impl SettingsUi {
                 }
             });
             egui::Grid::new("vcam_grid").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
-                label(ui, "At start");
-                ui.checkbox(&mut self.draft.display.virtual_camera, "turn it on when Cutaway starts");
+                label(ui, "When Cutaway starts");
+                ui.checkbox(&mut self.draft.display.virtual_camera, "turn it on");
                 ui.end_row();
             });
             hint(ui, "It shows the program (1920×1080, 30 fps). In the call app, pick your audio interface (or a virtual audio device such as BlackHole) as the microphone.");

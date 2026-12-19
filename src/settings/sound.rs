@@ -55,7 +55,7 @@ impl SettingsUi {
         let mut remove = None;
         let mut swap = None;
         egui::Grid::new("pads").num_columns(8).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
-            for h in ["Key", "Name", "Sound", "Plays", "Level", "Fade out", "Colour", ""] {
+            for h in ["Key", "Name", "Sound", "Plays", "Volume", "Fade out", "Colour", ""] {
                 column_head(ui, h);
             }
             ui.end_row();
@@ -182,7 +182,7 @@ impl SettingsUi {
 
         ui.add_space(14.0);
         subtitle(ui, "Buttons");
-        hint(ui, "These appear in the main window's sound panel and as Syrinscape keys on the Stream Deck, numbered in this order. ▶ plays one now.");
+        hint(ui, "These appear in the Sound pads panel on the Show screen and as Syrinscape keys on the Stream Deck, numbered in this order. ▶ plays one now.");
         let n = self.draft.syrinscape.buttons.len();
         let mut remove = None;
         let mut swap = None;

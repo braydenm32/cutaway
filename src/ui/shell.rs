@@ -1133,12 +1133,12 @@ impl App {
     fn replay_picks(&mut self, ui: &mut egui::Ui, lengths: bool) -> Option<control::ReplayCmd> {
         let replaying = self.engine.as_ref().is_some_and(|e| e.replay.playing());
         if replaying {
-            let stop = ui.add(egui::Button::new(RichText::new("⟲ Stop the replay").color(Color32::WHITE)).fill(ON_AIR_DIM)).clicked();
+            let stop = ui.add(egui::Button::new(RichText::new("Stop replay").color(Color32::WHITE)).fill(ON_AIR_DIM)).clicked();
             return stop.then_some(control::ReplayCmd::Stop);
         }
         let angles: Vec<String> = self.engine.as_ref().map(|e| e.sources.iter().filter(|s| s.record || s.crop_of.is_some()).map(|s| s.name.clone()).collect()).unwrap_or_default();
         let mut play: Option<(Option<u32>, Option<control::ReplayAngle>)> = None;
-        if ui.button("⟲ Replay").on_hover_text(format!("Play the last {:.0} seconds again, on air", self.cfg.replay.seconds)).clicked() {
+        if ui.button("Replay").on_hover_text(format!("Play the last {:.0} seconds again, on air", self.cfg.replay.seconds)).clicked() {
             play = Some((None, None));
         }
         ui.checkbox(&mut self.replay_slow, "Slow");
@@ -1486,7 +1486,7 @@ impl App {
                 if let (Some(first), Some(last)) = (area_key(1), area_key(7)) {
                     row(ui, format!("{}–{}", first.label(), last.label()), "Show, Sources, Scenes, Sound, Graphics, Record, More");
                 }
-                row(ui, "Esc".into(), "Back to Show (when you're not typing)");
+                row(ui, "Esc".into(), "Back to the Show screen (when you're not typing)");
             });
             ui.add_space(6.0);
             ui.label(RichText::new("Change these, or add your own, in More › Remote control › Shortcuts.").size(TEXT_SMALL).color(TEXT_DIM));

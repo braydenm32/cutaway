@@ -75,6 +75,8 @@ const OLD_NAMES: &[(&str, &str, &str)] = &[
     ("virtual PTZ camera, vptz", "Close-up you aim", "sources/closeups/split"),
     ("auto-framing, auto-framed close-up, autoframe, face tracking", "Close-up that follows people", "sources/closeups/framing"),
     ("camera controls", "Close-ups & PTZ panel", "show/switch/column"),
+    // (Not an old name: what people type for the names a name title shows.)
+    ("name title, name titles, lower third", "Who's in each picture", "sources/people/who"),
 ];
 
 const SETTING_HOME: &[(Section, &str, &str)] = &[
@@ -90,7 +92,7 @@ const SETTING_HOME: &[(Section, &str, &str)] = &[
     (Section::Sources, "Shot", "sources/closeups/framing"),
     (Section::Sources, "Moves take", "sources/closeups/framing"),
     // Sources › People & names
-    (Section::Sources, "Name title", "sources/people/who"),
+    (Section::Sources, "Who's in each picture", "sources/people/who"),
     // Sources › Network & phone feeds
     (Section::Sources, "Feed", "sources/network/feeds"),
     (Section::Sources, "Listen on port", "sources/network/feeds"),
@@ -101,11 +103,11 @@ const SETTING_HOME: &[(Section, &str, &str)] = &[
     (Section::Sources, "Buffer", "sources/network/feeds"),
     // Sources › Media & playlists
     (Section::Sources, "Loop", "sources/media/media"),
-    (Section::Sources, "At start", "sources/media/media"),
+    (Section::Sources, "When Cutaway starts", "sources/media/media"),
     (Section::Sources, "When taken", "sources/media/media"),
     (Section::Sources, "Show images for", "sources/media/media"),
     // Graphics › Clocks & timers
-    (Section::Graphics, "Shows", "graphics/timers/timers"),
+    (Section::Graphics, "Displays", "graphics/timers/timers"),
     (Section::Graphics, "Format", "graphics/timers/timers"),
     (Section::Graphics, "Counting down to", "graphics/timers/timers"),
     (Section::Graphics, "From", "graphics/timers/timers"),
@@ -151,6 +153,10 @@ const OTHER_NAMES: &[(&str, &[&str])] = &[
     ("dlg.precheck", &["precheck", "preshow check", "pre show check", "before you start", "run the check"]),
     ("set.inputs.camcheck", &["camera check", "camcheck", "match cameras", "white page"]),
     ("set.inputs.camnotes", &["camera notes", "camera settings"]),
+    ("main.header.health", &["health"]),
+    ("main.header.help", &["shortcuts list", "key list"]),
+    ("set.general.shortcuts", &["cheat sheet"]),
+    ("main.stream.scheduled", &["scheduled go-live"]),
 ];
 
 /// A line to show on arriving at a route that's a button on a long page.
@@ -200,11 +206,11 @@ pub(super) fn breadcrumb((a, t, s): (usize, usize, usize)) -> String {
 /// Where on Show a section of its tabs is, in words.
 fn on_show(sect: &str) -> &'static str {
     match sect {
-        "program" => "on the program monitor, on Show",
-        "multiview" => "on the multiview, on Show (right-click or ⋯ on a tile)",
-        "bank" => "in the scene bank at the bottom of Show",
-        "column" => "in the panels on the right of Show",
-        _ => "in Edit layout, on Show",
+        "program" => "on the program monitor, on the Show screen",
+        "multiview" => "on the multiview, on the Show screen (right-click or ⋯ on a tile)",
+        "bank" => "in the scene bank at the bottom of the Show screen",
+        "column" => "in the panels on the right of the Show screen",
+        _ => "in Edit layout, on the Show screen",
     }
 }
 
@@ -214,7 +220,7 @@ fn on_shell(part: &str) -> &'static str {
         "rail" => "on the rail down the left",
         "status" => "at the top right",
         "page" => "at the bottom of each settings page",
-        _ => "on the main window",
+        _ => "in Cutaway's window",
     }
 }
 
@@ -332,14 +338,15 @@ pub(super) fn search(query: &str, max: usize) -> Vec<Hit> {
             }
         }
     }
+    // (A page typed by its old name is shown by the name it has now.)
     for page in Section::ALL {
         if has(page.label()) {
-            push(page_hit(page, page.label()), &mut out);
+            push(page_hit(page, None), &mut out);
         }
     }
     for (name, page, part) in FOLDS {
         if has(name) {
-            let mut h = page_hit(*page, name);
+            let mut h = page_hit(*page, Some(name));
             if let Go::Place { part: p, .. } = &mut h.go {
                 *p = Some(part);
             }
@@ -348,9 +355,7 @@ pub(super) fn search(query: &str, max: usize) -> Vec<Hit> {
     }
     for (label, summary, page) in settings::old_groups() {
         if has(label) || has(summary) {
-            let mut h = page_hit(page, label);
-            h.title = format!("{label} ({summary})");
-            push(h, &mut out);
+            push(page_hit(page, None), &mut out);
         }
     }
     // (Things by a name they used to have.)
@@ -376,7 +381,7 @@ pub(super) fn search(query: &str, max: usize) -> Vec<Hit> {
         }
     }
     // A tab typed by its whole name comes first ("shows" is More › Shows,
-    // ahead of a setting that happens to be called Shows).
+    // ahead of anything else with the word in it).
     let typed = query.trim().to_lowercase();
     let is_tab = |h: &Hit| h.setting.is_none() && h.title.to_lowercase() == typed && matches!(h.go, Go::Place { at: (a, t, 0), part: None, .. } if AREAS[a].tabs[t].label == h.title);
     if let Some(i) = out.iter().position(is_tab) {
@@ -387,10 +392,19 @@ pub(super) fn search(query: &str, max: usize) -> Vec<Hit> {
     out
 }
 
-/// An old Settings page, where it lives now.
-fn page_hit(page: Section, title: &str) -> Hit {
+/// An old Settings page, where it lives now, called `title` (a fold of
+/// it) or, with None, what its tab or section is called now.
+fn page_hit(page: Section, title: Option<&str>) -> Hit {
     let p = at(home_of(page)).expect("every page has a home");
+    let title = title.unwrap_or_else(|| name_now(p));
     Hit { title: title.to_string(), place: breadcrumb(p), go: Go::Place { at: p, part: None, light: None }, note: None, setting: None }
+}
+
+/// What a section is called on screen: its own name where its tab has
+/// several, otherwise the tab's.
+fn name_now((a, t, s): (usize, usize, usize)) -> &'static str {
+    let tab = &AREAS[a].tabs[t];
+    if tab.sections.len() > 1 { tab.sections[s].label } else { tab.label }
 }
 
 // ---- the box ----------------------------------------------------------------------------
@@ -455,7 +469,7 @@ impl App {
         let s = egui::Stroke::new(1.8, color);
         ui.painter().circle_stroke(c, 6.0, s);
         ui.painter().line_segment([c + vec2(4.4, 4.4), c + vec2(9.0, 9.0)], s);
-        let r = r.on_hover_text(format!("Search settings, pages and the desk{}", self.key_hint(Builtin::Search)));
+        let r = r.on_hover_text(format!("Search settings, pages and the Show screen{}", self.key_hint(Builtin::Search)));
         if r.clicked() {
             self.toggle_search();
         }
@@ -477,7 +491,7 @@ impl App {
             // The arrows choose a result, before the box can use them.
             let (down, up, enter) = ui.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowUp), i.key_pressed(Key::Enter)));
             let field = egui::TextEdit::singleline(&mut self.search.query)
-                .hint_text("Search settings, pages and the desk…")
+                .hint_text("Search settings, pages and the Show screen…")
                 .font(FontId::proportional(TEXT_HEADING))
                 .desired_width(f32::INFINITY)
                 .margin(vec2(10.0, 8.0));
@@ -490,7 +504,7 @@ impl App {
             let hits = self.search.hits.clone();
             ui.add_space(6.0);
             if self.search.query.trim().is_empty() {
-                ui.label(RichText::new("Any setting by its name or what it does, any page, and the desk's buttons: try \"fade to black\", \"stream key\", \"headphones\" or \"12-hour\".").color(TEXT_DIM));
+                ui.label(RichText::new("Any setting by its name or what it does, any page, and the Show screen's buttons: try \"fade to black\", \"stream key\", \"headphones\" or \"12-hour\".").color(TEXT_DIM));
             } else if hits.is_empty() {
                 ui.label(RichText::new(format!("Nothing found for \"{}\".", self.search.query.trim())).color(TEXT_DIM));
             } else {
@@ -645,9 +659,10 @@ mod tests {
         // The tab is the first thing "shows" and "help" find.
         assert_eq!(search("shows", SHOWN)[0].place, "More › Shows");
         assert_eq!(search("help", SHOWN)[0].place, "More › App › Help & first-show guide");
-        // Old words still work: the pages' old names, and what's on them.
-        goes("remote & midi", "Remote & MIDI", "More › Remote control › Phone remote", "more/control/remote");
-        goes("general & shows", "General & shows", "More › App › General", "more/app/general");
+        // Old words still work: the pages' old names find them, under the
+        // names they have now.
+        goes("remote & midi", "Phone remote", "More › Remote control › Phone remote", "more/control/remote");
+        goes("general & shows", "General", "More › App › General", "more/app/general");
         goes("save as a show", "Save as a show", "More › Shows", "more/shows/shows");
         goes("shortcuts", "Shortcuts", "More › Remote control › Shortcuts", "more/control/shortcuts");
         // Opening More › App shows Help first.

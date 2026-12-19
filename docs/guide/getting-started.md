@@ -56,13 +56,13 @@
   `%APPDATA%\Cutaway\config.toml`).
   Change anything in the areas down the left of the window, or edit the
   file directly. `cutaway.example.toml` explains every option.
-- **The rail down the left** has the areas: **Show** (the live desk),
+- **The rail down the left** has the areas: **Show** (the Show screen, where you run the show),
   **Sources**, **Scenes**, **Sound**, **Graphics**, **Record & stream** (it shows as **Record** on the rail), and **More**
-  at the bottom (⌘1–⌘7, or Ctrl+1–7 on Windows; **Esc** goes back to Show
+  at the bottom (⌘1–⌘7, or Ctrl+1–7 on Windows; **Esc** goes back to the Show screen
   when you're not typing). Clicking an area turns the top bar into its tabs;
   the ones used least sit under **Other ▾** at the end of the row, and so do
   any that don't fit a narrow window. Each area opens where you left it on
-  this computer, and Cutaway always starts on Show. Below 1200 pixels wide
+  this computer, and Cutaway always starts on the Show screen. Below 1200 pixels wide
   the rail shows icons only (hover for the name). The logo at the top opens
   **Updates & about** (a blue dot on **More** means a new version is out),
   and the show's name under it switches shows.
@@ -73,10 +73,10 @@
 - **Search (⌘K, Ctrl+K on Windows, or the magnifier in the top bar)** opens
   one box over whatever's open. It finds any setting by its name or by what
   its help says, any area, tab or page (the old Settings page names like
-  "Remote & MIDI" still work), and the desk's own buttons and controls
+  "Remote & MIDI" still work, and the result shows the name the page has now), and the Show screen's own buttons and controls
   ("fade to black", "named marker", "12-hour clock"). ↑ ↓ choose, Enter goes
   there: the area and tab open, a folded part unfolds, and the setting's name
-  lights up for a moment. A desk button is shown, never pressed, so nothing
+  lights up for a moment. A Show screen button is shown, never pressed, so nothing
   goes on air from search. ⌘K works even while you're typing in a box; Esc
   (or ⌘K again) closes it, and what you typed is still there next time.
 - **Changes save as you go** on every page: what you change applies
@@ -89,11 +89,11 @@
   the program's size or frame rate, wait in an amber line at the bottom
   ("Waiting: restarts Couch · adds Couch left") with **Apply (restarts
   cameras)** (or **Apply (restarts inputs)**) and **Undo these**, and an
-  amber dot on the area in the rail; going back to Show asks before dropping
+  amber dot on the area in the rail; going back to the Show screen asks before dropping
   them. A change saved on a page puts on only what you changed there, so a
-  fader, ON/OFF, transition or anything else changed on the desk meanwhile
+  fader, ON/OFF, transition or anything else changed on the Show screen meanwhile
   stays as it is. Your show's keys keep working on these pages, except while
-  you type in a box. Esc goes back to Show.
+  you type in a box. Esc goes back to the Show screen.
 - **More** (the last area on the rail) holds the rest, in four tabs:
   **Remote control** (Phone remote, Stream Deck, OSC and MIDI, Shortcuts), **Show
   tools** (Rundown, Macros, Teleprompter, Viewer comments), **Shows** (switch
@@ -153,7 +153,7 @@
   queued: Repeated and Dropped turn amber for trouble in the last minute, not
   for one bad moment hours ago), each input's re-syncs and the drives.
 - **A device that misbehaves** doesn't stop the app. It's marked offline (the
-  same meaning everywhere: the desk, the phone remote, OSC and the pre-show
+  same meaning everywhere: the Show screen, the phone remote, OSC and the pre-show
   check), the reason is in the Log, and it's reopened when it comes back.
 - **A source that drops while it's on air** (a camera unplugged, a network
   feed gone) puts a red chip on the program monitor ("Cam 2: no signal,

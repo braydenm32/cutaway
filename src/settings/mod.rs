@@ -437,6 +437,9 @@ pub struct SettingsUi {
     /// Why the last source rename was undone.
     source_rename_note: Option<String>,
     confirm_scene_delete: Option<usize>,
+    /// The source (its place in the list) Remove is asking about, on a
+    /// Sources tab: asked only when a scene or a close-up uses it.
+    confirm_source_remove: Option<usize>,
     /// Apps that can be listened to (for "Sound from an app").
     apps: Option<Vec<String>>,
     /// Installing the Resolve script: what happened.
@@ -574,6 +577,7 @@ impl SettingsUi {
             source_rename: None,
             source_rename_note: None,
             confirm_scene_delete: None,
+            confirm_source_remove: None,
             apps: None,
             resolve_note: None,
             lut_check: None,
@@ -765,7 +769,7 @@ impl SettingsUi {
         }
     }
 
-    /// Scenes › Scenes with this scene picked, and asking whether to delete it (for the UI self-test).
+    /// Scenes › Scenes with this scene picked, and asking whether to remove it (for the UI self-test).
     pub fn select_scene(mut self, i: usize, confirm_delete: bool) -> Self {
         self.sel_scene = i;
         self.confirm_scene_delete = confirm_delete.then_some(i);
@@ -1223,15 +1227,19 @@ impl SettingsUi {
             self.settings_file(ui, info);
             return;
         }
-        title(ui, "General", "The window, asking before a stream ends, and updates.");
+        title(ui, "General", "Times of day, the size of the window, how sharp its monitors are, and updates.");
         egui::Grid::new("general").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Interface size");
             ui.add(egui::Slider::new(&mut self.draft.ui.scale, 0.75..=2.0).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
             ui.end_row();
-            // Stopping a recording always takes a hold (the REC button) or a
-            // yes (keys), so only the stream has a choice here.
-            label(ui, "Ask before");
-            ui.checkbox(&mut self.draft.ui.confirm_end_stream, "ending a live stream");
+            // How the app's own monitors are drawn (saved with the show's
+            // program settings, as before; they wait for Apply, as there).
+            let p = &mut self.draft.program;
+            label(ui, "Program monitor quality");
+            ui.add(egui::Slider::new(&mut p.preview_width, 480..=1920).step_by(32.0).suffix(" px wide"));
+            ui.end_row();
+            label(ui, "Multiview quality");
+            ui.add(egui::Slider::new(&mut p.multiview_width, 160..=960).step_by(32.0).suffix(" px wide"));
             ui.end_row();
             label(ui, "Updates");
             ui.vertical(|ui| {
@@ -1414,7 +1422,7 @@ impl SettingsUi {
                     }
                     a.program_left = a.program_left.clamp(1, a.channels);
                     a.program_right = a.program_right.clamp(1, a.channels);
-                    label(ui, "Gain");
+                    label(ui, "Fader");
                     gain_slider(ui, &mut a.gain_db);
                     ui.end_row();
                     label(ui, "On");
@@ -1496,7 +1504,7 @@ impl SettingsUi {
     // ---- Program ------------------------------------------------------------------
 
     fn program(&mut self, ui: &mut egui::Ui) {
-        title(ui, "Program", "The switched picture you record and stream, and how frames look in it.");
+        title(ui, "Program picture", "The switched picture you record and stream, and how frames look in it.");
         let p = &mut self.draft.program;
         egui::Grid::new("program").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Size");
@@ -1537,12 +1545,6 @@ impl SettingsUi {
                     ui.end_row();
                 }
             }
-            label(ui, "Program monitor quality");
-            ui.add(egui::Slider::new(&mut p.preview_width, 480..=1920).step_by(32.0).suffix(" px wide"));
-            ui.end_row();
-            label(ui, "Multiview quality");
-            ui.add(egui::Slider::new(&mut p.multiview_width, 160..=960).step_by(32.0).suffix(" px wide"));
-            ui.end_row();
         });
         ui.add_space(14.0);
         subtitle(ui, "Frames that don't fill the screen");
@@ -1569,7 +1571,7 @@ impl SettingsUi {
     // ---- Recording ----------------------------------------------------------------
 
     fn recording(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
-        title(ui, "Recording", "Where recordings go, how they're encoded, and what's saved with them for editing.");
+        title(ui, "Quality and files", "Where recordings go, how they're encoded, and what's saved with them for editing.");
         let scan = self.encoders.lock_ok().clone();
         let show = self.draft.ui.profile.clone();
         let o = &mut self.draft.output;
@@ -1588,7 +1590,7 @@ impl SettingsUi {
                 }
             });
             ui.end_row();
-            label(ui, "Take name");
+            label(ui, "Recording name");
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut o.take_prefix).desired_width(160.0));
                 let named = crate::config::take_prefix_for(&o.take_prefix, &show);
@@ -2018,6 +2020,7 @@ impl SettingsUi {
             hint(ui, &format!("Upload needed: about {up:.1} Mbps per destination, {:.1} Mbps for the {enabled} on. Keep it under ~70% of your upload speed.", up * enabled as f64));
         });
         let s = &mut self.draft.streaming;
+        let ask_end = &mut self.draft.ui.confirm_end_stream;
         let state = [(s.auto_reconnect, "reconnects"), (s.record_when_live, "records too"), (s.adaptive_bitrate, "adapts to the connection")]
             .into_iter()
             .filter(|(on, _)| *on)
@@ -2039,6 +2042,11 @@ impl SettingsUi {
                 ui.end_row();
                 label(ui, "When going live");
                 ui.checkbox(&mut s.record_when_live, "also start recording");
+                ui.end_row();
+                // Stopping a recording always takes a hold (the REC button) or a
+                // yes (keys), so only the stream has a choice here.
+                label(ui, "Ask before");
+                ui.checkbox(ask_end, "ending a live stream");
                 ui.end_row();
                 label(ui, "Slow connection");
                 ui.checkbox(&mut s.adaptive_bitrate, "lower the bitrate while it can't keep up");
@@ -2080,7 +2088,7 @@ impl SettingsUi {
             ui.set_max_width(520.0);
             ui.label(RichText::new("Nowhere to stream to yet").size(TEXT_HEADING).color(Color32::WHITE));
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new("This show records only, so the desk shows nothing about streaming. Add where to go live (YouTube, Twitch, Facebook, Kick, any RTMP server or an SRT receiver) and GO LIVE appears beside REC.").color(TEXT_DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new("This show records only, so the Show screen shows nothing about streaming. Add where to go live (YouTube, Twitch, Facebook, Kick, any RTMP server or an SRT receiver) and GO LIVE appears beside REC.").color(TEXT_DIM)).wrap());
             ui.add_space(14.0);
             let add = ui.add(egui::Button::new(RichText::new("＋ Add a destination").size(TEXT_STATE).color(Color32::WHITE)).fill(ACCENT.gamma_multiply(0.55)).min_size(vec2(220.0, 40.0)));
             let mut picked = None;
@@ -2505,7 +2513,7 @@ pub(super) fn list_buttons(ui: &mut egui::Ui, n: usize, sel: usize, add: Option<
     if ui.add_enabled(n > 0, egui::Button::new("Duplicate")).clicked() {
         edit = Some(ListEdit::Duplicate);
     }
-    if ui.add_enabled(n > 0, egui::Button::new("Remove")).clicked() {
+    if ui.add_enabled(n > 0, egui::Button::new("Remove")).on_hover_text("Undo puts it back").clicked() {
         edit = Some(ListEdit::Remove);
     }
     if ui.add_enabled(n > 0 && sel > 0, egui::Button::new("↑")).on_hover_text("Move up").clicked() {
@@ -2515,6 +2523,26 @@ pub(super) fn list_buttons(ui: &mut egui::Ui, n: usize, sel: usize, add: Option<
         edit = Some(ListEdit::Down);
     }
     edit
+}
+
+/// "Remove {name}?", asked under a list only when something uses what's
+/// being removed (`used`: where, in a sentence). Some(true): remove it;
+/// Some(false): keep it.
+pub(super) fn remove_question(ui: &mut egui::Ui, name: &str, used: &str) -> Option<bool> {
+    let mut answer = None;
+    egui::Frame::new().fill(Color32::from_rgb(52, 30, 34)).corner_radius(6).inner_margin(10).show(ui, |ui| {
+        ui.label(RichText::new(format!("Remove {name}?")).strong().color(Color32::WHITE));
+        hint(ui, used);
+        ui.horizontal(|ui| {
+            if ui.add(egui::Button::new(RichText::new("Remove").color(Color32::WHITE)).fill(ERROR)).on_hover_text("Undo puts it back").clicked() {
+                answer = Some(true);
+            }
+            if ui.button("Cancel").clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    answer
 }
 
 /// Do what a list's buttons asked, keeping `sel` on the same item. `new`
