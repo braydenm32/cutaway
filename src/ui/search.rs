@@ -44,6 +44,10 @@ pub(super) enum Go {
     /// A part of the window that's always there (a nav::SHELL part): only
     /// says where.
     Shell(&'static str),
+    /// The status light's panel, opened, where the Checks are (the
+    /// pre-show check and its tick, and Check cameras). Opening it runs
+    /// nothing.
+    Checks,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +132,24 @@ const FOLDS: &[(&str, Section, &str)] = &[
 /// unfold on the way there.
 const ROUTE_FOLD: &[(&str, &str)] = &[("main.stream.scheduled", "scheduled")];
 
+/// The pre-show check's routes: found under the status light, whose panel
+/// a result opens.
+const STATUS_CHECKS: &[&str] = &["main.header.check", "dlg.precheck", "main.header.check.always"];
+
+/// Other names people type for a route (what it used to be called, or its
+/// words run together): a result still carries the route's own name.
+const OTHER_NAMES: &[(&str, &[&str])] = &[
+    ("dlg.precheck", &["precheck", "preshow check", "pre show check", "before you start", "run the check"]),
+    ("set.inputs.camcheck", &["camera check", "camcheck", "match cameras", "white page"]),
+    ("set.inputs.camnotes", &["camera notes", "camera settings"]),
+];
+
+/// A line to show on arriving at a route that's a button on a long page.
+const ROUTE_NOTE: &[(&str, &str)] = &[
+    ("set.inputs.camcheck", "Check cameras: the button at the top of this page (also under the status light, top right)."),
+    ("set.inputs.camnotes", "Camera's own settings: pick a camera, then unfold it under the camera's other settings."),
+];
+
 /// "area/tab/section" or "area/tab" (its first section) as indexes.
 fn at(path: &str) -> Option<(usize, usize, usize)> {
     indexes(path).or_else(|| indexes(&format!("{path}/{}", nav_first_section(path)?)))
@@ -198,9 +220,13 @@ fn searchable(id: &str) -> bool {
 fn route_go(id: &'static str, label: &str) -> Option<(Go, String, Option<String>)> {
     let place = |(a, t, s): (usize, usize, usize)| {
         let note = (a == 0).then(|| format!("{label}: {}.", on_show(AREAS[a].tabs[t].sections[s].id)));
+        let note = note.or_else(|| ROUTE_NOTE.iter().find(|(r, _)| *r == id).map(|(_, n)| n.to_string()));
         let part = ROUTE_FOLD.iter().find(|(r, _)| *r == id).map(|(_, part)| *part);
         (Go::Place { at: (a, t, s), part, light: None }, breadcrumb((a, t, s)), note)
     };
+    if STATUS_CHECKS.contains(&id) {
+        return Some((Go::Checks, "Status light › Checks".to_string(), Some(format!("{label}: under Checks, in the status light's panel (top right)."))));
+    }
     if let Some(p) = sections().find(|&(a, t, s)| AREAS[a].tabs[t].sections[s].routes.contains(&id)) {
         return Some(place(p));
     }
@@ -320,7 +346,8 @@ pub(super) fn search(query: &str, max: usize) -> Vec<Hit> {
     }
     // 3. The desk's buttons and controls, and the other ways in.
     for r in ROUTES.iter().filter(|r| searchable(r.id)) {
-        if has(r.label) {
+        let other = OTHER_NAMES.iter().find(|(id, _)| *id == r.id).is_some_and(|(_, names)| names.iter().any(|n| has(n)));
+        if has(r.label) || other {
             if let Some((go, place, note)) = route_go(r.id, r.label) {
                 push(Hit { title: route_title(r.id, r.label), place, go, note, setting: None }, &mut out);
             }
@@ -501,6 +528,7 @@ impl App {
             }
             Go::Area(a) => self.go_area(a),
             Go::Shell(_) => {}
+            Go::Checks => self.shell.open_status = Some(super::shell::StatusTab::Now),
         }
         if let Some(n) = h.note {
             self.toast(n, false);
@@ -639,6 +667,38 @@ mod tests {
         assert!(nav::area("record").unwrap().tabs.iter().all(|t| t.id != "scheduled" && t.sections.iter().all(|s| !["editing", "podcast"].contains(&s.id))));
         assert!(nav::area("scenes").unwrap().tabs.iter().all(|t| t.id != "stinger"));
         assert!(nav::area("more").unwrap().tabs.iter().flat_map(|t| t.sections).all(|s| s.id != "replay"));
+    }
+
+    /// Both checks are found by any of their names, each as a result with
+    /// its one name that goes to where it's a click away.
+    #[test]
+    fn both_checks_are_found_by_name() {
+        let cameras = at("sources/cameras/list").unwrap();
+        for q in ["check cameras", "camera check", "Check cameras…", "camcheck"] {
+            let hits = search(q.trim_end_matches('…'), SHOWN);
+            assert!(hits.iter().any(|h| h.title == "Check cameras" && matches!(h.go, Go::Place { at, .. } if at == cameras) && h.place == "Sources › All sources"), "{q}: {:?}", hits.iter().map(|h| (&h.title, &h.place)).collect::<Vec<_>>());
+        }
+        for q in ["pre-show check", "precheck", "before you start", "pre show check", "Pre-show"] {
+            let hits = search(q, SHOWN);
+            assert!(hits.iter().any(|h| h.title == "Pre-show check" && h.go == Go::Checks), "{q}: {:?}", hits.iter().map(|h| (&h.title, &h.place)).collect::<Vec<_>>());
+            // Its button and what it opens are one result, not two.
+            assert_eq!(hits.iter().filter(|h| h.title == "Pre-show check").count(), 1, "{q}");
+        }
+        // The tick that moved from More › App › General is still found.
+        let tick = search("before recording or going live", SHOWN);
+        assert!(tick.iter().any(|h| h.title.starts_with("Pre-show check before recording") && h.go == Go::Checks));
+        assert!(search("camera's own settings", SHOWN).iter().any(|h| h.title == "Camera's own settings" && matches!(h.go, Go::Place { at, .. } if at == cameras)));
+        // The tables name real routes.
+        for id in STATUS_CHECKS.iter().chain(OTHER_NAMES.iter().map(|(id, _)| id)).chain(ROUTE_NOTE.iter().map(|(id, _)| id)) {
+            assert!(ROUTES.iter().any(|r| r.id == *id), "{id}");
+        }
+        for id in STATUS_CHECKS {
+            assert!(nav::SHELL.iter().any(|(part, r)| *part == "status" && r.contains(id)), "{id} isn't at the status light");
+        }
+        // The one-button page under Quality and files is gone: that tab is one page.
+        let rec = nav::area("record").unwrap().tabs.iter().find(|t| t.id == "recording").unwrap();
+        assert_eq!(rec.sections.len(), 1);
+        assert_eq!(breadcrumb(at("record/recording/quality").unwrap()), "Record & stream › Quality and files");
     }
 
     /// Every route a person could look for is found by its own name.

@@ -213,6 +213,9 @@ fn can_drop(kind: SourceKind) -> bool {
 impl SettingsUi {
     pub(super) fn sources(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         let view = self.view;
+        if view == SourcesView::Cameras && std::mem::take(&mut self.camcheck_wanted) && self.camcheck.is_none() {
+            self.start_camcheck(info);
+        }
         if view == SourcesView::Cameras && self.camcheck.is_some() {
             self.camcheck(ui, info);
             return;

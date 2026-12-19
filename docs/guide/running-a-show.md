@@ -83,9 +83,9 @@ TALK, Undo, the graphics) always show the key as it's set now.
    frame rate above the program's is sent at the program's (the Quality line
    shows what's really sent). Keep the total under about 70% of your measured
    upload speed.
-3. **Go live:** press **◉ Go live**. With **Pre-show check** turned on in
-   More › App › General, the check runs first and only stops you if
-   something looks wrong.
+3. **Go live:** press **◉ Go live**. With the **Pre-show check**'s tick
+   turned on (click the status light at the top right: **Checks**), the
+   check runs first and only stops you if something looks wrong.
    - The button pulses **Going live…** while it connects (the line beside
      it names where to), turns pink with a timer once you're live, and
      orange if any destination isn't live.

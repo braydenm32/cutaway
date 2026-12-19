@@ -85,7 +85,7 @@ pub const AREAS: &[Area] = &[
     ]},
     Area { id: "sources", label: "Sources", icon: Icon::Camera, key: Some(2), tabs: &[
         Tab { id: "cameras", label: "All sources", more: false, sections: &[
-            Sect { id: "list", label: "Your sources", help: &[Page::Sources], routes: &["set.inputs.sources"] } ]},
+            Sect { id: "list", label: "Your sources", help: &[Page::Sources], routes: &["set.inputs.sources", "set.inputs.camcheck", "set.inputs.camnotes"] } ]},
         // PTZ: rank 11, 5–10 visits before a show
         Tab { id: "closeups", label: "Close-ups & PTZ", more: false, sections: &[
             Sect { id: "split", label: "Close-ups from one camera", help: &[Page::Sources], routes: &[] },
@@ -144,8 +144,9 @@ pub const AREAS: &[Area] = &[
         Tab { id: "recording", label: "Quality and files", more: false, sections: &[
             // One page: its folds (Formats and quality, For editing, Podcast)
             // are found by ⌘K search, not by sections that all drew it.
-            Sect { id: "quality", label: "Recording settings", help: &[Page::Recording], routes: &["set.output.recording"] },
-            Sect { id: "check", label: "Before you start", help: &[Page::General], routes: &["dlg.precheck"] } ]},
+            // (The pre-show check that was a second section here is under
+            // the status light, with Check cameras.)
+            Sect { id: "quality", label: "Recording settings", help: &[Page::Recording], routes: &["set.output.recording"] } ]},
         // always a tab; an empty state until a destination exists. The
         // scheduled stream is a fold at the end of it, not a tab of its own.
         Tab { id: "streaming", label: "Streaming", more: false, sections: &[
@@ -181,7 +182,10 @@ pub const AREAS: &[Area] = &[
 /// The parts of the window that are not an area's page.
 pub const SHELL: &[(&str, &[&str])] = &[
     ("rail", &["main.header.settings", "main.header.logo", "main.header.show", "main.header.update"]),
+    // The status light's panel: Now, Log, and Checks (Check cameras, the
+    // pre-show check and its tick).
     ("status", &["main.header.health", "main.header.log", "panel.log", "win.health", "main.header.check",
+        "dlg.precheck", "main.header.check.always",
         "set.frame.problem", "main.header.clock", "main.header.typing",
         "main.rec.record", "main.rec.stop", "main.rec.marker", "menu.markers", "dlg.marker_name", "main.rec.clip",
         "main.stream.golive", "main.stream.live"]),
@@ -261,6 +265,8 @@ pub const VISIBLE: &[(&str, &str)] = &[
     ("mv.guest_warn", "sources/guests/guests"),
     // reachable only one way today
     ("dlg.marker_name", "status"), ("main.header.clock", "more/app/general"),
+    // Check cameras is also a button in the status light's Checks.
+    ("set.inputs.camcheck", "status"),
     // Stream Deck, OSC, MIDI, HTTP
     ("sd.*", "more/control/streamdeck"), ("osc.in", "more/control/oscmidi"), ("osc.feedback", "more/control/oscmidi"),
     ("midi.in", "more/control/oscmidi"), ("midi.lights", "more/control/oscmidi"),
@@ -401,7 +407,7 @@ mod tests {
 
     #[test]
     fn route_count_is_known() {
-        assert_eq!(ROUTES.len(), 257, "a route was added or removed: update shots/4-route-map.md and this number on purpose");
+        assert_eq!(ROUTES.len(), 260, "a route was added or removed: update shots/4-route-map.md and this number on purpose");
         assert_eq!(route_ids().len(), ROUTES.len(), "duplicate route id");
         assert!(ROUTES.iter().all(|r| !r.was.is_empty() && !r.label.trim().is_empty()), "every route says how it was reached and what it's called");
     }

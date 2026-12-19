@@ -71,8 +71,14 @@ pub const ROUTES: &[Route] = &[
     m("panel.log", "Log", &[Mouse]),
     m("main.header.health", "Health button", &[Mouse]),
     m("win.health", "Health", &[Mouse]),
-    m("main.header.check", "Check button", &[Mouse]),
+    // The status light's Checks: the pre-show check (its button and what it
+    // opens share its one name), its tick, and Check cameras, which opens
+    // on Sources › All sources.
+    m("main.header.check", "Pre-show check", &[Mouse]),
     m("dlg.precheck", "Pre-show check", &[Mouse]),
+    m("main.header.check.always", "Pre-show check before recording or going live", &[Mouse]),
+    m("set.inputs.camcheck", "Check cameras", &[Mouse]),
+    m("set.inputs.camnotes", "Camera's own settings", &[Mouse]),
     m("main.header.screen", "Second screen on or off (⋯ beside the transitions)", &[Mouse]),
     m("win.display", "Second screen", &[Mouse]),
     m("main.header.webcam", "Virtual camera on or off (⋯ beside the transitions)", &[Mouse]),
