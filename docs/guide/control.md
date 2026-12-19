@@ -62,8 +62,8 @@ Each button sends what it means (start or stop, never "switch over"), so a
 screen that's a moment out of date can't stop a recording with a tap. The
 rundown's **◀ Previous** (on the More tab) goes to the previous segment;
 **⟲ Back** is always the last scene.
-When the pre-show check is turned on (More › App › General → **Pre-show
-check**), starting from the phone, the Stream Deck, MIDI or OSC runs the check
+When the **Pre-show check**'s tick is turned on (under the status light at
+the top right: **Checks**), starting from the phone, the Stream Deck, MIDI or OSC runs the check
 on the desk first, the same as the Record button; the phone shows what the
 check found, with **Start** (or **Start anyway**) and **Cancel** buttons so
 you can answer it from across the room (or answer it on the desk), and

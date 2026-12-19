@@ -2904,6 +2904,10 @@ impl App {
                 if std::env::var_os("CUTAWAY_UI_TEST_CHECK").is_some() {
                     self.start_precheck(None);
                 }
+                // CAMCHECK=1: Check cameras, opened as the status light's Checks and the guide open it.
+                if std::env::var_os("CUTAWAY_UI_TEST_CAMCHECK").is_some() {
+                    self.open_camera_check();
+                }
                 // The status light's panel, on Now (HEALTH) or the Log (LOG).
                 if std::env::var_os("CUTAWAY_UI_TEST_HEALTH").is_some() {
                     self.shell.open_status = Some(shell::StatusTab::Now);
@@ -5763,8 +5767,8 @@ impl App {
         egui::Modal::new(egui::Id::unique("precheck")).show(ctx, |ui| {
             ui.set_width(560.0);
             ui.heading(match then {
-                Some(Then::Record) => "Before recording",
-                Some(Then::Live) => "Before going live",
+                Some(Then::Record) => "Pre-show check: before recording",
+                Some(Then::Live) => "Pre-show check: before going live",
                 None => "Pre-show check",
             });
             let (verdict, vcolor) = precheck_verdict(&items, done);

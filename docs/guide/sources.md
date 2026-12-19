@@ -116,7 +116,8 @@ close-up of the person on the left, cut from the same camera.*
 
 ## Checking your cameras match
 
-**Sources › All sources › Check cameras…** looks at each camera's picture before
+**Sources › All sources › Check cameras…** (also one click away under the
+status light at the top right, in **Checks**) looks at each camera's picture before
 the show and tells you what to change on each camera so they all match and
 look their best. It only gives advice: it never changes a camera or the
 picture, and everything is measured on your computer.
