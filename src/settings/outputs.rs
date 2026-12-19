@@ -1,4 +1,4 @@
-//! Record & stream › Screens & webcam: a full-screen output for another display,
+//! Record & stream › Screens & virtual camera: a full-screen output for another display,
 //! and the virtual camera for video-call apps.
 
 use crate::util::LockExt;
@@ -7,7 +7,7 @@ use crate::config::DisplayOutput;
 
 impl SettingsUi {
     pub(super) fn outputs(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
-        title(ui, "Screens & webcam", "The program on another screen, on the network as NDI, or as a camera in Zoom, Teams, Meet and other video calls.");
+        title(ui, "Screens & virtual camera", "The program on another screen, on the network as NDI, or as a camera in Zoom, Teams, Meet and other video calls.");
         let d = &mut self.draft.display;
         let state = match d.output {
             DisplayOutput::Off => "off".to_string(),

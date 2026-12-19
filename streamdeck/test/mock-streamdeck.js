@@ -400,6 +400,7 @@ function check(ok, what) {
       appear("k-audio", "audio", { input: "1" });
       appear("k-auto", "auto", {});
       appear("k-captions", "captions", {});
+      appear("k-vcam", "vcam", {});
       appear("k-media", "media", { player: "1", button: "toggle" });
       // (The last take may still be finishing.)
       await sleep(3000);
@@ -427,7 +428,7 @@ function check(ok, what) {
       appear("k-preview", "preview", {});
       appear("k-back", "back", {});
       await sleep(600);
-      for (const ctx of ["k-scene", "k-source", "k-take", "k-transition", "k-rec", "k-live", "k-marker", "k-graphic", "k-audio", "k-auto", "k-captions", "k-media", "k-command", "k-pad", "k-syrin", "k-talk", "k-clip", "k-timer", "k-rundown", "k-ftb", "k-replay", "k-macro", "k-ptz", "k-prompter", "k-comment", "k-preview", "k-back"]) {
+      for (const ctx of ["k-scene", "k-source", "k-take", "k-transition", "k-rec", "k-live", "k-marker", "k-graphic", "k-audio", "k-auto", "k-captions", "k-vcam", "k-media", "k-command", "k-pad", "k-syrin", "k-talk", "k-clip", "k-timer", "k-rundown", "k-ftb", "k-replay", "k-macro", "k-ptz", "k-prompter", "k-comment", "k-preview", "k-back"]) {
         const m = last("setImage", ctx);
         if (!m) continue;
         const [head, data] = m.payload.image.split(",");

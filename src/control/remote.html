@@ -264,6 +264,9 @@
   <div id="prompterwrap"><h2>Teleprompter</h2>
     <div class="row" id="prompter"><button id="pr_top">⏮</button><button id="pr_back">◀</button><button class="toggle" id="pr_play">▶ Roll</button><button id="pr_fwd">▶▶</button><button id="pr_slow">−</button><span class="muted" id="pr_wpm" style="align-self:center"></span><button id="pr_fast">＋</button></div>
     <a id="prompterlink" style="display:inline-block;padding:12px 0">Open the prompter on this device</a></div>
+  <div id="vcamwrap" hidden><h2>Virtual camera</h2>
+    <div class="row"><button class="toggle" id="vcam">Virtual camera</button></div>
+    <p class="muted">The program as the "Cutaway" camera in Zoom, Teams, Meet and other apps on the computer.</p></div>
   <h2>This phone</h2>
   <div class="row"><button class="toggle" id="awake">Keep screen on</button></div>
   <p class="muted">Keeps this phone's screen from going dark while the remote is open (uses more battery).</p>
@@ -519,6 +522,7 @@ onTap($('clip'), () => state && state.recording ? act('clip') : flash('Clips com
 onTap($('cnext'), () => act('comment:next'));
 onTap($('chide'), () => act('comment:hide'));
 onTap($('replay'), () => act(state && state.replaying ? 'replay:stop' : 'replay'));
+onTap($('vcam'), () => act(state && state.vcam ? 'vcam:off' : 'vcam:on'));
 onTap($('rdback'), () => act('rundown:previous'));
 onTap($('nextseg'), () => act('rundown:next'));
 onTap($('rdstop'), () => act('rundown:stop'));
@@ -854,6 +858,10 @@ function renderMore(s) {
   showIf($('replaywrap'), s.recording || s.replaying);
   setClass($('replay'), 'replay' + (s.replaying ? ' on' : ''));
   setText($('replay'), s.replaying ? '■ Stop replay' : '⟲ Replay');
+  // The virtual camera (where the computer has one).
+  showIf($('vcamwrap'), !!s.vcam_available);
+  setClass($('vcam'), 'toggle' + (s.vcam ? ' on' : ''));
+  setText($('vcam'), s.vcam ? 'Virtual camera: on' : 'Virtual camera: off');
   // Rundown.
   const rd = s.rundown;
   showIf($('rundownwrap'), !!rd);

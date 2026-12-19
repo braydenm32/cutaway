@@ -673,6 +673,8 @@ impl App {
         // starts or stops; they only work while recording), then REC
         let mut marker_clicked = false;
         let mut clip_clicked = false;
+        let mut clip_secs: Option<u32> = None;
+        let mut clip_settings = false;
         let mut named = false;
         let recording = matches!(rec, RecState::Recording { .. });
         ui.scope(|ui| {
@@ -680,6 +682,25 @@ impl App {
                 ui.disable();
             }
             let idle = "Works while recording";
+            let gap = ui.spacing().item_spacing.x;
+            ui.spacing_mut().item_spacing.x = 2.0;
+            // ✂ ▾: a clip of another length (as `clip:N` does).
+            let lengths = ui.add(egui::Button::new("▾").min_size(vec2(22.0, 30.0))).on_hover_text("A clip of another length: the last 10, 30 or 60 seconds").on_disabled_hover_text(format!("{idle}: a clip of the last 10, 30 or 60 seconds"));
+            egui::Popup::menu(&lengths).show(|ui| {
+                ui.label(RichText::new("✂ Clip the last").color(TEXT_DIM).size(TEXT_SMALL));
+                for secs in [10, 30, 60] {
+                    if ui.button(format!("{secs} seconds")).on_hover_text(format!("Save the last {secs} seconds as a clip")).clicked() {
+                        clip_secs = Some(secs);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button("Clip settings ›").on_hover_text("Record & stream › Quality and files: how long ✂ Clip itself saves").clicked() {
+                    clip_settings = true;
+                    ui.close();
+                }
+            });
+            ui.spacing_mut().item_spacing.x = gap;
             if ui
                 .add(egui::Button::new("✂ Clip").min_size(vec2(0.0, 30.0)))
                 .on_hover_text(format!("Save the last {} seconds as a clip in the recording's Clips folder{}", self.cfg.output.clip_seconds, self.key_hint(Builtin::Clip)))
@@ -688,7 +709,6 @@ impl App {
             {
                 clip_clicked = true;
             }
-            let gap = ui.spacing().item_spacing.x;
             ui.spacing_mut().item_spacing.x = 2.0;
             let list = ui.add(egui::Button::new("▾").min_size(vec2(22.0, 30.0))).on_hover_text("This recording's markers: name one, rename or take them out").on_disabled_hover_text(format!("{idle}: this recording's markers"));
             let mtext = match (roomy, markers) {
@@ -747,10 +767,10 @@ impl App {
         // ---- the clock
         ui.add_space(4.0);
         let clock = super::clock_text(chrono::Local::now().naive_local().time(), self.cfg.ui.clock_12h);
-        // A plain label: 12- or 24-hour time is under the status light and
-        // in More › App (a stray click here mustn't change it).
+        // A plain label: 12- or 24-hour time is in More › App › General
+        // (a stray click here mustn't change it).
         ui.add(egui::Label::new(RichText::new(clock).size(TEXT_STATE).color(TEXT_DIM)).selectable(false))
-            .on_hover_text("The time here. 12- or 24-hour time: under the status light, or More › App › General");
+            .on_hover_text("The time here. 12- or 24-hour time: More › App › General");
 
         // ---- the time left on the drive
         if let Some(d) = &disk {
@@ -804,11 +824,14 @@ impl App {
         if named {
             self.named_marker();
         }
-        if clip_clicked {
-            match self.run_action(Action::Clip(None)) {
+        if clip_clicked || clip_secs.is_some() {
+            match self.run_action(Action::Clip(clip_secs)) {
                 Ok(m) => self.toast(m, false),
                 Err(e) => self.toast(e, true),
             }
+        }
+        if clip_settings {
+            self.go("record/recording/quality");
         }
         if let Some(p) = self.engine.as_ref().and_then(|e| e.replay.problem()) {
             if self.replay_problem.as_deref() != Some(p.as_str()) {
@@ -1042,8 +1065,6 @@ impl App {
                     }
                     StatusTab::Log => self.log_panel(ui),
                 }
-                ui.separator();
-                self.status_tools(ui);
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
             });
         if check {
@@ -1051,76 +1072,9 @@ impl App {
         }
     }
 
-    /// The tools that used to sit in the header: the second screen, the
-    /// webcam, replay, the clock's 12/24 hours and the guide.
-    fn status_tools(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            let screen_on = self.cfg.display.output != crate::config::DisplayOutput::Off;
-            if ui.add(egui::Button::selectable(screen_on, "Second screen")).on_hover_text("Program, multiview or prompter on another screen (Record & stream › Screens & webcam). Esc closes it.").clicked() {
-                self.cfg.display.output = if screen_on { crate::config::DisplayOutput::Off } else { crate::config::DisplayOutput::Program };
-                self.cfg_dirty = true;
-            }
-            if crate::platform::vcam::available() {
-                let on = self.engine.as_ref().is_some_and(|e| e.virtual_camera_on());
-                if ui.add(egui::Button::selectable(on, "Webcam")).on_hover_text("Send the program to the \"Cutaway\" camera for Zoom, Teams, Meet…").clicked() {
-                    if !on && !crate::platform::vcam::installed() {
-                        self.open_page(Section::Outputs, Some("vcam"));
-                        ui.close();
-                    } else {
-                        self.set_virtual_camera(!on);
-                    }
-                }
-            }
-            let mut twelve = self.cfg.ui.clock_12h;
-            if ui.checkbox(&mut twelve, "12-hour clock").changed() {
-                self.set_clock_12h(twelve);
-            }
-            if ui.button("First-show guide").clicked() {
-                self.open_guide();
-                ui.close();
-            }
-        });
-        self.clip_row(ui);
-        self.replay_row(ui);
-    }
-
-    /// While recording: a clip of the last 10, 30 or 60 seconds (as
-    /// `clip:N` does; ✂ Clip saves the length set in Record & stream › Quality and files).
-    fn clip_row(&mut self, ui: &mut egui::Ui) {
-        if !self.engine.as_ref().is_some_and(|e| e.is_recording()) {
-            return;
-        }
-        let mut pick = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("✂ Clip the last").color(TEXT_DIM));
-            for secs in [10, 30, 60] {
-                if ui.small_button(format!("{secs} s")).on_hover_text(format!("Save the last {secs} seconds as a clip")).clicked() {
-                    pick = Some(secs);
-                }
-            }
-        });
-        if let Some(secs) = pick {
-            match self.run_action(Action::Clip(Some(secs))) {
-                Ok(m) => self.toast(m, false),
-                Err(e) => self.toast(e, true),
-            }
-        }
-    }
-
-    /// Instant replay (while recording): play the last seconds again, on
-    /// air, slowed down or from one camera.
-    fn replay_row(&mut self, ui: &mut egui::Ui) {
-        let recording = self.engine.as_ref().is_some_and(|e| e.is_recording());
-        let replaying = self.engine.as_ref().is_some_and(|e| e.replay.playing());
-        if !recording && !replaying {
-            return;
-        }
-        let cmd = ui.horizontal_wrapped(|ui| self.replay_picks(ui, false)).inner;
-        self.run_replay_pick(cmd);
-    }
-
-    /// The bank's ⋯ › Replay: the same, plus how many seconds (as
-    /// `replay:N` does) and a link to its settings.
+    /// The bank's ⋯ › Replay (while recording): play the last seconds
+    /// again, on air, slowed down or from one camera, with how many
+    /// seconds (as `replay:N` does) and a link to its settings.
     pub(super) fn replay_menu(&mut self, ui: &mut egui::Ui) {
         let recording = self.engine.as_ref().is_some_and(|e| e.is_recording());
         let replaying = self.engine.as_ref().is_some_and(|e| e.replay.playing());

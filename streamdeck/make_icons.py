@@ -80,6 +80,9 @@ def glyph(d, kind, box, color, accent=None):
         d.rounded_rectangle([p(2, 4), p(18, 16)], radius=2 * u, outline=color, width=lw)
         f = font(int(7.5 * u))
         d.text(p(10, 10.3), "CC", font=f, fill=color, anchor="mm")
+    elif kind == "vcam":
+        d.rounded_rectangle([p(2, 5), p(13, 15)], radius=1.8 * u, outline=color, width=lw)
+        d.polygon([p(13.5, 8.5), p(18, 6), p(18, 14), p(13.5, 11.5)], fill=color)
     elif kind == "media":
         d.polygon([p(5, 3.5), p(17, 10), p(5, 16.5)], fill=color)
     elif kind == "command":
@@ -204,6 +207,7 @@ ACTIONS = {
     "audio": "Audio",
     "auto": "Auto",
     "captions": "Captions",
+    "vcam": "Virtual cam",
     "media": "Media",
     "pad": "Pad",
     "syrinscape": "Syrinscape",

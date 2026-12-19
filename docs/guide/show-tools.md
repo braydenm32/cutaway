@@ -10,7 +10,7 @@
   It comes from the recording itself, so it costs nothing extra.
   - **From any camera:** **⋯** beside CUT / MIX on the scene bank has
     **⟲ Replay** (with **Slow**, each camera and **the last 5 / 10 / 20 /
-    30 s**); the status light's panel has it too while recording. Pick a
+    30 s**). Pick a
     camera to see
     the moment from its angle, even one the program wasn't showing, or
     **Every angle** (2 to 4 cameras, in a grid). **Shows** in
@@ -38,7 +38,7 @@
 - **Teleprompter:** **More › Show tools › Teleprompter:** type or paste the script, or
   use the rundown's segment notes (it then jumps to each segment as the
   rundown moves on). Show it on the second screen (**Record & stream › Screens &
-  webcam › The teleprompter**), or open `http://<address>:8790/prompter` on
+  virtual camera › The teleprompter**), or open `http://<address>:8790/prompter` on
   a tablet, which needs the remote control on. Mirror it for a glass
   prompter. Roll, pause, speed and jumps work from the Teleprompter panel,
   the Stream Deck, the remote, MIDI, or a keyboard on the tablet (space,
