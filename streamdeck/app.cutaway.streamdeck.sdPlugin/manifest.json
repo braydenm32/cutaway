@@ -392,7 +392,7 @@
 		{
 			"UUID": "app.cutaway.streamdeck.ptz",
 			"Name": "PTZ Camera",
-			"Tooltip": "Recall a PTZ preset, go home, or move while held (real or virtual PTZ cameras).",
+			"Tooltip": "Recall a preset, go home, or move while held (PTZ cameras and close-ups you aim).",
 			"Icon": "imgs/actions/ptz/icon",
 			"Controllers": [
 				"Keypad"
