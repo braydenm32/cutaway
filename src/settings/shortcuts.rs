@@ -101,7 +101,7 @@ impl SettingsUi {
                         r.surrender_focus();
                     }
                     let changed = self.draft.keys.builtin.contains_key(b.id());
-                    if changed && ui.small_button("Reset").on_hover_text(format!("Back to {}", b.defaults().iter().map(|k| k.label()).collect::<Vec<_>>().join(" / "))).clicked() {
+                    if changed && ui.small_button("Reset").on_hover_text(if b.defaults().is_empty() { "Back to no key".to_string() } else { format!("Back to {}", b.defaults().iter().map(|k| k.label()).collect::<Vec<_>>().join(" / ")) }).clicked() {
                         self.draft.keys.builtin.remove(b.id());
                     }
                     if !keys.is_empty() && ui.small_button("Off").on_hover_text("No key for this").clicked() {

@@ -36,7 +36,8 @@ used on that phone:
   commands and MIDI faders).
 - **Titles:** graphics, rotations and timers.
 - **More:** each stream destination, viewer comments, replay, the rundown,
-  macros, media players, PTZ, the teleprompter and the tally-light links.
+  macros, media players, PTZ, the teleprompter, the virtual camera (on a
+  computer that has one) and the tally-light links.
 
 Along the top, always: the show's name, one status light (**All good**, or
 **2 to check**: tap it for the list, which includes stream destinations that
@@ -115,7 +116,7 @@ fetches the show and reconnects straight away.
 
 Double-click `streamdeck/Cutaway.streamDeckPlugin` (or press **Install the
 Stream Deck plugin…** in More › Control › Stream Deck, which also lists
-all 28 of the plugin's keys and what each does; the Mac app carries it
+all 30 of the plugin's keys and what each does; the Mac app carries it
 inside). Drag Cutaway actions onto keys, and in any key's settings enter the
 address (`127.0.0.1:8790` on the same computer) and the PIN. Needs Stream
 Deck 6.5 or later, on macOS or Windows. As with the phone, keep Cutaway open behind other
@@ -194,6 +195,8 @@ destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
 | `prompter`, `prompter:faster`, `prompter:slower`, `prompter:back`, `prompter:forward`, `prompter:top` | The teleprompter |
 | `comment:next`, `comment:hide`, `comment`, `comment:<n>` | Viewer comments on screen (`<n>` is a comment's number from `/api/state`) |
 | `precheck:start`, `precheck:cancel` | Answer the pre-show check open on the desk: start (anyway) or cancel |
+| `vcam`, `vcam:on`, `vcam:off` | The virtual camera (the program as a camera in Zoom, Teams, Meet…). Where the computer has none, or it isn't installed yet, the command says so and nothing changes |
+| `screen`, `screen:on`, `screen:off` | The second screen |
 
 A number picks by position, unless something is named that number (a scene
 called "2"). `#` in front always means the position: `scene:#2` is the

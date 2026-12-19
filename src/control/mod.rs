@@ -37,6 +37,8 @@
 //! prompter:play / pause / toggle / faster / slower / top / back / forward
 //! comment:next  comment:hide  comment:toggle        viewer comments on screen
 //! precheck:start  precheck:cancel   answer the pre-show check open on the desk
+//! vcam  vcam:on  vcam:off    the virtual camera (the program as a camera in Zoom, Teams…)
+//! screen  screen:on  screen:off        the second screen
 //! ```
 
 pub mod keys;
@@ -258,6 +260,10 @@ pub enum Action {
     /// Answer the pre-show check open on the desk: true starts (anyway),
     /// false cancels.
     Precheck(bool),
+    /// The virtual camera: the program as a camera in other apps.
+    VirtualCamera(Toggle),
+    /// The second screen (program, multiview or prompter on another screen).
+    SecondScreen(Toggle),
 }
 
 /// A fader position (0..1) as a level: 0 is silence (-60 dB), 0.79 is
@@ -483,6 +489,8 @@ impl Action {
                 "cancel" | "close" | "no" | "stop" => Action::Precheck(false),
                 other => return Err(format!("unknown pre-show check command \"{other}\" (start or cancel)")),
             },
+            "vcam" | "virtualcamera" | "virtual-camera" | "virtual_camera" => Action::VirtualCamera(toggle(rest)?),
+            "screen" | "secondscreen" | "second-screen" | "second_screen" => Action::SecondScreen(toggle(rest)?),
             other => return Err(format!("unknown command \"{other}\"")),
         })
     }
@@ -584,6 +592,8 @@ impl Action {
             },
             Action::Precheck(true) => "Pre-show check: start".into(),
             Action::Precheck(false) => "Pre-show check: cancel".into(),
+            Action::VirtualCamera(x) => t(x, "Virtual camera on", "Virtual camera off", "Virtual camera on/off"),
+            Action::SecondScreen(x) => t(x, "Second screen on", "Second screen off", "Second screen on/off"),
         }
     }
 }
@@ -775,9 +785,13 @@ pub fn suggestions(cfg: &Config) -> Vec<(String, String)> {
             ("ftb", "Fade to black / back up"),
             ("replay", "Instant replay"),
             ("replay:slow", "Instant replay in slow motion"),
+            ("screen", "Second screen on/off"),
         ]
         .map(|(a, b)| (a.to_string(), b.to_string())),
     );
+    if crate::platform::vcam::available() {
+        v.push(("vcam".into(), "Virtual camera on/off".into()));
+    }
     for g in &cfg.graphics {
         v.push((format!("graphic:{}", g.name), format!("Graphic on/off: {}", g.name)));
     }
@@ -988,6 +1002,11 @@ mod tests {
         assert_eq!(Action::parse("replay:quad:5"), Ok(Action::Replay(ReplayCmd::Play { seconds: Some(5.0), slow: false, angle: Some(ReplayAngle::Quad) })));
         assert_eq!(Action::parse("replay:program"), Ok(Action::Replay(ReplayCmd::Play { seconds: None, slow: false, angle: Some(ReplayAngle::Program) })));
         assert_eq!(Action::parse("replay:stop"), Ok(Action::Replay(ReplayCmd::Stop)));
+        assert_eq!(Action::parse("vcam"), Ok(Action::VirtualCamera(Toggle::Toggle)));
+        assert_eq!(Action::parse("vcam:on"), Ok(Action::VirtualCamera(Toggle::On)));
+        assert_eq!(Action::parse("VCam:off"), Ok(Action::VirtualCamera(Toggle::Off)));
+        assert_eq!(Action::parse("screen"), Ok(Action::SecondScreen(Toggle::Toggle)));
+        assert_eq!(Action::parse("screen:off"), Ok(Action::SecondScreen(Toggle::Off)));
         assert_eq!(Action::parse("macro:Intro"), Ok(Action::Macro(Target::Name("Intro".into()))));
         assert_eq!(Action::parse("wait:1.5"), Ok(Action::Wait(1.5)));
         assert_eq!(Action::parse("wait:250ms"), Ok(Action::Wait(0.25)));

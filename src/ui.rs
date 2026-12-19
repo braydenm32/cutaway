@@ -525,7 +525,7 @@ pub struct App {
     /// A marker's name being changed in the list under ◆ Marker ▾.
     marker_edit: Option<(crate::media::Ns, String)>,
     display_fullscreen: bool,
-    /// Full screen on or off asked for from Record & stream › Screens & webcam.
+    /// Full screen on or off asked for from Record & stream › Screens & virtual camera.
     display_toggle_full: bool,
     /// The write rate expected for the settings the take in progress started with.
     take_rate_estimate: Option<f64>,
@@ -728,7 +728,7 @@ impl App {
                 Some(Outcome::Updated { from }) => {
                     let mut text = format!("Updated to {} (from {from})", env!("CARGO_PKG_VERSION"));
                     if crate::platform::vcam::needs_reinstall() {
-                        text.push_str(". The virtual camera changed too: reinstall it in Record & stream › Screens & webcam");
+                        text.push_str(". The virtual camera changed too: reinstall it in Record & stream › Screens & virtual camera");
                     }
                     app.toast(text, false);
                     app.settle_at = Some(Instant::now() + crate::net::self_update::SETTLE);
@@ -1639,6 +1639,50 @@ impl App {
         }
     }
 
+    /// The virtual camera on or off, as a click does it (the bank's ⋯, its
+    /// chip on the program, a key): turning it on before it's installed
+    /// opens the page with the Install button instead.
+    pub(crate) fn toggle_virtual_camera(&mut self) {
+        if !crate::platform::vcam::available() {
+            self.toast(crate::platform::vcam::missing_note().to_string(), true);
+            return;
+        }
+        let on = self.engine.as_ref().is_some_and(|e| e.virtual_camera_on());
+        if !on && !crate::platform::vcam::installed() {
+            self.open_page(Section::Outputs, Some("vcam"));
+        } else {
+            self.set_virtual_camera(!on);
+        }
+    }
+
+    /// The bank's ⋯: "Second screen" and "Virtual camera", ticked while on.
+    fn output_toggles(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Also send the show to").color(TEXT_DIM).size(TEXT_SMALL));
+        let mut screen = self.cfg.display.output != DisplayOutput::Off;
+        let tip = format!("Program, multiview or prompter on another screen (Record & stream › Screens & virtual camera). Esc closes it.{}", self.key_hint(Builtin::SecondScreen));
+        if ui.checkbox(&mut screen, "Second screen").on_hover_text(tip).changed() {
+            self.set_second_screen(screen);
+            ui.close();
+        }
+        if crate::platform::vcam::available() {
+            let mut on = self.engine.as_ref().is_some_and(|e| e.virtual_camera_on());
+            let tip = format!("Send the program to the \"Cutaway\" camera for Zoom, Teams, Meet…{}", self.key_hint(Builtin::VirtualCamera));
+            if ui.checkbox(&mut on, "Virtual camera").on_hover_text(tip).changed() {
+                self.toggle_virtual_camera();
+                ui.close();
+            }
+        }
+    }
+
+    /// The second screen on (showing the program, unless it's already
+    /// showing something) or off.
+    pub(crate) fn set_second_screen(&mut self, on: bool) {
+        if on != (self.cfg.display.output != DisplayOutput::Off) {
+            self.cfg.display.output = if on { DisplayOutput::Program } else { DisplayOutput::Off };
+            self.cfg_dirty = true;
+        }
+    }
+
     // ---- remote / MIDI commands ----------------------------------------------------
 
     fn run_action(&mut self, a: Action) -> Result<String, String> {
@@ -1945,6 +1989,23 @@ impl App {
             Action::Replay(cmd) => self.run_replay(cmd),
             Action::Macro(m) => self.run_macro(m),
             Action::Wait(s) => Ok(format!("Waited {s} s")),
+            Action::VirtualCamera(t) => {
+                if !crate::platform::vcam::available() {
+                    return Err(crate::platform::vcam::missing_note().into());
+                }
+                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let on = toggle(&t, e.virtual_camera_on());
+                if on && !e.virtual_camera_on() && !crate::platform::vcam::installed() {
+                    return Err("the virtual camera isn't installed yet (Record & stream › Screens & virtual camera)".into());
+                }
+                e.set_virtual_camera(on).map_err(|e| format!("virtual camera: {e:#}"))?;
+                Ok(format!("Virtual camera {}", if on { "on" } else { "off" }))
+            }
+            Action::SecondScreen(t) => {
+                let on = toggle(&t, self.cfg.display.output != DisplayOutput::Off);
+                self.set_second_screen(on);
+                Ok(format!("Second screen {}", if on { "on" } else { "off" }))
+            }
             Action::Prompter(cmd) => self.run_prompter(cmd),
             Action::Comment(cmd) => self.run_comment(cmd),
         }
@@ -2078,6 +2139,9 @@ impl App {
             auto: e.auto_switch_enabled(),
             captions: e.captions().is_some_and(|c| c.showing()),
             captions_available: e.captions().is_some(),
+            vcam: e.virtual_camera_on(),
+            vcam_available: crate::platform::vcam::available(),
+            screen: self.cfg.display.output != DisplayOutput::Off,
             caption_text: e.captions().map(|c| c.text()).unwrap_or_default(),
             markers,
             scenes: self
@@ -2278,6 +2342,8 @@ impl App {
                     Action::Audio(t, _) => lit(t.find(&anames).is_some_and(|i| state.inputs[i].on)),
                     Action::Transition(mode) => lit(state.transition == mode.name()),
                     Action::Captions(_) => lit(state.captions),
+                    Action::VirtualCamera(_) => lit(state.vcam),
+                    Action::SecondScreen(_) => lit(state.screen),
                     Action::Pad(t, _) => {
                         let names: Vec<String> = state.pads.iter().map(|p| p.name.clone()).collect();
                         lit(t.find(&names).is_some_and(|i| state.pads[i].playing))
@@ -2555,6 +2621,11 @@ impl App {
                 Ok(m) => self.toast(m, false),
                 Err(e) => self.toast(e, true),
             },
+            Builtin::VirtualCamera => self.toggle_virtual_camera(),
+            Builtin::SecondScreen => {
+                let on = self.cfg.display.output == DisplayOutput::Off;
+                self.set_second_screen(on);
+            }
             Builtin::Talkback => {
                 if self.engine.as_ref().is_some_and(|e| e.mix.talkback_input().is_some()) {
                     self.act(Action::Talkback(Toggle::On));
@@ -3386,35 +3457,56 @@ impl App {
             let st = engine.status.lock_ok();
             (st.auto_switch.clone(), if let RecState::Recording { since, .. } = &st.rec { Some(*since) } else { None })
         };
-        let mut chips: Vec<(String, Color32)> = Vec::new();
+        // (The last two can be clicked: they turn off what they name.)
+        #[derive(Clone, Copy, PartialEq)]
+        enum Chip {
+            Plain,
+            VirtualCamera,
+            SecondScreen,
+        }
+        let mut chips: Vec<(String, Color32, Chip)> = Vec::new();
+        let mut chip_clicked = Chip::Plain;
         // Recording, where your eyes are (REC itself is at the far right).
         if let Some(since) = rec_since {
-            chips.push((format!("● REC {}", fmt_clock(since.elapsed())), REC_LIVE));
+            chips.push((format!("● REC {}", fmt_clock(since.elapsed())), REC_LIVE, Chip::Plain));
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         // A source on air with no signal, first.
         for i in self.scene_offline(&live) {
             if let Some(src) = engine.sources.get(i) {
                 let how = if src.input.self_managed() { "no signal" } else { "no signal, reconnecting…" };
-                chips.push((format!("⚠ {}: {how}", src.name), ERROR));
+                chips.push((format!("⚠ {}: {how}", src.name), ERROR, Chip::Plain));
             }
         }
         if auto {
             let talking = auto_st.talking.iter().filter(|t| **t).count();
             let text = if auto_st.paused_for > 0.0 { format!("AUTO (paused {:.0}s)", auto_st.paused_for.ceil()) } else if talking > 0 { format!("AUTO · {talking} talking") } else { "AUTO".into() };
-            chips.push((text, ACCENT));
+            chips.push((text, ACCENT, Chip::Plain));
         }
         if engine.virtual_camera_on() {
-            chips.push(("WEBCAM".into(), Color32::from_rgb(120, 120, 220)));
+            chips.push(("VIRTUAL CAMERA".into(), Color32::from_rgb(120, 120, 220), Chip::VirtualCamera));
         }
         if self.cfg.display.output != DisplayOutput::Off {
-            chips.push(("SCREEN".into(), Color32::from_rgb(100, 140, 160)));
+            chips.push(("SCREEN".into(), Color32::from_rgb(100, 140, 160), Chip::SecondScreen));
         }
-        for (text, color) in chips {
+        for (text, color, chip) in chips {
             let galley = painter.layout_no_wrap(text, FontId::proportional(TEXT_BODY), Color32::WHITE);
             let r = Rect::from_min_size(pos2(x, badge.center().y - 12.0), vec2(galley.size().x + 14.0, 24.0));
             painter.rect_filled(r, 3.0, color);
             painter.galley(r.min + vec2(7.0, 4.0), galley, Color32::WHITE);
+            if chip != Chip::Plain {
+                let (id, tip) = match chip {
+                    Chip::VirtualCamera => ("chip_vcam", "The virtual camera is on: other apps can pick \"Cutaway\" as their camera. Click to turn it off (⋯ beside the transitions turns it on again)."),
+                    _ => ("chip_screen", "The second screen is on. Click to turn it off (⋯ beside the transitions turns it on again)."),
+                };
+                let hit = ui.interact(r, ui.scope_id().with(id), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if hit.hovered() {
+                    painter.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
+                }
+                if hit.clicked() {
+                    chip_clicked = chip;
+                }
+            }
             x = r.right() + 6.0;
         }
         // Captions that only go to the stream aren't in this picture:
@@ -3435,6 +3527,11 @@ impl App {
         }
         if engine.switcher.in_transition() || auto {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+        match chip_clicked {
+            Chip::VirtualCamera => self.toggle_virtual_camera(),
+            Chip::SecondScreen => self.set_second_screen(false),
+            Chip::Plain => {}
         }
     }
 
@@ -4338,12 +4435,15 @@ impl App {
             // Instant replay (was the header's Replay and its right-click menu).
             ui.menu_button("⟲ Replay", |ui| self.replay_menu(ui));
             ui.separator();
+            // The two extra outputs, each a tick that shows whether it's on.
+            self.output_toggles(ui);
+            ui.separator();
             if ui.button("Transition settings ›").on_hover_text("Scenes › Switching: the same transition and length, with directions and the dip colour").clicked() {
                 open_switching = true;
                 ui.close();
             }
         });
-        more.on_hover_text("More transitions: Wipe, Push, Dip (through a colour), Stinger (a video over the change)");
+        more.on_hover_text("More transitions: Wipe, Push, Dip (through a colour), Stinger (a video over the change). Also replay, the second screen and the virtual camera");
         if mode != self.cfg.transition.mode {
             self.cfg.transition.mode = mode;
             self.cfg_dirty = true;

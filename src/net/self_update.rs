@@ -842,7 +842,7 @@ pub fn missed_at_exit() -> Option<(String, String)> {
 pub fn plain_reason(why: &str) -> String {
     let l = why.to_lowercase();
     if l.contains("cannot access the file") || l.contains("being used by another process") || l.contains("resource busy") || l.contains("text file busy") {
-        "another program is using Cutaway's files (OBS, Zoom or Teams can hold its webcam). Close them, then update again".into()
+        "another program is using Cutaway's files (OBS, Zoom or Teams can hold its virtual camera). Close them, then update again".into()
     } else if l.contains("access is denied") || l.contains("permission denied") || l.contains("operation not permitted") {
         "Cutaway wasn't allowed to replace its own files. Move it to a folder of your own (Windows), or ask an administrator (Mac), then update again".into()
     } else if l.contains("no space left") || l.contains("not enough space") || l.contains("disk full") {
