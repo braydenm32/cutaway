@@ -1,17 +1,35 @@
 //! Scenes › Scenes: the scene bank as a list, to put in order, rename,
-//! duplicate, delete and start new ones (blank or from a layout). Saves as
-//! you go (live.rs). Frames are moved in Show › Edit layout.
+//! duplicate, delete and start new ones (blank or from a layout), and to set
+//! a scene's sound and cues. Saves as you go (live.rs). Frames are moved in
+//! Show › Edit layout. The menus here are shared with Edit layout's SCENE
+//! group, so both doors offer the same things in the same words.
 
 use super::*;
 use crate::scene::{Preset, Scene};
 
+/// The button that adds a scene for every layout the show has none for
+/// (each source full screen, and each layout there are enough cameras
+/// for), at the end. The scenes to add when it's clicked. Both doors have
+/// it: under the list in Scenes › Scenes, and in ＋ New scene in Edit layout.
+pub(crate) fn missing_layouts_button(ui: &mut egui::Ui, sources: &[crate::config::SourceConfig], existing: &[Scene]) -> Option<Vec<Scene>> {
+    let missing = crate::scene::missing_defaults(sources, existing);
+    let tip = if missing.is_empty() {
+        "Every layout has its scene already: each source full screen, and each layout there are enough cameras for".to_string()
+    } else {
+        format!("Adds {} at the end. Your other scenes stay as they are.", missing.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "))
+    };
+    let label = if missing.is_empty() { "Add missing layouts".to_string() } else { format!("Add missing layouts ({})", missing.len()) };
+    ui.add_enabled(!missing.is_empty(), egui::Button::new(label)).on_hover_text(&tip).on_disabled_hover_text(&tip).clicked().then_some(missing)
+}
+
 /// ＋ New scene: blank, or from one of the layouts for these sources. The
-/// scene, named so it's the only one with its name.
-pub(crate) fn new_scene_menu(ui: &mut egui::Ui, sources: &[crate::config::SourceConfig], existing: &[Scene]) -> Option<Scene> {
-    let mut out = None;
+/// new scene, named so it's the only one with its name; with `all_missing`
+/// the menu ends with "Add missing layouts", which can give several.
+pub(crate) fn new_scene_menu(ui: &mut egui::Ui, sources: &[crate::config::SourceConfig], existing: &[Scene], all_missing: bool) -> Vec<Scene> {
+    let mut out = Vec::new();
     ui.menu_button("＋ New scene", |ui| {
         if ui.button("Blank").on_hover_text("No frames yet: add sources with Edit layout").clicked() {
-            out = Some(crate::scene::new_scene(None, existing));
+            out.push(crate::scene::new_scene(None, existing));
             ui.close();
         }
         ui.separator();
@@ -19,16 +37,23 @@ pub(crate) fn new_scene_menu(ui: &mut egui::Ui, sources: &[crate::config::Source
         let defaults = crate::scene::defaults(sources);
         for l in defaults.iter().filter(|l| l.preset == Some(Preset::Full)) {
             if ui.button(format!("{} full screen", l.name)).clicked() {
-                out = Some(crate::scene::new_scene(Some(l), existing));
+                out.push(crate::scene::new_scene(Some(l), existing));
                 ui.close();
             }
         }
-        // Every default layout, greyed out until there are enough cameras.
+        // Every layout, greyed out until there are enough cameras.
         for p in Preset::LAYOUTS {
             let made = defaults.iter().find(|l| l.preset == Some(p));
             let r = ui.add_enabled(made.is_some(), egui::Button::new(p.name())).on_disabled_hover_text(format!("Needs {}", p.needs()));
             if let Some(l) = made.filter(|_| r.clicked()) {
-                out = Some(crate::scene::new_scene(Some(l), existing));
+                out.push(crate::scene::new_scene(Some(l), existing));
+                ui.close();
+            }
+        }
+        if all_missing {
+            ui.separator();
+            if let Some(missing) = missing_layouts_button(ui, sources, existing) {
+                out = missing;
                 ui.close();
             }
         }
@@ -36,6 +61,103 @@ pub(crate) fn new_scene_menu(ui: &mut egui::Ui, sources: &[crate::config::Source
     .response
     .on_hover_text("A new scene at the end of the bank: blank, or from a layout");
     out
+}
+
+/// Audio: the inputs a scene turns on or off when it's taken. True when
+/// changed. (One menu for both doors: Edit layout and Scenes › Scenes.)
+pub(crate) fn scene_audio_menu(ui: &mut egui::Ui, scene: &mut Scene, inputs: &[String]) -> bool {
+    let mut changed = false;
+    let n_audio = scene.audio_on.len() + scene.audio_off.len();
+    ui.menu_button(if n_audio > 0 { format!("Audio ({n_audio})") } else { "Audio".into() }, |ui| {
+        ui.label(RichText::new("When this scene is taken:").strong());
+        for input in inputs {
+            let state = if scene.audio_on.iter().any(|a| a.eq_ignore_ascii_case(input)) {
+                1
+            } else if scene.audio_off.iter().any(|a| a.eq_ignore_ascii_case(input)) {
+                2
+            } else {
+                0
+            };
+            let mut new_state = state;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(input).strong());
+                ui.selectable_value(&mut new_state, 0, "leave");
+                ui.selectable_value(&mut new_state, 1, "turn on");
+                ui.selectable_value(&mut new_state, 2, "turn off");
+            });
+            if new_state != state {
+                scene.audio_on.retain(|a| !a.eq_ignore_ascii_case(input));
+                scene.audio_off.retain(|a| !a.eq_ignore_ascii_case(input));
+                match new_state {
+                    1 => scene.audio_on.push(input.clone()),
+                    2 => scene.audio_off.push(input.clone()),
+                    _ => {}
+                }
+                changed = true;
+            }
+        }
+        ui.label(RichText::new("e.g. a break scene that mutes the mics and brings up the music. Changes land with the picture and fade with mixes.").size(TEXT_SMALL).color(TEXT_DIM));
+    })
+    .response
+    .on_hover_text("Scene audio: inputs this scene turns on or off");
+    changed
+}
+
+/// Also run: the commands a scene runs when it's taken (its cues), picked
+/// from `suggestions` (command, what it's called). True when changed.
+pub(crate) fn scene_cues_menu(ui: &mut egui::Ui, scene: &mut Scene, suggestions: &[(String, String)]) -> bool {
+    let mut changed = false;
+    let n_cues = scene.cues.len();
+    ui.menu_button(if n_cues > 0 { format!("Also run ({n_cues})") } else { "Also run…".into() }, |ui| {
+        ui.set_min_width(300.0);
+        ui.label(RichText::new("When this scene is taken, also:").strong());
+        let label_of = |c: &str| suggestions.iter().find(|(cmd, _)| cmd.eq_ignore_ascii_case(c)).map(|(_, l)| l.clone()).or_else(|| crate::control::Action::parse(c).ok().map(|a| a.describe())).unwrap_or_else(|| c.to_string());
+        let mut remove = None;
+        for (i, c) in scene.cues.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(label_of(c));
+                if ui.small_button("✕").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            scene.cues.remove(i);
+            changed = true;
+        }
+        ui.menu_button("＋ Add", |ui| {
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                let skip = |c: &str| ["scene:", "cut:", "preview:", "source:", "rundown:"].iter().any(|p| c.starts_with(p)) || c == "take" || c == "cut";
+                for (cmd, l) in suggestions.iter().filter(|(c, _)| !skip(c)) {
+                    if ui.button(l).clicked() {
+                        scene.cues.push(cmd.clone());
+                        changed = true;
+                        ui.close();
+                    }
+                }
+            });
+        });
+        ui.label(RichText::new("e.g. start a Syrinscape mood, play a pad, show a title. Pick from ＋ Add; ✕ takes one off. Several run in order.").size(TEXT_SMALL).color(TEXT_DIM));
+    })
+    .response
+    .on_hover_text("Also run when this scene is taken: show a title, play a pad, start a mood…");
+    changed
+}
+
+/// The button that puts a scene's frames back as its layout has them.
+pub(crate) const RESET_TO_LAYOUT: &str = "Reset scene to layout";
+
+/// What Reset scene to layout would do (`can`: there are enough cameras for
+/// the layout; `differs`: the frames aren't as it has them; `undo`: said
+/// where Undo is at hand).
+pub(crate) fn reset_to_layout_tip(p: Preset, can: bool, differs: bool, undo: bool) -> String {
+    if !can {
+        format!("The {} layout needs {}", p.name(), p.needs())
+    } else if !differs {
+        format!("Its frames are as the {} layout has them", p.name())
+    } else {
+        format!("Put the frames back as the {} layout has them (its name, sound and cues stay{})", p.name(), if undo { "; Undo brings your edit back" } else { "" })
+    }
 }
 
 /// Rename the scene at `i` to `text` (trimmed), and what picks it by name
@@ -96,7 +218,7 @@ impl SettingsUi {
     }
 
     pub(super) fn scenes(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
-        title(ui, "Scenes", "The scene buttons on Show, in order: keys 1–9 take the first nine. Put them in order, rename, copy or delete them, or start a new one. Changes save as you make them.");
+        title(ui, "Scenes", "The scene buttons on Show, in order: keys 1–9 take the first nine. Put them in order, rename, copy or delete them, start a new one (blank or from a layout), and set what each does to the sound. Changes save as you make them.");
         if self.draft.scenes.is_empty() {
             self.draft.scenes = self.draft.effective_scenes();
         }
@@ -128,21 +250,14 @@ impl SettingsUi {
                 }
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
-                    if let Some(s) = new_scene_menu(ui, &self.draft.sources, &self.draft.scenes) {
+                    if let Some(s) = new_scene_menu(ui, &self.draft.sources, &self.draft.scenes, false).pop() {
                         self.draft.scenes.push(s);
                         self.sel_scene = self.draft.scenes.len() - 1;
                         self.confirm_scene_delete = None;
                     }
-                    // The default scenes this show doesn't have, at the end
-                    // (none of the others change).
-                    let missing = crate::scene::missing_defaults(&self.draft.sources, &self.draft.scenes);
-                    let tip = if missing.is_empty() {
-                        "Every default scene is here: each source full screen, and each layout there are enough cameras for".to_string()
-                    } else {
-                        format!("Adds {} at the end. Your other scenes stay as they are.", missing.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "))
-                    };
-                    let label = if missing.is_empty() { "Add default scenes".to_string() } else { format!("Add default scenes ({})", missing.len()) };
-                    if ui.add_enabled(!missing.is_empty(), egui::Button::new(label)).on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
+                    // A scene for each layout this show has none for, at the
+                    // end (none of the others change).
+                    if let Some(missing) = missing_layouts_button(ui, &self.draft.sources, &self.draft.scenes) {
                         self.commit_scene_rename();
                         self.draft.scenes.extend(missing);
                         self.sel_scene = self.draft.scenes.len() - 1;
@@ -223,16 +338,12 @@ impl SettingsUi {
                     label(ui, "Shows");
                     ui.vertical(|ui| {
                         sketch(ui, &scene, &sources, vec2(240.0, 135.0));
-                        // From a default layout: put its frames back.
+                        // From a layout: put its frames back.
                         if let Some(p) = scene.preset {
                             let back = crate::scene::reset_layers(&scene, &self.draft.sources);
                             let differs = back.as_ref().is_some_and(|l| *l != scene.layers);
-                            let tip = match &back {
-                                None => format!("The {} layout needs {}", p.name(), p.needs()),
-                                Some(_) if !differs => "It's as the default layout has it".to_string(),
-                                Some(_) => "Put the frames back as the default layout has them (its name, sound and cues stay)".to_string(),
-                            };
-                            if ui.add_enabled(differs, egui::Button::new("Reset to default")).on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
+                            let tip = reset_to_layout_tip(p, back.is_some(), differs, false);
+                            if ui.add_enabled(differs, egui::Button::new(RESET_TO_LAYOUT)).on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
                                 if let (Some(layers), Some(s)) = (back, self.draft.scenes.get_mut(sel)) {
                                     s.layers = layers;
                                 }
@@ -263,10 +374,14 @@ impl SettingsUi {
                     });
                     ui.end_row();
                     label(ui, "Sound and cues");
-                    let sound = scene.audio_on.len() + scene.audio_off.len();
-                    ui.label(match (sound, scene.cues.len()) {
-                        (0, 0) => "None".to_string(),
-                        (a, c) => format!("{a} input{} turned on or off, {c} cue{}", if a == 1 { "" } else { "s" }, if c == 1 { "" } else { "s" }),
+                    // The same two menus as Edit layout's SCENE group.
+                    let inputs: Vec<String> = self.draft.audio.iter().map(|a| a.name.clone()).collect();
+                    let suggestions = crate::control::suggestions(&self.draft);
+                    ui.horizontal(|ui| {
+                        if let Some(s) = self.draft.scenes.get_mut(sel) {
+                            scene_audio_menu(ui, s, &inputs);
+                            scene_cues_menu(ui, s, &suggestions);
+                        }
                     });
                     ui.end_row();
                 });
