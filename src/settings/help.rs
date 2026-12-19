@@ -296,7 +296,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Mixing, "Limiter") => "Catches peaks, so the recording and stream mixes never clip. The ceiling is the loudest they can get; −1 dB is a safe choice.",
         (Mixing, "Stream loudness") => "Levels the stream mix slowly toward this loudness. YouTube, Spotify and most platforms play everything at about −14 LUFS, so this gets you there without riding faders. It works slowly (no pumping), and the recording stays as mixed.",
         (Mixing, "Output") => "The device your headphones are on. You hear the mix in sync with the program picture, a few frames behind live.",
-        (Mixing, "Listen to") => "What you hear: the recording mix, the stream mix, or one input on its own. The 🎧 buttons on the desk's audio strips solo an input quickly too.",
+        (Mixing, "Listen to") => "What you hear: the recording mix, the stream mix, or one input on its own. The 🎧 buttons on the desk's audio strips solo an input quickly too (until an output is chosen here, they open this page instead).",
         (Mixing, "Volume") => "Headphone level only; no mix changes.",
         (Mixing, "Ducking") => "Turns music, pads and ambience down while people talk, and back up in the pauses. Tick which inputs go down; everything else counts as voices.",
         (Mixing, "Automatic mixing") => "Shares one level between the ticked mics, the way broadcast automixers do: each gets its share of how loud they all are, so the talker is up and the others drop away (up to 30 dB). Unlike a gate, nothing is ever switched off, so the start of a word is never lost.",

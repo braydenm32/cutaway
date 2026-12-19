@@ -39,7 +39,7 @@ impl App {
     /// under the pointer, and shows a quiet "Set up ›" link then (the
     /// column's ⋯ has them all, too). False while the panel is folded.
     pub(super) fn section_heading(&mut self, ui: &mut egui::Ui, panel: &'static str, text: &str, section: Section) -> bool {
-        let folded = self.cfg.ui.is_folded(panel);
+        let folded = self.panel_folded(panel);
         let busy = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
         // The grip: the only place a drag starts.
@@ -351,7 +351,7 @@ impl App {
             return;
         }
         ui.add_space(4.0);
-        if !self.section_heading(ui, "sound", "SOUND", Section::Pads) {
+        if !self.section_heading(ui, "sound", "SOUND PADS", Section::Pads) {
             return;
         }
         let mut press: Option<usize> = None;

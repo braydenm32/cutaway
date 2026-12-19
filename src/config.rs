@@ -1690,6 +1690,11 @@ pub struct UiConfig {
     /// Panels on the right folded down to their heading.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub folded: Vec<String>,
+    /// Panels you opened yourself. Only matters for a panel that would
+    /// start folded on its own (see `fold_state`): once it's here, it
+    /// stays open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened: Vec<String>,
     /// How wide the column on the right was dragged (0 = its usual width).
     #[serde(skip_serializing_if = "is_zero_f32")]
     pub column_width: f32,
@@ -1756,17 +1761,34 @@ impl UiConfig {
         self.folded.iter().any(|p| p == panel)
     }
 
+    /// What you chose for a panel: `Some(true)` folded, `Some(false)`
+    /// opened, `None` when you haven't chosen (it starts however suits
+    /// the show).
+    pub fn fold_state(&self, panel: &str) -> Option<bool> {
+        if self.is_folded(panel) {
+            Some(true)
+        } else if self.opened.iter().any(|p| p == panel) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Fold a panel or open it, and remember that as your choice.
     pub fn set_folded(&mut self, panel: &str, folded: bool) {
         self.folded.retain(|p| p != panel);
+        self.opened.retain(|p| p != panel);
         if folded {
             self.folded.push(panel.to_string());
+        } else {
+            self.opened.push(panel.to_string());
         }
     }
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
-        UiConfig { scale: 1.0, confirm_stop_recording: false, confirm_end_stream: true, profile: String::new(), check_before_start: false, check_updates: true, auto_update: false, skip_version: String::new(), panel_order: Vec::new(), folded: Vec::new(), column_width: 0.0, clock_12h: false }
+        UiConfig { scale: 1.0, confirm_stop_recording: false, confirm_end_stream: true, profile: String::new(), check_before_start: false, check_updates: true, auto_update: false, skip_version: String::new(), panel_order: Vec::new(), folded: Vec::new(), opened: Vec::new(), column_width: 0.0, clock_12h: false }
     }
 }
 
@@ -3234,6 +3256,23 @@ mod tests {
         assert!(ui.is_folded("ptz") && ui.folded.len() == 1);
         ui.set_folded("ptz", false);
         assert!(!ui.is_folded("ptz"));
+    }
+
+    /// A panel you haven't touched has no choice saved; opening or folding
+    /// it is remembered, and settings from before `opened` still load.
+    #[test]
+    fn panels_remember_being_opened() {
+        let mut ui = UiConfig::default();
+        assert_eq!(ui.fold_state("ptz"), None);
+        ui.set_folded("ptz", false);
+        assert_eq!(ui.fold_state("ptz"), Some(false));
+        assert_eq!(ui.opened, ["ptz"]);
+        ui.set_folded("ptz", true);
+        assert_eq!(ui.fold_state("ptz"), Some(true));
+        assert!(ui.opened.is_empty());
+        let old: UiConfig = toml::from_str("folded = [\"sound\"]").unwrap();
+        assert_eq!(old.fold_state("sound"), Some(true));
+        assert_eq!(old.fold_state("ptz"), None);
     }
 
     #[test]

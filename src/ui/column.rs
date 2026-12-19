@@ -70,6 +70,14 @@ impl App {
         }
     }
 
+    /// Whether a panel is folded down to its heading: your own choice when
+    /// you've made one, else how it starts. Camera controls starts folded
+    /// when every camera in it is a close-up (framed before the show, then
+    /// left alone); with a camera that really moves, it starts open.
+    pub(super) fn panel_folded(&self, panel: &str) -> bool {
+        self.cfg.ui.fold_state(panel).unwrap_or_else(|| panel == "ptz" && starts_folded(&self.cfg.sources))
+    }
+
     /// The column: a slim bar with ⋯, the panels, then the audio strip.
     pub(super) fn right_column(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(280.0);
@@ -215,7 +223,7 @@ impl App {
                     if !present {
                         name.on_hover_text(format!("Not in this show yet: it appears {when}"));
                     }
-                    let mut shown = !self.cfg.ui.is_folded(p);
+                    let mut shown = !self.panel_folded(p);
                     if ui.checkbox(&mut shown, RichText::new("Open").size(TEXT_SMALL)).on_hover_text("Unticked: folded down to its heading").changed() {
                         fold = Some((p, !shown));
                     }
@@ -231,7 +239,7 @@ impl App {
             ui.add_space(6.0);
             ui.label(RichText::new("You can also drag a heading by its ⠿ dots, and click it to fold.").size(TEXT_SMALL).color(TEXT_DIM));
             ui.add_space(4.0);
-            let default = self.cfg.ui.panel_order.is_empty() && self.cfg.ui.folded.is_empty() && self.cfg.ui.column_width == 0.0;
+            let default = self.cfg.ui.panel_order.is_empty() && self.cfg.ui.folded.is_empty() && self.cfg.ui.opened.is_empty() && self.cfg.ui.column_width == 0.0;
             if ui.add_enabled(!default, egui::Button::new("Reset order, folds and width")).clicked() {
                 reset = true;
             }
@@ -247,6 +255,7 @@ impl App {
         if reset {
             self.cfg.ui.panel_order.clear();
             self.cfg.ui.folded.clear();
+            self.cfg.ui.opened.clear();
             self.cfg.ui.column_width = 0.0;
             self.column.resets += 1;
             self.cfg_dirty = true;
@@ -346,6 +355,28 @@ impl App {
         p.text(pos2(rect.left(), rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), Color32::from_gray(225));
         p.text(pos2(rect.left() + 0.5, rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), Color32::from_gray(225));
     }
+}
+
+/// Camera controls starts folded: there are close-ups, and no camera that
+/// really moves.
+fn starts_folded(sources: &[crate::config::SourceConfig]) -> bool {
+    let mut moved = sources.iter().filter(|s| s.has_ptz());
+    moved.clone().next().is_some() && moved.all(|s| s.virtual_ptz_of().is_some())
+}
+
+/// Camera controls starts folded for close-ups alone, and open as soon as
+/// one camera really moves.
+#[cfg(test)]
+#[test]
+fn camera_controls_start_folded_for_close_ups_only() {
+    use crate::config::{PtzControl, SourceConfig};
+    let plain = SourceConfig { name: "Wide".into(), ..Default::default() };
+    let close = |n: &str| SourceConfig { name: n.into(), device: "vptz:Wide".into(), ..Default::default() };
+    let mut real = SourceConfig { name: "Robo".into(), ..Default::default() };
+    real.ptz.control = PtzControl::ViscaIp;
+    assert!(!starts_folded(&[plain.clone()]));
+    assert!(starts_folded(&[plain.clone(), close("Left"), close("Right")]));
+    assert!(!starts_folded(&[plain, close("Left"), real]));
 }
 
 /// Each panel named in `PANELS` has a name for Arrange panels.
