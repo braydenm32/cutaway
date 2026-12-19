@@ -101,10 +101,10 @@ Cutaway records from audio *inputs*, so route the DAW's output to one:
     → Keyboard, which downloads it.
   - Each recording gets `Transcript.txt`, `Captions.srt` and `Captions.vtt` (for
     YouTube and editors), timed to the recording.
-- **Input tracks:** **Record & stream › Quality and files › Editing**: turn on **Each input
+- **Input tracks:** **Record & stream › Quality and files**, under **For editing**: turn on **Each input
   on its own track** to put every input on its own track in the Program file. **Input tracks**
   picks whether that's before or after the fader.
-- **Podcast:** **Record & stream › Quality and files › Podcast** makes an M4A of the mix
+- **Podcast:** **Record & stream › Quality and files**, under **Podcast**, makes an M4A of the mix
   after each recording: measured, levelled to the target loudness (−16 LUFS for
   Apple Podcasts and Spotify), peaks limited to −1.5 dB, optionally mono,
   tagged with the title, show and author, with the markers as chapters.

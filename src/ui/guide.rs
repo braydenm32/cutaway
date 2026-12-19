@@ -325,7 +325,7 @@ impl App {
                 let edit_text = if timelines {
                     "On: every recording also saves a project for DaVinci Resolve, Premiere Pro and Final Cut, with each camera on its own track, your live cuts as the first edit, and your markers."
                 } else {
-                    "Optional: Cutaway can save a project for DaVinci Resolve, Premiere Pro or Final Cut with every recording: each camera on its own track, your live cuts as the first edit, and your markers. Turn it on in Record & stream › Quality and files › Editing."
+                    "Optional: Cutaway can save a project for DaVinci Resolve, Premiere Pro or Final Cut with every recording: each camera on its own track, your live cuts as the first edit, and your markers. Turn it on in Record & stream › Quality and files, under For editing."
                 };
                 if step(ui, edit_state, "Editing afterwards", edit_text.into(), Some("For editing…"), None) {
                     go_part = Some((Section::Recording, "rec_editing"));

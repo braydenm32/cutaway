@@ -28,7 +28,7 @@
   saved, the step says where to find it (the Recording saved card, or Record & stream ›
   Recordings) with a **Recordings…** button. On a Mac the guide says up front that macOS
   will ask about the camera and microphone (choose Allow). Your scenes turns on **Edit layout**, and Editing
-  afterwards opens **Record & stream › Quality and files › Editing** (its For editing part), where the DaVinci Resolve,
+  afterwards opens **Record & stream › Quality and files** with its **For editing** part unfolded, where the DaVinci Resolve,
   Premiere Pro and Final Cut projects are switched on. **Switch from a phone
   or Stream Deck** is skipped like Going live until you want it: its button
   turns Remote control on and opens **More › Control › Phone remote**, where

@@ -4849,7 +4849,7 @@ impl App {
         }
         let Some(engine) = &self.engine else { return };
         let stream = engine.status.lock_ok().stream.clone();
-        // A stream scheduled within the day (set in Record & stream › Scheduled).
+        // A stream scheduled within the day (set in Record & stream › Streaming, Scheduled stream).
         if !engine.is_streaming() {
             if let Some((text, color)) = self.scheduled_line() {
                 ui.add(egui::Label::new(RichText::new(text).size(TEXT_BODY).color(color)).wrap());
