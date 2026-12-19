@@ -1,4 +1,4 @@
-//! Record & stream › Scheduled: the next show set up ahead,
+//! Record & stream › Streaming, the Scheduled stream fold: the next show set up ahead,
 //! with its YouTube event (a page to share before you go live) and going
 //! live by itself at the start time.
 

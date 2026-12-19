@@ -137,8 +137,10 @@ TALK, Undo, the graphics) always show the key as it's set now.
 
 ### Scheduling a stream
 
-**Record & stream › Scheduled** sets up your next show ahead of
-time.
+**Scheduled stream**, at the end of **Record & stream › Streaming**, sets up
+your next show ahead of time. It's there once the show has somewhere to
+stream to (add a destination first); searching for "scheduled" with ⌘K
+takes you to it.
 
 - **Title, description and picture:** what viewers see on the YouTube page.
   The picture is the thumbnail (JPEG or PNG, 1280×720 is best, up to 2 MB).

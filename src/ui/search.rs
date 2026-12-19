@@ -111,6 +111,20 @@ const PART_HOME: &[(&str, &str)] = &[
     ("mix_outs", "sound/phones/phones"),
 ];
 
+/// Folded parts of a page that are found by their own name (they were
+/// sections or a tab once, and each drew the whole page): the name on the
+/// fold, its page and its part. A result goes to the page with it unfolded.
+const FOLDS: &[(&str, Section, &str)] = &[
+    ("Formats and quality", Section::Recording, "rec_quality"),
+    ("For editing", Section::Recording, "rec_editing"),
+    ("Podcast", Section::Recording, "rec_podcast"),
+    ("Scheduled stream", Section::Streaming, "scheduled"),
+];
+
+/// Routes drawn inside a folded part of their section's page: the part to
+/// unfold on the way there.
+const ROUTE_FOLD: &[(&str, &str)] = &[("main.stream.scheduled", "scheduled")];
+
 /// "area/tab/section" or "area/tab" (its first section) as indexes.
 fn at(path: &str) -> Option<(usize, usize, usize)> {
     indexes(path).or_else(|| indexes(&format!("{path}/{}", nav_first_section(path)?)))
@@ -181,7 +195,8 @@ fn searchable(id: &str) -> bool {
 fn route_go(id: &'static str, label: &str) -> Option<(Go, String, Option<String>)> {
     let place = |(a, t, s): (usize, usize, usize)| {
         let note = (a == 0).then(|| format!("{label}: {}.", on_show(AREAS[a].tabs[t].sections[s].id)));
-        (Go::Place { at: (a, t, s), part: None, light: None }, breadcrumb((a, t, s)), note)
+        let part = ROUTE_FOLD.iter().find(|(r, _)| *r == id).map(|(_, part)| *part);
+        (Go::Place { at: (a, t, s), part, light: None }, breadcrumb((a, t, s)), note)
     };
     if let Some(p) = sections().find(|&(a, t, s)| AREAS[a].tabs[t].sections[s].routes.contains(&id)) {
         return Some(place(p));
@@ -282,6 +297,15 @@ pub(super) fn search(query: &str, max: usize) -> Vec<Hit> {
     for page in Section::ALL {
         if has(page.label()) {
             push(page_hit(page, page.label()), &mut out);
+        }
+    }
+    for (name, page, part) in FOLDS {
+        if has(name) {
+            let mut h = page_hit(*page, name);
+            if let Go::Place { part: p, .. } = &mut h.go {
+                *p = Some(part);
+            }
+            push(h, &mut out);
         }
     }
     for (label, summary, page) in settings::old_groups() {
@@ -573,6 +597,37 @@ mod tests {
         assert!(search("e", 8).len() <= 8);
     }
 
+    /// The folds that were sub-tabs or a tab of their own (Editing, Podcast,
+    /// Scheduled) are still found by name, and open on the way there.
+    #[test]
+    fn old_sub_tabs_are_found_as_folds() {
+        let recording = at("record/recording/quality").unwrap();
+        let streaming = at("record/streaming/where").unwrap();
+        let lands = |q: &str, place: (usize, usize, usize), fold: &str| {
+            let hits = search(q, 12);
+            assert!(hits.iter().any(|h| matches!(h.go, Go::Place { at, part: Some(p), .. } if at == place && p == fold)), "{q}: {:?}", hits.iter().map(|h| (&h.title, &h.place)).collect::<Vec<_>>());
+        };
+        lands("editing", recording, "rec_editing");
+        lands("podcast", recording, "rec_podcast");
+        lands("quality", recording, "rec_quality");
+        lands("scheduled", streaming, "scheduled");
+        lands("scheduled go-live", streaming, "scheduled");
+        lands("schedule", streaming, "scheduled");
+        // Every name in the table is the name on a fold of that page, and the page's home shows it.
+        let pages = [(Section::Recording, include_str!("../settings/mod.rs")), (Section::Streaming, include_str!("../settings/scheduled.rs"))];
+        for (name, page, part) in FOLDS {
+            let src = pages.iter().find(|(p, _)| p == page).unwrap().1;
+            assert!(src.contains(&format!("part(ui, \"{part}\", \"{name}\"")), "{name} isn't the fold {part}");
+            let (a, t, s) = at(home_of(*page)).unwrap();
+            assert!(matches!(target_at(a, t, s), Some(Target::Page(p, _)) if p == *page));
+        }
+        for (route, _) in ROUTE_FOLD {
+            assert!(ROUTES.iter().any(|r| r.id == *route), "{route}");
+        }
+        // No tab or section of its own any more.
+        assert!(nav::area("record").unwrap().tabs.iter().all(|t| t.id != "scheduled" && t.sections.iter().all(|s| !["editing", "podcast"].contains(&s.id))));
+    }
+
     /// Every route a person could look for is found by its own name.
     #[test]
     fn every_route_is_found_by_name() {
@@ -600,7 +655,10 @@ mod tests {
         // A sample, by hand.
         assert_eq!(breadcrumb(setting_at(Section::Sources, "Follow").0), "Sources › Close-ups & PTZ › Auto-framing");
         assert_eq!(setting_at(Section::Mixing, "Ducking").1, Some("mix_duck"));
-        assert_eq!(breadcrumb(setting_at(Section::Recording, "Timecode").0), "Record & stream › Quality and files › Editing");
+        // Quality and files is one page: a setting in a fold goes to the page, with its fold opened.
+        assert_eq!(setting_at(Section::Recording, "Timecode"), (at("record/recording/quality").unwrap(), Some("rec_editing")));
+        assert_eq!(setting_at(Section::Recording, "Podcast copy"), (at("record/recording/quality").unwrap(), Some("rec_podcast")));
+        assert_eq!(setting_at(Section::Streaming, "At the start time"), (at("record/streaming/where").unwrap(), Some("scheduled")));
         // The old Switching page, in four (Scenes › Switching shows only the transition).
         assert_eq!(breadcrumb(setting_at(Section::Switching, "Length").0), "Scenes › Switching");
         assert_eq!(breadcrumb(setting_at(Section::Switching, "Fade length").0), "Scenes › Stinger & fade to black");
