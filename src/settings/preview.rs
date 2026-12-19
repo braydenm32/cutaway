@@ -1,4 +1,4 @@
-//! Sources › Cameras: the source's picture above its settings, from
+//! Sources › All sources: the source's picture above its settings, from
 //! the multiview's own pictures (nothing is opened twice). A virtual PTZ
 //! camera shows its wide camera with the shot and each preset as boxes to
 //! drag and zoom; a cropped or mirrored source shows what it'll look like.

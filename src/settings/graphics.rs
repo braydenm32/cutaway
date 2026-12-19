@@ -1,4 +1,4 @@
-//! Graphics › Titles & overlays and its More▾ tabs: logos, watermarks,
+//! Graphics › All graphics and its More▾ tabs: logos, watermarks,
 //! name titles, clocks and timers, tickers and web pages. Saves as you go.
 
 use super::*;
@@ -11,16 +11,16 @@ fn fingerprint(g: &Graphic, canvas: (u32, u32)) -> u64 {
     h.finish()
 }
 
-/// The Graphics area's tabs: Titles & overlays lists every graphic (in
-/// the order of their Alt keys); the More▾ tabs show their kind of graphic
-/// with their own ＋, or the groups taking turns.
+/// The Graphics area's tabs: All graphics lists every graphic (in the
+/// order of their Alt keys) and can add every kind; the More▾ tabs show
+/// their kind of graphic with their own ＋, or the groups taking turns.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GraphicsView {
-    /// Every graphic, name titles first in mind (Graphics › Titles & overlays).
+    /// Every graphic, name titles first in mind (Graphics › All graphics; the tab's id is still "titles").
     Titles,
     /// Clocks, countdowns and timers.
     Timers,
-    /// Graphics taking turns.
+    /// Graphics taking turns (Graphics › Rotating graphics).
     Turns,
     /// Tickers and web pages.
     Web,
@@ -36,6 +36,15 @@ impl GraphicsView {
         }
     }
 }
+
+/// The clocks and timers to add: (button, kind, name, label). On Clocks &
+/// timers as buttons, and under ＋ More kinds… on All graphics.
+const CLOCK_KINDS: [(&str, ClockKind, &str, &str); 4] = [
+    ("＋ Clock", ClockKind::Time, "Clock", ""),
+    ("＋ Countdown to a time", ClockKind::Until, "Starting in", "Starting in"),
+    ("＋ Countdown", ClockKind::Countdown, "Back in", "Back in"),
+    ("＋ Stopwatch", ClockKind::Stopwatch, "Stopwatch", ""),
+];
 
 fn kind_name(g: &Graphic) -> &'static str {
     match g.kind {
@@ -63,7 +72,7 @@ impl SettingsUi {
         }
         let view = self.gview;
         if view == GraphicsView::Turns {
-            title(ui, "Taking turns", "Graphics that come on one after another by themselves: sponsors, your social handles, a reminder to subscribe. Each still has its own button too.");
+            title(ui, "Rotating graphics", "Graphics that come on one after another by themselves: sponsors, your social handles, a reminder to subscribe. Each still has its own button too.");
             self.rotations(ui, info);
             return;
         }
@@ -121,7 +130,7 @@ impl SettingsUi {
                             self.graphic_list_edit(edit);
                         }
                     } else if !shown.is_empty() {
-                        // (Moving them is on Titles & overlays, where their keys are in order.)
+                        // (Moving them is on All graphics, where their keys are in order.)
                         if ui.button("Duplicate").clicked() {
                             self.graphic_list_edit(ListEdit::Duplicate);
                         }
@@ -178,15 +187,20 @@ impl SettingsUi {
                 }
                 ui.horizontal(|ui| {
                     ui.menu_button("＋ More kinds…", |ui| {
-                        if ui.button("Clock or countdown").clicked() {
-                            self.add_graphic(Graphic::clock(&unique(names.clone(), "Clock"), ClockKind::Time, ""));
-                            ui.close();
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        // Every kind the More▾ tabs add, so nothing is only there.
+                        for (text, kind, base, label) in CLOCK_KINDS {
+                            if ui.button(text.trim_start_matches("＋ ")).clicked() {
+                                self.add_graphic(Graphic::clock(&unique(names.clone(), base), kind, label));
+                                ui.close();
+                            }
                         }
+                        ui.separator();
                         if ui.button("Scrolling ticker").clicked() {
                             self.add_graphic(Graphic::ticker(&unique(names.clone(), "Ticker"), "Your first headline\nAnd another", ""));
                             ui.close();
                         }
-                        if ui.button("Web page").clicked() {
+                        if ui.button("Web page").on_hover_text("A web page or HTML file over the picture, see-through where it's empty: alerts, chat boxes, scoreboards.").clicked() {
                             self.add_web_page(names.clone());
                             ui.close();
                         }
@@ -194,12 +208,7 @@ impl SettingsUi {
                 });
             }
             GraphicsView::Timers => {
-                for (text, kind, base, label) in [
-                    ("＋ Clock", ClockKind::Time, "Clock", ""),
-                    ("＋ Countdown to a time", ClockKind::Until, "Starting in", "Starting in"),
-                    ("＋ Countdown", ClockKind::Countdown, "Back in", "Back in"),
-                    ("＋ Stopwatch", ClockKind::Stopwatch, "Stopwatch", ""),
-                ] {
+                for (text, kind, base, label) in CLOCK_KINDS {
                     if wide(ui, text).clicked() {
                         self.add_graphic(Graphic::clock(&unique(names.clone(), base), kind, label));
                     }
@@ -228,7 +237,7 @@ impl SettingsUi {
         self.add_graphic(g);
     }
 
-    /// Titles & overlays with no graphics yet (forensics column #4): the
+    /// All graphics with no graphics yet (forensics column #4): the
     /// name title first, as on the desk, then the other kinds.
     fn graphics_empty(&mut self, ui: &mut egui::Ui) {
         ui.add_space(24.0);
@@ -265,7 +274,7 @@ impl SettingsUi {
         });
     }
 
-    /// Titles & overlays: how the name titles stand, in one line (or the
+    /// All graphics: how the name titles stand, in one line (or the
     /// one button that makes one).
     fn name_title_line(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         let total = self.draft.sources.len();
