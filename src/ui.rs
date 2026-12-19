@@ -5283,24 +5283,37 @@ impl App {
         let mut on_changes = Vec::new();
         let mut hint: Option<String> = None;
         let mut solo: Option<String> = None;
+        let mut set_up_phones = false;
         ui.add_space(2.0);
         // The meters (and the faders beside them) take the height the column
         // has left under the names, levels, ON buttons, tags and the
         // headphone line, which always fit.
         let rest = self.column.audio_rest.unwrap_or(130.0);
         let meter_h = (ui.available_height() - rest).clamp(column::METER_MIN, 560.0);
-        egui::ScrollArea::horizontal().id_salt("strips").auto_shrink([true, true]).show(ui, |ui| {
+        // STREAM only once there's somewhere to stream to (as the
+        // LIVE pill and the STREAM panel): otherwise it means nothing.
+        let streams = live || self.cfg.streaming.destinations.iter().any(|d| d.enabled);
+        // The mixes stay put on the right, always in view: the inputs get
+        // the width that's left, slimmer when there are many, and scroll
+        // sideways only when they can't get any slimmer.
+        let gap = ui.spacing().item_spacing.x;
+        let mixes_w = STRIP_LINE + if streams { 2.0 } else { 1.0 } * (MIX_STRIP + gap);
+        let (strip_w, strip_gap) = strip_fit(ui.available_width() - mixes_w - gap, strips.len(), gap);
+        ui.horizontal_top(|ui| {
+          egui::ScrollArea::horizontal().id_salt("strips").max_width((ui.available_width() - mixes_w - gap).max(STRIP_MIN)).auto_shrink([true, true]).show(ui, |ui| {
             ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = strip_gap;
                 for (i, (name, desc, on, reduction)) in strips.iter().enumerate() {
                     let key = format!("a{i}");
                     ui.vertical(|ui| {
-                        ui.set_width(68.0);
+                        ui.spacing_mut().item_spacing.x = gap;
+                        ui.set_width(strip_w);
                         ui.add(egui::Label::new(RichText::new(name).strong().size(TEXT_BODY)).truncate()).on_hover_text(desc);
                         let m = meters.get(&key).cloned().unwrap_or_default();
                         let hold = self.peak_hold_for(&key, &m.peak_db);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
-                            draw_meter(ui, vec2(32.0, meter_h), &m.peak_db, &m.rms_db, &hold, offline.get(i).copied().unwrap_or(false), !*on);
+                            draw_meter(ui, vec2(32.0 - (STRIP - strip_w), meter_h), &m.peak_db, &m.rms_db, &hold, offline.get(i).copied().unwrap_or(false), !*on);
                             // Compressor gain reduction.
                             if let Some(ac) = self.cfg.audio.get(i) {
                                 if ac.processing.enabled && ac.processing.compressor {
@@ -5321,10 +5334,10 @@ impl App {
                             }
                         });
                         if let Some(ac) = self.cfg.audio.get_mut(i) {
-                            ui.label(RichText::new(format!("{:+.1} dB", ac.gain_db)).size(TEXT_BODY).color(TEXT_DIM));
+                            ui.add(egui::Label::new(RichText::new(format!("{:+.1} dB", ac.gain_db)).size(TEXT_BODY).color(TEXT_DIM)).truncate());
                             let btn = egui::Button::new(RichText::new(if *on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if *on { Color32::BLACK } else { Color32::WHITE }))
                                 .fill(if *on { GREEN } else { OFF })
-                                .min_size(vec2(56.0, 24.0));
+                                .min_size(vec2(strip_w.min(56.0), 24.0));
                             if *on && (recording || live) {
                                 // While recording or live, turning a mic off takes a
                                 // one-second hold (as on the phone and the Stream
@@ -5339,12 +5352,16 @@ impl App {
                             } else if ui.add(btn).on_hover_text(if *on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" }).clicked() {
                                 on_changes.push((i, !*on));
                             }
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
                                 let soloed = monitoring && self.cfg.mix.monitor_source.eq_ignore_ascii_case(name);
                                 let h = ui.add(egui::Button::selectable(soloed, RichText::new("🎧").size(TEXT_SMALL)).min_size(vec2(24.0, 18.0)));
-                                if h.on_hover_text(if monitoring { "Solo in the headphones" } else { "Choose a headphone output in Sound › More › Headphones & talkback" }).clicked() && monitoring {
-                                    solo = Some(name.clone());
+                                if h.on_hover_text(if monitoring { "Solo in the headphones" } else { "No headphone output yet. Click to choose one in Sound › More › Headphones & talkback" }).clicked() {
+                                    if monitoring {
+                                        solo = Some(name.clone());
+                                    } else {
+                                        set_up_phones = true;
+                                    }
                                 }
                                 let mut tags = String::new();
                                 if ac.processing.enabled {
@@ -5374,13 +5391,12 @@ impl App {
                         }
                     });
                 }
+            });
+          });
                 // A line between the inputs and the mixes, as tall as the meters
                 // (a plain separator would take the whole column's height).
-                let (line, _) = ui.allocate_exact_size(vec2(9.0, meter_h + 20.0), Sense::hover());
+                let (line, _) = ui.allocate_exact_size(vec2(STRIP_LINE, meter_h + 20.0), Sense::hover());
                 ui.painter().vline(line.center().x, line.y_range(), Stroke::new(1.0, LINE));
-                // STREAM only once there's somewhere to stream to (as the
-                // LIVE pill and the STREAM panel): otherwise it means nothing.
-                let streams = live || self.cfg.streaming.destinations.iter().any(|d| d.enabled);
                 let mixes: Vec<(&str, &str, &crate::engine::audio::Loudness)> = if streams {
                     vec![("mix", "REC MIX", &loud.recording), ("stream", "STREAM", &loud.stream)]
                 } else {
@@ -5388,7 +5404,7 @@ impl App {
                 };
                 for (key, label_text, l) in mixes {
                     ui.vertical(|ui| {
-                        ui.set_width(70.0);
+                        ui.set_width(MIX_STRIP);
                         ui.label(RichText::new(label_text).strong().size(TEXT_BODY));
                         let m = meters.get(key).cloned().unwrap_or_default();
                         let hold = self.peak_hold_for(key, &m.peak_db);
@@ -5422,8 +5438,10 @@ impl App {
                         }
                     });
                 }
-            });
         });
+        if set_up_phones {
+            self.go("sound/phones/phones");
+        }
         if monitoring {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("🎧").size(TEXT_BODY));
@@ -6381,6 +6399,7 @@ impl App {
         // Panels folded or moved while Settings was open stay that way.
         new.ui.panel_order = self.cfg.ui.panel_order.clone();
         new.ui.folded = self.cfg.ui.folded.clone();
+        new.ui.opened = self.cfg.ui.opened.clone();
         self.apply_settings_as(new, ctx, false)
     }
 
@@ -6810,6 +6829,38 @@ fn label_chip(painter: &egui::Painter, left_center: egui::Pos2, text: &str) -> R
     painter.rect_filled(bg, 3.0, Color32::from_black_alpha(170));
     painter.galley(r.min, galley, Color32::WHITE);
     bg
+}
+
+/// An input's strip in the audio strip at its usual width, the slimmest it
+/// gets before the inputs scroll sideways instead (its ON button and fader
+/// still easy to hit), a mix's strip, and the line between the two.
+const STRIP: f32 = 68.0;
+const STRIP_MIN: f32 = 52.0;
+const MIX_STRIP: f32 = 70.0;
+const STRIP_LINE: f32 = 9.0;
+
+/// How wide each of `n` input strips is, and the gap between them, to fit
+/// in `room`: their usual size when that fits, slimmer and closer when it
+/// doesn't, and never slimmer than `STRIP_MIN` (then they scroll).
+fn strip_fit(room: f32, n: usize, gap: f32) -> (f32, f32) {
+    let n = n.max(1) as f32;
+    if n * STRIP + (n - 1.0) * gap <= room {
+        return (STRIP, gap);
+    }
+    let tight = gap.min(4.0);
+    (((room - (n - 1.0) * tight) / n).floor().clamp(STRIP_MIN, STRIP), tight)
+}
+
+/// Five mics and REC MIX fit the column at its usual width; six scroll.
+#[cfg(test)]
+#[test]
+fn mic_strips_slim_to_fit() {
+    // The column's usual 400 px, less its margins, the line and REC MIX.
+    let room = COLUMN_WIDTH - 24.0 - (STRIP_LINE + MIX_STRIP + 8.0) - 8.0;
+    assert_eq!(strip_fit(room, 3, 8.0), (STRIP, 8.0));
+    let (w, gap) = strip_fit(room, 5, 8.0);
+    assert!(w >= STRIP_MIN && w < STRIP && 5.0 * w + 4.0 * gap <= room, "{w} {gap}");
+    assert_eq!(strip_fit(room, 9, 8.0).0, STRIP_MIN);
 }
 
 fn draw_meter(ui: &mut egui::Ui, size: egui::Vec2, peak: &[f32], rms: &[f32], hold: &[f32], offline: bool, muted: bool) {
