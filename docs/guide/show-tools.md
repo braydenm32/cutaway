@@ -4,13 +4,14 @@
 
 ## Replay, macros, ticker, comments and the teleprompter
 
-- **Instant replay:** while recording, **⟲ Replay** plays the last few
-  seconds (More › Show tools › Replay sets how many, and the slow
-  motion speed) over the program, labelled "REPLAY", and fades back to live.
+- **Instant replay:** while recording, a **Replay** button appears beside
+  the scenes on Show, under the transitions. It plays the last few
+  seconds (Scenes › Switching, under **Instant replay**, sets how many, and
+  the slow motion speed) over the program, labelled "REPLAY", and fades
+  back to live; while one plays the button reads **Stop replay**.
   It comes from the recording itself, so it costs nothing extra.
-  - **From any camera:** **⋯** beside CUT / MIX on the scene bank has
-    **⟲ Replay** (with **Slow**, each camera and **the last 5 / 10 / 20 /
-    30 s**). Pick a
+  - **From any camera:** right-click **Replay** for **Slow**, each camera
+    and **the last 5 / 10 / 20 / 30 s**. Pick a
     camera to see
     the moment from its angle, even one the program wasn't showing, or
     **Every angle** (2 to 4 cameras, in a grid). **Shows** in

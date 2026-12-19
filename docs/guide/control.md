@@ -179,7 +179,7 @@ destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
 | `media:Clips:play` | Media player: `play`, `pause`, `toggle`, `restart`, `next`, `previous` |
 | `source:2` | A source full screen, straight on air (to preview with Preview on), like Shift+clicking its tile |
 | `captions`, `captions:on`, `captions:off` | Captions on screen |
-| `transition:stinger` | Use the stinger (set in Scenes › More ▾ › Stinger & fade to black) |
+| `transition:stinger` | Use the stinger (set in Scenes › Switching) |
 | `pad:1`, `pad:Applause`, `pad:1:stop`, `pads:stop` | Sound pads (press: play, or stop if playing; `play`, `stop`, `release`) |
 | `talkback`, `talkback:on`, `talkback:off` | Talkback |
 | `syrinscape:2`, `syrinscape:Tavern`, `syrinscape:stop`, `syrinscape:volume:0.8` | Syrinscape buttons (by number or name); `syrinscape:mood:19` and `syrinscape:element:1541818` start any by its number |

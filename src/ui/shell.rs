@@ -146,14 +146,12 @@ pub(super) fn target(area: &str, tab: &str, sect: &str) -> Option<Target> {
     // The part of the old page each section is (its folded part's id).
     let part = match (area, tab, sect) {
         ("scenes", "auto", _) => Some("auto"),
-        ("scenes", "stinger", _) => Some("stinger"),
         ("sound", "phones", _) => Some("mix_phones"),
         ("graphics", "turns", _) => Some("rotations"),
         ("record", "screens", _) => Some("screen2"),
         ("more", "control", "remote") => Some("remote"),
         ("more", "control", "streamdeck") => Some("streamdeck"),
         ("more", "control", "oscmidi") => Some("osc"),
-        ("more", "tools", "replay") => Some("replay"),
         ("more", "app", "shows") => Some("shows"),
         _ => None,
     };
@@ -1072,8 +1070,8 @@ impl App {
         }
     }
 
-    /// The bank's ⋯ › Replay (while recording): play the last seconds
-    /// again, on air, slowed down or from one camera, with how many
+    /// The right-click menu of the bank's Replay button: play the last
+    /// seconds again, on air, slowed down or from one camera, with how many
     /// seconds (as `replay:N` does) and a link to its settings.
     pub(super) fn replay_menu(&mut self, ui: &mut egui::Ui) {
         let recording = self.engine.as_ref().is_some_and(|e| e.is_recording());
@@ -1085,8 +1083,8 @@ impl App {
             ui.label(RichText::new("Replay plays the last seconds again, on air, while you're recording.").size(TEXT_SMALL).color(TEXT_DIM));
         }
         ui.separator();
-        if ui.button("Replay settings ›").on_hover_text("More › Show tools › Replay: how long, which angle, slow motion").clicked() {
-            self.go("more/tools/replay");
+        if ui.button("Replay settings ›").on_hover_text("Scenes › Switching: how long, which angle, slow motion").clicked() {
+            self.open_page(Section::Switching, Some("replay"));
             ui.close();
         }
         if cmd.is_some() {
@@ -1222,12 +1220,7 @@ impl App {
                 }
                 if page == Section::Switching {
                     use crate::settings::SwitchView;
-                    let view = match (AREAS[a].id, AREAS[a].tabs[t].id) {
-                        ("scenes", "auto") => SwitchView::Auto,
-                        ("scenes", "stinger") => SwitchView::Stinger,
-                        ("more", "tools") => SwitchView::Replay,
-                        _ => SwitchView::Transition,
-                    };
+                    let view = if AREAS[a].tabs[t].id == "auto" { SwitchView::Auto } else { SwitchView::Switching };
                     if let Some(win) = self.settings.as_mut() {
                         win.set_switch_view(view);
                     }
@@ -1722,7 +1715,7 @@ mod tests {
         assert_eq!((label, at), ("Syrinscape", indexes("sound/syrinscape/syrinscape").unwrap()));
         assert_eq!(place_named("the rundown is empty (More › Show tools › Rundown)").unwrap().1, indexes("more/tools/rundown").unwrap());
         assert_eq!(place_named("in More › Show tools › Macros").unwrap().1, indexes("more/tools/macros").unwrap());
-        assert_eq!(place_named("(Scenes › More › Stinger & fade to black)").unwrap().1, indexes("scenes/stinger/stinger").unwrap());
+        assert_eq!(place_named("(Scenes › More › Auto-switching)").unwrap().1, indexes("scenes/auto/rules").unwrap());
         assert!(place_named("nothing to see here").is_none());
     }
 

@@ -1,6 +1,6 @@
-//! Scenes › Switching (transitions and Preview), Scenes › More ›
-//! Auto-switching and Stinger & fade to black, and More › Show tools ›
-//! Replay: the old Switching page, in four. They save as you go
+//! Scenes › Switching: the transition and Preview, the stinger, Fade to
+//! black and instant replay, each a fold of the one page; and Scenes ›
+//! More › Auto-switching on a page of its own. They save as you go
 //! (live.rs). The transition and its length are the same settings as CUT
 //! / MIX / ⋯ and the length beside the scene bank: one setting shown in
 //! two places, each showing the other's change at once.
@@ -11,92 +11,93 @@ use crate::config::{AutoRule, Direction, TransitionMode};
 /// Which part of the switching settings the page shows (the tab it's on).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SwitchView {
-    /// Scenes › Switching: the transition, its length, Preview.
-    Transition,
+    /// Scenes › Switching: the transition and Preview, the stinger, Fade
+    /// to black and instant replay.
+    Switching,
     /// Scenes › More › Auto-switching.
     Auto,
-    /// Scenes › More › Stinger & fade to black.
-    Stinger,
-    /// More › Show tools › Replay.
-    Replay,
 }
 
 impl SettingsUi {
     pub(super) fn switching(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         match self.switch_view {
-            SwitchView::Transition => self.transitions(ui),
-            SwitchView::Auto => self.auto_switching(ui, info),
-            SwitchView::Stinger => {
-                title(ui, "Stinger & fade to black", "A video that plays over the change of scene, and how Fade to black fades.");
+            SwitchView::Switching => {
+                title(ui, "Switching", "How scenes change, and what Fade to black and Replay do. The transition and its length are the same as CUT, MIX, ⋯ and the length beside the scenes on Show: change either and both change.");
+                self.transitions(ui);
                 self.stinger(ui, info);
                 self.fade_to_black(ui);
+                self.replay(ui);
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    hint(ui, "Switching by itself to whoever is talking has its own page:");
+                    if ui.link("Auto-switching ›").clicked() {
+                        self.pending = Some(SettingsAction::Go("scenes/auto/rules"));
+                    }
+                });
             }
-            SwitchView::Replay => self.replay(ui),
+            SwitchView::Auto => self.auto_switching(ui, info),
         }
     }
 
     fn transitions(&mut self, ui: &mut egui::Ui) {
-        title(ui, "Switching", "How scenes change. These are the same as CUT, MIX, ⋯ and the length beside the scenes on Show: change either and both change.");
         let t = &mut self.draft.transition;
-        egui::Grid::new("transitions").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
-            label(ui, "Transition");
-            ui.horizontal(|ui| {
-                for m in TransitionMode::ALL {
-                    ui.selectable_value(&mut t.mode, m, m.label()).on_hover_text(m.describe());
-                }
+        let state = format!("{}{}", t.mode.label(), if t.preview_mode { ", Preview on" } else { "" });
+        part(ui, "transition", "Transition and Preview", &state, true, |ui| {
+            egui::Grid::new("transitions").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
+                label(ui, "Transition");
+                ui.horizontal(|ui| {
+                    for m in TransitionMode::ALL {
+                        ui.selectable_value(&mut t.mode, m, m.label()).on_hover_text(m.describe());
+                    }
+                });
+                ui.end_row();
+                label(ui, "Length");
+                ui.horizontal(|ui| {
+                    let fixed = t.mode.fixed_length();
+                    let r = ui.add_enabled(fixed.is_none(), egui::DragValue::new(&mut t.duration_ms).range(0..=3000).speed(10).suffix(" ms"));
+                    if let Some(why) = fixed {
+                        r.on_disabled_hover_text(why);
+                        hint(ui, why);
+                    }
+                });
+                ui.end_row();
+                label(ui, "Wipes and pushes go");
+                ui.horizontal(|ui| {
+                    for d in Direction::ALL {
+                        ui.selectable_value(&mut t.direction, d, d.label());
+                    }
+                });
+                ui.end_row();
+                label(ui, "Dip through");
+                ui.horizontal(|ui| {
+                    let mut rgb = crate::config::parse_color(&t.dip_color).map(|c| [(c >> 16) as u8, (c >> 8) as u8, c as u8]).unwrap_or([0, 0, 0]);
+                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                        t.dip_color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                    }
+                    if ui.small_button("Black").clicked() {
+                        t.dip_color = "#000000".into();
+                    }
+                    if ui.small_button("White").clicked() {
+                        t.dip_color = "#ffffff".into();
+                    }
+                });
+                ui.end_row();
+                label(ui, "Preview, then take");
+                ui.checkbox(&mut t.preview_mode, "a preview monitor, then Take (Space) or Cut (Enter)");
+                ui.end_row();
             });
-            ui.end_row();
-            label(ui, "Length");
-            ui.horizontal(|ui| {
-                let fixed = t.mode.fixed_length();
-                let r = ui.add_enabled(fixed.is_none(), egui::DragValue::new(&mut t.duration_ms).range(0..=3000).speed(10).suffix(" ms"));
-                if let Some(why) = fixed {
-                    r.on_disabled_hover_text(why);
-                    hint(ui, why);
-                }
-            });
-            ui.end_row();
-            label(ui, "Wipes and pushes go");
-            ui.horizontal(|ui| {
-                for d in Direction::ALL {
-                    ui.selectable_value(&mut t.direction, d, d.label());
-                }
-            });
-            ui.end_row();
-            label(ui, "Dip through");
-            ui.horizontal(|ui| {
-                let mut rgb = crate::config::parse_color(&t.dip_color).map(|c| [(c >> 16) as u8, (c >> 8) as u8, c as u8]).unwrap_or([0, 0, 0]);
-                if ui.color_edit_button_srgb(&mut rgb).changed() {
-                    t.dip_color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
-                }
-                if ui.small_button("Black").clicked() {
-                    t.dip_color = "#000000".into();
-                }
-                if ui.small_button("White").clicked() {
-                    t.dip_color = "#ffffff".into();
-                }
-            });
-            ui.end_row();
-            label(ui, "Preview, then take");
-            ui.checkbox(&mut t.preview_mode, "a preview monitor, then Take (Space) or Cut (Enter)");
-            ui.end_row();
-        });
-        ui.add_space(10.0);
-        ui.horizontal_wrapped(|ui| {
-            hint(ui, "Also here:");
-            for (text, to) in [("Stinger & fade to black ›", "scenes/stinger/stinger"), ("Auto-switching ›", "scenes/auto/rules"), ("Replay ›", "more/tools/replay")] {
-                if ui.link(text).clicked() {
-                    self.pending = Some(SettingsAction::Go(to));
-                }
-            }
         });
     }
 
     fn stinger(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         let has_pads = self.draft.audio.iter().any(|a| a.is_pads());
         let st = &mut self.draft.transition.stinger;
-        let state = st.file.as_ref().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "none".into());
-        part(ui, "stinger", "Stinger", &state, true, |ui| {
+        let mut state = st.file.as_ref().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "none".into());
+        // (Folded, a problem with the video still shows.)
+        if info.stinger.as_ref().is_some_and(|i| i.problem.is_some()) {
+            state = format!("⚠ {state}");
+        }
+        part(ui, "stinger", "Stinger", &state, false, |ui| {
             egui::Grid::new("stinger").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Video");
                 ui.horizontal(|ui| {
@@ -148,7 +149,7 @@ impl SettingsUi {
     fn fade_to_black(&mut self, ui: &mut egui::Ui) {
         let t = &mut self.draft.transition;
         let state = format!("{:.1} s{}", t.ftb_ms as f32 / 1000.0, if t.ftb_audio { ", sound too" } else { "" });
-        part(ui, "ftb", "Fade to black", &state, true, |ui| {
+        part(ui, "ftb", "Fade to black", &state, false, |ui| {
             egui::Grid::new("ftb").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Fade length");
                 ui.add(egui::DragValue::new(&mut t.ftb_ms).range(0..=10_000).speed(20).suffix(" ms"));
@@ -161,11 +162,12 @@ impl SettingsUi {
     }
 
     fn replay(&mut self, ui: &mut egui::Ui) {
-        title(ui, "Replay", "What ⟲ Replay plays again (under ⋯ beside CUT and MIX on Show, or replay from the Stream Deck, MIDI or the phone).");
         let recorded: Vec<String> = self.draft.sources.iter().filter(|s| s.record).map(|s| s.name.clone()).collect();
         let r = &mut self.draft.replay;
         let state = format!("the last {:.0} s", r.seconds);
-        part(ui, "replay", "Instant replay", &state, true, |ui| {
+        part(ui, "replay", "Instant replay", &state, false, |ui| {
+            hint(ui, "What Replay plays again. The Replay button is beside the scenes on Show while you're recording (or use replay from the Stream Deck, MIDI or the phone).");
+            ui.add_space(4.0);
             egui::Grid::new("replay").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Replay the last");
                 ui.add(egui::Slider::new(&mut r.seconds, 2.0..=30.0).step_by(1.0).suffix(" s"));

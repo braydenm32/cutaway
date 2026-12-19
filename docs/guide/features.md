@@ -331,7 +331,9 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
 - **Transitions:** Cut, Mix (shared frames glide to their new places while
   others fade), Wipe, Push and Dip to a colour, with a direction and length.
   CUT / MIX / ⋯ beside the scenes and **Scenes › Switching** are the same
-  setting: change either and the other shows it at once.
+  setting: change either and the other shows it at once. That one page
+  also holds the stinger, Fade to black and instant replay, each in a part
+  that folds away.
 - **Stinger transitions:** a short video (a logo sweep, a burst of colour)
   plays over the program and the scenes change underneath at its cut point,
   with its sound. Use a stinger with a track matte (most stinger packs
@@ -421,7 +423,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
 - **Fade to black:** hold **Fade to black** for a second and it fades the
   picture and the sound out (a click brings them back in) over a time you
   choose; the recording and stream carry on.
-- **Instant replay:** **⟲ Replay** plays the last few seconds of the program
+- **Instant replay:** **Replay** (beside the scenes while recording) plays the last few seconds of the program
   again over it, in slow motion if you like, with a "REPLAY" label, then
   fades back to live (while recording). It can show the moment from any
   camera instead, or up to four cameras at once.
