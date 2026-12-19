@@ -259,7 +259,7 @@ fn route_go(id: &'static str, label: &str) -> Option<(Go, String, Option<String>
         };
         return Some((Go::Shell(part), place.to_string(), Some(format!("{label}: {}.", on_shell(part)))));
     }
-    // The phone remote (and the pages it opens): set up from More › Control.
+    // The phone remote (and the pages it opens): set up from More › Remote control.
     if twin.is_some_and(|to| to.starts_with("phone/")) || nav::PHONE.iter().any(|(_, r)| r.contains(&id)) {
         let p = at("more/control/remote")?;
         let note = format!("{label}: on the phone remote. Turn it on and open it from here.");
@@ -374,6 +374,14 @@ pub(super) fn search(query: &str, max: usize) -> Vec<Hit> {
         if has(&format!("{label} {text}")) {
             push(setting(page, label), &mut out);
         }
+    }
+    // A tab typed by its whole name comes first ("shows" is More › Shows,
+    // ahead of a setting that happens to be called Shows).
+    let typed = query.trim().to_lowercase();
+    let is_tab = |h: &Hit| h.setting.is_none() && h.title.to_lowercase() == typed && matches!(h.go, Go::Place { at: (a, t, 0), part: None, .. } if AREAS[a].tabs[t].label == h.title);
+    if let Some(i) = out.iter().position(is_tab) {
+        let h = out.remove(i);
+        out.insert(0, h);
     }
     out.truncate(max);
     out
@@ -617,6 +625,37 @@ mod tests {
 
     /// Desk actions are found by name, and go to where they're drawn
     /// without doing anything.
+    /// The More area's four tabs are found by their names now and before.
+    #[test]
+    fn more_tabs_are_found() {
+        let goes = |q: &str, title: &str, place: &str, path: &str| {
+            let hits = search(q, SHOWN);
+            let want = at(path).unwrap();
+            assert!(
+                hits.iter().any(|h| h.title == title && h.place == place && matches!(h.go, Go::Place { at, .. } if at == want)),
+                "{q}: no {title} at {place} in {:?}",
+                hits.iter().map(|h| (&h.title, &h.place)).collect::<Vec<_>>()
+            );
+        };
+        goes("control", "Remote control", "More › Remote control", "more/control/remote");
+        goes("remote", "Remote control", "More › Remote control", "more/control/remote");
+        goes("remote control", "Remote control", "More › Remote control", "more/control/remote");
+        goes("shows", "Shows", "More › Shows", "more/shows/shows");
+        goes("help", "Help & first-show guide", "More › App › Help & first-show guide", "more/app/help");
+        // The tab is the first thing "shows" and "help" find.
+        assert_eq!(search("shows", SHOWN)[0].place, "More › Shows");
+        assert_eq!(search("help", SHOWN)[0].place, "More › App › Help & first-show guide");
+        // Old words still work: the pages' old names, and what's on them.
+        goes("remote & midi", "Remote & MIDI", "More › Remote control › Phone remote", "more/control/remote");
+        goes("general & shows", "General & shows", "More › App › General", "more/app/general");
+        goes("save as a show", "Save as a show", "More › Shows", "more/shows/shows");
+        goes("shortcuts", "Shortcuts", "More › Remote control › Shortcuts", "more/control/shortcuts");
+        // Opening More › App shows Help first.
+        assert_eq!(nav::area("more").unwrap().tabs.iter().map(|t| t.label).collect::<Vec<_>>(), ["Remote control", "Show tools", "Shows", "App"]);
+        let app = at("more/app/help").unwrap();
+        assert_eq!((app.2, target_at(app.0, app.1, 0)), (0, Some(Target::Help)));
+    }
+
     #[test]
     fn desk_actions_are_found() {
         let first = |q: &str| search(q, 20).into_iter().find(|h| h.setting.is_none() && h.title.to_lowercase().contains(&q.to_lowercase())).unwrap_or_else(|| panic!("{q}: nothing"));
@@ -625,7 +664,7 @@ mod tests {
         assert!(matches!(ftb.go, Go::Place { .. }));
         // The top bar's own: says where, goes nowhere.
         assert!(search("record", 40).iter().any(|h| h.title == "Record" && h.go == Go::Shell("status")));
-        // The phone remote's: its page in More › Control.
+        // The phone remote's: its page in More › Remote control.
         assert!(search("phone fade", 10).iter().any(|h| h.place.starts_with("Phone remote")));
         // A way in with no screen of its own goes to its visible twin.
         assert!(search("--list-devices", 5).iter().any(|h| h.place == "More › App › Diagnostics"));

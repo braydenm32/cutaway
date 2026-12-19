@@ -1095,7 +1095,7 @@ mod tests {
         assert!(TransitionMode::Mix.fixed_length().is_none());
     }
 
-    /// Scenes › More › Program picture: the frame style applies at once;
+    /// Scenes › Other › Program picture: the frame style applies at once;
     /// a new size restarts the cameras, so it waits on the bar.
     #[test]
     fn program_size_waits_and_frame_style_goes_on() {

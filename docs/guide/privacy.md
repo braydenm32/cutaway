@@ -69,7 +69,7 @@ then removes your settings and every saved show, the stream keys and
 passwords in the Keychain or Credential Manager, the log, the list of
 uploads still to go and Cutaway's own downloads (the guest tunnel program).
 Your recordings and Cutaway itself stay. To keep a copy of your settings,
-export them first (**More › App › Shows → Export settings…**).
+export them first (**More › Shows → Export settings…**).
 
 To remove Cutaway itself afterwards, delete the app (or the Windows folder).
 On Windows, remove the virtual camera first if you installed it (**Record &

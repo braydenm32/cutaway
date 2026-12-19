@@ -352,7 +352,7 @@ impl App {
                 }
 
                 let remote_text = if self.cfg.remote.enabled {
-                    "Remote control is on. Scan the QR code in More › Control › Phone remote with a phone on the same Wi-Fi, or add the Stream Deck plugin there.".to_string()
+                    "Remote control is on. Scan the QR code in More › Remote control › Phone remote with a phone on the same Wi-Fi, or add the Stream Deck plugin there.".to_string()
                 } else {
                     "Optional: skip this if you switch from the computer. To run the show from a phone or tablet, or a Stream Deck, turn on Remote control: this does it and shows the QR code to scan.".to_string()
                 };

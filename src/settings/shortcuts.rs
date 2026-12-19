@@ -1,4 +1,4 @@
-//! More › Control › Shortcuts: move a built-in shortcut, turn one off, or add
+//! More › Remote control › Shortcuts: move a built-in shortcut, turn one off, or add
 //! your own key for any command.
 
 use super::*;

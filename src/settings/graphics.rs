@@ -1,4 +1,4 @@
-//! Graphics › All graphics and its More▾ tabs: logos, watermarks,
+//! Graphics › All graphics and its Other▾ tabs: logos, watermarks,
 //! name titles, clocks and timers, tickers and web pages. Saves as you go.
 
 use super::*;
@@ -12,7 +12,7 @@ fn fingerprint(g: &Graphic, canvas: (u32, u32)) -> u64 {
 }
 
 /// The Graphics area's tabs: All graphics lists every graphic (in the
-/// order of their Alt keys) and can add every kind; the More▾ tabs show
+/// order of their Alt keys) and can add every kind; the Other▾ tabs show
 /// their kind of graphic with their own ＋, or the groups taking turns.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GraphicsView {
@@ -188,7 +188,7 @@ impl SettingsUi {
                 ui.horizontal(|ui| {
                     ui.menu_button("＋ More kinds…", |ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                        // Every kind the More▾ tabs add, so nothing is only there.
+                        // Every kind the Other▾ tabs add, so nothing is only there.
                         for (text, kind, base, label) in CLOCK_KINDS {
                             if ui.button(text.trim_start_matches("＋ ")).clicked() {
                                 self.add_graphic(Graphic::clock(&unique(names.clone(), base), kind, label));

@@ -1,6 +1,6 @@
 //! Scenes › Switching: the transition and Preview, the stinger, Fade to
 //! black and instant replay, each a fold of the one page; and Scenes ›
-//! More › Auto-switching on a page of its own. They save as you go
+//! Other › Auto-switching on a page of its own. They save as you go
 //! (live.rs). The transition and its length are the same settings as CUT
 //! / MIX / ⋯ and the length beside the scene bank: one setting shown in
 //! two places, each showing the other's change at once.
@@ -14,7 +14,7 @@ pub enum SwitchView {
     /// Scenes › Switching: the transition and Preview, the stinger, Fade
     /// to black and instant replay.
     Switching,
-    /// Scenes › More › Auto-switching.
+    /// Scenes › Other › Auto-switching.
     Auto,
 }
 

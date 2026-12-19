@@ -38,7 +38,7 @@
   afterwards opens **Record & stream › Quality and files** with its **For editing** part unfolded, where the DaVinci Resolve,
   Premiere Pro and Final Cut projects are switched on. **Switch from a phone
   or Stream Deck** is skipped like Going live until you want it: its button
-  turns Remote control on and opens **More › Control › Phone remote**, where
+  turns Remote control on and opens **More › Remote control › Phone remote**, where
   the QR code is. A step's button folds
   the guide down to a small **Guide** button on the left, just above More, that shows
   how many steps are done (3 of 8, or 3/8 when the window is narrow), so the page it opened can be used; click it to carry on. Open
@@ -60,7 +60,7 @@
   **Sources**, **Scenes**, **Sound**, **Graphics**, **Record & stream** (it shows as **Record** on the rail), and **More**
   at the bottom (⌘1–⌘7, or Ctrl+1–7 on Windows; **Esc** goes back to Show
   when you're not typing). Clicking an area turns the top bar into its tabs;
-  the ones used least sit under **More ▾** at the end of the row, and so do
+  the ones used least sit under **Other ▾** at the end of the row, and so do
   any that don't fit a narrow window. Each area opens where you left it on
   this computer, and Cutaway always starts on Show. Below 1200 pixels wide
   the rail shows icons only (hover for the name). The logo at the top opens
@@ -94,11 +94,11 @@
   fader, ON/OFF, transition or anything else changed on the desk meanwhile
   stays as it is. Your show's keys keep working on these pages, except while
   you type in a box. Esc goes back to Show.
-- **More** (the last area on the rail) holds the rest, in three tabs:
-  **Control** (Phone remote, Stream Deck, OSC and MIDI, Shortcuts), **Show
-  tools** (Rundown, Macros, Teleprompter, Viewer comments) and
-  **App** (Shows, General, Diagnostics, Updates & about, Help & first-show
-  guide). Viewer comments is always there, so you can set them up before
+- **More** (the last area on the rail) holds the rest, in four tabs:
+  **Remote control** (Phone remote, Stream Deck, OSC and MIDI, Shortcuts), **Show
+  tools** (Rundown, Macros, Teleprompter, Viewer comments), **Shows** (switch
+  show, save as a show, reset) and
+  **App** (Help & first-show guide, General, Diagnostics, Updates & about). Viewer comments is always there, so you can set them up before
   streaming. The rundown segment and macro you had picked are picked again
   when you come back.
 - **Starting up:** the window opens straight away; while the cameras come up,
