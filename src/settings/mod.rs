@@ -471,8 +471,8 @@ pub struct SettingsUi {
     page_start: Option<(Section, Config)>,
     /// What the next change saved is called in Undo, when it isn't the usual.
     next_label: Option<String>,
-    /// The part of a page its section shows (More › Control's Phone remote,
-    /// Stream Deck, OSC and MIDI; More › App's Shows and General).
+    /// The part of a page its section shows (More › Remote control's Phone remote,
+    /// Stream Deck, OSC and MIDI; More › Shows, and More › App's General).
     part_only: Option<&'static str>,
     /// Replacing every setting (importing them, resetting them), waiting
     /// for a yes: the settings, the Undo step's name, the question.
@@ -732,7 +732,7 @@ impl SettingsUi {
     }
 
     /// Which part of the sources the page shows (the Sources area's tab).
-    /// The part of More › Control or More › App's General page its
+    /// The part of More › Remote control or More › App's General page its
     /// section shows ("remote", "streamdeck", "osc"; "shows"), or all.
     /// Open Check cameras the next time Sources › All sources is drawn, as
     /// its button there does (the status light's Checks, the guide).
@@ -1005,7 +1005,7 @@ impl SettingsUi {
                     ui.label(format!("• {line}"));
                 }
                 ui.add_space(4.0);
-                ui.label(RichText::new("Your recordings stay where they are, and so does Cutaway itself. To keep your settings, export them first (More › App › Shows). This can't be undone.").color(TEXT_DIM));
+                ui.label(RichText::new("Your recordings stay where they are, and so does Cutaway itself. To keep your settings, export them first (More › Shows). This can't be undone.").color(TEXT_DIM));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button(RichText::new("Remove and quit").color(ERROR)).clicked() {
@@ -1214,7 +1214,7 @@ impl SettingsUi {
 
     // ---- General ------------------------------------------------------------------
 
-    /// More › App › General (the app's own settings), or More › App › Shows
+    /// More › App › General (the app's own settings), or More › Shows
     /// (`part_only` "shows": saved shows, and the settings file).
     fn general(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         if self.part_only == Some("shows") {
@@ -1243,7 +1243,7 @@ impl SettingsUi {
         });
     }
 
-    /// Exporting, importing or resetting all the settings (More › App ›
+    /// Exporting, importing or resetting all the settings (More ›
     /// Shows; where the file is: Diagnostics).
     fn settings_file(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         subtitle(ui, "All the settings");

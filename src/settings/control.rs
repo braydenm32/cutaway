@@ -1,5 +1,5 @@
-//! More › Control (the phone remote, Stream Deck, OSC and MIDI), and
-//! More › App › Shows.
+//! More › Remote control (the phone remote, Stream Deck, OSC and MIDI), and
+//! More › Shows.
 
 use super::*;
 use crate::config::MidiMapping;
@@ -42,7 +42,7 @@ fn stream_deck_actions() -> Vec<(String, String)> {
     actions.iter().map(|a| (a["Name"].as_str().unwrap_or_default().to_string(), a["Tooltip"].as_str().unwrap_or_default().to_string())).collect()
 }
 
-/// A part of More › Control: folded under its heading when the whole page
+/// A part of More › Remote control: folded under its heading when the whole page
 /// shows, or (`only`, the section's own page) with its state on one line.
 fn control_part(ui: &mut egui::Ui, id: &str, only: Option<&str>, name: &str, state: &str, open: bool, body: impl FnOnce(&mut egui::Ui)) {
     let shown = match only {
@@ -77,7 +77,7 @@ fn control_part(ui: &mut egui::Ui, id: &str, only: Option<&str>, name: &str, sta
 }
 
 impl SettingsUi {
-    /// More › Control: the phone remote, the Stream Deck, OSC and MIDI
+    /// More › Remote control: the phone remote, the Stream Deck, OSC and MIDI
     /// (`part_only` picks the section's part; None: all of them).
     pub(super) fn control(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         let only = self.part_only;
@@ -87,7 +87,7 @@ impl SettingsUi {
             Some("osc") => "Show-control software (QLab, Companion, TouchOSC, lighting desks) over OSC, and MIDI controllers' pads, keys and faders.",
             _ => "Run the show from a phone or tablet, a Stream Deck, Companion, show-control software or a MIDI controller.",
         };
-        title(ui, "Control", intro);
+        title(ui, "Remote control", intro);
         let sources: Vec<String> = self.draft.sources.iter().map(|s| s.name.clone()).collect();
         let r = &mut self.draft.remote;
         let state = if r.enabled { format!("on, port {}, PIN {}", r.port, r.pin.trim()) } else { "off".to_string() };
@@ -204,7 +204,7 @@ impl SettingsUi {
                 }
             });
             if !remote_on {
-                ui.label(RichText::new("The plugin needs Remote control, the same switch as the phone remote: turn it on in More › Control › Phone remote.").color(AMBER));
+                ui.label(RichText::new("The plugin needs Remote control, the same switch as the phone remote: turn it on in More › Remote control › Phone remote.").color(AMBER));
             } else {
                 let ip = crate::engine::netsrc::local_ip().unwrap_or_else(|| "this-computer".into());
                 hint(ui, &format!("In a key's settings, use address 127.0.0.1:{port} on this computer ({ip}:{port} from another one), and the PIN."));
@@ -348,7 +348,7 @@ impl SettingsUi {
         });
     }
 
-    /// Saved shows (More › App › Shows).
+    /// Saved shows (More › Shows).
     pub(super) fn shows(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         let Some(dir) = info.profiles_dir.clone() else {
             hint(ui, "Demo mode: shows can't be saved.");

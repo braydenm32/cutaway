@@ -5,7 +5,7 @@ dials and the Stream Deck app's virtual decks).
 
 ## Install
 
-1. In Cutaway: **More › Control**, turn on **Remote control** and
+1. In Cutaway: **More › Remote control**, turn on **Remote control** and
    note the port (8790) and PIN.
 2. Double-click **Cutaway.streamDeckPlugin** (or press **Install the Stream
    Deck plugin…** on that settings page). The Stream Deck app asks to

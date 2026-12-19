@@ -380,7 +380,7 @@ function connect() {
   ws.on("error", (e) => {
     if (cutaway.ws !== ws) return;
     cutaway.problem =
-      e.status === 401 ? "wrong PIN: type the one in Cutaway's More › Control into this key's settings" : e.status === 429 ? "too many wrong PINs: wait a minute" : e.code === "ECONNREFUSED" ? `nothing at ${host}:${port} (is remote control on in Cutaway?)` : e.status ? `${host}:${port} isn't Cutaway (${e.message})` : e.message;
+      e.status === 401 ? "wrong PIN: type the one in Cutaway's More › Remote control into this key's settings" : e.status === 429 ? "too many wrong PINs: wait a minute" : e.code === "ECONNREFUSED" ? `nothing at ${host}:${port} (is remote control on in Cutaway?)` : e.status ? `${host}:${port} isn't Cutaway (${e.message})` : e.message;
   });
   ws.on("close", () => {
     if (cutaway.ws !== ws) return;

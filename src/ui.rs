@@ -329,7 +329,7 @@ pub fn run(cfg: Config, save_path: Option<PathBuf>, self_test: bool, made_pin: b
             app.fit_window = !remembered;
             if made_pin {
                 // Said after any update news, so neither hides the other.
-                let pin = format!("The remote now needs a PIN: {} (More › Control › Phone remote)", app.cfg.remote.pin);
+                let pin = format!("The remote now needs a PIN: {} (More › Remote control › Phone remote)", app.cfg.remote.pin);
                 // Up for half a minute rather than the usual few seconds:
                 // phones and the Stream Deck stop working until it's typed in.
                 app.toasts.push(Toast { text: pin, until: Some(Instant::now() + Duration::from_secs(30)), error: false });
@@ -1931,7 +1931,7 @@ impl App {
             Action::Talkback(t) => {
                 let e = self.engine.as_ref().ok_or("the engine isn't running")?;
                 if e.mix.talkback_input().is_none() {
-                    return Err("there's no talkback mic (Sound › More › Headphones & talkback)".into());
+                    return Err("there's no talkback mic (Sound › Other › Headphones & talkback)".into());
                 }
                 let on = toggle(&t, e.talkback());
                 e.set_talkback(on);
@@ -3226,8 +3226,8 @@ impl App {
                 }
             }
             ui.separator();
-            if ui.button("Save as a show…").on_hover_text("More › App › Shows").clicked() {
-                self.go("more/app/shows");
+            if ui.button("Save as a show…").on_hover_text("More › Shows").clicked() {
+                self.go("more/shows/shows");
                 ui.close();
             }
         });
@@ -3281,7 +3281,7 @@ impl App {
                     Ok(()) => {
                         self.history.record(before);
                         self.toast(format!("Switched to \"{name}\""), false);
-                        // A settings page open (More › App › Shows) shows the new show.
+                        // A settings page open (More › Shows) shows the new show.
                         let now = self.live_settings();
                         if let Some(win) = self.settings.as_mut() {
                             win.replaced(&now);
@@ -4570,7 +4570,7 @@ impl App {
             if set_up {
                 self.go("scenes/auto/rules");
             }
-        } else if auto_btn.on_hover_text(format!("Switch automatically to whoever is talking{}. Rules are in Scenes › More › Auto-switching.", self.key_hint(Builtin::Auto))).clicked() {
+        } else if auto_btn.on_hover_text(format!("Switch automatically to whoever is talking{}. Rules are in Scenes › Other › Auto-switching.", self.key_hint(Builtin::Auto))).clicked() {
             self.set_auto(!auto);
         }
         if let Some(c) = self.engine.as_ref().and_then(|e| e.captions()) {
@@ -5481,7 +5481,7 @@ impl App {
                                 ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
                                 let soloed = monitoring && self.cfg.mix.monitor_source.eq_ignore_ascii_case(name);
                                 let h = ui.add(egui::Button::selectable(soloed, RichText::new("🎧").size(TEXT_SMALL)).min_size(vec2(24.0, 18.0)));
-                                if h.on_hover_text(if monitoring { "Solo in the headphones" } else { "No headphone output yet. Click to choose one in Sound › More › Headphones & talkback" }).clicked() {
+                                if h.on_hover_text(if monitoring { "Solo in the headphones" } else { "No headphone output yet. Click to choose one in Sound › Other › Headphones & talkback" }).clicked() {
                                     if monitoring {
                                         solo = Some(name.clone());
                                     } else {
@@ -6492,7 +6492,7 @@ impl App {
         }
     }
 
-    /// Every setting at once (imported, or reset to defaults: More › App ›
+    /// Every setting at once (imported, or reset to defaults: More ›
     /// Shows), as one Undo step. Not while recording or live, as switching
     /// shows.
     fn replace_settings(&mut self, mut cfg: Config, label: &str, ctx: &egui::Context) {

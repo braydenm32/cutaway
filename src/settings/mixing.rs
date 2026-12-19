@@ -1,4 +1,4 @@
-//! Sound › Mixer and Sound › More › Headphones & talkback (the old
+//! Sound › Mixer and Sound › Other › Headphones & talkback (the old
 //! Mixing & headphones page, in two), and the voice processing strip.
 
 use super::*;
@@ -9,7 +9,7 @@ use crate::config::VoiceProcessing;
 pub enum MixView {
     /// Sound › Mixer: limiter, stream loudness, automatic mixing, ducking.
     Mixer,
-    /// Sound › More › Headphones & talkback: what you and the presenters
+    /// Sound › Other › Headphones & talkback: what you and the presenters
     /// hear.
     Phones,
 }
@@ -263,7 +263,7 @@ impl SettingsUi {
         }
     }
 
-    /// Sound › More › Headphones & talkback.
+    /// Sound › Other › Headphones & talkback.
     fn phones(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         title(ui, "Headphones & talkback", "What you and the presenters hear, and talking to them.");
         let outputs = self.outputs.clone();

@@ -289,7 +289,7 @@
   </nav>
 </footer>
 
-<div id="pin"><div style="font-size:20px">Enter the remote PIN</div><div class="muted" id="pinwhy">It's shown in Cutaway under More › Control.</div>
+<div id="pin"><div style="font-size:20px">Enter the remote PIN</div><div class="muted" id="pinwhy">It's shown in Cutaway under More › Remote control.</div>
   <input id="pinbox" inputmode="numeric" autocomplete="off" maxlength="12"><button onclick="savePin()">Connect</button></div>
 <div class="tally" id="tally"><div id="tname"></div><div id="tstate" style="font-size:4vw;opacity:.85"></div></div>
 
@@ -515,7 +515,7 @@ onTap($('cc_btn'), () => act('captions'));
 function namesIndex() { return state ? state.graphics.findIndex(g => g.names) : -1; }
 onTap($('names'), () => { const i = namesIndex(); if (i >= 0) act('graphic:#' + (i + 1)); });
 onTap($('marker'), () => state && state.recording ? act('marker') : flash('Markers go in a recording: start one first'));
-// ◆ ▾: the quick names set once on the desk (More › Control › Phone remote).
+// ◆ ▾: the quick names set once on the desk (More › Remote control › Phone remote).
 let marksOpen = false;
 onTap($('markmore'), () => { marksOpen = !marksOpen; refresh(); measure(); });
 onTap($('clip'), () => state && state.recording ? act('clip') : flash('Clips come from a recording: start one first'));
@@ -945,10 +945,10 @@ async function poll() {
   try {
     const r = await fetch(api('/api/state'), { signal: within(3000) });
     if (r.status === 401) {
-      askPin(typed ? 'That PIN didn\'t work. The PIN is shown in Cutaway under More › Control.' : pin ? 'The PIN has changed. The new one is shown in Cutaway under More › Control.' : 'It\'s shown in Cutaway under More › Control.');
+      askPin(typed ? 'That PIN didn\'t work. The PIN is shown in Cutaway under More › Remote control.' : pin ? 'The PIN has changed. The new one is shown in Cutaway under More › Remote control.' : 'It\'s shown in Cutaway under More › Remote control.');
       return;
     }
-    if (r.status === 429) { askPin('Too many wrong PINs: wait a minute, then type the PIN shown in Cutaway under More › Control.'); return; }
+    if (r.status === 429) { askPin('Too many wrong PINs: wait a minute, then type the PIN shown in Cutaway under More › Remote control.'); return; }
     typed = false;
     state = await r.json();
     heard();
