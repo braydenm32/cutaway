@@ -73,9 +73,9 @@ pub const ROUTES: &[Route] = &[
     m("win.health", "Health", &[Mouse]),
     m("main.header.check", "Check button", &[Mouse]),
     m("dlg.precheck", "Pre-show check", &[Mouse]),
-    m("main.header.screen", "Second screen button", &[Mouse]),
+    m("main.header.screen", "Second screen on or off (⋯ beside the transitions)", &[Mouse]),
     m("win.display", "Second screen", &[Mouse]),
-    m("main.header.webcam", "Webcam (virtual camera)", &[Mouse]),
+    m("main.header.webcam", "Virtual camera on or off (⋯ beside the transitions)", &[Mouse]),
     m("main.header.clock", "Clock, 12 or 24 hour", &[Mouse]),
     // ---- header, left: show, recording, stream
     m("main.header.logo", "About Cutaway", &[Mouse]),
@@ -210,7 +210,7 @@ pub const ROUTES: &[Route] = &[
     m("set.output.streaming", "Streaming", &[Mouse]),
     m("set.output.vertical", "Vertical version", &[Mouse]),
     m("set.output.upload", "Upload", &[Mouse]),
-    m("set.output.outputs", "Screens and webcam", &[Mouse]),
+    m("set.output.outputs", "Screens and virtual camera", &[Mouse]),
     m("set.general.general", "General", &[Mouse]),
     m("set.general.control", "Control", &[Mouse]),
     m("set.general.shortcuts", "Shortcuts", &[Mouse]),
@@ -238,6 +238,8 @@ pub const ROUTES: &[Route] = &[
     m("key.pad", "Sound pad keys", &[Key]),
     m("key.custom", "Your own keys", &[Key]),
     m("key.display", "Second screen keys", &[Key]),
+    m("key.vcam", "Virtual camera key", &[Key]),
+    m("key.screen", "Second screen on or off key", &[Key]),
     m("key.prompter_page", "Prompter page keys", &[Key]),
     // ---- commands
     m("cmd.scene", "scene", CMD),
@@ -271,6 +273,8 @@ pub const ROUTES: &[Route] = &[
     m("cmd.prompter", "prompter", CMD),
     m("cmd.comment", "comment", CMD),
     m("cmd.guest", "guest", CMD),
+    m("cmd.vcam", "vcam", CMD),
+    m("cmd.screen", "screen", CMD),
     // ---- the phone remote and the prompter page
     m("rem.pin", "PIN", &[Phone]),
     m("rem.header.record", "Phone: Record", &[Phone]),
@@ -295,6 +299,7 @@ pub const ROUTES: &[Route] = &[
     m("rem.audio", "Phone: audio", &[Phone]),
     m("rem.media", "Phone: media", &[Phone]),
     m("rem.tally_links", "Phone: tally lights", &[Phone]),
+    m("rem.vcam", "Phone: virtual camera", &[Phone]),
     m("rem.tally", "Tally light page", &[Phone]),
     m("prompt.page", "Prompter page", &[Phone]),
     // ---- HTTP
@@ -306,7 +311,7 @@ pub const ROUTES: &[Route] = &[
     m("api.tally", "/api/tally", &[Http]),
     m("api.key_png", "/api/key images", &[Http]),
     m("api.icon", "/icon.png", &[Http]),
-    // ---- Stream Deck (its 26 actions), OSC and MIDI
+    // ---- Stream Deck (its 30 actions), OSC and MIDI
     m("sd.*", "Stream Deck actions", &[StreamDeck]),
     m("osc.in", "OSC commands", &[Osc]),
     m("osc.feedback", "OSC feedback", &[Osc]),

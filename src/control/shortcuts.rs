@@ -191,10 +191,14 @@ pub enum Builtin {
     NamedMarker,
     /// ⌘K: search settings, pages and the desk.
     Search,
+    /// The virtual camera on or off (no key until you give it one).
+    VirtualCamera,
+    /// The second screen on or off (no key until you give it one).
+    SecondScreen,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 18] = [
+    pub const ALL: [Builtin; 20] = [
         Builtin::Take,
         Builtin::CutPreview,
         Builtin::Back,
@@ -207,6 +211,8 @@ impl Builtin {
         Builtin::Talkback,
         Builtin::NextSegment,
         Builtin::PreviousSegment,
+        Builtin::VirtualCamera,
+        Builtin::SecondScreen,
         Builtin::Edit,
         Builtin::Undo,
         Builtin::Redo,
@@ -236,6 +242,8 @@ impl Builtin {
             Builtin::Back => "back",
             Builtin::NamedMarker => "named_marker",
             Builtin::Search => "search",
+            Builtin::VirtualCamera => "vcam",
+            Builtin::SecondScreen => "screen",
         }
     }
 
@@ -259,6 +267,8 @@ impl Builtin {
             Builtin::Back => "Back to the last scene (the one on air before this)",
             Builtin::NamedMarker => "Add a marker and type its name while recording",
             Builtin::Search => "Search settings, pages and the desk (works while typing too)",
+            Builtin::VirtualCamera => "Virtual camera on / off (the program as a camera in Zoom, Teams, Meet…)",
+            Builtin::SecondScreen => "Second screen on / off",
         }
     }
 
@@ -289,6 +299,8 @@ impl Builtin {
             Builtin::Back => vec![KeyCombo::plain(Key::Backspace)],
             Builtin::NamedMarker => vec![KeyCombo { key: Key::M, command: false, shift: true, alt: false }],
             Builtin::Search => vec![cmd(Key::K)],
+            // No key of their own: pick one here if you use them.
+            Builtin::VirtualCamera | Builtin::SecondScreen => Vec::new(),
         }
     }
 }

@@ -31,6 +31,7 @@ dials and the Stream Deck app's virtual decks).
 | Audio Input | on/off, with a level meter; turning a mic off while recording or live takes a one-second hold (on is a press) | on a Stream Deck+ dial: turn for level, press or tap for on/off |
 | Auto Switching | follow who's talking on/off | |
 | Captions | live captions on/off | |
+| Virtual Camera | the virtual camera on/off (the program as a camera in Zoom, Teams, Meet…) | lit while on; "unavailable" where the computer has none |
 | Media Player | play/pause, next, restart, previous | shows the item playing |
 | Sound Pad | play a pad (press again to stop) | the pad's colour, filling as it plays, with the seconds left; "while held" pads play while the key is down |
 | Syrinscape | one of Cutaway's Syrinscape buttons | lit while that mood or sound is playing |

@@ -64,7 +64,10 @@ pub const AREAS: &[Area] = &[
                 // audit rank 19), Fade to black set apart at the end; under
                 // them Preview, AUTO (greyed until it has rules), CC and ⟲ Back.
                 "bank.scene", "bank.overflow", "bank.transition", "bank.ms", "bank.preview", "bank.cc",
-                "bank.ftb", "bank.auto", "main.rec.replay", "ctx.replay", "key.back"] },
+                "bank.ftb", "bank.auto", "main.rec.replay", "ctx.replay", "key.back",
+                // ⋯ also has the two extra outputs, ticked while on (and
+                // their chips on the program turn them off).
+                "main.header.screen", "main.header.webcam"] },
             Sect { id: "column", label: "Panels", help: &[], routes: &[
                 "panel.audio", "audio.fader", "audio.onoff", "audio.solo", "audio.phones",
                 "panel.graphics", "panel.graphics.edit_title", "dlg.title", "panel.graphics.reload", "panel.graphics.rotation", "ctx.clock",
@@ -147,8 +150,8 @@ pub const AREAS: &[Area] = &[
         Tab { id: "streaming", label: "Streaming", more: false, sections: &[
             Sect { id: "where", label: "Where to stream", help: &[Page::Streaming], routes: &["set.output.streaming", "main.stream.setup", "main.stream.scheduled"] } ]},
         // rank 19
-        Tab { id: "screens", label: "Screens & webcam", more: true, sections: &[
-            Sect { id: "screens", label: "Second screen and webcam", help: &[Page::Outputs], routes: &["set.output.outputs", "win.display", "main.header.screen", "main.header.webcam"] } ]},
+        Tab { id: "screens", label: "Screens & virtual camera", more: true, sections: &[
+            Sect { id: "screens", label: "Second screen and virtual camera", help: &[Page::Outputs], routes: &["set.output.outputs", "win.display"] } ]},
         Tab { id: "upload", label: "Upload", more: true, sections: &[
             Sect { id: "upload", label: "Upload after the show", help: &[Page::Upload], routes: &["set.output.upload"] } ]},
         Tab { id: "vertical", label: "Vertical version", more: true, sections: &[
@@ -197,7 +200,7 @@ pub const PHONE: &[(&str, &[&str])] = &[
     ("scenes", &["rem.monitor", "rem.cut_take", "rem.scenes", "rem.switching", "rem.header.ftb"]),
     ("sound", &["rem.audio", "rem.sound"]),
     ("titles", &["rem.graphics", "rem.timers"]),
-    ("more", &["rem.rundown", "rem.macros", "rem.ptz", "rem.prompter", "rem.comments", "rem.media", "rem.header.replay", "rem.tally_links"]),
+    ("more", &["rem.rundown", "rem.macros", "rem.ptz", "rem.prompter", "rem.comments", "rem.media", "rem.header.replay", "rem.tally_links", "rem.vcam"]),
     // full-screen pages, not tabs
     ("pages", &["rem.pin", "rem.tally", "prompt.page"]),
 ];
@@ -210,12 +213,12 @@ pub const INPUTS: &[(&str, &[&str])] = &[
     ("keys", &["key.settings", "key.undo", "key.redo", "key.record", "key.transition", "key.edit", "key.marker",
         "key.marker_named", "key.auto", "key.take", "key.cut", "key.captions", "key.segment_next",
         "key.segment_prev", "key.clip", "key.talkback", "key.back", "key.number", "key.graphic", "key.pad",
-        "key.custom", "key.display", "key.prompter_page"]),
+        "key.custom", "key.display", "key.prompter_page", "key.vcam", "key.screen"]),
     ("commands", &["cmd.scene", "cmd.source", "cmd.take", "cmd.cut", "cmd.transition", "cmd.ftb", "cmd.record",
         "cmd.stop", "cmd.golive", "cmd.endstream", "cmd.marker", "cmd.graphic", "cmd.title", "cmd.captions",
         "cmd.auto", "cmd.gain", "cmd.mute", "cmd.talkback", "cmd.pad", "cmd.syrinscape", "cmd.timer",
         "cmd.rundown", "cmd.media", "cmd.clip:N", "cmd.replay:N", "cmd.macro", "cmd.wait", "cmd.ptz",
-        "cmd.prompter", "cmd.comment", "cmd.guest"]),
+        "cmd.prompter", "cmd.comment", "cmd.guest", "cmd.vcam", "cmd.screen"]),
     ("streamdeck", &["sd.*"]),
     // (midi.learn is a button, above.)
     ("osc_midi", &["osc.in", "osc.feedback", "midi.in", "midi.lights"]),
@@ -238,6 +241,7 @@ pub const VISIBLE: &[(&str, &str)] = &[
     ("key.talkback", "show/switch/column"), ("key.back", "show/switch/bank"), ("key.number", "show/switch/bank"),
     ("key.graphic", "show/switch/column"), ("key.pad", "show/switch/column"), ("key.custom", "more/control/shortcuts"),
     ("key.display", "record/screens"), ("key.prompter_page", "phone/pages"),
+    ("key.vcam", "show/switch/bank"), ("key.screen", "show/switch/bank"),
     // commands
     ("cmd.scene", "show/switch/bank"), ("cmd.source", "show/switch/multiview"), ("cmd.take", "show/switch/program"),
     ("cmd.cut", "show/switch/program"), ("cmd.transition", "show/switch/bank"), ("cmd.ftb", "show/switch/bank"),
@@ -249,6 +253,7 @@ pub const VISIBLE: &[(&str, &str)] = &[
     ("cmd.media", "sources/media/media"), ("cmd.clip:N", "status"), ("cmd.replay:N", "show/switch/bank"),
     ("cmd.macro", "show/switch/column"), ("cmd.wait", "more/tools/macros"), ("cmd.ptz", "show/switch/column"),
     ("cmd.prompter", "show/switch/column"), ("cmd.comment", "show/switch/column"), ("cmd.guest", "show/switch/column"),
+    ("cmd.vcam", "show/switch/bank"), ("cmd.screen", "show/switch/bank"),
     // right-click and hover
     ("ctx.replay", "show/switch/bank"), ("ctx.clock", "show/switch/column"), ("ctx.ptz.preset", "show/switch/column"),
     // (the tile's ⋯ offers what its right-click does)
@@ -396,7 +401,7 @@ mod tests {
 
     #[test]
     fn route_count_is_known() {
-        assert_eq!(ROUTES.len(), 252, "a route was added or removed: update shots/4-route-map.md and this number on purpose");
+        assert_eq!(ROUTES.len(), 257, "a route was added or removed: update shots/4-route-map.md and this number on purpose");
         assert_eq!(route_ids().len(), ROUTES.len(), "duplicate route id");
         assert!(ROUTES.iter().all(|r| !r.was.is_empty() && !r.label.trim().is_empty()), "every route says how it was reached and what it's called");
     }

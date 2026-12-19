@@ -133,7 +133,7 @@ impl Section {
             Section::Streaming => "Streaming",
             Section::Vertical => "Vertical version",
             Section::Upload => "Upload",
-            Section::Outputs => "Screens & webcam",
+            Section::Outputs => "Screens & virtual camera",
             Section::Control => "Remote & MIDI",
             Section::Shortcuts => "Shortcuts",
             Section::Diagnostics => "Diagnostics",

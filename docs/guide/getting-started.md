@@ -35,13 +35,12 @@
   the QR code is. A step's button folds
   the guide down to a small **Guide** button on the left, just above More, that shows
   how many steps are done (3 of 8, or 3/8 when the window is narrow), so the page it opened can be used; click it to carry on. Open
-  it again any time from **More › App › Help** (or **First-show guide** under
-  the status light). What it has ticked off (the mic heard you, the check
+  it again any time from **More › App › Help**. What it has ticked off (the mic heard you, the check
   was run, a test recorded) is remembered between launches, and if you quit
   with the guide open it opens again next time, unless every step that counts
   is done: the Done row then says *All set: this closes itself next time*, and
   it stays closed. Skipped optional steps don't hold it open, and you can
-  still open it from **More › App › Help** or the status light.
+  still open it from **More › App › Help**.
 - **Auto-setup:** on first launch Cutaway writes a settings file with every
   camera and capture card it finds, plus your microphone (a USB mic or
   interface before the computer's own; a loopback or a phone nearby only if

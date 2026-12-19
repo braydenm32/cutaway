@@ -58,7 +58,7 @@ impl App {
         eframe::set_value(storage, SAVE_KEY, &saved);
     }
 
-    /// Open the guide (More › App › Help, the status light), unfolded.
+    /// Open the guide (More › App › Help), unfolded.
     pub(super) fn open_guide(&mut self) {
         self.guide_open = true;
         self.guide_folded = false;
@@ -347,7 +347,7 @@ impl App {
                     if ui.button("Done").clicked() {
                         done = true;
                     }
-                    let again = "Open this again from More › App › Help, or the status light at the top right.";
+                    let again = "Open this again from More › App › Help.";
                     if all_set {
                         ui.label(RichText::new(format!("All set: this closes itself next time. {again}")).color(GREEN));
                     } else {
