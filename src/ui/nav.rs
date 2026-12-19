@@ -62,7 +62,8 @@ pub const AREAS: &[Area] = &[
             Sect { id: "bank", label: "Scene bank", help: &[], routes: &[
                 // CUT, MIX and the length, Wipe/Push/Dip/Stinger under ⋯ (usage
                 // audit rank 19), Fade to black set apart at the end; under
-                // them Preview, AUTO (greyed until it has rules), CC and ⟲ Back.
+                // them Preview, AUTO (greyed until it has rules), CC, ⟲ Back
+                // and, while recording, Replay.
                 "bank.scene", "bank.overflow", "bank.transition", "bank.ms", "bank.preview", "bank.cc",
                 "bank.ftb", "bank.auto", "main.rec.replay", "ctx.replay", "key.back",
                 // ⋯ also has the two extra outputs, ticked while on (and
@@ -104,13 +105,13 @@ pub const AREAS: &[Area] = &[
         Tab { id: "scenes", label: "Scenes", more: false, sections: &[
             Sect { id: "list", label: "Your scenes", help: &[Page::Scenes], routes: &["set.show.scenes", "set.scenes.defaults"] } ]},
         Tab { id: "switching", label: "Switching", more: false, sections: &[
-            Sect { id: "transition", label: "Transition and Preview", help: &[Page::Switching], routes: &["set.show.switching"] } ]},
+            // One page: its folds (Transition and Preview, Stinger, Fade to
+            // black, Instant replay) are found by ⌘K search.
+            Sect { id: "transition", label: "Transitions and replay", help: &[Page::Switching], routes: &["set.show.switching"] } ]},
         Tab { id: "program", label: "Program picture", more: true, sections: &[
             Sect { id: "picture", label: "Size, frame rate, background", help: &[Page::Program], routes: &["set.look.program"] } ]},
         Tab { id: "auto", label: "Auto-switching", more: true, sections: &[
             Sect { id: "rules", label: "Rules", help: &[Page::Switching], routes: &[] } ]},
-        Tab { id: "stinger", label: "Stinger & fade to black", more: true, sections: &[
-            Sect { id: "stinger", label: "Stinger and fade to black", help: &[Page::Switching], routes: &[] } ]},
     ]},
     Area { id: "sound", label: "Sound", icon: Icon::Wave, key: Some(4), tabs: &[
         Tab { id: "mixer", label: "Mixer", more: false, sections: &[
@@ -167,8 +168,7 @@ pub const AREAS: &[Area] = &[
             Sect { id: "rundown", label: "Rundown", help: &[Page::Rundown], routes: &["set.show.rundown"] },
             Sect { id: "macros", label: "Macros", help: &[Page::Macros], routes: &["set.show.macros"] },
             Sect { id: "prompter", label: "Teleprompter", help: &[Page::Prompter], routes: &["set.show.prompter"] },
-            Sect { id: "comments", label: "Viewer comments", help: &[Page::Comments], routes: &["set.show.comments"] },
-            Sect { id: "replay", label: "Replay", help: &[Page::Switching], routes: &[] } ]},
+            Sect { id: "comments", label: "Viewer comments", help: &[Page::Comments], routes: &["set.show.comments"] } ]},
         Tab { id: "app", label: "App", more: false, sections: &[
             Sect { id: "shows", label: "Shows", help: &[Page::General], routes: &["menu.show.switch", "menu.show.save_as", "set.modal.reset"] },
             Sect { id: "general", label: "General", help: &[Page::General], routes: &["set.general.general"] },

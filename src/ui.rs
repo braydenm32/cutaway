@@ -4432,13 +4432,10 @@ impl App {
                 }
             }
             ui.separator();
-            // Instant replay (was the header's Replay and its right-click menu).
-            ui.menu_button("⟲ Replay", |ui| self.replay_menu(ui));
-            ui.separator();
             // The two extra outputs, each a tick that shows whether it's on.
             self.output_toggles(ui);
             ui.separator();
-            if ui.button("Transition settings ›").on_hover_text("Scenes › Switching: the same transition and length, with directions and the dip colour").clicked() {
+            if ui.button("Transition settings ›").on_hover_text("Scenes › Switching: the same transition and length, with directions, the dip colour and the stinger").clicked() {
                 open_switching = true;
                 ui.close();
             }
@@ -4469,7 +4466,7 @@ impl App {
             // the Stream Deck: a slip off the transitions beside it can't
             // black out the show.
             let (r, step) = hold::hold_button(ui, ftb, REC_HOLD_SECS, HOLD_FILL);
-            r.on_hover_text("Hold for a second to fade the program, graphics and sound to black; click again to come back (the fade's length is in Scenes › More › Stinger & fade to black)");
+            r.on_hover_text("Hold for a second to fade the program, graphics and sound to black; click again to come back (the fade's length is in Scenes › Switching)");
             match step {
                 hold::HoldStep::Done => self.act(Action::Ftb(Toggle::On)),
                 hold::HoldStep::LetGo => self.toast("Hold Fade to black for a second to fade (a click alone does nothing)".into(), false),
@@ -4480,12 +4477,12 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         if open_switching {
-            self.go("scenes/switching/transition");
+            self.open_page(Section::Switching, Some("transition"));
         }
     }
 
-    /// Under the transitions: Preview, AUTO, CC and ⟲ Back. (Edit layout is
-    /// Show's second tab, and E.)
+    /// Under the transitions: Preview, AUTO, CC, ⟲ Back and, while
+    /// recording, Replay. (Edit layout is Show's second tab, and E.)
     fn bank_toggles(&mut self, ui: &mut egui::Ui) {
         let pv = self.cfg.transition.preview_mode;
         if ui.add(egui::Button::selectable(pv, "Preview")).on_hover_text(format!("Pick the next scene in preview, then Take{} or Cut{}", self.key_hint(Builtin::Take), self.key_hint(Builtin::CutPreview))).clicked() {
@@ -4537,6 +4534,35 @@ impl App {
                 self.toast(format!("Can't go back: {e}"), false);
             }
         }
+        self.bank_replay(ui);
+    }
+
+    /// Instant replay, while recording (it plays the recording back, so
+    /// there's nothing to replay before then): a click plays the last
+    /// seconds again as the settings say, or stops the replay that's
+    /// playing; a right-click picks slow motion, an angle or a length.
+    fn bank_replay(&mut self, ui: &mut egui::Ui) {
+        let recording = self.engine.as_ref().is_some_and(|e| e.is_recording());
+        let replaying = self.engine.as_ref().is_some_and(|e| e.replay.playing());
+        if !recording && !replaying {
+            return;
+        }
+        let b = if replaying {
+            ui.add(egui::Button::new(RichText::new("Stop replay").strong().color(Color32::WHITE)).fill(ON_AIR_DIM)).on_hover_text("A replay is playing on air: click to go back to live")
+        } else {
+            ui.add(egui::Button::new("Replay")).on_hover_text(format!(
+                "Instant replay: play the last {:.0} seconds again, on air{}. Right-click for slow motion, another camera or another length.",
+                self.cfg.replay.seconds,
+                if self.replay_slow { ", in slow motion" } else { "" }
+            ))
+        };
+        if b.clicked() {
+            let cmd = if replaying { crate::control::ReplayCmd::Stop } else { crate::control::ReplayCmd::Play { seconds: None, slow: self.replay_slow, angle: None } };
+            if let Err(e) = self.run_action(Action::Replay(cmd)) {
+                self.toast(e, true);
+            }
+        }
+        b.context_menu(|ui| self.replay_menu(ui));
     }
 
     /// Move the scene at `from` to before the one at `to` (the end: the

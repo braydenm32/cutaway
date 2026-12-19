@@ -574,7 +574,7 @@ impl SettingsUi {
             sel_picked: false,
             sel_audio_picked: false,
             mix_view: MixView::Mixer,
-            switch_view: SwitchView::Transition,
+            switch_view: SwitchView::Switching,
             syrin_volume: None,
             page_start: None,
             next_label: None,
@@ -714,7 +714,7 @@ impl SettingsUi {
     }
 
     /// Which part of the switching settings the page shows (Scenes ›
-    /// Switching, Auto-switching, Stinger & fade to black, or Replay).
+    /// Switching or Auto-switching).
     pub fn set_switch_view(&mut self, v: SwitchView) {
         self.switch_view = v;
     }
