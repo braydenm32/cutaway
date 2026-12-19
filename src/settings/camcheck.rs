@@ -239,18 +239,25 @@ impl SettingsUi {
         let b = ui.add_enabled(!cams.is_empty(), egui::Button::new("Check cameras…"));
         let b = if cams.is_empty() { b.on_disabled_hover_text("Once your cameras are running (Apply), this checks their pictures.") } else { b.on_hover_text("Measures each camera's picture and a white page held in front of it, and says what to change so they match. Changes nothing itself.") };
         if b.clicked() {
-            self.camcheck = Some(CamCheck {
-                stage: Stage::Setup,
-                reference: cams[0],
-                cams,
-                use_page: true,
-                readings: Default::default(),
-                only: None,
-                when: String::new(),
-                marked: HashSet::new(),
-                pending: None,
-            });
+            self.start_camcheck(info);
         }
+    }
+
+    /// Open the check at its first step (the button above, the status
+    /// light's Checks and the guide). With no camera running it says so.
+    pub(super) fn start_camcheck(&mut self, info: &SettingsContext) {
+        let cams = checkable(&self.draft.sources, &info.slots);
+        self.camcheck = Some(CamCheck {
+            stage: Stage::Setup,
+            reference: cams.first().copied().unwrap_or(0),
+            cams,
+            use_page: true,
+            readings: Default::default(),
+            only: None,
+            when: String::new(),
+            marked: HashSet::new(),
+            pending: None,
+        });
     }
 
     /// The check, in place of the list of sources while it's open.

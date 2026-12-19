@@ -77,6 +77,11 @@ pub(super) struct Entry {
     pub text: String,
 }
 
+/// What the pre-show check is and what its tick does: the help beside the
+/// tick, under the status light (top right). Not on a page, so not in the table below; ⌘K
+/// search finds the check by its name (ui/search.rs).
+pub(super) const PRE_SHOW_CHECK: &str = "Off unless you turn it on. When it's on, before you record or go live, Cutaway runs the pre-show check first: that every source has a picture, the inputs have sound, the disk has room, the encoders start together and the stream servers answer. Anything wrong is listed, and you can still go ahead. Separately, while you record, Cutaway warns you if the recording has no sound for 45 seconds.";
+
 /// Every (page, name) in `for_page`, read from this file's own table, so the list can't fall out of step with it.
 pub(super) fn entries() -> &'static [Entry] {
     static ALL: OnceLock<Vec<Entry>> = OnceLock::new();
@@ -201,7 +206,6 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         // ---- General & shows
         (General, "Interface size") => "Makes everything in Cutaway's window bigger or smaller: text, buttons and monitors. Handy on a big screen across the room, or a small laptop. It changes when you let go of the slider. It's this computer's setting: switching shows leaves it as it is.",
         (General, "Ask before") => "Asks you to confirm before a live stream ends, so a stray click or key can't end the show. A recording is always protected: hold the REC pill (top right) for a second to stop it, and its key (Cmd/Ctrl+R) asks first. Taps that can't be taken back, such as fade to black and turning a mic off while live, take a one-second hold on the desk, the phone and the Stream Deck.",
-        (General, "Pre-show check") => "Off unless you turn it on: More › App › General, Pre-show check. When it's on, before you record or go live, Cutaway checks that every source has a picture, the inputs have sound, the disk has room, the encoders start together and the stream servers answer. Anything wrong is listed, and you can still go ahead. You can also run it by hand from the status light (top right). Separately, while you record, Cutaway warns you if the recording has no sound for 45 seconds.",
         (General, "Updates") => "When Cutaway starts, it asks GitHub whether there's a newer release and tells you if there is, with a blue dot on More in the rail (nothing about you or your show is sent). Update now in More › App › Updates & about downloads it and puts it in. With the second box ticked, Cutaway downloads it by itself and puts it in the next time you close Cutaway, keeping your settings and shows.",
 
         // ---- Video sources

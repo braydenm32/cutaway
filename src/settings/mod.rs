@@ -210,6 +210,11 @@ pub fn light_setting(page: Section, label: &str) {
     help::find_target(page, label);
 }
 
+/// What the pre-show check's tick does (drawn under the status light).
+pub fn pre_show_check_help() -> &'static str {
+    help::PRE_SHOW_CHECK
+}
+
 /// The old window's groups: name, what was in it, and its first page.
 pub fn old_groups() -> impl Iterator<Item = (&'static str, &'static str, Section)> {
     Group::ALL.into_iter().map(|g| (g.label(), g.summary(), g.sections()[0]))
@@ -437,6 +442,9 @@ pub struct SettingsUi {
     lut_check: Option<(PathBuf, Result<String, String>)>,
     /// Sources › All sources › Check cameras, while it's open.
     camcheck: Option<camcheck::CamCheck>,
+    /// Check cameras was asked for from elsewhere (the status light, the
+    /// guide): it opens when Sources › All sources is next drawn.
+    camcheck_wanted: bool,
     /// The virtual PTZ preset picked in the picture: (source, preset).
     sel_preset: Option<(usize, usize)>,
     /// The bottom bar's height, as last drawn.
@@ -567,6 +575,7 @@ impl SettingsUi {
             resolve_note: None,
             lut_check: None,
             camcheck: None,
+            camcheck_wanted: false,
             sel_preset: None,
             bar_h: 48.0,
             last_live: None,
@@ -722,6 +731,12 @@ impl SettingsUi {
     /// Which part of the sources the page shows (the Sources area's tab).
     /// The part of More › Control or More › App's General page its
     /// section shows ("remote", "streamdeck", "osc"; "shows"), or all.
+    /// Open Check cameras the next time Sources › All sources is drawn, as
+    /// its button there does (the status light's Checks, the guide).
+    pub fn want_camcheck(&mut self) {
+        self.camcheck_wanted = true;
+    }
+
     pub fn set_part_only(&mut self, part: Option<&'static str>) {
         self.part_only = part;
     }
@@ -1205,7 +1220,7 @@ impl SettingsUi {
             self.settings_file(ui, info);
             return;
         }
-        title(ui, "General", "The window, safety checks and updates.");
+        title(ui, "General", "The window, asking before a stream ends, and updates.");
         egui::Grid::new("general").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Interface size");
             ui.add(egui::Slider::new(&mut self.draft.ui.scale, 0.75..=2.0).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
@@ -1214,9 +1229,6 @@ impl SettingsUi {
             // yes (keys), so only the stream has a choice here.
             label(ui, "Ask before");
             ui.checkbox(&mut self.draft.ui.confirm_end_stream, "ending a live stream");
-            ui.end_row();
-            label(ui, "Pre-show check");
-            ui.checkbox(&mut self.draft.ui.check_before_start, "before recording or going live");
             ui.end_row();
             label(ui, "Updates");
             ui.vertical(|ui| {

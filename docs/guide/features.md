@@ -69,7 +69,8 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   back to it when it's plugged in again. Plug one into another port and its
   source finds it by name, or takes the one camera of that kind no other
   source uses, so check the pictures once before the show.
-- **Check cameras:** in **Sources › All sources**, **Check cameras…** reads each
+- **Check cameras:** in **Sources › All sources** (and under the status light's
+  **Checks**, beside the Pre-show check), **Check cameras…** reads each
   camera's picture, and a sheet of white paper you hold in front of it, and
   says in plain words what to change on each camera so they all match:
   colour, brightness, flicker under room lights, black level, focus and
@@ -638,7 +639,10 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   starts every encoder the show needs at the same time (program, each
   recorded source, the stream), so a graphics card that runs out of encoders
   shows up here, not as an empty file after the show. It warns when only the
-  software encoder is there for more than one 1080p file. It can run
-  automatically before recording or going live.
+  software encoder is there for more than one 1080p file. It has one name
+  and one home: click the status light (top right) and it's under
+  **Checks**, beside **Check cameras…**, with the tick **Run it by itself
+  before recording or going live** (off unless you turn it on). Search (⌘K)
+  finds it as "pre-show check", "precheck" or "before you start".
 
 ![Pre-show check](../precheck.png)

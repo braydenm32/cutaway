@@ -588,7 +588,7 @@ function renderTop(s) {
   const pc = s.precheck, box = $('check');
   if (pc) {
     lastCheck = pc;
-    const what = pc.then === 'record' ? 'Before recording' : pc.then === 'live' ? 'Before going live' : 'Pre-show check';
+    const what = pc.then === 'record' ? 'Pre-show check: before recording' : pc.then === 'live' ? 'Pre-show check: before going live' : 'Pre-show check';
     const lines = pc.items.map(i => (i.level === 'fail' ? '✖ ' : '⚠ ') + i.what + ': ' + i.detail);
     const done = pc.waiting === 0;
     const next = !done ? 'Checking' + (pc.waiting ? ' (contacting ' + pc.waiting + ' stream server' + (pc.waiting > 1 ? 's' : '') + ')' : '') + '…'
