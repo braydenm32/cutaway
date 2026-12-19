@@ -64,9 +64,18 @@ pub(super) struct Hit {
 /// Old Settings pages split across tabs: the section for each setting that
 /// isn't on its page's home (shell::home_of). Folded parts are placed by
 /// the part they're in (PART_HOME, help::part_of).
+/// Names things had before, which nothing on screen says any more: typed
+/// into ⌘K, they still find the thing under its name now. (What was typed,
+/// what it's called now, where it is.)
+const OLD_NAMES: &[(&str, &str, &str)] = &[
+    ("virtual PTZ camera, vptz", "Close-up you aim", "sources/closeups/split"),
+    ("auto-framing, auto-framed close-up, autoframe, face tracking", "Close-up that follows people", "sources/closeups/framing"),
+    ("camera controls", "Close-ups & PTZ panel", "show/switch/column"),
+];
+
 const SETTING_HOME: &[(Section, &str, &str)] = &[
     // Sources › Close-ups & PTZ
-    (Section::Sources, "Cut from", "sources/closeups/split"),
+    (Section::Sources, "Close-up of", "sources/closeups/split"),
     (Section::Sources, "Zoom limit", "sources/closeups/split"),
     (Section::Sources, "Moves to presets take", "sources/closeups/ptz"),
     (Section::Sources, "Controlled by", "sources/closeups/ptz"),
@@ -316,6 +325,13 @@ pub(super) fn search(query: &str, max: usize) -> Vec<Hit> {
             let mut h = page_hit(page, label);
             h.title = format!("{label} ({summary})");
             push(h, &mut out);
+        }
+    }
+    // (Things by a name they used to have.)
+    for (old, now, path) in OLD_NAMES {
+        if let (true, Some(p)) = (has(old), at(path)) {
+            let note = (p.0 == 0).then(|| format!("{now}: {}.", on_show(AREAS[p.0].tabs[p.1].sections[p.2].id)));
+            push(Hit { title: now.to_string(), place: breadcrumb(p), go: Go::Place { at: p, part: None, light: None }, note, setting: None }, &mut out);
         }
     }
     // 3. The desk's buttons and controls, and the other ways in.
@@ -665,8 +681,17 @@ mod tests {
         for (part, path) in PART_HOME {
             assert!(at(path).is_some(), "{part}: {path} isn't a place");
         }
+        for (old, _, path) in OLD_NAMES {
+            assert!(at(path).is_some(), "{old}: {path} isn't a place");
+        }
+        // Names nothing on screen says any more still find the thing.
+        let finds = |q: &str, title: &str| search(q, 8).iter().any(|h| h.title == title);
+        assert!(finds("virtual ptz", "Close-up you aim"));
+        assert!(finds("auto-framed", "Close-up that follows people"));
+        assert!(finds("auto-framing", "Close-up that follows people"));
+        assert!(finds("camera controls", "Close-ups & PTZ panel"));
         // A sample, by hand.
-        assert_eq!(breadcrumb(setting_at(Section::Sources, "Follow").0), "Sources › Close-ups & PTZ › Auto-framing");
+        assert_eq!(breadcrumb(setting_at(Section::Sources, "Follow").0), "Sources › Close-ups & PTZ › Close-ups that follow people");
         assert_eq!(setting_at(Section::Mixing, "Ducking").1, Some("mix_duck"));
         // Quality and files is one page: a setting in a fold goes to the page, with its fold opened.
         assert_eq!(setting_at(Section::Recording, "Timecode"), (at("record/recording/quality").unwrap(), Some("rec_editing")));

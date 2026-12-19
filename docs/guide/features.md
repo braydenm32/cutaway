@@ -75,11 +75,12 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   colour, brightness, flicker under room lights, black level, focus and
   grain. It only gives advice and nothing leaves your computer. See
   [Checking your cameras match](sources.md#checking-your-cameras-match).
-- **Auto-framing:** a virtual close-up cut from one wide (ideally 4K)
-  camera that follows the people in it — everyone, the closest person, or
+- **Close-ups that follow people:** a close-up of part of one wide (ideally
+  4K) camera that follows the people in it — everyone, the closest person, or
   whoever is on the left, in the middle or on the right — and glides to a
-  new framing like a camera operator. It's a source like any other: switch
-  it, record it, key it.
+  new shot like a camera operator. It's a source like any other: switch
+  it, record it, key it. Its tile says **FOLLOWING** and who (on a small
+  tile just **FOLLOWING**); **AUTO** only ever means auto switching.
 - **Background removal without a green screen:** cut the people out of any
   source and put them over slides, a background image or another camera.
 - **Frame fixes per source:** crop, mirror, brightness, contrast, saturation,
@@ -91,21 +92,29 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   itself (Safari on iPhone, Chrome on Android). See
   [Phone cameras](sources.md#phone-cameras).
 - **PTZ cameras:** pan, tilt, zoom and presets for cameras that speak VISCA
-  (over IP, TCP or UDP) or NDI, from a joystick in the PTZ panel, the
+  (over IP, TCP or UDP) or NDI, from a joystick in the **Close-ups & PTZ** panel on Show, the
   phone remote, the Stream Deck, MIDI and OSC. In the panel, **Save here ▾**
   keeps the current shot as a preset, and **⌂ Home** sits on its own row,
   away from Zoom out: while that camera is on air it takes a one-second
-  hold, and a virtual camera's **↶ Undo Home** glides back to the shot it had.
-- **Close-ups you aim (virtual PTZ):** a camera operator inside one wide (ideally 4K) camera:
-  pan, tilt and zoom around its picture, with presets it glides to. Frame
+  hold, and a close-up's **↶ Undo Home** glides back to the shot it had.
+  "PTZ" always means a real, motorised camera; the picture taken from part
+  of a wider camera is always a "close-up".
+- **Close-ups you aim:** a camera operator inside one wide (ideally 4K) camera:
+  pan, tilt and zoom around its picture, with presets it glides to. Aim
   the presets in Sources › Close-ups & PTZ by dragging boxes on the wide picture; it starts
   on preset 1.
+- **Which one do I want?** The top of **Sources › Close-ups & PTZ** says it
+  in four lines, each with the button that starts it: **Split into
+  close-ups…** (two or three people share one camera), **＋ Close-up you
+  aim**, **＋ Close-up that follows people**, and **A real PTZ camera ›**
+  (a motorised camera on your network). **✕** closes the card for good;
+  **Which one?** on the box below brings it back.
 - **Split a camera into close-ups:** **Sources › Close-ups & PTZ** walks you
   through it: pick the camera and **＋ 2 close-ups** or **＋ 3 close-ups**, drag
   each box onto a person, then **Apply (restarts cameras)** on the bar at the
   bottom. (**⋯** on a camera's tile, right-click
-  it, or **Split…** under the list in Sources › All sources do the same.) Each
-  person gets a virtual PTZ camera of their own ("Cam 1 left", "Cam 1
+  it, or **Split into close-ups…** under the list in Sources › All sources do the same.) Each
+  person gets a close-up you aim of their own ("Cam 1 left", "Cam 1
   right"…), with a box on the wide picture to drag onto them and a name
   title to fill in. Each records to its own file, ready for the edit, or,
   lighter, as a crop of the wide camera's file in the editor timelines
@@ -114,7 +123,8 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   is 1080p), so it stays sharp and is cheap to cut out. Applying also adds
   a scene "Cam 1: both" (or "all three") with the close-ups side by side,
   unless a scene of that name is already there. Split a camera that has
-  close-ups already and the button says **Replace the close-ups**: the new
+  close-ups already and the button says **Replace the close-ups with 2**
+  (or 3), on its tile's **⋯** too: the new
   ones take their place (and their names), rather than adding "Cam 1 left
   2". A close-up set far bigger than the picture it really holds (a 4K file
   of a part of a 1080p camera) gets a ⚠ in Sources, and a note when you
@@ -122,7 +132,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
 - **Lists work the same everywhere:** video sources, audio inputs, graphics,
   stream destinations, rundown segments and macros all have the same buttons
   under the list: **＋ Add**, **Duplicate**, **Remove**, **↑** and **↓**
-  (then any of their own, like **Split…**). In Sources › All sources, **＋ Add**
+  (then any of their own, like **Split into close-ups…**). In Sources › All sources, **＋ Add**
   is a menu of every kind of source: **Camera or capture card** (the next
   one not in use yet), **Screen, window or app**, **Phone camera**, a single
   **Close-up you aim** or **Close-up that follows people**, **Network feed
@@ -137,8 +147,8 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   or changed in a way that restarts it, shows once you press **Apply
   (restarts cameras)** on the bar at the bottom.
 - **The Sources area** has tabs: **All sources** (every source, with **If it drops
-  while on air** first), **Close-ups & PTZ** (close-ups cut from a camera,
-  auto-framing and PTZ cameras), **People & names**, and under **More ▾**
+  while on air** first), **Close-ups & PTZ** (close-ups you aim, close-ups that
+  follow people and PTZ cameras), **People & names**, and under **More ▾**
   **Guests**, **Network & phone feeds** (SRT, RTMP, NDI, phone cameras) and
   **Media & playlists** (media players, with ⏮ ⏯ ⏭ ⟲ for the one picked). It
   remembers the source you had picked, by name, on this computer. A source's

@@ -29,7 +29,7 @@ impl SourceKind {
     /// ("Network feed") and are picked under it.
     const MENU: [(&'static str, &'static [SourceKind]); 4] = [
         ("Cameras and screens", &[SourceKind::Device, SourceKind::Screen, SourceKind::Phone]),
-        ("Close-ups cut from another source", &[SourceKind::VirtualPtz, SourceKind::Framed]),
+        ("Close-ups of part of a camera", &[SourceKind::VirtualPtz, SourceKind::Framed]),
         ("From the network", &[SourceKind::SrtListen, SourceKind::Ndi]),
         ("Other", &[SourceKind::Media, SourceKind::Test]),
     ];
@@ -180,6 +180,17 @@ fn is_wide(s: &SourceConfig) -> bool {
     !matches!(SourceKind::of(&s.device), SourceKind::Framed | SourceKind::VirtualPtz | SourceKind::Media | SourceKind::Guest)
 }
 
+/// Where Close-ups & PTZ keeps the camera chosen under From.
+const CLOSEUP_FROM: &str = "closeup_from";
+
+/// A split's button: making close-ups, or (on a camera that has some,
+/// which the new ones replace) saying so. The same words everywhere.
+pub(super) fn split_text(replaces: bool, n: usize) -> String {
+    if replaces { format!("Replace the close-ups with {n}") } else { format!("Into {n} close-ups") }
+}
+
+/// Why a close-up can't be added yet.
+const NEEDS_A_CAMERA: &str = "Add the camera it's a close-up of first.";
 /// The hover on every ＋ Phone camera.
 const PHONE_ADD_TIP: &str = "A phone joins by scanning a QR code. Phones join through the guest link, so this switches Guests on if it's off.";
 /// Said once when adding a phone camera switched Guests on.
@@ -232,7 +243,10 @@ impl SettingsUi {
                     });
                 });
             }
-            SourcesView::CloseUps => self.closeup_guide(ui),
+            SourcesView::CloseUps => {
+                self.which_closeup_card(ui);
+                self.closeup_guide(ui);
+            }
             SourcesView::Network => hint(ui, "Pictures that arrive over the network: OBS or an encoder (SRT, RTMP), NDI from another computer, or a phone's camera."),
             SourcesView::Media => hint(ui, "Videos and pictures that play as a source: an intro, a loop behind the titles, a clip to cut to."),
         }
@@ -301,7 +315,7 @@ impl SettingsUi {
     }
 
     /// ＋ Add (a menu of every kind of source), Duplicate, Remove, ↑ ↓ and
-    /// Split… under the full list.
+    /// Split into close-ups… under the full list.
     fn camera_list_buttons(&mut self, ui: &mut egui::Ui) {
         let n = self.draft.sources.len();
         let mut add = None;
@@ -334,13 +348,13 @@ impl SettingsUi {
             if ui.button("Phone camera").on_hover_text(PHONE_ADD_TIP).clicked() {
                 add = Some(SourceKind::Phone);
             }
-            group(ui, false, "A close-up cut from a camera");
+            group(ui, false, "Close-ups of part of a camera");
             for (kind, text, tip) in [
-                (SourceKind::VirtualPtz, "Close-up you aim", "One close-up of part of a camera's picture, which you aim and zoom yourself (a virtual PTZ camera). For one of each person at once, use Split…"),
-                (SourceKind::Framed, "Close-up that follows people", "One close-up of part of a camera's picture that finds the people and follows them (auto-framing)"),
+                (SourceKind::VirtualPtz, "Close-up you aim", "One close-up of part of a camera's picture, which you aim and zoom yourself. For one of each person at once, use Split into close-ups…"),
+                (SourceKind::Framed, "Close-up that follows people", "One close-up of part of a camera's picture that finds the people and follows them by itself"),
             ] {
                 let b = ui.add_enabled(has_wide, egui::Button::new(text));
-                let b = if has_wide { b.on_hover_text(tip) } else { b.on_disabled_hover_text("Add the camera it's cut from first.") };
+                let b = if has_wide { b.on_hover_text(tip) } else { b.on_disabled_hover_text(NEEDS_A_CAMERA) };
                 if b.clicked() {
                     add = Some(kind);
                 }
@@ -396,21 +410,20 @@ impl SettingsUi {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             let sel = self.draft.sources.get(self.sel_source).map(|s| s.name.clone()).unwrap_or_default();
             let cuts = self.draft.sources.iter().filter(|c| c.virtual_ptz_of().is_some_and(|f| f.trim().eq_ignore_ascii_case(sel.trim()))).count();
-            ui.menu_button("Split…", |ui| {
+            ui.menu_button("Split into close-ups…", |ui| {
                 ui.label(RichText::new("Close-ups of the people in it, each its own source").color(TEXT_DIM).size(TEXT_BODY));
                 if cuts > 0 {
                     ui.label(RichText::new(format!("It has {cuts} close-ups already: these replace them.")).color(TEXT_DIM).size(TEXT_BODY));
                 }
                 for n in [2, 3] {
-                    let text = if cuts > 0 { format!("Replace the close-ups with {n}") } else { format!("Into {n} close-ups") };
-                    if ui.button(text).clicked() {
+                    if ui.button(split_text(cuts > 0, n)).clicked() {
                         self.split_source(self.sel_source, n);
                         ui.close();
                     }
                 }
             })
             .response
-            .on_hover_text("Make close-ups of the people in this camera (virtual PTZ cameras), to frame on its picture");
+            .on_hover_text("Make a close-up of each person in this camera, to aim on its picture");
         });
     }
 
@@ -451,7 +464,7 @@ impl SettingsUi {
         }
     }
 
-    /// One close-up (not a Split… set) cut from the picked source if it
+    /// One close-up (not a Split into close-ups… set) cut from the picked source if it
     /// can be, else from the first camera.
     fn add_close_up(&mut self, kind: SourceKind) {
         let picked = self.draft.sources.get(self.sel_source).filter(|s| is_wide(s));
@@ -487,49 +500,159 @@ impl SettingsUi {
         self.sel_picked = true;
     }
 
-    /// Close-ups & PTZ: a close-up of each person from one camera, in
-    /// three steps (forensics guide #5), using Split….
-    fn closeup_guide(&mut self, ui: &mut egui::Ui) {
-        let wides: Vec<(usize, String, usize)> = self
-            .draft
+    /// The cameras a close-up can be made from: (place in the list, name,
+    /// how many close-ups it has of either kind, how many of them are the
+    /// ones you aim, which a new split replaces).
+    fn closeup_wides(&self) -> Vec<(usize, String, usize, usize)> {
+        let of = |from: Option<&str>, name: &str| from.is_some_and(|f| f.trim().eq_ignore_ascii_case(name.trim()));
+        self.draft
             .sources
             .iter()
             .enumerate()
             .filter(|(_, s)| is_wide(s))
             .map(|(i, s)| {
-                let cuts = self.draft.sources.iter().filter(|c| c.virtual_ptz_of().or(c.framed_from()).is_some_and(|f| f.trim().eq_ignore_ascii_case(s.name.trim()))).count();
-                (i, s.name.clone(), cuts)
+                let aimed = self.draft.sources.iter().filter(|c| of(c.virtual_ptz_of(), &s.name)).count();
+                let following = self.draft.sources.iter().filter(|c| of(c.framed_from(), &s.name)).count();
+                (i, s.name.clone(), aimed + following, aimed)
             })
-            .collect();
+            .collect()
+    }
+
+    /// The camera Close-ups & PTZ splits: the one chosen under From, else
+    /// the one picked in the list if it can be, else the widest picture.
+    fn closeup_from(&self, ui: &egui::Ui, wides: &[(usize, String, usize, usize)]) -> usize {
+        ui.data(|d| d.get_temp(egui::Id::unique(CLOSEUP_FROM))).filter(|i| wides.iter().any(|w| w.0 == *i)).unwrap_or_else(|| {
+            wides.iter().find(|w| w.0 == self.sel_source).map(|w| w.0).unwrap_or_else(|| wides.iter().max_by_key(|w| self.draft.sources[w.0].width).map(|w| w.0).unwrap_or(0))
+        })
+    }
+
+    /// Close-ups & PTZ, "Which one do I want?": the four ways to a tighter
+    /// picture, one line each, with the button that starts it (the same
+    /// as Split into close-ups…, ＋ Add and the PTZ part do). Closed with
+    /// ✕, which is remembered; "Which one?" on the box below opens it again.
+    fn which_closeup_card(&mut self, ui: &mut egui::Ui) {
+        if self.original.ui.hide_closeup_help {
+            return;
+        }
+        let wides = self.closeup_wides();
+        let from = self.closeup_from(ui, &wides);
+        let (from_name, aimed) = wides.iter().find(|w| w.0 == from).map(|w| (w.1.clone(), w.3)).unwrap_or_default();
+        let has_wide = !wides.is_empty();
+        // A camera whose PTZ part can be turned on: the one picked, else the first.
+        let steerable = |s: &SourceConfig| is_wide(s) && can_have_ptz(SourceKind::of(&s.device));
+        let ptz_cam = self.draft.sources.get(self.sel_source).filter(|s| steerable(s)).map(|_| self.sel_source).or_else(|| self.draft.sources.iter().position(steerable));
+        let mut split = None;
+        let mut add = None;
+        let mut set_up_ptz = false;
+        let mut hide = false;
         egui::Frame::new().fill(RAISED).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width().min(760.0));
-            ui.label(RichText::new("Two or three people in one camera? Give each a close-up of their own").strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Which one do I want?").strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new(RichText::new("✕").color(TEXT_DIM)).frame(false)).on_hover_text("Hide this. \"Which one?\" below brings it back").clicked() {
+                        hide = true;
+                    }
+                });
+            });
+            ui.add_space(2.0);
+            // (Buttons that show as buttons on the card's own grey.)
+            ui.visuals_mut().widgets.inactive.weak_bg_fill = LINE;
+            egui::Grid::new("which_closeup").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
+                ui.add_enabled_ui(has_wide, |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    ui.menu_button("Split into close-ups…", |ui| {
+                        ui.label(RichText::new(format!("From {from_name} (change it under From, below)")).color(TEXT_DIM).size(TEXT_BODY));
+                        if aimed > 0 {
+                            ui.label(RichText::new(format!("It has {aimed} close-ups already: these replace them.")).color(TEXT_DIM).size(TEXT_BODY));
+                        }
+                        for n in [2, 3] {
+                            if ui.button(split_text(aimed > 0, n)).clicked() {
+                                split = Some(n);
+                                ui.close();
+                            }
+                        }
+                    })
+                    .response
+                    .on_disabled_hover_text(NEEDS_A_CAMERA);
+                });
+                hint(ui, "Two or three people share one camera, and each should have a picture of their own.");
+                ui.end_row();
+                for (kind, text, when) in [
+                    (SourceKind::VirtualPtz, "Close-up you aim", "One extra shot of part of a camera, which you point and zoom yourself and save as presets."),
+                    (SourceKind::Framed, "Close-up that follows people", "One extra shot that finds the people in a camera and keeps them in the picture by itself."),
+                ] {
+                    if ui.add_enabled(has_wide, egui::Button::new(format!("＋ {text}"))).on_disabled_hover_text(NEEDS_A_CAMERA).clicked() {
+                        add = Some(kind);
+                    }
+                    hint(ui, when);
+                    ui.end_row();
+                }
+                if ui.button("A real PTZ camera ›").on_hover_text("Add the camera in Sources › All sources, then turn on its PTZ camera control there. This opens it for the camera picked").clicked() {
+                    set_up_ptz = true;
+                }
+                hint(ui, "A motorised camera on your network: Cutaway pans, tilts and zooms the camera itself.");
+                ui.end_row();
+            });
+        });
+        ui.add_space(8.0);
+        if let Some(n) = split {
+            self.split_source(from, n);
+        }
+        if let Some(kind) = add {
+            self.add_close_up(kind);
+        }
+        if set_up_ptz {
+            // (With no camera yet, All sources is where one is added.)
+            if let Some(i) = ptz_cam {
+                self.sel_source = i;
+                self.sel_picked = true;
+                super::help::open_part(&format!("{:?}", ("ptz", i)));
+            }
+            self.pending = Some(SettingsAction::Go("sources/cameras/list"));
+        }
+        if hide {
+            self.pending = Some(SettingsAction::CloseupHelp(false));
+        }
+    }
+
+    /// Close-ups & PTZ: a close-up of each person from one camera, in
+    /// three steps (forensics guide #5), using Split into close-ups….
+    fn closeup_guide(&mut self, ui: &mut egui::Ui) {
+        let wides = self.closeup_wides();
+        let help_hidden = self.original.ui.hide_closeup_help;
+        let mut show_help = false;
+        egui::Frame::new().fill(RAISED).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width().min(760.0));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Two or three people in one camera? Give each a close-up of their own").strong());
+                if help_hidden && ui.add(egui::Button::new(RichText::new("Which one?").size(TEXT_SMALL).color(ACCENT)).frame(false)).on_hover_text("The kinds of close-up and PTZ camera, and when to use each").clicked() {
+                    show_help = true;
+                }
+            });
             ui.label(RichText::new("1. Pick the camera and how many people.  2. Drag each box on its picture onto a person.  3. Apply: the close-ups start, with a scene of them side by side.").color(TEXT_DIM).size(TEXT_BODY));
             ui.add_space(4.0);
             if wides.is_empty() {
                 hint(ui, "Add a camera in All sources first.");
                 return;
             }
-            let id = ui.scope_id().with("closeup_from");
-            let mut from: usize = ui.data(|d| d.get_temp(id)).filter(|i| wides.iter().any(|w| w.0 == *i)).unwrap_or_else(|| {
-                // The one picked, if it can be, else the widest picture.
-                wides.iter().find(|w| w.0 == self.sel_source).map(|w| w.0).unwrap_or_else(|| wides.iter().max_by_key(|w| self.draft.sources[w.0].width).map(|w| w.0).unwrap_or(0))
-            });
+            let mut from = self.closeup_from(ui, &wides);
             ui.horizontal_wrapped(|ui| {
                 ui.label("From");
                 let shown = wides.iter().find(|w| w.0 == from).map(|w| w.1.clone()).unwrap_or_default();
                 egui::ComboBox::from_id_salt("closeup_from_combo").selected_text(shown).width(180.0).show_ui(ui, |ui| {
-                    for (i, name, cuts) in &wides {
+                    for (i, name, cuts, _) in &wides {
                         let text = if *cuts > 0 { format!("{name} ({cuts} close-ups)") } else { name.clone() };
                         ui.selectable_value(&mut from, *i, text);
                     }
                 });
-                let has = wides.iter().find(|w| w.0 == from).map(|w| w.2).unwrap_or(0) > 0;
+                // (A split replaces the close-ups you aim, not one that follows people.)
+                let has = wides.iter().find(|w| w.0 == from).map(|w| w.3).unwrap_or(0) > 0;
                 for n in [2, 3] {
                     let (text, tip) = if has {
-                        (format!("Replace the close-ups with {n}"), format!("{n} close-ups in place of the ones it has, one box per person to drag into place"))
+                        (split_text(true, n), format!("{n} close-ups in place of the ones it has, one box per person to drag into place"))
                     } else {
-                        (format!("＋ {n} close-ups"), format!("{n} virtual PTZ cameras cut from it, one box per person to drag into place"))
+                        (format!("＋ {n} close-ups"), format!("{n} close-ups you aim, one box per person to drag into place"))
                     };
                     let b = egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT.gamma_multiply(0.55));
                     if ui.add(b).on_hover_text(tip).clicked() {
@@ -537,8 +660,11 @@ impl SettingsUi {
                     }
                 }
             });
-            ui.data_mut(|d| d.insert_temp(id, from));
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique(CLOSEUP_FROM), from));
         });
+        if show_help {
+            self.pending = Some(SettingsAction::CloseupHelp(true));
+        }
     }
 
     fn source_detail(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
@@ -632,10 +758,11 @@ impl SettingsUi {
                     for &k in kinds.iter() {
                         let (on, text) = if k.is_network_feed() { (kind.is_network_feed(), "Network feed (SRT or RTMP)") } else { (k == kind, k.label()) };
                         let resp = ui.selectable_label(on, text);
-                        // The old names, for anyone who learned them (the technical term is in the hover).
+                        // (The old names, virtual PTZ camera and auto-framed
+                        // close-up, are still found by ⌘K: ui/search.rs.)
                         let resp = match k {
-                            SourceKind::VirtualPtz => resp.on_hover_text("Virtual PTZ camera: a shot cut from a wide camera that you aim with presets"),
-                            SourceKind::Framed => resp.on_hover_text("Auto-framed close-up: a shot cut from a wide camera that follows the people"),
+                            SourceKind::VirtualPtz => resp.on_hover_text("A shot of part of a wide camera that you aim yourself, with presets to go back to"),
+                            SourceKind::Framed => resp.on_hover_text("A shot of part of a wide camera that finds the people and follows them by itself"),
                             _ => resp,
                         };
                         if resp.clicked() && !on {
@@ -800,7 +927,7 @@ impl SettingsUi {
                 }
                 SourceKind::Framed => {
                     let from = src.framed_from().unwrap_or("").to_string();
-                    label(ui, "Cut from");
+                    label(ui, "Close-up of");
                     egui::ComboBox::from_id_salt("frame_from").selected_text(if from.is_empty() { "choose…" } else { &from }).width(240.0).show_ui(ui, |ui| {
                         if wides.is_empty() {
                             ui.label(RichText::new("Add the wide camera first").color(TEXT_DIM));
@@ -819,7 +946,7 @@ impl SettingsUi {
                 }
                 SourceKind::VirtualPtz => {
                     let from = src.virtual_ptz_of().unwrap_or("").to_string();
-                    label(ui, "Cut from");
+                    label(ui, "Close-up of");
                     egui::ComboBox::from_id_salt("vptz_from").selected_text(if from.is_empty() { "choose…" } else { &from }).width(240.0).show_ui(ui, |ui| {
                         if wides.is_empty() {
                             ui.label(RichText::new("Add the wide camera first").color(TEXT_DIM));
@@ -966,7 +1093,7 @@ impl SettingsUi {
             }
             SourceKind::Framed => {
                 if let Some(p) = crate::platform::vision::problem() {
-                    ui.label(RichText::new(format!("⚠ Auto-framing isn't available here: {p}. The whole picture is shown instead.")).color(AMBER));
+                    ui.label(RichText::new(format!("⚠ Following people isn't available here: {p}. The whole picture is shown instead.")).color(AMBER));
                 }
                 let from = src.framed_from().unwrap_or("the wide camera");
                 hint(ui, &format!(
@@ -976,7 +1103,7 @@ impl SettingsUi {
             }
             SourceKind::VirtualPtz => {
                 let from = src.virtual_ptz_of().unwrap_or("the wide camera");
-                hint(ui, &format!("A camera operator inside {from}: pan, tilt and zoom with the PTZ panel, the Stream Deck or the remote, and save shots as presets it glides to."));
+                hint(ui, &format!("A camera operator inside {from}: pan, tilt and zoom with the Close-ups & PTZ panel on Show, the Stream Deck or the remote, and save shots as presets it glides to."));
             }
             SourceKind::SrtCall => hint(ui, "Cutaway connects to an SRT listener (a receiver, an encoder or a relay) and pulls its stream. If the sender uses a passphrase, add &passphrase=… to the address."),
             SourceKind::Phone | SourceKind::Guest => {
@@ -1265,9 +1392,9 @@ fn ptz_editor(ui: &mut egui::Ui, p: &mut crate::config::PtzConfig, is_virtual: b
     hint(
         ui,
         if is_virtual {
-            "Drag each preset's box on the picture above (scroll to zoom), or frame a shot with the PTZ panel and right-click a preset there to Save it. It starts on preset 1; presets are recalled with a smooth move."
+            "Drag each preset's box on the picture above (scroll to zoom), or aim a shot with the Close-ups & PTZ panel on Show and right-click a preset there to Save it. It starts on preset 1; presets are recalled with a smooth move."
         } else {
-            "Presets live in the camera, in this order (preset 1 is the camera's memory 0). Frame a shot with the PTZ panel, then right-click a preset there to save it into the camera."
+            "Presets live in the camera, in this order (preset 1 is the camera's memory 0). Aim a shot with the Close-ups & PTZ panel on Show, then right-click a preset there to save it into the camera."
         },
     );
 }

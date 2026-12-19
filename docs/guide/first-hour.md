@@ -156,7 +156,7 @@ Cutaway includes these pieces from others, each under its own licence:
 
 - The symbol fonts are cut-down Noto fonts, under the SIL Open Font License
   ([assets/fonts](../../assets/fonts/README.md)).
-- Auto-framing and background removal on Windows use the YuNet (MIT) and
+- Following people (close-ups that follow people) and background removal on Windows use the YuNet (MIT) and
   PP-HumanSeg (Apache 2.0) models ([models](../../models/README.md)).
 - Live captions on Windows use [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
   (MIT), and ONNX Runtime (MIT) runs the models above.

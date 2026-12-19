@@ -132,7 +132,7 @@ pub const ROUTES: &[Route] = &[
     // ---- multiview
     Route { id: "mv.tile", label: "Multiview tile", was: &[Mouse], legacy: false },
     Route { id: "mv.media", label: "Media play, next, restart", was: &[Mouse], legacy: false },
-    Route { id: "mv.framing", label: "Auto-framing", was: &[Mouse], legacy: false },
+    Route { id: "mv.framing", label: "Who a close-up is following", was: &[Mouse], legacy: false },
     Route { id: "ctx.mv.framing", label: "Follow and shot", was: &[RightClick], legacy: false },
     Route { id: "ctx.mv.playlist", label: "Playlist", was: &[RightClick], legacy: false },
     Route { id: "ctx.mv.split", label: "Split into close-ups", was: &[RightClick], legacy: false },
@@ -165,7 +165,7 @@ pub const ROUTES: &[Route] = &[
     m("panel.graphics.rotation", "Graphics taking turns", &[Mouse]),
     m("ctx.clock", "Start, pause and reset a timer", &[RightClick]),
     m("panel.macros", "Macros", &[Mouse]),
-    m("panel.ptz", "Camera controls (PTZ)", &[Mouse]),
+    m("panel.ptz", "Close-ups & PTZ panel", &[Mouse]),
     m("ctx.ptz.preset", "PTZ presets", &[Mouse, RightClick]),
     m("panel.comments", "Viewer comments", &[Mouse]),
     m("panel.prompter", "Teleprompter", &[Mouse]),

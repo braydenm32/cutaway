@@ -30,6 +30,9 @@ pub(super) struct ColumnState {
     pub scroll_to: Option<f32>,
 }
 
+/// Where the Close-ups & PTZ panel is set up: the tab of the same name.
+pub(super) const PTZ_SETUP: &str = "sources/closeups/split";
+
 /// A panel's name in Arrange panels and the ⋯ menu, its Settings page, and
 /// what makes it appear.
 fn panel_info(panel: &str) -> (&'static str, Section, &'static str) {
@@ -38,7 +41,7 @@ fn panel_info(panel: &str) -> (&'static str, Section, &'static str) {
         "stream" => ("Stream", Section::Streaming, "when you have somewhere to stream to"),
         "sound" => ("Sound pads", Section::Pads, "when you have pads, Syrinscape or talkback"),
         "comments" => ("Viewer comments", Section::Comments, "when live chat is set up"),
-        "ptz" => ("Camera controls", Section::Sources, "when a camera can be moved or has close-ups"),
+        "ptz" => ("Close-ups & PTZ", Section::Sources, "when a camera can be moved or has close-ups"),
         "rundown" => ("Rundown", Section::Rundown, "when the rundown has segments"),
         "guests" => ("Guests", Section::Guests, "while guests are set up"),
         "uploads" => ("Uploads", Section::Upload, "while uploads are waiting"),
@@ -71,7 +74,7 @@ impl App {
     }
 
     /// Whether a panel is folded down to its heading: your own choice when
-    /// you've made one, else how it starts. Camera controls starts folded
+    /// you've made one, else how it starts. Close-ups & PTZ starts folded
     /// when every camera in it is a close-up (framed before the show, then
     /// left alone); with a camera that really moves, it starts open.
     pub(super) fn panel_folded(&self, panel: &str) -> bool {
@@ -169,6 +172,8 @@ impl App {
     /// Settings page (so "Set up" is one place, not a button per panel).
     fn column_bar(&mut self, ui: &mut egui::Ui) {
         let mut open: Option<Section> = None;
+        // (Close-ups & PTZ has a tab of its own on Sources.)
+        let mut open_ptz = false;
         ui.horizontal(|ui| {
             ui.set_height(18.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -184,6 +189,7 @@ impl App {
                     for p in self.cfg.ui.panel_order() {
                         let (label, section, _) = panel_info(p);
                         if ui.button(format!("{label} ›")).clicked() {
+                            open_ptz = p == "ptz";
                             open = Some(section);
                             ui.close();
                         }
@@ -196,7 +202,9 @@ impl App {
                 r.response.on_hover_text("Arrange the panels, or set one up");
             });
         });
-        if let Some(s) = open {
+        if open_ptz {
+            self.go(PTZ_SETUP);
+        } else if let Some(s) = open {
             self.open_page(s, None);
         }
     }
@@ -357,14 +365,14 @@ impl App {
     }
 }
 
-/// Camera controls starts folded: there are close-ups, and no camera that
+/// Close-ups & PTZ starts folded: there are close-ups, and no camera that
 /// really moves.
 fn starts_folded(sources: &[crate::config::SourceConfig]) -> bool {
     let mut moved = sources.iter().filter(|s| s.has_ptz());
     moved.clone().next().is_some() && moved.all(|s| s.virtual_ptz_of().is_some())
 }
 
-/// Camera controls starts folded for close-ups alone, and open as soon as
+/// Close-ups & PTZ starts folded for close-ups alone, and open as soon as
 /// one camera really moves.
 #[cfg(test)]
 #[test]

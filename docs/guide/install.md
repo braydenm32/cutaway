@@ -120,7 +120,7 @@ right) are the places to start.
    ```powershell
    powershell -ExecutionPolicy Bypass -File windows\build.ps1
    ```
-   The first time, it downloads ONNX Runtime (for auto-framing and
+   The first time, it downloads ONNX Runtime (for close-ups that follow people and
    background removal) and Steinberg's ASIO SDK. The result is
    `dist\Cutaway` (run `Cutaway.exe`) and a zip of it to copy to other PCs.
    `-NoAsio` builds without ASIO.
@@ -155,7 +155,7 @@ Settings are in `%APPDATA%\Cutaway\config.toml`, recordings go to
 | Decoding (players, network sources, replays, MJPEG webcams) | VideoToolbox | Media Foundation on the graphics card, or in software if the card can't (set `CUTAWAY_SOFTWARE_DECODE=1` to always use software) |
 | Audio | CoreAudio | Windows audio (WASAPI) and **ASIO** (interfaces show as "ASIO: …", every channel) |
 | Live captions | Apple's speech recognition | **Whisper**, on the PC: the speech model downloads once from Graphics › More ▾ › Captions (57 MB Fast, 181 MB Accurate) |
-| Auto-framing, background removal | Apple's Vision | Open models (YuNet, PP-HumanSeg) on the graphics card through ONNX Runtime and DirectML |
+| Close-ups that follow people, background removal | Apple's Vision | Open models (YuNet, PP-HumanSeg) on the graphics card through ONNX Runtime and DirectML |
 | Virtual camera | A camera extension: **Record & stream › Screens & virtual camera › Install…** once, with Cutaway in Applications (not in builds you make yourself unless you sign them) | Windows 11's virtual camera: **Record & stream › Screens & virtual camera › Install…** asks for administrator rights once |
 | Log | `~/Library/Logs/Cutaway` | `%LOCALAPPDATA%\Cutaway\Logs` |
 

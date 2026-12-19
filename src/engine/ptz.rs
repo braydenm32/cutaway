@@ -563,7 +563,7 @@ pub fn start_virtual(cfg: &SourceConfig, parent_name: &str, parent: Arc<SourceSl
             slot.push(frame.crop_scaled(rect, w, h));
         }
     })?;
-    Ok((Box::new(VirtualRunning { stop, parent, watcher, thread: Some(thread) }), format!("virtual PTZ in {parent_name}")))
+    Ok((Box::new(VirtualRunning { stop, parent, watcher, thread: Some(thread) }), format!("close-up you aim in {parent_name}")))
 }
 
 #[cfg(test)]

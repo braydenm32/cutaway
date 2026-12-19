@@ -90,7 +90,7 @@ pub const AREAS: &[Area] = &[
         Tab { id: "closeups", label: "Close-ups & PTZ", more: false, sections: &[
             Sect { id: "split", label: "Close-ups from one camera", help: &[Page::Sources], routes: &[] },
             Sect { id: "ptz", label: "PTZ presets", help: &[Page::Sources], routes: &[] },
-            Sect { id: "framing", label: "Auto-framing", help: &[Page::Sources], routes: &[] } ]},
+            Sect { id: "framing", label: "Close-ups that follow people", help: &[Page::Sources], routes: &[] } ]},
         Tab { id: "people", label: "People & names", more: false, sections: &[
             Sect { id: "who", label: "Who's in each picture", help: &[Page::Sources], routes: &[] } ]},
         // 0 visits for every persona

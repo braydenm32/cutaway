@@ -407,7 +407,7 @@ pub fn start(cfg: &SourceConfig, parent_name: &str, parent: Arc<SourceSlot>, slo
     })?;
     let what = match problem {
         Some(p) => format!("whole picture of {parent_name} ({p})"),
-        None => format!("auto-framed from {parent_name}"),
+        None => format!("close-up following people in {parent_name}"),
     };
     Ok((Box::new(Framed { stop, parent, watcher, thread: Some(thread) }), what))
 }

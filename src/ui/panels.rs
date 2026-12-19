@@ -90,7 +90,9 @@ impl App {
             self.cfg.ui.set_folded(panel, !folded);
             self.cfg_dirty = true;
         }
-        if set_up {
+        if set_up && panel == "ptz" {
+            self.go(super::column::PTZ_SETUP);
+        } else if set_up {
             self.open_page(section, None);
         }
         // Dropping another panel's heading here puts that panel above this one.

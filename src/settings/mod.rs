@@ -246,6 +246,9 @@ pub enum SettingsAction {
     Redo,
     /// Go to another place ("area/tab/section").
     Go(&'static str),
+    /// Show (true) or hide the "Which one do I want?" card on Sources ›
+    /// Close-ups & PTZ, and remember it.
+    CloseupHelp(bool),
     /// Do something on the show now (a media player's next, say).
     Run(crate::control::Action),
     /// Scenes › Scenes › Edit its layout: Show › Edit layout on this scene

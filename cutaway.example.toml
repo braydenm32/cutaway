@@ -77,9 +77,9 @@ preview_mode = false        # true = pick in preview, then Take (Space) / Cut (E
 #   "srt-in:9000"             wait for an SRT sender on port 9000
 #   "srt://10.0.0.5:9000"     pull from an SRT listener
 #   "ndi:Studio PC (OBS)"     an NDI source (needs the free NDI Tools)
-#   "frame:Wide"              an auto-framed close-up cut from the "Wide" source,
+#   "frame:Wide"              a close-up that follows people, from the "Wide" source,
 #                             following the people in it ([sources.framing])
-#   "vptz:Wide"               a virtual PTZ camera inside the "Wide" source
+#   "vptz:Wide"               a close-up you aim, inside the "Wide" source
 #   "guest:<id>"              a remote guest spot (made in Settings → Remote guests)
 #   "phone:<id>"              a phone camera, joined by QR code
 # The device is set to this size/rate if it has it, otherwise scaled.
@@ -123,7 +123,7 @@ lut_strength = 1.0          # 0 … 1
 control = "none"
 address = "192.168.1.60"    # VISCA: the camera's address (":port" if not the usual one)
 speed = 0.6                 # joystick and key moves, 0 … 1
-presets = [{ name = "Host", x = 0.5, y = 0.5, zoom = 1.0 }]   # x/y/zoom are for virtual PTZ
+presets = [{ name = "Host", x = 0.5, y = 0.5, zoom = 1.0 }]   # x/y/zoom are for close-ups you aim
 
 [[sources]]
 name = "Guest"

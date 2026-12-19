@@ -1702,6 +1702,10 @@ pub struct UiConfig {
     /// setting for the top bar, clock graphics, the second screen and
     /// scheduled times (numbers audit #8; `Config::sync_clock_format`).
     pub clock_12h: bool,
+    /// The "Which one do I want?" card on Sources › Close-ups & PTZ was
+    /// closed ("Which one?" there opens it again).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_closeup_help: bool,
 }
 
 impl UiConfig {
@@ -1713,6 +1717,7 @@ impl UiConfig {
         self.check_updates = now.check_updates;
         self.auto_update = now.auto_update;
         self.skip_version = now.skip_version.clone();
+        self.hide_closeup_help = now.hide_closeup_help;
     }
 }
 
@@ -1788,7 +1793,7 @@ impl UiConfig {
 
 impl Default for UiConfig {
     fn default() -> Self {
-        UiConfig { scale: 1.0, confirm_stop_recording: false, confirm_end_stream: true, profile: String::new(), check_before_start: false, check_updates: true, auto_update: false, skip_version: String::new(), panel_order: Vec::new(), folded: Vec::new(), opened: Vec::new(), column_width: 0.0, clock_12h: false }
+        UiConfig { scale: 1.0, confirm_stop_recording: false, confirm_end_stream: true, profile: String::new(), check_before_start: false, check_updates: true, auto_update: false, skip_version: String::new(), panel_order: Vec::new(), folded: Vec::new(), opened: Vec::new(), column_width: 0.0, clock_12h: false, hide_closeup_help: false }
     }
 }
 
@@ -2759,13 +2764,13 @@ impl Config {
         for (i, s) in self.sources.iter().enumerate() {
             let at = ProblemAt::Source(i);
             let d = s.device.trim();
-            ensure(!strict || !(crate::util::strip_prefix_ci(d, "vptz:").is_some() && s.virtual_ptz_of().is_none()), at, || format!("source '{}' is a virtual PTZ camera, but no camera is chosen to cut it from", s.name))?;
-            ensure(!strict || !(crate::util::strip_prefix_ci(d, "frame:").is_some() && s.framed_from().is_none()), at, || format!("source '{}' is auto-framed, but no camera is chosen to follow people in", s.name))?;
+            ensure(!strict || !(crate::util::strip_prefix_ci(d, "vptz:").is_some() && s.virtual_ptz_of().is_none()), at, || format!("source '{}' is a close-up you aim, but no camera is chosen for it to be a close-up of", s.name))?;
+            ensure(!strict || !(crate::util::strip_prefix_ci(d, "frame:").is_some() && s.framed_from().is_none()), at, || format!("source '{}' is a close-up that follows people, but no camera is chosen to follow them in", s.name))?;
             if let Some(from) = s.framed_from() {
                 let parent = self.sources.iter().find(|p| p.name.trim().eq_ignore_ascii_case(from));
                 let parent = parent.ok_or_else(|| Problem { message: format!("source '{}' follows people in \"{from}\", but there's no source called that", s.name), at })?;
-                ensure(!std::ptr::eq(parent, s), at, || format!("source '{}' can't be cut from itself", s.name))?;
-                ensure(parent.framed_from().is_none(), at, || format!("source '{}' is cut from \"{from}\", which is auto-framed itself; pick the wide camera", s.name))?;
+                ensure(!std::ptr::eq(parent, s), at, || format!("source '{}' can't be a close-up of itself", s.name))?;
+                ensure(parent.framed_from().is_none(), at, || format!("source '{}' is a close-up of \"{from}\", which is a close-up that follows people itself; pick the wide camera", s.name))?;
             }
         }
         ensure(self.remote.port >= 1024, ProblemAt::Control, || "the remote control port must be 1024 or higher".into())?;
