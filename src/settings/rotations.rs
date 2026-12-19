@@ -1,4 +1,4 @@
-//! Graphics › Taking turns: graphics that come on one after
+//! Graphics › Rotating graphics: graphics that come on one after
 //! another every few minutes (sponsors, social handles, reminders).
 
 use super::*;
@@ -11,7 +11,7 @@ impl SettingsUi {
         let names: Vec<String> = self.draft.graphics.iter().map(|g| g.name.clone()).collect();
         let mut run = None;
         // (Its own tab now, so it's open.)
-        part(ui, "rotations", "Taking turns", &state, true, |ui| {
+        part(ui, "rotations", "Rotating graphics", &state, true, |ui| {
             let mut remove = None;
             for (ri, r) in self.draft.rotations.iter_mut().enumerate() {
                 ui.add_space(6.0);
@@ -69,7 +69,7 @@ impl SettingsUi {
                             }
                             let left: Vec<&String> = names.iter().filter(|n| !r.graphics.contains(n)).collect();
                             if left.is_empty() && names.is_empty() {
-                                hint(ui, "Add a graphic on Titles & overlays first.");
+                                hint(ui, "Add a graphic on All graphics first.");
                             } else if !left.is_empty() {
                                 egui::ComboBox::from_id_salt(("rotation_add", ri)).selected_text("＋ Add a graphic").width(200.0).show_ui(ui, |ui| {
                                     for n in left {

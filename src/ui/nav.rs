@@ -84,7 +84,7 @@ pub const AREAS: &[Area] = &[
         ]},
     ]},
     Area { id: "sources", label: "Sources", icon: Icon::Camera, key: Some(2), tabs: &[
-        Tab { id: "cameras", label: "Cameras", more: false, sections: &[
+        Tab { id: "cameras", label: "All sources", more: false, sections: &[
             Sect { id: "list", label: "Your sources", help: &[Page::Sources], routes: &["set.inputs.sources"] } ]},
         // PTZ: rank 11, 5–10 visits before a show
         Tab { id: "closeups", label: "Close-ups & PTZ", more: false, sections: &[
@@ -126,14 +126,14 @@ pub const AREAS: &[Area] = &[
             Sect { id: "syrinscape", label: "Syrinscape", help: &[Page::Syrinscape], routes: &["set.sound.syrinscape"] } ]},
     ]},
     Area { id: "graphics", label: "Graphics", icon: Icon::Text, key: Some(5), tabs: &[
-        Tab { id: "titles", label: "Titles & overlays", more: false, sections: &[
+        Tab { id: "titles", label: "All graphics", more: false, sections: &[
             Sect { id: "list", label: "Your graphics", help: &[Page::Graphics], routes: &["set.look.graphics"] } ]},
         Tab { id: "timers", label: "Clocks & timers", more: true, sections: &[
             Sect { id: "timers", label: "Clocks and timers", help: &[Page::Graphics], routes: &[] } ]},
         // rank 20, 0 visits
         Tab { id: "captions", label: "Captions", more: true, sections: &[
             Sect { id: "captions", label: "Live captions", help: &[Page::Captions], routes: &["set.look.captions"] } ]},
-        Tab { id: "turns", label: "Taking turns", more: true, sections: &[
+        Tab { id: "turns", label: "Rotating graphics", more: true, sections: &[
             Sect { id: "turns", label: "Graphics taking turns", help: &[Page::Graphics], routes: &[] } ]},
         Tab { id: "web", label: "Tickers & web overlays", more: true, sections: &[
             Sect { id: "web", label: "Tickers and web pages", help: &[Page::Graphics], routes: &[] } ]},

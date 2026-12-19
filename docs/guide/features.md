@@ -11,7 +11,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
 - **Any source, many at once.** Webcams, USB/Thunderbolt capture cards and
   cameras over HDMI capture (if QuickTime Player can see it, Cutaway can), the
   screen, or test patterns. There is no fixed limit; 4K sources are supported.
-- **Screen capture: a screen, a window or an app.** In **Sources › Cameras**,
+- **Screen capture: a screen, a window or an app.** In **Sources › All sources**,
   **＋ Add → Screen, window or app**, then pick it like sharing your screen
   in a video call: your displays drawn as they're arranged, or cards
   with a picture of each open window and app. A window keeps its shape (black
@@ -69,7 +69,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   back to it when it's plugged in again. Plug one into another port and its
   source finds it by name, or takes the one camera of that kind no other
   source uses, so check the pictures once before the show.
-- **Check cameras:** in **Sources › Cameras**, **Check cameras…** reads each
+- **Check cameras:** in **Sources › All sources**, **Check cameras…** reads each
   camera's picture, and a sheet of white paper you hold in front of it, and
   says in plain words what to change on each camera so they all match:
   colour, brightness, flicker under room lights, black level, focus and
@@ -104,7 +104,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   through it: pick the camera and **＋ 2 close-ups** or **＋ 3 close-ups**, drag
   each box onto a person, then **Apply (restarts cameras)** on the bar at the
   bottom. (**⋯** on a camera's tile, right-click
-  it, or **Split…** under the list in Sources › Cameras do the same.) Each
+  it, or **Split…** under the list in Sources › All sources do the same.) Each
   person gets a virtual PTZ camera of their own ("Cam 1 left", "Cam 1
   right"…), with a box on the wide picture to drag onto them and a name
   title to fill in. Each records to its own file, ready for the edit, or,
@@ -122,20 +122,30 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
 - **Lists work the same everywhere:** video sources, audio inputs, graphics,
   stream destinations, rundown segments and macros all have the same buttons
   under the list: **＋ Add**, **Duplicate**, **Remove**, **↑** and **↓**
-  (then any of their own, like **Split…**). In Sources › Cameras, **＋ Add**
-  is a small menu: **Camera or capture card** (the next one not in use yet),
-  **Screen, window or app**, **Test picture** or **Media player**.
+  (then any of their own, like **Split…**). In Sources › All sources, **＋ Add**
+  is a menu of every kind of source: **Camera or capture card** (the next
+  one not in use yet), **Screen, window or app**, **Phone camera**, a single
+  **Close-up you aim** or **Close-up that follows people**, **Network feed
+  (SRT or RTMP)**, **NDI**, **Media player** and **Test picture** (and
+  **Remote guest ›**, which takes you to Sources › Guests, where guests are
+  added with their sound). The other tabs' add buttons add just their own
+  kind, and have **Duplicate** and **Remove** too; **↑** and **↓** are on
+  All sources, where the order of the number keys shows.
 - **See it as you change it:** in **Sources** each source shows its picture
   above its settings (the multiview's own, so nothing is opened twice). Crop,
   mirror and colour show as you change them; a source you've only just added,
   or changed in a way that restarts it, shows once you press **Apply
   (restarts cameras)** on the bar at the bottom.
-- **The Sources area** has tabs: **Cameras** (every source, with **If it drops
+- **The Sources area** has tabs: **All sources** (every source, with **If it drops
   while on air** first), **Close-ups & PTZ** (close-ups cut from a camera,
   auto-framing and PTZ cameras), **People & names**, and under **More ▾**
   **Guests**, **Network & phone feeds** (SRT, RTMP, NDI, phone cameras) and
   **Media & playlists** (media players, with ⏮ ⏯ ⏭ ⟲ for the one picked). It
-  remembers the source you had picked, by name, on this computer.
+  remembers the source you had picked, by name, on this computer. A source's
+  page leaves out what can't apply to it: no **PTZ camera control** on a
+  screen, a test picture, a media player, a phone or a guest, and no **If it
+  drops while on air** on a test picture (one that was set before still
+  shows, so you can undo it).
 
 ### Recording
 
@@ -363,7 +373,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   whoever is in it (**Sources › People & names**, the one place names are
   changed, which also offers **＋ Make a name title** when there's none; a guest spot
   uses the name the guest types), and make a name title: **＋ Make a name
-  title** on **Graphics › Titles & overlays** (the first thing it offers
+  title** on **Graphics › All graphics** (the first thing it offers
   while a show has no graphics yet, with one line saying how your name
   titles stand once it has one), or **＋ Name title** there, or the same
   button in the Graphics panel on the desk (the panel is always there;
@@ -379,12 +389,12 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   the title names them all, left to right: **Maya Chen & Sam Lee**, with
   their roles the same way (or the one role they share). With more people
   than that it names nobody rather than guess.
-- **Graphics taking turns:** a group of graphics (sponsors, your social
+- **Rotating graphics (graphics taking turns):** a group of graphics (sponsors, your social
   handles, a "subscribe" reminder) where every few minutes the next one
   comes on for as long as you set, then goes off. It starts and stops by
   itself when you go live (or record), or from its **⟳** button, a key, the
   remote, the Stream Deck or MIDI (`rotation:Sponsors`). Set it up in
-  **Graphics › More ▾ › Taking turns**, where **Start now** / **Stop**
+  **Graphics › More ▾ › Rotating graphics**, where **Start now** / **Stop**
   start or stop it straight away.
 - **Time on screen:** hover a graphic's button to see how many times and how
   long it's been on since you went live, and every recording's folder gets
@@ -408,10 +418,12 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   scheduled times all follow it. Choose at the top
   of **Graphics › More ▾ › Clocks & timers** or in **More › App › General**. (A show from before this keeps the format its on-air clock
   had.)
-- **The Graphics area:** **Titles & overlays** lists every graphic in the
+- **The Graphics area:** **All graphics** lists every graphic in the
   order of their Alt (⌥) keys, with a preview of the one you pick beside
-  **Show** / **Take off**; **More ▾** has **Clocks & timers**, **Captions**,
-  **Taking turns** and **Tickers & web overlays**. Changes save as you make
+  **Show** / **Take off**, and adds every kind (**＋ More kinds…** has each
+  clock and timer, the ticker and the web page); **More ▾** has **Clocks &
+  timers**, **Captions**, **Rotating graphics** and **Tickers & web
+  overlays**. Changes save as you make
   them, with Undo, and the graphic you picked is still picked when you come
   back.
 - **Rundown:** the show's running order — each segment with a planned
@@ -468,7 +480,11 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   where it's heard, ducking, auto-mix, recording and voice processing save
   as you change them; a new input, a new device, channels, name or delay
   (which restart the input) wait for **Apply (restarts inputs)** on the bar
-  at the bottom. The page comes back to the input you had picked. **↑ / ↓**
+  at the bottom. The rows most inputs never need (**Channels to capture**,
+  **Program left / right**, **Duck under voices**, **Auto-mix**, **One file
+  per channel**) are under an **Advanced** fold, which opens by itself for
+  an input that has one of them changed; **Delay** stays in view.
+  The page comes back to the input you had picked. **↑ / ↓**
   move an input (the order of the strips in the mixer;
   scenes, auto-mix, ducking and talkback follow an input by name, so they
   carry on; anything that says "input 2" by number, like a remote or MIDI
