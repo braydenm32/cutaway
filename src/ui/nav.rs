@@ -1,5 +1,5 @@
 //! The one place the calm redesign's navigation is written down: the areas
-//! down the left rail, each area's tabs (and which sit under More▾), each
+//! down the left rail, each area's tabs (and which sit under Other▾), each
 //! tab's sections with the routes (routes.rs) that live there, and the
 //! parts of the window that aren't an area's page. Order inside every area
 //! follows the usage audit's ranking (shots/1-usage-audit.md).
@@ -37,7 +37,7 @@ pub struct Area {
 pub struct Tab {
     pub id: &'static str,
     pub label: &'static str,
-    /// Under the More▾ at the end of the area's tab row, not a tab of its own.
+    /// Under the Other▾ at the end of the area's tab row, not a tab of its own.
     pub more: bool,
     pub sections: &'static [Sect],
 }
@@ -160,7 +160,7 @@ pub const AREAS: &[Area] = &[
             Sect { id: "vertical", label: "Vertical version", help: &[Page::Vertical], routes: &["set.output.vertical"] } ]},
     ]},
     Area { id: "more", label: "More", icon: Icon::Dots, key: Some(7), tabs: &[
-        Tab { id: "control", label: "Control", more: false, sections: &[
+        Tab { id: "control", label: "Remote control", more: false, sections: &[
             Sect { id: "remote", label: "Phone remote", help: &[Page::Control], routes: &["set.general.control"] },
             Sect { id: "streamdeck", label: "Stream Deck", help: &[Page::Control], routes: &[] },
             Sect { id: "oscmidi", label: "OSC and MIDI", help: &[Page::Control], routes: &["midi.learn"] },
@@ -170,12 +170,16 @@ pub const AREAS: &[Area] = &[
             Sect { id: "macros", label: "Macros", help: &[Page::Macros], routes: &["set.show.macros"] },
             Sect { id: "prompter", label: "Teleprompter", help: &[Page::Prompter], routes: &["set.show.prompter"] },
             Sect { id: "comments", label: "Viewer comments", help: &[Page::Comments], routes: &["set.show.comments"] } ]},
+        // Shows have a tab of their own (they were a section of App): the
+        // rail's "Save as a show…" lands here.
+        Tab { id: "shows", label: "Shows", more: false, sections: &[
+            Sect { id: "shows", label: "Shows", help: &[Page::General], routes: &["menu.show.switch", "menu.show.save_as", "set.modal.reset"] } ]},
+        // Help comes first: it's what opening More › App shows.
         Tab { id: "app", label: "App", more: false, sections: &[
-            Sect { id: "shows", label: "Shows", help: &[Page::General], routes: &["menu.show.switch", "menu.show.save_as", "set.modal.reset"] },
+            Sect { id: "help", label: "Help & first-show guide", help: &[], routes: &["main.header.help", "win.guide"] },
             Sect { id: "general", label: "General", help: &[Page::General], routes: &["set.general.general"] },
             Sect { id: "diagnostics", label: "Diagnostics", help: &[Page::Diagnostics], routes: &["set.general.diagnostics"] },
-            Sect { id: "about", label: "Updates & about", help: &[Page::General], routes: &["win.update", "win.about"] },
-            Sect { id: "help", label: "Help & first-show guide", help: &[], routes: &["main.header.help", "win.guide"] } ]},
+            Sect { id: "about", label: "Updates & about", help: &[Page::General], routes: &["win.update", "win.about"] } ]},
     ]},
 ];
 
@@ -485,9 +489,9 @@ mod tests {
             assert!(plain >= 1, "area {} has no tab of its own", a.id);
             // The 1024-wide top bar fits four.
             assert!(plain <= 4, "area {} has {plain} tabs: more than fit", a.id);
-            // More▾ comes after the plain tabs.
+            // Other▾ comes after the plain tabs.
             let first_more = a.tabs.iter().position(|t| t.more).unwrap_or(a.tabs.len());
-            assert!(a.tabs[first_more..].iter().all(|t| t.more), "area {}: a plain tab after More▾ ones", a.id);
+            assert!(a.tabs[first_more..].iter().all(|t| t.more), "area {}: a plain tab after Other▾ ones", a.id);
         }
         // The rail's order (approved): the order a show is set up in.
         let order: Vec<_> = AREAS.iter().map(|a| a.id).collect();

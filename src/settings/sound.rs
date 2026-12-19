@@ -1,4 +1,4 @@
-//! Sound › Pads and Sound › More › Syrinscape.
+//! Sound › Pads and Sound › Other › Syrinscape.
 
 use crate::util::LockExt;
 use super::*;

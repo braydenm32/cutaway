@@ -126,7 +126,7 @@ whole list, and what to tell the people you record.
    unless you hold **Fn**.
 6. **The phone remote won't connect.** The phone must be on the same Wi-Fi.
    Allow Local Network and the firewall (above), and type the PIN shown in
-   **More › Control › Phone remote**.
+   **More › Remote control › Phone remote**.
 7. **A stream service refuses the key.** Copy a fresh key from the service
    (YouTube Studio, say) into **Record & stream › Streaming**. Cutaway stops
    retrying a refused key and says so.

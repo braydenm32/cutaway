@@ -21,9 +21,9 @@
 - **Macros:** **More › Show tools › Macros:** a name, a colour and a list of commands
   (any from the table above, with `wait:` between). They're buttons in the
   main window, Stream Deck keys and remote buttons, and can be cues.
-- **Scrolling ticker:** **Graphics › More ▾ › Tickers & web overlays → ＋ Scrolling ticker:** the text, a label
+- **Scrolling ticker:** **Graphics › Other ▾ › Tickers & web overlays → ＋ Scrolling ticker:** the text, a label
   and the speed. ✎ on its button changes the text live.
-- **Web page overlays:** **Graphics › More ▾ › Tickers & web overlays → ＋ Web page:** an address
+- **Web page overlays:** **Graphics › Other ▾ › Tickers & web overlays → ＋ Web page:** an address
   (or **Choose file…** for an HTML file) and the size the page is laid out
   at (the program's size by default). Its button shows and hides it like
   any graphic; **⟳** beside it (or **⟳ Load again** on its page) loads the page again. Pages are drawn by
@@ -53,7 +53,7 @@
   pads** audio input for them, with its own fader, meter and WAV file (it
   waits for **Apply** on the bar, as a new input does). Tick
   **Duck under voices** on it (in Sound › Inputs, under **Advanced**) to keep beds below the talking.
-- **Syrinscape:** **Sound › More ▾ › Syrinscape:** paste your Syrinscape key (the auth
+- **Syrinscape:** **Sound › Other ▾ › Syrinscape:** paste your Syrinscape key (the auth
   token from syrinscape.com/account/auth-token), press **Test**, then **Load my
   soundsets** and **＋ Add** the moods and sounds you want as buttons (or
   paste a remote-control link). Keep the Syrinscape Online player open. To
@@ -61,7 +61,7 @@
   browser or the Syrinscape app (on a Mac, allow Screen Recording when
   asked), or route the player to a virtual cable. ▶ beside a button plays
   it now (■ stops it), and **Volume** sets Syrinscape's own volume.
-- **Talkback:** **Sound › More ▾ › Headphones & talkback → Talkback:** choose your
+- **Talkback:** **Sound › Other ▾ › Headphones & talkback → Talkback:** choose your
   mic. Add the presenters' headphones under **More outputs** (tick
   **Talkback**). Hold **TALK** or `B` to speak to them; guests hear it too
   unless you untick it.
@@ -90,7 +90,7 @@ Cutaway records from audio *inputs*, so route the DAW's output to one:
 
 ## Captions, transcripts and the podcast
 
-- **Captions:** turn them on in **Graphics › More ▾ › Captions** (it saves as
+- **Captions:** turn them on in **Graphics › Other ▾ › Captions** (it saves as
   you go) and pick what to
   listen to (the mix, or one input) and the language. The first time, macOS
   asks for **Speech Recognition** permission; on Windows, press

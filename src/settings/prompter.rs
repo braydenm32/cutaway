@@ -65,7 +65,7 @@ impl SettingsUi {
             });
             hint(ui, "On the second screen: choose \"The teleprompter\" in Screens & virtual camera.");
         } else {
-            hint(ui, "To use it on a tablet or phone, turn on Remote control (More › Control) first. On the second screen: choose \"The teleprompter\" in Screens & virtual camera.");
+            hint(ui, "To use it on a tablet or phone, turn on Remote control (More › Remote control) first. On the second screen: choose \"The teleprompter\" in Screens & virtual camera.");
         }
     }
 }

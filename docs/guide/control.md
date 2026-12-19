@@ -4,7 +4,7 @@
 
 ## Remote control, Stream Deck and MIDI
 
-Turn on **More › Control › Phone remote › Remote control**. Open the address it
+Turn on **More › Remote control › Phone remote › Remote control**. Open the address it
 shows (e.g. `http://192.168.1.20:8790`) on a phone or tablet on the same
 network and type the PIN (on Windows, allow Cutaway through the firewall
 when asked: see [Install on Windows](install.md#install-on-windows), step 5). The
@@ -46,7 +46,7 @@ and the **REC** and **LIVE** buttons. LIVE says how it really is: **GOING
 LIVE…** while it connects, **LIVE 1 of 2** with each destination's state when
 one isn't up. Along the bottom, above the tabs: **Names**, **◆ Marker** and
 **✂ Clip**. **◆ ▾** beside the marker lists your quick marker names (set them
-once in More › Control › Phone remote → **Quick marker names**; Good, Retake
+once in More › Remote control › Phone remote → **Quick marker names**; Good, Retake
 and Cut here to start with): one tap adds a marker with that name, so you
 don't type mid-show. On a short screen (a phone on its side) the bars and
 the picture get smaller, and the top scrolls away with the page; a long
@@ -88,7 +88,7 @@ fetches the show and reconnects straight away.
 
 - **Tally lights:** `http://<address>:8790/?tally=2` turns a phone into a
   full-screen tally light for source 2 (red on air, green in preview).
-  **More › Control › Phone remote → Tally lights** has a button per source
+  **More › Remote control › Phone remote → Tally lights** has a button per source
   that copies its link (with the PIN), and so does the remote's More tab.
 - **For scripts:** the same page's **For scripts, Companion and other apps**
   lists these addresses with your own computer's address and PIN in them.
@@ -115,7 +115,7 @@ fetches the show and reconnects straight away.
 ### Stream Deck
 
 Double-click `streamdeck/Cutaway.streamDeckPlugin` (or press **Install the
-Stream Deck plugin…** in More › Control › Stream Deck, which also lists
+Stream Deck plugin…** in More › Remote control › Stream Deck, which also lists
 all 30 of the plugin's keys and what each does; the Mac app carries it
 inside). Drag Cutaway actions onto keys, and in any key's settings enter the
 address (`127.0.0.1:8790` on the same computer) and the PIN. Needs Stream
@@ -136,7 +136,7 @@ name (one of your quick marker names).
 
 ### OSC
 
-Turn on **OSC** in More › Control › OSC and MIDI (UDP port 8791). At first
+Turn on **OSC** in More › Remote control › OSC and MIDI (UDP port 8791). At first
 only programs on the same computer can send it commands; for QLab,
 Companion, TouchOSC or a lighting desk on another device, tick **From other
 devices**. OSC has no PIN, so with that on anything on the same network can

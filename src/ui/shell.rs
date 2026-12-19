@@ -155,7 +155,7 @@ pub(super) fn target(area: &str, tab: &str, sect: &str) -> Option<Target> {
         ("more", "control", "remote") => Some("remote"),
         ("more", "control", "streamdeck") => Some("streamdeck"),
         ("more", "control", "oscmidi") => Some("osc"),
-        ("more", "app", "shows") => Some("shows"),
+        ("more", "shows", "shows") => Some("shows"),
         _ => None,
     };
     let s = nav::area(area)?.tabs.iter().find(|t| t.id == tab)?.sections.iter().find(|s| s.id == sect)?;
@@ -205,9 +205,9 @@ pub(super) fn indexes(path: &str) -> Option<(usize, usize, usize)> {
     Some((ai, ti, si))
 }
 
-/// "Sound › More › Syrinscape" (or "More ▾") as "Sound › Syrinscape".
+/// "Sound › Other › Syrinscape" (or "Other ▾") as "Sound › Syrinscape".
 pub(super) fn without_more(text: &str) -> String {
-    text.replace(" › More ▾ › ", " › ").replace(" › More › ", " › ")
+    text.replace(" › Other ▾ › ", " › ").replace(" › Other › ", " › ")
 }
 
 /// The place a message names ("… (Sound › Syrinscape)", "in More › Show
@@ -539,7 +539,7 @@ impl App {
     }
 
     /// The open area's tabs, as many as fit; the rest (and the rarely used
-    /// ones) under More ▾. Then a quiet line about what's under way.
+    /// ones) under Other ▾. Then a quiet line about what's under way.
     fn tab_row(&mut self, ui: &mut egui::Ui) {
         let (a, t, _) = self.place();
         let area = &AREAS[a];
@@ -548,7 +548,7 @@ impl App {
         let font = FontId::proportional(TEXT_STATE);
         let pad = ui.spacing().button_padding.x * 2.0 + ui.spacing().item_spacing.x;
         let width_of = |ui: &egui::Ui, text: &str| ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x + pad;
-        let more_w = width_of(ui, "More ▾") + 12.0;
+        let more_w = width_of(ui, "Other ▾") + 12.0;
         let mut room = ui.available_width() - more_w;
         let mut shown = Vec::new();
         let mut under_more = Vec::new();
@@ -577,7 +577,7 @@ impl App {
             let current = under_more.contains(&active).then(|| area.tabs[active].label);
             let text = match current {
                 Some(l) => format!("{l} ▾"),
-                None => "More ▾".to_string(),
+                None => "Other ▾".to_string(),
             };
             let text = RichText::new(text).size(TEXT_STATE).color(if current.is_some() { Color32::WHITE } else { TEXT_DIM });
             ui.menu_button(text, |ui| {
@@ -1489,7 +1489,7 @@ impl App {
                 row(ui, "Esc".into(), "Back to Show (when you're not typing)");
             });
             ui.add_space(6.0);
-            ui.label(RichText::new("Change these, or add your own, in More › Control › Shortcuts.").size(TEXT_SMALL).color(TEXT_DIM));
+            ui.label(RichText::new("Change these, or add your own, in More › Remote control › Shortcuts.").size(TEXT_SMALL).color(TEXT_DIM));
         });
     }
 }
@@ -1736,7 +1736,7 @@ mod tests {
         assert_eq!((label, at), ("Syrinscape", indexes("sound/syrinscape/syrinscape").unwrap()));
         assert_eq!(place_named("the rundown is empty (More › Show tools › Rundown)").unwrap().1, indexes("more/tools/rundown").unwrap());
         assert_eq!(place_named("in More › Show tools › Macros").unwrap().1, indexes("more/tools/macros").unwrap());
-        assert_eq!(place_named("(Scenes › More › Auto-switching)").unwrap().1, indexes("scenes/auto/rules").unwrap());
+        assert_eq!(place_named("(Scenes › Other › Auto-switching)").unwrap().1, indexes("scenes/auto/rules").unwrap());
         assert!(place_named("nothing to see here").is_none());
     }
 
