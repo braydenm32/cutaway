@@ -4,7 +4,7 @@ use super::*;
 
 impl SettingsUi {
     pub(super) fn comments(&mut self, ui: &mut egui::Ui) {
-        title(ui, "Viewer comments", "Read your stream's chat in the main window, and put a comment on screen with a click (or comment:next). Comments are only read, never posted.");
+        title(ui, "Viewer comments", "Read your stream's chat on the Show screen, and put a comment on screen with a click (or comment:next). Comments are only read, never posted.");
         let c = &mut self.draft.comments;
         egui::Grid::new("comments").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Twitch channel");

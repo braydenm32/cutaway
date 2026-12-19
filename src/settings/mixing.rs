@@ -130,7 +130,7 @@ impl SettingsUi {
 
     /// Sound › Mixer.
     fn mixer(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
-        title(ui, "Mixer", "Each input's level, protecting the mixes, stream loudness, and mics that share or step aside.");
+        title(ui, "Mixer", "Each input's meter and fader, protecting the mixes, stream loudness, and mics that share or step aside.");
         self.levels(ui, info);
         ui.add_space(12.0);
         let m = &mut self.draft.mix;
@@ -331,8 +331,8 @@ impl SettingsUi {
             });
             // The key as it's set now (numbers audit #22).
             hint(ui, &match info.talkback_key.as_str() {
-                "" => "To talk, hold TALK in the Sound pads panel on the desk, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: never the recording or the stream.".to_string(),
-                k => format!("To talk, hold TALK in the Sound pads panel on the desk, or hold {k}, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: never the recording or the stream."),
+                "" => "To talk, hold TALK in the Sound pads panel on the Show screen, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: never the recording or the stream.".to_string(),
+                k => format!("To talk, hold TALK in the Sound pads panel on the Show screen, or hold {k}, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: never the recording or the stream."),
             });
         });
 

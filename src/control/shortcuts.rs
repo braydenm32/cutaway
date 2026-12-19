@@ -266,7 +266,7 @@ impl Builtin {
             Builtin::Talkback => "Talkback: your mic in the presenters' ears while held",
             Builtin::Back => "Back to the last scene (the one on air before this)",
             Builtin::NamedMarker => "Add a marker and type its name while recording",
-            Builtin::Search => "Search settings, pages and the desk (works while typing too)",
+            Builtin::Search => "Search settings, pages and the Show screen (works while typing too)",
             Builtin::VirtualCamera => "Virtual camera on / off (the program as a camera in Zoom, Teams, Meet…)",
             Builtin::SecondScreen => "Second screen on / off",
         }

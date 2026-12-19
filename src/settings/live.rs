@@ -76,7 +76,13 @@ const DRAG_EVERY: Duration = Duration::from_millis(250);
 pub fn copy_section(s: Section, from: &Config, into: &mut Config) {
     let (a, b) = (into, from);
     match s {
-        Section::General => a.ui = b.ui.clone(),
+        Section::General => {
+            a.ui = b.ui.clone();
+            // (How sharp the app's own monitors are is set here too; it's
+            // saved with the program's settings.)
+            a.program.preview_width = b.program.preview_width;
+            a.program.multiview_width = b.program.multiview_width;
+        }
         Section::Sources => {
             a.sources = b.sources.clone();
             // (A phone camera turns guests on.)
@@ -133,6 +139,8 @@ pub fn copy_section(s: Section, from: &Config, into: &mut Config) {
         Section::Streaming => {
             a.streaming = b.streaming.clone();
             a.schedule = b.schedule.clone();
+            // ("Ask before ending a live stream" is ticked here.)
+            a.ui.confirm_end_stream = b.ui.confirm_end_stream;
         }
         Section::Vertical => a.vertical = b.vertical.clone(),
         Section::Upload => a.upload = b.upload.clone(),
@@ -263,7 +271,7 @@ pub fn held_list(applied: &Config, edited: &Config) -> (Vec<String>, Restarts) {
 }
 
 /// An Undo step's name for a change to the scenes: "Rename scene Wide",
-/// "Delete scene Grid", "New scene Scene 10", "Move scene Maya".
+/// "Remove scene Grid", "New scene Scene 10", "Move scene Maya".
 fn scenes_label(before: &[crate::scene::Scene], after: &[crate::scene::Scene]) -> String {
     let names = |l: &[crate::scene::Scene]| l.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
     let (b, a) = (names(before), names(after));
@@ -273,7 +281,7 @@ fn scenes_label(before: &[crate::scene::Scene], after: &[crate::scene::Scene]) -
     }
     if a.len() < b.len() {
         let gone = b.iter().find(|n| !a.contains(n)).cloned().unwrap_or_default();
-        return format!("Delete scene {gone}");
+        return format!("Remove scene {gone}");
     }
     if let Some((old, _)) = crate::control::scene_renames(&b, &a).first() {
         return format!("Rename scene {old}");
@@ -580,7 +588,7 @@ impl SettingsUi {
             ([], []) if lp.osc != o.osc || lp.midi != o.midi => "OSC and MIDI settings".into(),
             ([], []) if lp.keys != o.keys => "Shortcuts".into(),
             ([], []) if lp.output != o.output || lp.podcast != o.podcast => "Recording settings".into(),
-            ([], []) if lp.streaming != o.streaming || lp.schedule != o.schedule => "Streaming settings".into(),
+            ([], []) if lp.streaming != o.streaming || lp.schedule != o.schedule || lp.ui.confirm_end_stream != o.ui.confirm_end_stream => "Streaming settings".into(),
             ([], []) if lp.vertical != o.vertical => "Vertical version".into(),
             ([], []) if lp.upload != o.upload => "Upload settings".into(),
             ([], []) if lp.display != o.display || lp.ndi_out != o.ndi_out => "Screens & virtual camera".into(),
@@ -896,7 +904,7 @@ mod tests {
             (Section::Prompter, |c| c.prompter.mirror = !c.prompter.mirror, "Teleprompter"),
             (Section::Control, |c| c.remote.enabled = !c.remote.enabled, "Phone remote settings"),
             (Section::Shortcuts, |c| c.keys.builtin.insert("record".into(), String::new()).map_or((), |_| ()), "Shortcuts"),
-            (Section::General, |c| c.ui.confirm_end_stream = !c.ui.confirm_end_stream, "General settings"),
+            (Section::General, |c| c.ui.check_updates = !c.ui.check_updates, "General settings"),
         ];
         for (page, edit, want) in edits {
             let mut win = SettingsUi::new(applied.clone()).open_at(page);
@@ -1118,7 +1126,7 @@ mod tests {
     fn scene_changes_are_named_for_undo() {
         let sc = |names: &[&str]| names.iter().map(|n| crate::scene::Scene { name: n.to_string(), ..Default::default() }).collect::<Vec<_>>();
         assert_eq!(scenes_label(&sc(&["A", "B"]), &sc(&["A", "B", "C"])), "New scene C");
-        assert_eq!(scenes_label(&sc(&["A", "B"]), &sc(&["B"])), "Delete scene A");
+        assert_eq!(scenes_label(&sc(&["A", "B"]), &sc(&["B"])), "Remove scene A");
         assert_eq!(scenes_label(&sc(&["A", "B"]), &sc(&["A", "Bee"])), "Rename scene B");
         assert_eq!(scenes_label(&sc(&["A", "B"]), &sc(&["B", "A"])), "Move scene A");
     }

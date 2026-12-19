@@ -1825,7 +1825,7 @@ impl App {
                     if self.precheck.is_none() {
                         self.start_precheck(Some(Then::Record));
                     }
-                    return Ok("Running the pre-show check on the desk".into());
+                    return Ok("Running the pre-show check on the computer".into());
                 }
                 if want != now {
                     let e = self.engine.as_ref().ok_or("the engine isn't running")?;
@@ -1845,7 +1845,7 @@ impl App {
                     if self.precheck.is_none() {
                         self.start_precheck(Some(Then::Live));
                     }
-                    return Ok("Running the pre-show check on the desk".into());
+                    return Ok("Running the pre-show check on the computer".into());
                 }
                 if want != now {
                     let e = self.engine.as_ref().ok_or("the engine isn't running")?;
@@ -1861,7 +1861,7 @@ impl App {
             Action::Auto(t) => {
                 let on = toggle(&t, self.auto_on());
                 self.set_auto(on);
-                Ok(format!("Auto switching {}", if on { "on" } else { "off" }))
+                Ok(format!("Auto-switching {}", if on { "on" } else { "off" }))
             }
             Action::Graphic(t, tg) => {
                 let names: Vec<String> = self.cfg.graphics.iter().map(|g| g.name.clone()).collect();
@@ -2931,7 +2931,7 @@ impl App {
                     if std::env::var("CUTAWAY_UI_TEST_EDIT").is_ok_and(|v| v == "reorder") {
                         self.move_scene(pip, 0);
                     }
-                    // EDIT=pan: the Move picture tool on. EDIT=delete: Delete pressed (asking first).
+                    // EDIT=pan: the Move picture tool on. EDIT=delete: Remove pressed (asking first).
                     if std::env::var("CUTAWAY_UI_TEST_EDIT").is_ok_and(|v| v == "pan") {
                         self.pan_tool = true;
                     }
@@ -3935,7 +3935,7 @@ impl App {
                     s.name = unique_name(&self.scenes, &format!("{} copy", scene.name));
                     new_scene = Some(s);
                 }
-                if ui.add_enabled(self.scenes.len() > 1, egui::Button::new("Delete…")).on_hover_text("Delete this scene: asks first, and Undo brings it back").on_disabled_hover_text("The last scene can't go").clicked() {
+                if ui.add_enabled(self.scenes.len() > 1, egui::Button::new("Remove")).on_hover_text("Remove this scene: Undo brings it back (it asks first if something uses it or it's on air)").on_disabled_hover_text("The last scene can't go").clicked() {
                     delete = true;
                 }
             });
@@ -4028,8 +4028,13 @@ impl App {
             }
         }
         if delete && self.scenes.len() > 1 {
-            // Asked first (confirm_dialog), then delete_scene.
-            self.confirm = Some(Confirm::DeleteScene(old_name.clone()));
+            // Asked first (confirm_dialog) only when something uses it or
+            // it's on air; otherwise it goes, and Undo brings it back.
+            if self.scene_remove_asks(&old_name) {
+                self.confirm = Some(Confirm::DeleteScene(old_name.clone()));
+            } else {
+                self.delete_scene(&old_name);
+            }
         }
         if preview_on {
             // As the bank's Preview: what's on air goes in preview to edit.
@@ -4197,7 +4202,7 @@ impl App {
                     painter.rect_filled(track, 0.0, Color32::from_black_alpha(160));
                     painter.rect_filled(Rect::from_min_size(track.min, vec2(tile_w * k, 4.0)), 0.0, ACCENT);
                 }
-                for (glyph, cmd, tip) in [("⏭", PlayerCmd::Next, "Next"), (if st.playing { "⏸" } else { "▶" }, PlayerCmd::TogglePause, "Play / pause"), ("⟲", PlayerCmd::Restart, "From the start")] {
+                for (glyph, cmd, tip) in [("⏭", PlayerCmd::Next, "Next"), (if st.playing { "⏸" } else { "▶" }, PlayerCmd::TogglePause, "Play / pause"), ("⇤", PlayerCmd::Restart, "From the start")] {
                     let br = Rect::from_min_size(pos2(right - 22.0, bar.top() + 1.0), vec2(22.0, label_h - 2.0));
                     let rr = ui.interact(br, ui.scope_id().with(("media", i, tip)), Sense::click());
                     painter.rect_filled(br, 3.0, if rr.hovered() { LINE } else { Color32::TRANSPARENT });
@@ -4560,13 +4565,13 @@ impl App {
             let mut set_up = false;
             egui::Popup::menu(&auto_btn).show(|ui| {
                 ui.set_max_width(260.0);
-                ui.label("Auto switching cuts to whoever is talking. It needs rules first: which mic goes with which scene.");
+                ui.label("Auto-switching cuts to whoever is talking. It needs rules first: which mic goes with which scene.");
                 if ui.button("Set up rules ›").clicked() {
                     set_up = true;
                     ui.close();
                 }
             });
-            auto_btn.on_hover_text("Auto switching: no rules yet. Click to set them up.");
+            auto_btn.on_hover_text("Auto-switching: no rules yet. Click to set them up.");
             if set_up {
                 self.go("scenes/auto/rules");
             }
@@ -4800,7 +4805,7 @@ impl App {
             Confirm::StopRecording => ("Stop recording?".to_string(), "The files for this recording will be finished and saved.".to_string(), "Stop recording"),
             Confirm::SwitchShow(n) => {
                 let keep = match self.unnamed_setup_name() {
-                    Some(m) => format!("This setup isn't a show yet, so Cutaway first saves it as \"{m}\" (rename it in More › App › General)."),
+                    Some(m) => format!("This setup isn't a show yet, so Cutaway first saves it as \"{m}\" (rename it in More › Shows)."),
                     None => "The current show keeps its changes.".to_string(),
                 };
                 (format!("Switch to \"{n}\"?"), format!("Sources, scenes, audio and everything else change to that show's setup. {keep}"), "Switch")
@@ -4823,7 +4828,7 @@ impl App {
                 let on_air = !self.preview_mode() && self.engine.as_ref().is_some_and(|e| e.switcher.live().name == *n);
                 let next = names.iter().find(|x| *x != n).cloned().unwrap_or_default();
                 let air = if on_air { format!("It's on air: {next} goes on air in its place. ") } else { String::new() };
-                (format!("Delete {n}?"), format!("{air}{used}Undo ({}) brings it back.", self.key_label_or(Builtin::Undo, "⌘Z")), "Delete")
+                (format!("Remove {n}?"), format!("{air}{used}Undo ({}) brings it back.", self.key_label_or(Builtin::Undo, "⌘Z")), "Remove")
             }
         };
         let mut delete_scene = None;
@@ -4937,11 +4942,21 @@ impl App {
         }
     }
 
+    /// Whether removing this scene in Edit layout asks first: something
+    /// picks it (a macro, a key, the rundown, auto-switching…), or it's on
+    /// air (with Preview off the scene being edited is).
+    fn scene_remove_asks(&self, name: &str) -> bool {
+        let names = self.scene_names();
+        let i = names.iter().position(|x| x == name).unwrap_or(usize::MAX);
+        let on_air = !self.preview_mode() && self.engine.as_ref().is_some_and(|e| e.switcher.live().name == *name);
+        on_air || !control::scene_uses(&self.live_settings(), &names, i).is_empty()
+    }
+
     fn delete_scene(&mut self, name: &str) {
         if self.scenes.len() <= 1 || !self.scenes.iter().any(|s| s.name == name) {
             return;
         }
-        self.remember(undo::Kind::Scenes, format!("Delete scene {name}"));
+        self.remember(undo::Kind::Scenes, format!("Remove scene {name}"));
         let before = self.scene_names();
         self.scenes.retain(|s| s.name != name);
         self.scenes_dirty = true;
@@ -5138,7 +5153,7 @@ impl App {
                 });
                 r = r.on_hover_text(match problem {
                     Some(p) => format!("⚠ {p}"),
-                    None if is_timer => "Show / hide. ▶ starts it and ⟲ puts it back to the start (right-click for more).".into(),
+                    None if is_timer => "Show / hide. ▶ starts it and ⇤ puts it back to the start (right-click for more).".into(),
                     None if shortcuts::number_key(i).is_some() => format!("Show / hide ({})", shortcuts::KeyCombo { alt: true, ..shortcuts::KeyCombo::plain(shortcuts::number_key(i).unwrap_or(shortcuts::TENTH)) }.label()),
                     None => "Show / hide".into(),
                 } + &shown.unwrap_or_default());
@@ -5154,7 +5169,7 @@ impl App {
                     if ui.small_button(if running { "⏸" } else { "▶" }).on_hover_text(if running { "Pause the timer" } else { "Start the timer" }).clicked() {
                         timer = Some((i, if running { control::TimerCmd::Pause } else { control::TimerCmd::Start }));
                     }
-                    if ui.small_button("⟲").on_hover_text("Back to the start (right-click the timer for more)").clicked() {
+                    if ui.small_button("⇤").on_hover_text("Back to the start (right-click the timer for more)").clicked() {
                         timer = Some((i, control::TimerCmd::Reset));
                     }
                     ui.spacing_mut().item_spacing.x = gap;

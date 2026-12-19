@@ -4,7 +4,7 @@ use super::*;
 
 impl SettingsUi {
     pub(super) fn prompter(&mut self, ui: &mut egui::Ui) {
-        title(ui, "Teleprompter", "A script that scrolls for the presenters, on the second screen or a tablet. Roll it from the main window, the Stream Deck, the remote or MIDI.");
+        title(ui, "Teleprompter", "A script that scrolls for the presenters, on the second screen or a tablet. Roll it from the Show screen, the Stream Deck, the remote or MIDI.");
         let has_rundown = !self.draft.rundown.segments.is_empty();
         let p = &mut self.draft.prompter;
         egui::Grid::new("prompter").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {

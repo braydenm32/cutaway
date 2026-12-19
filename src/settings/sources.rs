@@ -211,6 +211,20 @@ fn duplicate_source(s: &SourceConfig, list: &[SourceConfig], taken: &[(bool, u16
 /// (or a network feed from one) can be a PTZ camera, and a close-up you aim
 /// keeps its presets there. A screen, a test picture, a media player, a
 /// phone and a guest have nothing to steer.
+/// What uses the source at `i` of `draft`, for "are you sure" before it's
+/// removed: "scene Wide", "close-up Maya". (Scenes point at the sources as
+/// they're applied, `applied`, until the next Apply; a source added since
+/// is in none.)
+pub(super) fn source_uses(draft: &crate::config::Config, applied: &crate::config::Config, i: usize) -> Vec<String> {
+    let Some(s) = draft.sources.get(i) else { return Vec::new() };
+    let mut out = Vec::new();
+    if let Some(was) = applied.sources.iter().position(|o| o.uid == s.uid && s.uid != 0) {
+        out.extend(draft.scenes.iter().filter(|sc| sc.layers.iter().any(|l| l.source == was)).map(|sc| format!("scene {}", sc.name)));
+    }
+    out.extend(draft.sources.iter().filter(|c| c.cut_from().is_some_and(|f| f.trim().eq_ignore_ascii_case(s.name.trim()))).map(|c| format!("close-up {}", c.name)));
+    out
+}
+
 fn can_have_ptz(kind: SourceKind) -> bool {
     !matches!(kind, SourceKind::Screen | SourceKind::Test | SourceKind::Media | SourceKind::Phone | SourceKind::Guest)
 }
@@ -297,6 +311,7 @@ impl SettingsUi {
                         self.filtered_list_buttons(ui, &shown);
                     }
                 });
+                self.source_remove_question(ui);
             });
             ui.add_space(14.0);
             ui.vertical(|ui| {
@@ -406,7 +421,11 @@ impl SettingsUi {
             _ => {}
         }
         if let Some(edit) = list_buttons(ui, n, self.sel_source, None) {
-            self.source_list_edit(edit);
+            if edit == ListEdit::Remove {
+                self.remove_source_asking();
+            } else {
+                self.source_list_edit(edit);
+            }
         }
         let can_split = self.draft.sources.get(self.sel_source).is_some_and(|s| s.framed_from().is_none() && s.virtual_ptz_of().is_none());
         ui.add_enabled_ui(can_split, |ui| {
@@ -452,7 +471,46 @@ impl SettingsUi {
             self.source_list_edit(ListEdit::Duplicate);
         }
         if ui.add_enabled(on, egui::Button::new("Remove")).on_hover_text("Undo puts it back").clicked() {
+            self.remove_source_asking();
+        }
+    }
+
+    /// Remove the picked source: at once when nothing uses it (Undo puts
+    /// it back), asked first (under the list) when a scene or a close-up
+    /// does.
+    fn remove_source_asking(&mut self) {
+        if source_uses(&self.draft, &self.original, self.sel_source).is_empty() {
             self.source_list_edit(ListEdit::Remove);
+        } else {
+            self.confirm_source_remove = Some(self.sel_source);
+        }
+    }
+
+    /// The question remove_source_asking left, under the list.
+    fn source_remove_question(&mut self, ui: &mut egui::Ui) {
+        let Some(i) = self.confirm_source_remove else { return };
+        let uses = source_uses(&self.draft, &self.original, i);
+        let Some(name) = self.draft.sources.get(i).filter(|_| i == self.sel_source && !uses.is_empty()).map(|s| s.name.clone()) else {
+            // Another source was picked, or nothing uses it any more.
+            self.confirm_source_remove = None;
+            return;
+        };
+        ui.add_space(6.0);
+        let in_scenes = uses.iter().any(|u| u.starts_with("scene "));
+        let cut = uses.iter().any(|u| u.starts_with("close-up "));
+        let note = format!(
+            "Used by: {}.{}{}",
+            uses.join(", "),
+            if in_scenes { " Its place in those scenes goes empty." } else { "" },
+            if cut { " A close-up of it needs another camera to be a close-up of." } else { "" }
+        );
+        match remove_question(ui, &name, &note) {
+            Some(true) => {
+                self.source_list_edit(ListEdit::Remove);
+                self.confirm_source_remove = None;
+            }
+            Some(false) => self.confirm_source_remove = None,
+            None => {}
         }
     }
 
@@ -1072,7 +1130,7 @@ impl SettingsUi {
                     use crate::control::MediaCmd as M;
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Now").color(TEXT_DIM));
-                        for (text, tip, cmd) in [("⏮", "Previous", M::Previous), ("⏯", "Play or pause", M::Toggle), ("⏭", "Next", M::Next), ("⟲", "From the beginning", M::Restart)] {
+                        for (text, tip, cmd) in [("⏮", "Previous", M::Previous), ("⏯", "Play or pause", M::Toggle), ("⏭", "Next", M::Next), ("⇤", "From the beginning", M::Restart)] {
                             if ui.add(egui::Button::new(text).min_size(vec2(36.0, 28.0))).on_hover_text(tip).clicked() {
                                 media_cmd = Some(cmd);
                             }
@@ -1106,7 +1164,7 @@ impl SettingsUi {
             }
             SourceKind::VirtualPtz => {
                 let from = src.virtual_ptz_of().unwrap_or("the wide camera");
-                hint(ui, &format!("A camera operator inside {from}: pan, tilt and zoom with the Close-ups & PTZ panel on Show, the Stream Deck or the remote, and save shots as presets it glides to."));
+                hint(ui, &format!("A camera operator inside {from}: pan, tilt and zoom with the Close-ups & PTZ panel on the Show screen, the Stream Deck or the remote, and save shots as presets it glides to."));
             }
             SourceKind::SrtCall => hint(ui, "Cutaway connects to an SRT listener (a receiver, an encoder or a relay) and pulls its stream. If the sender uses a passphrase, add &passphrase=… to the address."),
             SourceKind::Phone | SourceKind::Guest => {
@@ -1395,9 +1453,9 @@ fn ptz_editor(ui: &mut egui::Ui, p: &mut crate::config::PtzConfig, is_virtual: b
     hint(
         ui,
         if is_virtual {
-            "Drag each preset's box on the picture above (scroll to zoom), or aim a shot with the Close-ups & PTZ panel on Show and right-click a preset there to Save it. It starts on preset 1; presets are recalled with a smooth move."
+            "Drag each preset's box on the picture above (scroll to zoom), or aim a shot with the Close-ups & PTZ panel on the Show screen and right-click a preset there to Save it. It starts on preset 1; presets are recalled with a smooth move."
         } else {
-            "Presets live in the camera, in this order (preset 1 is the camera's memory 0). Aim a shot with the Close-ups & PTZ panel on Show, then right-click a preset there to save it into the camera."
+            "Presets live in the camera, in this order (preset 1 is the camera's memory 0). Aim a shot with the Close-ups & PTZ panel on the Show screen, then right-click a preset there to save it into the camera."
         },
     );
 }
@@ -1479,8 +1537,8 @@ fn media_editor(ui: &mut egui::Ui, m: &mut MediaConfig, uid: u64) {
         label(ui, "Loop");
         ui.checkbox(&mut m.loop_playlist, "the playlist");
         ui.end_row();
-        label(ui, "At start");
-        ui.checkbox(&mut m.autoplay, "play when Cutaway starts");
+        label(ui, "When Cutaway starts");
+        ui.checkbox(&mut m.autoplay, "play");
         ui.end_row();
         label(ui, "When taken");
         ui.checkbox(&mut m.restart_on_air, "start from the beginning");
@@ -1804,6 +1862,32 @@ mod tests {
         assert_eq!(super::duplicate_source(&list[1], &list, &taken).device, "srt-in:9001");
         let screen = super::duplicate_source(&list[2], &list, &taken);
         assert_eq!((screen.name.as_str(), screen.device.as_str()), ("Screen 2", "screen"));
+    }
+
+    /// Remove asks only about a source something uses, and says what: the
+    /// scenes it's in (by where it was when last applied) and the close-ups
+    /// cut from it. A source added since, or one in no scene, just goes.
+    #[test]
+    fn a_source_in_use_is_named_before_its_removed() {
+        use crate::scene::{Layer, Scene};
+        let src = |name: &str, device: &str, uid: u64| crate::config::SourceConfig { name: name.into(), device: device.into(), uid, ..Default::default() };
+        let mut applied = crate::config::Config::default();
+        applied.sources = vec![src("Wide", "cam", 1), src("Desk cam", "cam2", 2), src("Maya", "vptz:Wide", 3)];
+        applied.scenes = vec![
+            Scene { name: "Everyone".into(), layers: vec![Layer::at(0, 0.0, 0.0, 1.0, 1.0)], ..Default::default() },
+            Scene { name: "Maya".into(), layers: vec![Layer::at(2, 0.0, 0.0, 1.0, 1.0)], ..Default::default() },
+        ];
+        let mut draft = applied.clone();
+        assert_eq!(super::source_uses(&draft, &applied, 0), ["scene Everyone", "close-up Maya"]);
+        assert!(super::source_uses(&draft, &applied, 1).is_empty(), "in no scene");
+        assert_eq!(super::source_uses(&draft, &applied, 2), ["scene Maya"]);
+        // Moved up the list, not applied yet: the scenes still mean the same source.
+        draft.sources.swap(0, 1);
+        assert_eq!(super::source_uses(&draft, &applied, 1), ["scene Everyone", "close-up Maya"]);
+        // Added since the last Apply: in no scene.
+        draft.sources.push(src("New", "cam3", 0));
+        assert!(super::source_uses(&draft, &applied, 3).is_empty());
+        assert!(super::source_uses(&draft, &applied, 9).is_empty());
     }
 
     /// Every kind you can make here is in the Type menu (or under its

@@ -21,16 +21,16 @@ The remote has four tabs at the bottom, and it remembers the last one you
 used on that phone:
 
 - **Scenes:** the program picture, then the same switching buttons as the
-  desk. **TAKE** and **CUT** always mean the same thing: the scene in
+  Show screen. **TAKE** and **CUT** always mean the same thing: the scene in
   preview goes on air, with the transition or straight away (they're dimmed
   while nothing is in preview). Under them, **Preview** turns Preview mode on
   and off, the transition chip (**Mix ▾**) opens the choice of transitions
   (Cut, Mix, Wipe, Push, Dip, Stinger), and **⟲ Back** goes back to the last
   scene. Then the scenes in two columns with their key number and an
-  **ON AIR** or **NEXT** tag. Tapping a scene does what the desk's scene
+  **ON AIR** or **NEXT** tag. Tapping a scene does what the Show screen's scene
   button does (with Preview on it goes in preview, otherwise it's taken with
   the transition); **holding** one for half a second cuts it straight to
-  air. Folded below: Auto switching, captions and **Fade to black**.
+  air. Folded below: Auto-switching, captions and **Fade to black**.
 - **Sound:** sound pads, Syrinscape, talkback, and each mic or input with ON /
   OFF, its level and a fader (−60 to +12 dB, the same range as `gain`
   commands and MIDI faders).
@@ -55,18 +55,18 @@ status list or pre-show check scrolls inside its box.
 Taps you can't take back need a one-second hold (a fill grows across the
 button, and letting go sooner only says **Hold to…**): stopping the recording,
 going live and ending the stream, fade to black, and turning a mic off.
-On the desk, the same holds apply to Fade to black, turning a mic off while you're recording or
+On the Show screen, the same holds apply to Fade to black, turning a mic off while you're recording or
 live, and disconnecting a remote guest (✕). Starting a recording, turning a mic on and coming
-back from black are one tap, on the desk and the remote alike.
+back from black are one tap, on the Show screen and the remote alike.
 Each button sends what it means (start or stop, never "switch over"), so a
 screen that's a moment out of date can't stop a recording with a tap. The
 rundown's **◀ Previous** (on the More tab) goes to the previous segment;
 **⟲ Back** is always the last scene.
 When the **Pre-show check**'s tick is turned on (under the status light at
 the top right: **Checks**), starting from the phone, the Stream Deck, MIDI or OSC runs the check
-on the desk first, the same as the Record button; the phone shows what the
+on the computer first, the same as the Record button; the phone shows what the
 check found, with **Start** (or **Start anyway**) and **Cancel** buttons so
-you can answer it from across the room (or answer it on the desk), and
+you can answer it from across the room (or answer it on the computer), and
 whether it started.
 
 The remote keeps working while the Cutaway window is minimised or hidden, but a
@@ -129,7 +129,7 @@ running time on a dark key with a red dot, an amber edge when something
 needs a look and SAVING 40% while a recording is finished; Go Live (pink) says
 GOING LIVE… while it connects and "LIVE 1 of 2" while a destination isn't
 live, as the phone does; graphics, transitions and captions light up when
-on.* A Scene key does what the desk's scene button does unless you set it
+on.* A Scene key does what the Show screen's scene button does unless you set it
 to always take, preview or cut; **Preview** and **Back** keys turn Preview
 mode on and off and go back to the last scene; a **Marker** key can carry a
 name (one of your quick marker names).
@@ -164,7 +164,7 @@ destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
 | `scene:2` or `scene:Host` | Take a scene (by number or name) with the current transition |
 | `cut:2` | Cut straight to a scene |
 | `preview:2` | Put a scene in preview |
-| `press:2` | As the desk's scene button: into preview with Preview on, otherwise taken with the transition |
+| `press:2` | As the Show screen's scene button: into preview with Preview on, otherwise taken with the transition |
 | `preview:on`, `preview:off`, `preview:toggle` | Preview mode on or off |
 | `take` / `cut` | Take / cut the preview to program |
 | `back` | Back to the last scene: the one on air before this one, with the current transition (again goes forward) |
@@ -194,7 +194,7 @@ destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
 | `ptz:Cam 2:preset:1`, `ptz:2:home`, `ptz:2:left:0.5`, `ptz:2:in`, `ptz:2:stop`, `ptz:2:store:3` | PTZ cameras: presets, home, moves (`left`, `right`, `up`, `down`, `in`, `out`, with a speed) until `stop` |
 | `prompter`, `prompter:faster`, `prompter:slower`, `prompter:back`, `prompter:forward`, `prompter:top` | The teleprompter |
 | `comment:next`, `comment:hide`, `comment`, `comment:<n>` | Viewer comments on screen (`<n>` is a comment's number from `/api/state`) |
-| `precheck:start`, `precheck:cancel` | Answer the pre-show check open on the desk: start (anyway) or cancel |
+| `precheck:start`, `precheck:cancel` | Answer the pre-show check open on the computer: start (anyway) or cancel |
 | `vcam`, `vcam:on`, `vcam:off` | The virtual camera (the program as a camera in Zoom, Teams, Meet…). Where the computer has none, or it isn't installed yet, the command says so and nothing changes |
 | `screen`, `screen:on`, `screen:off` | The second screen |
 

@@ -18,13 +18,13 @@ dials and the Stream Deck app's virtual decks).
 
 | Action | Key | Notes |
 |---|---|---|
-| Scene | like the desk's scene button (the default: into preview when Preview is on, otherwise taken), or always take, always preview, or cut | live picture of the scene, red border on air, green in preview |
+| Scene | like the Show screen's scene button (the default: into preview when Preview is on, otherwise taken), or always take, always preview, or cut | live picture of the scene, red border on air, green in preview |
 | Source | a source full screen | live picture and tally |
 | Take / Cut | preview to program | lit while something is in preview |
-| Preview | Preview mode on/off, as the desk's Preview button | green while on, with the scene in preview |
+| Preview | Preview mode on/off, as the Show screen's Preview button | green while on, with the scene in preview |
 | Back | back to the last scene (the one on air before this) | |
 | Transition | cut, mix, wipe, push, dip, stinger | lit when it's the current one |
-| Record | start; hold a second to stop | dark with a pulsing red dot and the running time, as the desk's REC; an amber edge when something needs a look (drive nearly full, a source lost, a recording problem); SAVING 40% while the last recording is finished |
+| Record | start; hold a second to stop | dark with a pulsing red dot and the running time, as the Show screen's REC; an amber edge when something needs a look (drive nearly full, a source lost, a recording problem); SAVING 40% while the last recording is finished |
 | Go Live | hold to go live, hold to end | GOING LIVE… while it connects, then pink with the running time; "LIVE 1 of 2" with an amber edge while a destination isn't live, as on the phone; holds can be turned off |
 | Marker | drop a marker, plain or named (one of your quick marker names or your own) | shows its name |
 | Graphic | show/hide a logo, title or lower third | lit while on |
@@ -51,7 +51,7 @@ dials and the Stream Deck app's virtual decks).
 Live pictures refresh once a second by default (choose Smooth (twice a second), Slow or Off
 in any key's settings).
 
-Colours mean what they mean on the desk: red is on air (and nothing else),
+Colours mean what they mean on the Show screen: red is on air (and nothing else),
 green is preview, pink is a live stream, amber means "have a look". Keys
 send numbers as places (`scene:#2`), so a scene named "2" can't be mistaken
 for the second one.

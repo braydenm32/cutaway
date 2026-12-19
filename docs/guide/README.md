@@ -14,7 +14,7 @@ Cutaway and follow its first-show guide.
 | [What Cutaway does](features.md) | Every feature, area by area: sources, recording, switching and graphics, audio, outputs, control |
 | [Installing Cutaway](install.md) | Mac and Windows, building it yourself, the virtual camera, NDI |
 | [Getting started](getting-started.md) | The first run, finding your way round the window, and what to do if something goes wrong |
-| [Running a show and going live](running-a-show.md) | The desk's controls and keys, streaming to several places, scheduled streams |
+| [Running a show and going live](running-a-show.md) | The Show screen's controls and keys, streaming to several places, scheduled streams |
 | [Network, phone and PTZ cameras](sources.md) | Network sources, phone cameras, PTZ cameras, close-ups and backgrounds, checking your cameras match |
 | [Remote guests](guests.md) | Inviting guests from a browser, their backup recordings, strict networks |
 | [Remote control, Stream Deck, OSC and MIDI](control.md) | The phone remote, the Stream Deck plugin, OSC, MIDI and the command list |

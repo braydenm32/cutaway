@@ -7,7 +7,7 @@ use crate::config::Macro;
 
 impl SettingsUi {
     pub(super) fn macros(&mut self, ui: &mut egui::Ui) {
-        title(ui, "Macros", "One press runs a list of commands: take a scene, wait, show a title, play a pad, start a countdown… Each is a button in the main window, the Stream Deck and the remote.");
+        title(ui, "Macros", "One press runs a list of commands: take a scene, wait, show a title, play a pad, start a countdown… Each is a button on the Show screen, the Stream Deck and the remote.");
         let n = self.draft.macros.len();
         if self.sel_macro >= n {
             self.sel_macro = n.saturating_sub(1);

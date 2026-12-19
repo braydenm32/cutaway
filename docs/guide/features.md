@@ -81,7 +81,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   whoever is on the left, in the middle or on the right — and glides to a
   new shot like a camera operator. It's a source like any other: switch
   it, record it, key it. Its tile says **FOLLOWING** and who (on a small
-  tile just **FOLLOWING**); **AUTO** only ever means auto switching.
+  tile just **FOLLOWING**); **AUTO** only ever means auto-switching.
 - **Background removal without a green screen:** cut the people out of any
   source and put them over slides, a background image or another camera.
 - **Frame fixes per source:** crop, mirror, brightness, contrast, saturation,
@@ -93,7 +93,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   itself (Safari on iPhone, Chrome on Android). See
   [Phone cameras](sources.md#phone-cameras).
 - **PTZ cameras:** pan, tilt, zoom and presets for cameras that speak VISCA
-  (over IP, TCP or UDP) or NDI, from a joystick in the **Close-ups & PTZ** panel on Show, the
+  (over IP, TCP or UDP) or NDI, from a joystick in the **Close-ups & PTZ** panel on the Show screen, the
   phone remote, the Stream Deck, MIDI and OSC. In the panel, **Save here ▾**
   keeps the current shot as a preset, and **⌂ Home** sits on its own row,
   away from Zoom out: while that camera is on air it takes a one-second
@@ -151,7 +151,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   while on air** first), **Close-ups & PTZ** (close-ups you aim, close-ups that
   follow people and PTZ cameras), **People & names**, and under **Other ▾**
   **Guests**, **Network & phone feeds** (SRT, RTMP, NDI, phone cameras) and
-  **Media & playlists** (media players, with ⏮ ⏯ ⏭ ⟲ for the one picked). It
+  **Media & playlists** (media players, with ⏮ ⏯ ⏭ ⇤ for the one picked). It
   remembers the source you had picked, by name, on this computer. A source's
   page leaves out what can't apply to it: no **PTZ camera control** on a
   screen, a test picture, a media player, a phone or a guest, and no **If it
@@ -250,16 +250,16 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   Windows) and **Upload** (when uploads are set up). When all went well the
   card goes by itself after 20 seconds (hovering over it keeps it; after
   **Open in Resolve** it stays 90 seconds, so the one step left in Resolve is still there), so it
-  doesn't sit over the panels between takes; one with a ⚠ stays until you
+  doesn't sit over the panels between recordings; one with a ⚠ stays until you
   close it. ✕ hides it any time (the recording stays first in Record & stream › Recordings),
   and the next recording hides it too.
   The time left on the drive stays in view at the top right.
-- **Record & stream › Recordings:** the last ten takes, newest first, from the recording
+- **Record & stream › Recordings:** the last ten recordings, newest first, from the recording
   folder and the folders you recorded to before (and the backup drive), so
   last week's recordings stay when you record somewhere else; a recording from
   another folder says which. For each: date, length, size and file count
   (the same figures as the card), how many markers, and ⚠ whatever Take.txt notes went wrong. Each recording's
-  markers are listed under it (the newest take's open), so they're still
+  markers are listed under it (the newest recording's open), so they're still
   there after you stop. A recording rescued after a crash is listed too, marked
   **Recovered**. Each has the card's buttons: Open in Resolve, Finder/Explorer
   and Upload.
@@ -294,7 +294,7 @@ Take_2026-10-16_19-30-02/
   Take.txt                           devices, encoders, settings, markers, files
 ```
 
-Recordings start with the **Take name** from Record & stream › Quality and files. Leave it as
+Recordings start with the **Recording name** from Record & stream › Quality and files. Leave it as
 "Take" and, once you've chosen a show, recordings are named after the show instead
 (`My_Show_2026-10-16_19-30-02`), and so is the Resolve project the script makes.
 
@@ -307,11 +307,14 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   (**＋ New scene** in Show › Edit layout or Scenes › Scenes), and put the
   scene buttons in the order you want (drag them in Edit layout, or ↑ ↓ in
   Scenes › Scenes): keys 1–9 take the first nine, and 0 the tenth. Both
-  places offer the same things in the same words: new, duplicate, delete,
+  places offer the same things in the same words: new, duplicate, remove,
   rename, reorder, the layouts, and a scene's **Audio** and **Also run…**.
   Both save as you go, with Undo. A source you add (or a close-up you split off) gets a
   full-screen scene of its own at the end of the bank, so the other scene
-  buttons keep their numbers; a scene you deleted stays deleted.
+  buttons keep their numbers; a scene you removed stays removed. Removing a
+  scene or a source asks first only when something uses it (a macro, a key,
+  the rundown or automatic switching for a scene; a scene or a close-up for a
+  source) and says what; otherwise it goes at once, and Undo puts it back.
 - **Layouts.** A layout is a ready-made arrangement of frames to make a
   scene from. A new show starts with each source full screen, then
   a scene from the layout for each number of cameras it has enough of:
@@ -373,7 +376,9 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   sources (they disappear smoothly as a frame grows to full screen). They're
   in Scenes › Other ▾ › Program picture and apply as you change them; the
   program's size, frame rate and background there wait for **Apply
-  (restarts cameras)**.
+  (restarts cameras)**. How sharp the program monitor and the multiview are
+  drawn in Cutaway's own window (**Program monitor quality** and **Multiview
+  quality**, which don't change recordings) is in More › App › General.
 - **Graphics:** logos/watermarks (PNG with transparency) and name titles
   (lower thirds) above every scene, each with its own button. Each comes on
   its own way: a fade, a slide in from the nearer side, a wipe from left to
@@ -387,7 +392,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   title** on **Graphics › All graphics** (the first thing it offers
   while a show has no graphics yet, with one line saying how your name
   titles stand once it has one), or **＋ Name title** there, or the same
-  button in the Graphics panel on the desk (the panel is always there;
+  button in the Graphics panel on the Show screen (the panel is always there;
   **Fixed title** is for typed text). It names whoever fills the program, changing at each
   cut (halfway through a mix or wipe), and can come on by itself for a few seconds when someone new is on
   air (not again for the same person for 10 minutes, or as you set). Its
@@ -419,7 +424,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   countdown to a time ("Starting in 4:59"), a countdown or stopwatch you
   start from a button, key or cue, or the time left in the rundown segment
   (red when it runs over). They're in **Graphics › Other ▾ › Clocks &
-  timers**, where each timer has **▶ Start** and **⟲** too. A countdown to a
+  timers**, where each timer has **▶ Start** and **⇤** too. A countdown to a
   time that has gone by counts to the same time the next day, so one to
   00:30 set at 23:50 shows 40:00 (for an hour after its time it rests at
   0:00). The second screen can also show the time and the segment clock
@@ -478,11 +483,13 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   card. If the one you picked is unplugged, the input waits for it rather
   than taking another card's sound.
 - **Sound › Mixer** lists every input with its meter, its fader (−60 to
-  +12 dB, the same range as the desk, MIDI and the `gain` command) and ON,
+  +12 dB, the same range as the Show screen, MIDI and the `gain` command) and ON,
   above the limiter, stream loudness, automatic mic mixing and ducking.
-  **Set up ›** on a row opens that input in **Sound › Inputs**.
+  **Set up ›** on a row opens that input in **Sound › Inputs**, where the
+  **Fader** row is the same fader (and **Level** is the same meter). A sound
+  pad's own loudness is its **Volume** (Sound › Pads).
 - **One meter per input:** the level an input shows is the same everywhere:
-  its strip on the desk, Sound › Mixer and Sound › Inputs, the phone, OSC
+  its strip on the Show screen, Sound › Mixer and Sound › Inputs, the phone, OSC
   `/cutaway/level`, the pre-show check and the first-show guide all read the
   meter after voice processing and before the fader.
 - **Sound › Inputs:** each input has a live level bar (in the list and
@@ -616,7 +623,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   pads (with their progress), Syrinscape, talkback, instant clips, timers,
   the rundown (with the time left), remote guests, fade to black, instant
   replay, macros, PTZ presets and moves, the teleprompter and viewer
-  comments. As on the desk, fading to black and turning a mic off while
+  comments. As on the Show screen, fading to black and turning a mic off while
   you're recording or live take a one-second hold.
 - **Show-control software:** OSC from QLab, Bitfocus Companion, TouchOSC or
   a lighting desk, with state sent back (from this computer only, unless you
@@ -630,7 +637,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   the setup you're on isn't a show yet, switching saves it as "My setup"
   first, so nothing is lost. Rename a show in place, and deleting or
   replacing one asks first. Recordings are named after the show you're on (unless
-  you've given them a Take name of your own). The interface size and the
+  you've given them a Recording name of your own). The interface size and the
   update choices belong to this computer, not the show: switching shows,
   importing settings or starting over leaves them as they are.
 - **Import settings** (More › Shows) lists what the file would do

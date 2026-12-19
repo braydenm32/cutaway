@@ -15,8 +15,8 @@ it: a project, the YouTube Data API and/or Google Drive API turned on, and a
   markers (not the clips) as chapters in the description.
 - **Google Drive** gets the program, the program with the vertical version
   and the mix (and the podcast, when one's made), or the whole recording, in a
-  folder per take (inside a "Cutaway" folder).
-- An **Upload** button appears in the main window's Uploads panel (and on
+  folder per recording (inside a "Cutaway" folder).
+- An **Upload** button appears in the Show screen's Uploads panel (and on
   the Recording saved card) when a recording is saved (and its podcast made); send an
   older take from **Record & stream › Recordings**, or uploads start by themselves if you choose (if you're
   still streaming, or recording again, they wait until the show ends, so they
@@ -80,7 +80,7 @@ Cutaway only sees the Drive files it made.
   up, with the markers. Its timecode counts at the show's frame rate (25 fps
   for a 25 fps show), so frame numbers match the video's.
 - **Fender Studio Pro (Studio One), Bitwig, Cubase:** open (or import) the
-  take's `.dawproject`.
+  recording's `.dawproject`.
 - **Premiere Pro:** File → Import, and pick the `(Premiere).xml`. The live
   edit is on V1, with every angle on its own track above, ready to swap in.
 - **Composite scenes** (side by side, picture-in-picture) cut to the

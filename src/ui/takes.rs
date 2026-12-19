@@ -363,7 +363,7 @@ impl App {
             let n = self.takes.recent.len();
             let what = match n {
                 0 => "No recordings yet in".to_string(),
-                1 => "1 take · recording to".to_string(),
+                1 => "1 recording · recording to".to_string(),
                 n => format!("The last {n} recordings · recording to"),
             };
             ui.label(RichText::new(what).color(TEXT_DIM));

@@ -64,7 +64,7 @@ fn fmt_len(secs: u32) -> String {
 
 impl SettingsUi {
     pub(super) fn rundown(&mut self, ui: &mut egui::Ui) {
-        title(ui, "Rundown", "The show's running order: each segment's length, scene and cues. Step through it with N, the main window, the Stream Deck or the remote.");
+        title(ui, "Rundown", "The show's running order: each segment's length, scene and cues. Step through it with N, the Show screen, the Stream Deck or the remote.");
         let n = self.draft.rundown.segments.len();
         if self.sel_segment >= n {
             self.sel_segment = n.saturating_sub(1);
