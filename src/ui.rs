@@ -2763,7 +2763,7 @@ impl App {
                     }
                 }
                 if std::env::var_os("CUTAWAY_UI_TEST_LIVE_EDIT").is_some() {
-                    // LIVE_EDIT=1: Sources › Cameras with the first source mirrored, as a click there does (saved as you go).
+                    // LIVE_EDIT=1: Sources › All sources with the first source mirrored, as a click there does (saved as you go).
                     self.go("sources/cameras/list");
                     if let Some(win) = self.settings.as_mut() {
                         win.edit_draft(|c| {
@@ -2848,7 +2848,7 @@ impl App {
                     }
                 }
                 if std::env::var_os("CUTAWAY_UI_TEST_MAKE_TITLE").is_some() {
-                    // MAKE_TITLE=1: what ＋ Make a name title on Graphics › Titles & overlays does.
+                    // MAKE_TITLE=1: what ＋ Make a name title on Graphics › All graphics does.
                     self.settings_action(SettingsAction::MakeNameTitle, ctx);
                 }
                 if std::env::var_os("CUTAWAY_UI_TEST_COMMENTS").is_some() {

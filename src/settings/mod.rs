@@ -435,7 +435,7 @@ pub struct SettingsUi {
     resolve_note: Option<(String, bool)>,
     /// The LUT picked for a source, checked: (file, description or problem).
     lut_check: Option<(PathBuf, Result<String, String>)>,
-    /// Sources › Cameras › Check cameras, while it's open.
+    /// Sources › All sources › Check cameras, while it's open.
     camcheck: Option<camcheck::CamCheck>,
     /// The virtual PTZ preset picked in the picture: (source, preset).
     sel_preset: Option<(usize, usize)>,
@@ -1397,25 +1397,8 @@ impl SettingsUi {
                     if stereo_only {
                         a.channels = 2;
                     }
-                    label(ui, "Channels to capture");
-                    ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut a.channels).range(1..=max));
-                        if max < 64 {
-                            hint(ui, &format!("device offers up to {max}"));
-                        }
-                    });
-                    ui.end_row();
                     a.program_left = a.program_left.clamp(1, a.channels);
                     a.program_right = a.program_right.clamp(1, a.channels);
-                    label(ui, "Program left / right");
-                    ui.horizontal(|ui| {
-                        channel_combo(ui, "left", &mut a.program_left, a.channels);
-                        channel_combo(ui, "right", &mut a.program_right, a.channels);
-                        if a.program_left == a.program_right {
-                            hint(ui, "(mono to both sides)");
-                        }
-                    });
-                    ui.end_row();
                     label(ui, "Gain");
                     gain_slider(ui, &mut a.gain_db);
                     ui.end_row();
@@ -1428,33 +1411,67 @@ impl SettingsUi {
                         ui.checkbox(&mut a.to_stream, "the live stream");
                     });
                     ui.end_row();
-                    label(ui, "Duck under voices");
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut a.duck, "turn down while others talk");
-                        if a.duck && !ducking_on {
-                            hint(ui, "(ducking is off: Sound › Mixer)");
-                        }
-                    });
-                    ui.end_row();
-                    label(ui, "Auto-mix");
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut a.automix, "a mic: up while talking, down while others talk");
-                        if a.automix && !automix_on {
-                            hint(ui, "(automatic mic mixing is off: Sound › Mixer)");
-                        }
-                    });
-                    ui.end_row();
                     label(ui, "Record to WAV");
                     ui.checkbox(&mut a.record, "");
-                    ui.end_row();
-                    label(ui, "One file per channel");
-                    ui.checkbox(&mut a.split_channels, "mono WAVs");
                     ui.end_row();
                     label(ui, "Delay");
                     ui.add(egui::DragValue::new(&mut a.delay_ms).range(0..=2000).suffix(" ms"));
                     ui.end_row();
                 });
                 ui.add_space(10.0);
+                // The rows few inputs need, folded away; open by itself for
+                // an input that has one of them changed, so nothing set is hidden.
+                let changed = input_advanced_changed(a, max);
+                let adv_id = ui.make_persistent_id("input_advanced");
+                let showing = (self.sel_audio, a.uid);
+                if ui.data(|d| d.get_temp::<(usize, u64)>(adv_id)) != Some(showing) {
+                    ui.data_mut(|d| d.insert_temp(adv_id, showing));
+                    if let Some(mut fold) = egui::collapsing_header::CollapsingState::load(ui.ctx(), adv_id) {
+                        fold.set_open(!changed.is_empty());
+                        fold.store(ui.ctx());
+                    }
+                }
+                let state = if changed.is_empty() { "channels, ducking, auto-mix".to_string() } else { format!("changed: {}", changed.join(", ")) };
+                part(ui, "input_advanced", "Advanced", &state, !changed.is_empty(), |ui| {
+                    egui::Grid::new("audio_advanced").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
+                        label(ui, "Channels to capture");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut a.channels).range(1..=max));
+                            if max < 64 {
+                                hint(ui, &format!("device offers up to {max}"));
+                            }
+                        });
+                        ui.end_row();
+                        label(ui, "Program left / right");
+                        ui.horizontal(|ui| {
+                            channel_combo(ui, "left", &mut a.program_left, a.channels);
+                            channel_combo(ui, "right", &mut a.program_right, a.channels);
+                            if a.program_left == a.program_right {
+                                hint(ui, "(mono to both sides)");
+                            }
+                        });
+                        ui.end_row();
+                        label(ui, "Duck under voices");
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut a.duck, "turn down while others talk");
+                            if a.duck && !ducking_on {
+                                hint(ui, "(ducking is off: Sound › Mixer)");
+                            }
+                        });
+                        ui.end_row();
+                        label(ui, "Auto-mix");
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut a.automix, "a mic: up while talking, down while others talk");
+                            if a.automix && !automix_on {
+                                hint(ui, "(automatic mic mixing is off: Sound › Mixer)");
+                            }
+                        });
+                        ui.end_row();
+                        label(ui, "One file per channel");
+                        ui.checkbox(&mut a.split_channels, "mono WAVs");
+                        ui.end_row();
+                    });
+                });
                 let state = mixing::processing_summary(&a.processing);
                 part(ui, ("fx", self.sel_audio), "Voice processing", &state, a.processing.enabled, |ui| mixing::processing_editor(ui, &mut a.processing));
             });
@@ -2229,6 +2246,31 @@ impl SettingsUi {
 pub(super) fn title(ui: &mut egui::Ui, _text: &str, sub: &str) {
     ui.add(egui::Label::new(RichText::new(sub).color(TEXT_DIM)).wrap());
     ui.add_space(10.0);
+}
+
+/// The rows under an input's Advanced fold that aren't as a new input has
+/// them, by name (`max`: how many channels its device offers). A device
+/// with one channel captured as one isn't a change.
+pub(super) fn input_advanced_changed(a: &AudioConfig, max: u32) -> Vec<&'static str> {
+    let d = AudioConfig::default();
+    let mono_device = max == 1 && (a.channels, a.program_left, a.program_right) == (1, 1, 1);
+    let mut out = Vec::new();
+    if a.channels != d.channels && !mono_device {
+        out.push("Channels to capture");
+    }
+    if (a.program_left, a.program_right) != (d.program_left, d.program_right) && !mono_device {
+        out.push("Program left / right");
+    }
+    if a.duck != d.duck {
+        out.push("Duck under voices");
+    }
+    if a.automix != d.automix {
+        out.push("Auto-mix");
+    }
+    if a.split_channels != d.split_channels {
+        out.push("One file per channel");
+    }
+    out
 }
 
 /// A part of a page that folds away, with how it's set when folded.
@@ -3160,6 +3202,20 @@ mod tests {
         }
         // A list with its own add buttons: ＋ Add does nothing here.
         assert!(!apply_list_edit(&mut v, &mut sel, ListEdit::Add, false, |_| None, copy));
+    }
+
+    /// The Advanced fold on Sound › Inputs opens for an input that has
+    /// one of its rows changed, and says which; a new input has none.
+    #[test]
+    fn advanced_rows_that_are_changed_are_named() {
+        let new = AudioConfig::default();
+        assert!(input_advanced_changed(&new, 2).is_empty());
+        // A one-channel mic taken as one channel is as it should be.
+        assert!(input_advanced_changed(&AudioConfig { channels: 1, program_left: 1, program_right: 1, ..new.clone() }, 1).is_empty());
+        assert_eq!(input_advanced_changed(&AudioConfig { channels: 8, program_left: 3, program_right: 4, ..new.clone() }, 8), ["Channels to capture", "Program left / right"]);
+        assert_eq!(input_advanced_changed(&AudioConfig { duck: true, automix: true, split_channels: true, ..new.clone() }, 2), ["Duck under voices", "Auto-mix", "One file per channel"]);
+        // Delay, gain and the rest in view don't open it.
+        assert!(input_advanced_changed(&AudioConfig { delay_ms: 80, gain_db: -6.0, record: false, ..new }, 2).is_empty());
     }
 
     /// An input's live level is found by its identity in what's running,

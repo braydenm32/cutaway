@@ -51,7 +51,7 @@
   (once, loop, or while held), a level and a fade-out. Cutaway adds a **Sound
   pads** audio input for them, with its own fader, meter and WAV file (it
   waits for **Apply** on the bar, as a new input does). Tick
-  **Duck under voices** on it to keep beds below the talking.
+  **Duck under voices** on it (in Sound › Inputs, under **Advanced**) to keep beds below the talking.
 - **Syrinscape:** **Sound › More ▾ › Syrinscape:** paste your Syrinscape key (the auth
   token from syrinscape.com/account/auth-token), press **Test**, then **Load my
   soundsets** and **＋ Add** the moods and sounds you want as buttons (or

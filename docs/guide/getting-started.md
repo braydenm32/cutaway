@@ -61,7 +61,7 @@
   **Updates & about** (a blue dot on **More** means a new version is out),
   and the show's name under it switches shows.
 - **The settings pages** open inside the window, in the area they belong to
-  (Video sources is Sources › Cameras, Recording is Record & stream › Quality and files, and
+  (Video sources is Sources › All sources, Recording is Record & stream › Quality and files, and
   so on); less-used parts fold away, showing how they're set. Hover a
   setting's name, or its ⓘ, for what it does.
 - **Search (⌘K, Ctrl+K on Windows, or the magnifier in the top bar)** opens
@@ -147,7 +147,7 @@
   feed gone) puts a red chip on the program monitor ("Cam 2: no signal,
   reconnecting…"), one error message at the bottom, and a ⚠ on every scene
   button that uses it, until it's back. To have Cutaway cut away by itself,
-  set **Sources › Cameras → If it drops while on air** (on each source's page, under its Name, Type and Device) to a scene
+  set **Sources › All sources → If it drops while on air** (on each source's page, under its Name, Type and Device) to a scene
   (say, the wide shot for a close-up camera): it cuts there once, as the
   signal goes, unless that scene also needs a source with no signal. It
   doesn't switch back when the source returns. A close-up cut from a camera

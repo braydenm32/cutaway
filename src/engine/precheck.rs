@@ -65,8 +65,8 @@ impl Engine {
         if !cameras.is_empty() {
             let last = cameras.iter().filter_map(|s| s.camera.last_check.as_ref().map(|l| l.when.clone())).max();
             out.push(match last {
-                Some(when) => item(Level::Ok, "Camera check", format!("last checked {when} (Sources › Cameras › Check cameras)")),
-                None => item(Level::Ok, "Camera check", "not checked yet: Sources › Cameras › Check cameras matches their colour and brightness"),
+                Some(when) => item(Level::Ok, "Camera check", format!("last checked {when} (Sources › All sources › Check cameras)")),
+                None => item(Level::Ok, "Camera check", "not checked yet: Sources › All sources › Check cameras matches their colour and brightness"),
             });
         }
         // Sound, at the level its meter shows.

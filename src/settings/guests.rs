@@ -49,12 +49,9 @@ impl SettingsUi {
         if let Some(i) = remove {
             self.draft.sources.remove(i);
         }
+        // (The same phone camera as ＋ Add in Sources makes.)
         if ui.button("＋ Phone camera").clicked() {
-            let taken: Vec<String> = self.draft.sources.iter().map(|s| s.name.clone()).collect();
-            let name = unique(taken, "Phone");
-            let name = if name == "Phone" { "Phone 1".to_string() } else { name };
-            self.draft.sources.push(phone_source(&name));
-            self.draft.guests.enabled = true;
+            self.add_phone_camera();
         }
     }
 

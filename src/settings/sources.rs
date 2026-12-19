@@ -1,4 +1,4 @@
-//! Sources › Cameras (and its other tabs: Close-ups & PTZ, Network & phone feeds, Media & playlists): cameras, capture cards, the screen, test
+//! Sources › All sources (and its other tabs: Close-ups & PTZ, Network & phone feeds, Media & playlists): cameras, capture cards, the screen, test
 //! pictures, media players and network inputs, plus each source's crop,
 //! colour and keying.
 
@@ -137,11 +137,12 @@ fn random_key() -> String {
     format!("cam-{}", crate::engine::guests::new_id())
 }
 
-/// The Sources area's tabs that show sources: Cameras lists every source;
-/// the others show their part of the list, with their own Add.
+/// The Sources area's tabs that show sources: All sources lists every
+/// source and can add every kind; the others show their part of the list,
+/// with an Add for their kind.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SourcesView {
-    /// Every source (Sources › Cameras).
+    /// Every source (Sources › All sources; the tab's id is still "cameras").
     Cameras,
     /// Close-ups cut from a camera, auto-framing and PTZ cameras.
     CloseUps,
@@ -177,6 +178,36 @@ pub(super) fn is_test(s: &SourceConfig) -> bool {
 /// player or a guest).
 fn is_wide(s: &SourceConfig) -> bool {
     !matches!(SourceKind::of(&s.device), SourceKind::Framed | SourceKind::VirtualPtz | SourceKind::Media | SourceKind::Guest)
+}
+
+/// The hover on every ＋ Phone camera.
+const PHONE_ADD_TIP: &str = "A phone joins by scanning a QR code. Phones join through the guest link, so this switches Guests on if it's off.";
+/// Said once when adding a phone camera switched Guests on.
+const PHONE_TURNED_GUESTS_ON: &str = "Phone camera added. Phones join through the guest link, so Guests is now switched on (Sources › Guests).";
+
+/// A copy of a source for Duplicate: its own name, and its own link or
+/// port where two sources can't share one (a phone's QR code, a listener).
+fn duplicate_source(s: &SourceConfig, list: &[SourceConfig], taken: &[(bool, u16)]) -> SourceConfig {
+    let mut copy = SourceConfig { name: unique(list.iter().map(|s| s.name.clone()).collect(), &s.name), ..s.clone() };
+    if copy.phone_id().is_some() {
+        copy.device = SourceKind::Phone.default_device(&[]);
+    }
+    copy.device = with_free_port(&copy.device, taken);
+    copy
+}
+
+/// Whether the PTZ fold can do anything for this kind of source: a camera
+/// (or a network feed from one) can be a PTZ camera, and a close-up you aim
+/// keeps its presets there. A screen, a test picture, a media player, a
+/// phone and a guest have nothing to steer.
+fn can_have_ptz(kind: SourceKind) -> bool {
+    !matches!(kind, SourceKind::Screen | SourceKind::Test | SourceKind::Media | SourceKind::Phone | SourceKind::Guest)
+}
+
+/// Whether the source can go away during a show (unplugged, the network,
+/// the app closed): everything but a test picture, which Cutaway draws.
+fn can_drop(kind: SourceKind) -> bool {
+    kind != SourceKind::Test
 }
 
 impl SettingsUi {
@@ -232,19 +263,21 @@ impl SettingsUi {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| match view {
                     SourcesView::Cameras => self.camera_list_buttons(ui),
-                    SourcesView::CloseUps => {}
+                    SourcesView::CloseUps => self.filtered_list_buttons(ui, &shown),
                     SourcesView::Network => {
                         if ui.button("＋ Network feed").on_hover_text("SRT, waiting for a sender (change it to RTMP or NDI under Type)").clicked() {
                             self.add_source(SourceKind::SrtListen, "Feed");
                         }
-                        if ui.button("＋ Phone camera").on_hover_text("A phone joins by scanning a QR code").clicked() {
-                            self.add_source(SourceKind::Phone, "Phone");
+                        if ui.button("＋ Phone camera").on_hover_text(PHONE_ADD_TIP).clicked() {
+                            self.add_phone_camera();
                         }
+                        self.filtered_list_buttons(ui, &shown);
                     }
                     SourcesView::Media => {
                         if ui.button("＋ Media player").clicked() {
                             self.add_source(SourceKind::Media, "Media");
                         }
+                        self.filtered_list_buttons(ui, &shown);
                     }
                 });
             });
@@ -255,7 +288,7 @@ impl SettingsUi {
                         ui,
                         match view {
                             SourcesView::Cameras => "No sources yet. Add your cameras, capture cards, the screen, a media player or a network input.",
-                            SourcesView::CloseUps => "No close-ups or PTZ cameras yet. Make close-ups from a camera above, or turn on PTZ control for a camera in Cameras.",
+                            SourcesView::CloseUps => "No close-ups or PTZ cameras yet. Make close-ups from a camera above, or turn on PTZ control for a camera in All sources.",
                             SourcesView::Network => "No network feeds yet.",
                             SourcesView::Media => "No media players yet.",
                         },
@@ -267,18 +300,28 @@ impl SettingsUi {
         });
     }
 
-    /// ＋ Add (a small menu of what to add), Duplicate, Remove, ↑ ↓ and
+    /// ＋ Add (a menu of every kind of source), Duplicate, Remove, ↑ ↓ and
     /// Split… under the full list.
     fn camera_list_buttons(&mut self, ui: &mut egui::Ui) {
         let n = self.draft.sources.len();
         let mut add = None;
+        let mut go_guests = false;
         // (Until the first look for devices is done, a new camera would get an empty default.)
         let loading = self.video.is_empty() && devices::catalog_busy();
         if loading {
             hint(ui, "Looking for devices…");
         }
+        // A close-up is cut from a camera that's there already.
+        let has_wide = self.draft.sources.iter().any(is_wide);
         ui.add_enabled_ui(!loading, |ui| ui.menu_button("＋ Add", |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let group = |ui: &mut egui::Ui, first: bool, text: &str| {
+                if !first {
+                    ui.add_space(4.0);
+                }
+                ui.label(RichText::new(text).size(TEXT_BODY).color(TEXT_DIM));
+            };
+            group(ui, true, "Cameras and screens");
             let free = self.video.iter().any(|d| !self.draft.sources.iter().any(|s| devices::chosen(&s.device, &s.device_id, &self.video).is_some_and(|u| u.id == d.id)));
             let camera = ui.add_enabled(free, egui::Button::new("Camera or capture card"));
             let camera = if free { camera } else { camera.on_disabled_hover_text("Every camera this computer has is already a source. Plug another one in, or change a source's Device.") };
@@ -288,13 +331,44 @@ impl SettingsUi {
             if ui.button("Screen, window or app").on_hover_text("Share your screen, one window or one app, like in a video call").clicked() {
                 add = Some(SourceKind::Screen);
             }
-            if ui.button("Test picture").on_hover_text("Colour bars or a pattern, to try things without a camera").clicked() {
-                add = Some(SourceKind::Test);
+            if ui.button("Phone camera").on_hover_text(PHONE_ADD_TIP).clicked() {
+                add = Some(SourceKind::Phone);
             }
+            group(ui, false, "A close-up cut from a camera");
+            for (kind, text, tip) in [
+                (SourceKind::VirtualPtz, "Close-up you aim", "One close-up of part of a camera's picture, which you aim and zoom yourself (a virtual PTZ camera). For one of each person at once, use Split…"),
+                (SourceKind::Framed, "Close-up that follows people", "One close-up of part of a camera's picture that finds the people and follows them (auto-framing)"),
+            ] {
+                let b = ui.add_enabled(has_wide, egui::Button::new(text));
+                let b = if has_wide { b.on_hover_text(tip) } else { b.on_disabled_hover_text("Add the camera it's cut from first.") };
+                if b.clicked() {
+                    add = Some(kind);
+                }
+            }
+            group(ui, false, "From the network");
+            if ui.button("Network feed (SRT or RTMP)").on_hover_text("From OBS, an encoder or a phone app. It starts as SRT, waiting for a sender; change it under Feed").clicked() {
+                add = Some(SourceKind::SrtListen);
+            }
+            if ui.button("NDI").on_hover_text("From another computer or device on your network").clicked() {
+                add = Some(SourceKind::Ndi);
+            }
+            if ui.button("Remote guest ›").on_hover_text("Someone joining by link from a browser. Guests are added in Sources › Guests, with their sound").clicked() {
+                go_guests = true;
+            }
+            group(ui, false, "Other");
             if ui.button("Media player").on_hover_text("Play videos, pictures and music from a playlist").clicked() {
                 add = Some(SourceKind::Media);
             }
+            if ui.button("Test picture").on_hover_text("Colour bars or a pattern, to try things without a camera").clicked() {
+                add = Some(SourceKind::Test);
+            }
+            if add.is_some() || go_guests {
+                ui.close();
+            }
         }));
+        if go_guests {
+            self.pending = Some(SettingsAction::Go("sources/guests/guests"));
+        }
         match add {
             Some(SourceKind::Device) => {
                 let used: Vec<&str> = self.draft.sources.iter().filter_map(|s| devices::chosen(&s.device, &s.device_id, &self.video)).map(|d| d.id.as_str()).collect();
@@ -308,17 +382,14 @@ impl SettingsUi {
             Some(SourceKind::Screen) => self.add_source(SourceKind::Screen, "Screen"),
             Some(SourceKind::Test) => self.add_source(SourceKind::Test, "Test picture"),
             Some(SourceKind::Media) => self.add_source(SourceKind::Media, "Media"),
+            Some(SourceKind::Phone) => self.add_phone_camera(),
+            Some(SourceKind::SrtListen) => self.add_source(SourceKind::SrtListen, "Feed"),
+            Some(SourceKind::Ndi) => self.add_source(SourceKind::Ndi, "NDI"),
+            Some(k @ (SourceKind::VirtualPtz | SourceKind::Framed)) => self.add_close_up(k),
             _ => {}
         }
         if let Some(edit) = list_buttons(ui, n, self.sel_source, None) {
-            apply_list_edit(
-                &mut self.draft.sources,
-                &mut self.sel_source,
-                edit,
-                false,
-                |_| None, // ＋ Add is the menu above
-                |s, list| SourceConfig { name: unique(list.iter().map(|s| s.name.clone()).collect(), &s.name), ..s.clone() },
-            );
+            self.source_list_edit(edit);
         }
         let can_split = self.draft.sources.get(self.sel_source).is_some_and(|s| s.framed_from().is_none() && s.virtual_ptz_of().is_none());
         ui.add_enabled_ui(can_split, |ui| {
@@ -341,6 +412,55 @@ impl SettingsUi {
             .response
             .on_hover_text("Make close-ups of the people in this camera (virtual PTZ cameras), to frame on its picture");
         });
+    }
+
+    /// Duplicate, Remove and the arrows, on the picked source.
+    fn source_list_edit(&mut self, edit: ListEdit) {
+        let taken: Vec<(bool, u16)> = self.draft.sources.iter().filter_map(|s| listen_port(&s.device)).collect();
+        apply_list_edit(
+            &mut self.draft.sources,
+            &mut self.sel_source,
+            edit,
+            false,
+            |_| None, // ＋ Add is each tab's own
+            |s, list| duplicate_source(s, list, &taken),
+        );
+        self.sel_picked = true;
+    }
+
+    /// Duplicate and Remove under a tab that shows part of the list
+    /// (moving is on All sources, where the number keys' order shows).
+    fn filtered_list_buttons(&mut self, ui: &mut egui::Ui, shown: &[usize]) {
+        let on = shown.contains(&self.sel_source);
+        if ui.add_enabled(on, egui::Button::new("Duplicate")).clicked() {
+            self.source_list_edit(ListEdit::Duplicate);
+        }
+        if ui.add_enabled(on, egui::Button::new("Remove")).on_hover_text("Undo puts it back").clicked() {
+            self.source_list_edit(ListEdit::Remove);
+        }
+    }
+
+    /// A new phone camera, picked: the same from Sources › All sources,
+    /// Network & phone feeds and Guests. A phone joins through the guest
+    /// link, so this switches Guests on, and says so when it does.
+    pub(super) fn add_phone_camera(&mut self) {
+        let was_on = self.draft.guests.enabled;
+        self.add_source(SourceKind::Phone, "Phone");
+        if !was_on {
+            self.message = Some((PHONE_TURNED_GUESTS_ON.to_string(), false));
+        }
+    }
+
+    /// One close-up (not a Split… set) cut from the picked source if it
+    /// can be, else from the first camera.
+    fn add_close_up(&mut self, kind: SourceKind) {
+        let picked = self.draft.sources.get(self.sel_source).filter(|s| is_wide(s));
+        let Some(wide) = picked.or_else(|| self.draft.sources.iter().find(|s| is_wide(s))).map(|s| (s.name.clone(), s.fps)) else { return };
+        self.add_source(kind, "Close-up");
+        if let Some(s) = self.draft.sources.last_mut() {
+            s.device = format!("{}:{}", if kind == SourceKind::Framed { "frame" } else { "vptz" }, wide.0);
+            s.fps = wide.1;
+        }
     }
 
     /// The listeners other sources than the selected one have: (SRT, port).
@@ -387,7 +507,7 @@ impl SettingsUi {
             ui.label(RichText::new("1. Pick the camera and how many people.  2. Drag each box on its picture onto a person.  3. Apply: the close-ups start, with a scene of them side by side.").color(TEXT_DIM).size(TEXT_BODY));
             ui.add_space(4.0);
             if wides.is_empty() {
-                hint(ui, "Add a camera in Cameras first.");
+                hint(ui, "Add a camera in All sources first.");
                 return;
             }
             let id = ui.scope_id().with("closeup_from");
@@ -429,6 +549,7 @@ impl SettingsUi {
         }
         let applied: Vec<String> = self.original.sources.iter().map(|s| s.device.trim().to_string()).collect();
         let mut guests_on = false;
+        let guests_enabled = self.draft.guests.enabled;
         let ndi = self.ndi_found.lock_ok().clone();
         // Sources a close-up can be cut from: (name, fps).
         let wides: Vec<(String, u32)> = self
@@ -725,21 +846,24 @@ impl SettingsUi {
 
             // After the Name, Type and Device rows, which come first on the
             // page: what happens if it drops while it's on air (forensics settings #5).
-            label(ui, "If it drops while on air");
-            let shown = if src.on_drop_scene.is_empty() {
-                "Don't switch".to_string()
-            } else if scene_names.contains(&src.on_drop_scene) {
-                format!("Cut to {}", src.on_drop_scene)
-            } else {
-                format!("Cut to {} (no such scene now)", src.on_drop_scene)
-            };
-            egui::ComboBox::from_id_salt("src_on_drop").selected_text(shown).width(240.0).show_ui(ui, |ui| {
-                ui.selectable_value(&mut src.on_drop_scene, String::new(), "Don't switch");
-                for n in &scene_names {
-                    ui.selectable_value(&mut src.on_drop_scene, n.clone(), format!("Cut to {n}"));
-                }
-            });
-            ui.end_row();
+            // (Not on a test picture, which can't drop; one set before stays to be undone.)
+            if can_drop(kind) || !src.on_drop_scene.is_empty() {
+                label(ui, "If it drops while on air");
+                let shown = if src.on_drop_scene.is_empty() {
+                    "Don't switch".to_string()
+                } else if scene_names.contains(&src.on_drop_scene) {
+                    format!("Cut to {}", src.on_drop_scene)
+                } else {
+                    format!("Cut to {} (no such scene now)", src.on_drop_scene)
+                };
+                egui::ComboBox::from_id_salt("src_on_drop").selected_text(shown).width(240.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut src.on_drop_scene, String::new(), "Don't switch");
+                    for n in &scene_names {
+                        ui.selectable_value(&mut src.on_drop_scene, n.clone(), format!("Cut to {n}"));
+                    }
+                });
+                ui.end_row();
+            }
 
             let network = matches!(kind, SourceKind::SrtListen | SourceKind::SrtCall | SourceKind::Rtmp | SourceKind::Ndi | SourceKind::Phone | SourceKind::Guest);
             label(ui, match kind {
@@ -872,7 +996,17 @@ impl SettingsUi {
                                 });
                             });
                         }
-                        None => hint(ui, "Its QR code appears here once Remote guests is on and this is applied."),
+                        None => hint(ui, "Its QR code appears here once Guests are on and this is applied."),
+                    }
+                    if guests_enabled {
+                        hint(ui, "A phone joins through the guest link, which is why Guests is switched on (Sources › Guests).");
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("⚠ Guests is switched off (Sources › Guests), so a phone can't join.").color(AMBER));
+                            if ui.small_button("Switch Guests on").clicked() {
+                                guests_on = true;
+                            }
+                        });
                     }
                     hint(ui, "Picture only, up to 1080p, straight over your network; hold the phone sideways. Safari on iPhone, Chrome on Android.");
                 } else if src.guest_screen_id().is_some() {
@@ -909,7 +1043,10 @@ impl SettingsUi {
         } else {
             ("PTZ camera control", format!("{} · {presets}", src.ptz.control.label().split(" (").next().unwrap_or("")))
         };
-        part(ui, ("ptz", self.sel_source), ptz_title, &ptz_state, src.has_ptz(), |ui| ptz_editor(ui, &mut src.ptz, is_virtual, is_ndi));
+        // (Not where there's no camera to steer; one that's set stays, to be seen and undone.)
+        if can_have_ptz(kind) || src.ptz != crate::config::PtzConfig::default() {
+            part(ui, ("ptz", self.sel_source), ptz_title, &ptz_state, src.has_ptz(), |ui| ptz_editor(ui, &mut src.ptz, is_virtual, is_ndi));
+        }
         let look = look_summary(&src.look);
         part(ui, ("look", self.sel_source), "Picture adjustments", &look, false, |ui| {
             look_editor(ui, &mut src.look, src.uid, &mut self.lut_check);
@@ -926,6 +1063,9 @@ impl SettingsUi {
             });
         }
         if guests_on {
+            if !self.draft.guests.enabled {
+                self.message = Some((PHONE_TURNED_GUESTS_ON.replace("Phone camera added. ", ""), false));
+            }
             self.draft.guests.enabled = true;
         }
         if go_people {
@@ -1493,6 +1633,48 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
 #[cfg(test)]
 mod tests {
     use super::{follow_source_rename, listen_port, with_free_port, SourceKind};
+
+    /// Rows are hidden only where they can't apply: no PTZ fold where
+    /// there's no camera to steer (an NDI or network camera keeps it), and
+    /// only a test picture can't drop.
+    #[test]
+    fn rows_that_cannot_apply() {
+        use super::{can_drop, can_have_ptz};
+        for (device, ptz, drop) in [
+            ("FaceTime HD Camera", true, true),
+            ("ndi:STUDIO (PTZ)", true, true),
+            ("srt-in:9000", true, true),
+            ("vptz:Cam 1", true, true),
+            ("frame:Cam 1", true, true),
+            ("screen", false, true),
+            ("media", false, true),
+            ("phone:abc", false, true),
+            ("guest:abc", false, true),
+            ("test:smpte", false, false),
+        ] {
+            let k = SourceKind::of(device);
+            assert_eq!((can_have_ptz(k), can_drop(k)), (ptz, drop), "{device}");
+        }
+    }
+
+    /// A duplicate gets its own name, and its own QR link or port where
+    /// two sources can't share one.
+    #[test]
+    fn a_duplicate_does_not_share_a_link_or_port() {
+        use crate::config::SourceConfig;
+        let list = vec![
+            SourceConfig { name: "Phone".into(), device: "phone:abc".into(), ..Default::default() },
+            SourceConfig { name: "Feed".into(), device: "srt-in:9000".into(), ..Default::default() },
+            SourceConfig { name: "Screen".into(), device: "screen".into(), ..Default::default() },
+        ];
+        let taken: Vec<(bool, u16)> = list.iter().filter_map(|s| listen_port(&s.device)).collect();
+        let phone = super::duplicate_source(&list[0], &list, &taken);
+        assert_eq!(phone.name, "Phone 2");
+        assert!(phone.phone_id().is_some_and(|id| id != "abc"), "{}", phone.device);
+        assert_eq!(super::duplicate_source(&list[1], &list, &taken).device, "srt-in:9001");
+        let screen = super::duplicate_source(&list[2], &list, &taken);
+        assert_eq!((screen.name.as_str(), screen.device.as_str()), ("Screen 2", "screen"));
+    }
 
     /// Every kind you can make here is in the Type menu (or under its
     /// Network feed entry), once.
