@@ -35,7 +35,7 @@ raise it for Wi-Fi or the internet.
    camera** in Network & phone feeds and in Guests), then **Apply** on the
    bar at the bottom. A phone joins through the guest link, so adding one
    switches Guests on if it was off, and Cutaway says so when it does.
-2. **Scan the QR code** (in those settings, or **QR** in the main window's
+2. **Scan the QR code** (in those settings, or **QR** in the Show screen's
    guests panel) with the phone's camera app, and allow the camera. The phone
    shows its picture and **● Sending** once Cutaway has it.
 3. Hold the phone sideways. It uses the back camera at up to 1080p (switch
@@ -51,7 +51,7 @@ Safari on iPhone or Chrome on Android (they send H.264, which Cutaway takes).
 In **Sources › All sources**, open a camera's **PTZ camera control**: choose
 **VISCA over IP** (Sony and most PTZ cameras, port 52381), **VISCA over
 TCP** or **UDP** (PTZOptics and others), or **NDI** for an NDI PTZ camera,
-and its address. Save presets there or from the **Close-ups & PTZ** panel on Show, which has a joystick (drag from the middle; let go to stop), zoom,
+and its address. Save presets there or from the **Close-ups & PTZ** panel on the Show screen, which has a joystick (drag from the middle; let go to stop), zoom,
 **Home** and preset buttons. The Stream Deck, the remote, MIDI and OSC can
 recall presets and move it too.
 

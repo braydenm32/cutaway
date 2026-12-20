@@ -217,8 +217,22 @@ impl SettingsUi {
         }
     }
 
+    /// Take scene `i` out, and what picked it along (follow_scenes).
+    fn remove_scene(&mut self, i: usize) {
+        let names = |list: &[Scene]| list.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        let before = names(&self.draft.scenes);
+        if i >= before.len() || before.len() <= 1 {
+            return;
+        }
+        self.draft.scenes.remove(i);
+        self.sel_scene = i.min(self.draft.scenes.len().saturating_sub(1));
+        let after = names(&self.draft.scenes);
+        crate::control::follow_scenes(&mut self.draft, &before, &after);
+        self.confirm_scene_delete = None;
+    }
+
     pub(super) fn scenes(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
-        title(ui, "Scenes", "The scene buttons on Show, in order: keys 1–9 take the first nine. Put them in order, rename, copy or delete them, start a new one (blank or from a layout), and set what each does to the sound. Changes save as you make them.");
+        title(ui, "Scenes", "The scene buttons on the Show screen, in order: keys 1–9 and 0 take the first ten. Put them in order, rename, duplicate or remove them, start a new one (blank or from a layout), and set what each does to the sound. Changes save as you make them.");
         if self.draft.scenes.is_empty() {
             self.draft.scenes = self.draft.effective_scenes();
         }
@@ -265,9 +279,15 @@ impl SettingsUi {
                     }
                     if let Some(edit) = list_buttons(ui, n, self.sel_scene, None) {
                         if edit == ListEdit::Remove {
-                            // Asked first (below).
+                            // Asked first (below) only when something uses
+                            // it; otherwise it goes, and Undo puts it back.
                             if n > 1 {
-                                self.confirm_scene_delete = Some(self.sel_scene);
+                                let all = names(&self.draft.scenes);
+                                if crate::control::scene_uses(&self.draft, &all, self.sel_scene).is_empty() {
+                                    self.remove_scene(self.sel_scene);
+                                } else {
+                                    self.confirm_scene_delete = Some(self.sel_scene);
+                                }
                             }
                         } else {
                             let before = names(&self.draft.scenes);
@@ -282,25 +302,16 @@ impl SettingsUi {
                     ui.add_space(6.0);
                     let all = names(&self.draft.scenes);
                     let uses = crate::control::scene_uses(&self.draft, &all, i);
-                    egui::Frame::new().fill(Color32::from_rgb(52, 30, 34)).corner_radius(6).inner_margin(10).show(ui, |ui| {
-                        ui.label(RichText::new(format!("Delete {}?", all[i])).strong().color(Color32::WHITE));
-                        if !uses.is_empty() {
-                            hint(ui, &format!("Used by: {}. Those that pick it by name won't find it any more; those that pick it by number get the scene that moves up into its place.", uses.join(", ")));
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.add(egui::Button::new(RichText::new("Delete").color(Color32::WHITE)).fill(ERROR)).clicked() {
-                                let before = all.clone();
-                                self.draft.scenes.remove(i);
-                                self.sel_scene = i.min(self.draft.scenes.len().saturating_sub(1));
-                                let after = names(&self.draft.scenes);
-                                crate::control::follow_scenes(&mut self.draft, &before, &after);
-                                self.confirm_scene_delete = None;
-                            }
-                            if ui.button("Cancel").clicked() {
-                                self.confirm_scene_delete = None;
-                            }
-                        });
-                    });
+                    let note = if uses.is_empty() {
+                        "Nothing uses it.".to_string()
+                    } else {
+                        format!("Used by: {}. Those that pick it by name won't find it any more; those that pick it by number get the scene that moves up into its place.", uses.join(", "))
+                    };
+                    match remove_question(ui, &all[i], &note) {
+                        Some(true) => self.remove_scene(i),
+                        Some(false) => self.confirm_scene_delete = None,
+                        None => {}
+                    }
                 }
             });
             ui.add_space(14.0);
@@ -335,7 +346,7 @@ impl SettingsUi {
                     label(ui, "Number key");
                     ui.label(crate::control::shortcuts::number_label(sel).unwrap_or_else(|| "None: only the first ten have one (move it up with ↑)".into()));
                     ui.end_row();
-                    label(ui, "Shows");
+                    label(ui, "Layout");
                     ui.vertical(|ui| {
                         sketch(ui, &scene, &sources, vec2(240.0, 135.0));
                         // From a layout: put its frames back.
@@ -407,6 +418,30 @@ mod tests {
         assert_eq!(rename_scene(&mut cfg, 1, " Presenter "), Ok(true));
         assert_eq!(cfg.scenes[1].name, "Presenter");
         assert_eq!(cfg.rundown.segments[0].scene, "Presenter");
+    }
+
+    /// Remove takes the scene out with what picked it following along
+    /// (asked first only when something uses it: the page checks
+    /// `scene_uses`); the last scene stays.
+    #[test]
+    fn removing_a_scene_takes_references_along() {
+        let mut cfg = Config::default();
+        cfg.scenes = ["Wide", "Host", "Guest"].iter().map(|n| Scene { name: n.to_string(), ..Default::default() }).collect();
+        cfg.rundown.segments.push(crate::config::Segment { scene: "Guest".into(), ..Default::default() });
+        let names: Vec<String> = cfg.scenes.iter().map(|s| s.name.clone()).collect();
+        // Nothing picks Host: no question. The rundown picks Guest: asked, and told where.
+        assert!(crate::control::scene_uses(&cfg, &names, 1).is_empty());
+        assert_eq!(crate::control::scene_uses(&cfg, &names, 2).len(), 1);
+        let mut win = SettingsUi::new(cfg).open_at(Section::Scenes);
+        win.sel_scene = 1;
+        win.confirm_scene_delete = Some(1);
+        win.remove_scene(1);
+        assert_eq!(win.draft.scenes.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Wide", "Guest"]);
+        assert_eq!(win.draft.rundown.segments[0].scene, "Guest");
+        assert!(win.confirm_scene_delete.is_none());
+        win.remove_scene(0);
+        win.remove_scene(0);
+        assert_eq!(win.draft.scenes.len(), 1, "the last scene stays");
     }
 
     #[test]

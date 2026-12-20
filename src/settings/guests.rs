@@ -38,7 +38,7 @@ impl SettingsUi {
                                 ui.ctx().copy_text(link.clone());
                                 self.message = Some((format!("Copied {}'s link", s.name), false));
                             }
-                            hint(ui, "The code is also on the main screen (Guests → QR).");
+                            hint(ui, "The code is also on the Show screen (Guests → QR).");
                         });
                     });
                 }

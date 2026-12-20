@@ -22,7 +22,7 @@ impl SettingsUi {
     pub(super) fn switching(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         match self.switch_view {
             SwitchView::Switching => {
-                title(ui, "Switching", "How scenes change, and what Fade to black and Replay do. The transition and its length are the same as CUT, MIX, ⋯ and the length beside the scenes on Show: change either and both change.");
+                title(ui, "Switching", "How scenes change, and what Fade to black and Replay do. The transition and its length are the same as CUT, MIX, ⋯ and the length beside the scenes on the Show screen: change either and both change.");
                 self.transitions(ui);
                 self.stinger(ui, info);
                 self.fade_to_black(ui);
@@ -166,7 +166,7 @@ impl SettingsUi {
         let r = &mut self.draft.replay;
         let state = format!("the last {:.0} s", r.seconds);
         part(ui, "replay", "Instant replay", &state, false, |ui| {
-            hint(ui, "What Replay plays again. The Replay button is beside the scenes on Show while you're recording (or use replay from the Stream Deck, MIDI or the phone).");
+            hint(ui, "What Replay plays again. The Replay button is beside the scenes on the Show screen while you're recording (or use replay from the Stream Deck, MIDI or the phone).");
             ui.add_space(4.0);
             egui::Grid::new("replay").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Replay the last");
@@ -175,7 +175,7 @@ impl SettingsUi {
                 label(ui, "Slow motion");
                 ui.add(egui::Slider::new(&mut r.slow_speed, 0.25..=0.75).step_by(0.05).custom_formatter(|v, _| format!("{:.0}% speed", v * 100.0)));
                 ui.end_row();
-                label(ui, "Shows");
+                label(ui, "Plays back");
                 let shown = match crate::control::ReplayAngle::parse(&r.angle) {
                     crate::control::ReplayAngle::Program => "the program".to_string(),
                     crate::control::ReplayAngle::Quad => "every angle at once".to_string(),
@@ -199,7 +199,7 @@ impl SettingsUi {
     }
 
     fn auto_switching(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
-        title(ui, "Auto-switching", "Switching by itself to whoever is talking, from the mics. AUTO beside the scenes on Show (or the A key) turns it on and off.");
+        title(ui, "Auto-switching", "Switching by itself to whoever is talking, from the mics. AUTO beside the scenes on the Show screen (or the A key) turns it on and off.");
         let scenes: Vec<String> = self.draft.effective_scenes().iter().map(|s| s.name.clone()).collect();
         let inputs: Vec<(String, u32)> = self.draft.audio.iter().map(|a| (a.name.clone(), a.channels)).collect();
         // Each rule's mic as it runs now, by its identity, not its place in
@@ -225,11 +225,11 @@ impl SettingsUi {
                 1 => "1 rule".to_string(),
                 n => format!("{n} rules"),
             },
-            if a.enabled { "on at start" } else { "off at start" }
+            if a.enabled { "on when Cutaway starts" } else { "off when Cutaway starts" }
         );
-        part(ui, "auto", "Automatic switching", &state, true, |ui| {
+        part(ui, "auto", "Auto-switching", &state, true, |ui| {
             egui::Grid::new("auto_on").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
-                label(ui, "At start");
+                label(ui, "When Cutaway starts");
                 ui.checkbox(&mut a.enabled, "on (AUTO and the A key turn it on and off)");
                 ui.end_row();
             });

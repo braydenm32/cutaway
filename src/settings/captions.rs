@@ -99,7 +99,7 @@ impl SettingsUi {
                 ui.selectable_value(&mut c.on_recording, true, "the stream and the recording");
             });
             ui.end_row();
-            label(ui, "On screen at start");
+            label(ui, "When Cutaway starts");
             ui.checkbox(&mut c.show, "showing");
             ui.end_row();
             label(ui, "Look");

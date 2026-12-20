@@ -19,7 +19,7 @@
    button the page tells them that the show gets their picture, voice and
    name and may be recorded, streamed or published, so they know before
    they join (in many places you need their agreement to record them). Their spot
-   turns green with their name, and a message on the desk says so ("Maya
+   turns green with their name, and a message in Cutaway says so ("Maya
    joined as Guest 1"); another says when they leave, and if their spot was
    on air at the time, it's a warning on the status light too. They hear the show without their own voice,
    your talkback, and see the program.
@@ -72,7 +72,7 @@
   handles the rest.
 - **Backup recordings:** tick **Backup recordings** and, while you record,
   each guest's browser also records them and sends it in pieces into the
-  take's `Guests` folder (`Guest_1_backup.webm` or `.mp4`, with a note of
+  recording's `Guests` folder (`Guest_1_backup.webm` or `.mp4`, with a note of
   when it starts). If their connection is slow, it finishes after you stop;
   their page asks them to keep it open until it's done, and the guests panel
   shows how much has arrived. Their page tells them it's happening.
