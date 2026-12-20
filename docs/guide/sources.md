@@ -1,6 +1,6 @@
 [← The manual](README.md)
 
-# Network, phone and PTZ cameras, framing, backgrounds and matching cameras
+# Network, phone and PTZ cameras, close-ups, backgrounds and matching cameras
 
 ## Network sources
 
@@ -51,12 +51,17 @@ Safari on iPhone or Chrome on Android (they send H.264, which Cutaway takes).
 In **Sources › All sources**, open a camera's **PTZ camera control**: choose
 **VISCA over IP** (Sony and most PTZ cameras, port 52381), **VISCA over
 TCP** or **UDP** (PTZOptics and others), or **NDI** for an NDI PTZ camera,
-and its address. Save presets there or from the **PTZ** panel in the main
-window, which has a joystick (drag from the middle; let go to stop), zoom,
+and its address. Save presets there or from the **Close-ups & PTZ** panel on Show, which has a joystick (drag from the middle; let go to stop), zoom,
 **Home** and preset buttons. The Stream Deck, the remote, MIDI and OSC can
 recall presets and move it too.
 
-A **close-up you aim** (a source type; it was called a virtual PTZ camera) is a camera operator inside
+"PTZ" here always means a real, motorised camera. The picture taken from
+part of a wider camera is a **close-up**, and there are two kinds: one you
+aim, and one that follows people. The **Which one do I want?** card at the
+top of **Sources › Close-ups & PTZ** says when to use each, with a button
+that starts it (**✕** closes it for good; **Which one?** brings it back).
+
+A **close-up you aim** (a source type) is a camera operator inside
 another source: it pans, tilts and zooms around that picture (best from a 4K
 camera), with presets it glides to in the time you set. It records like any
 source, and starts on its first preset.
@@ -65,40 +70,43 @@ Its **Record** row says how it's saved:
 
 - **as its own video file** (the usual): a file of what it showed, like any
   camera's.
-- **as a crop of Cam 1** (the camera it's cut from): no file of its own, so
+- **as a crop of Cam 1** (the camera it's a close-up of): no file of its own, so
   one encoder fewer and less disk. One 4K camera split in two is then
   recorded once, not three times. The editor timelines use Cam 1's file for
   its angle, zoomed in and moved to the same shot, so you can still reframe
   it there. If it moved during the recording, Final Cut gets the moves as
   keyframes; in DaVinci Resolve and Premiere a move cuts to where it ended
   (add keyframes there for a glide). Instant replays from it still show its
-  shot, cut from Cam 1's recording, framed as it is when you press Replay.
+  shot, cut from Cam 1's recording, aimed as it is when you press Replay.
   This needs Cam 1 itself recorded (otherwise it gets its own file), and
   takes effect from the next recording. Close-ups that follow people always
   get their own file: their shot never stops moving.
 
-Its presets are framed in **Sources › Close-ups & PTZ**: the wide camera's
+Its presets are aimed in **Sources › Close-ups & PTZ**: the wide camera's
 picture shows each preset as a numbered box, the shot it's on now in red.
 Drag a box to move that preset and scroll over the picture to zoom it; the
 small picture beside shows what it sends out. **＋ Preset** adds a close-up in
 the middle to drag into place. Moving a preset is saved as you go, without
 the camera stopping (a new close-up starts once you press Apply).
 
-## Auto-framing and backgrounds (blur, replace, cut out)
+## Close-ups that follow people, and backgrounds (blur, replace, cut out)
 
-![Background removal and auto-framing](../framing.png)
+![Background removal and a close-up that follows people](../framing.png)
 
-*The presenter cut out over the slides (no green screen), and an auto-framed
-close-up of the person on the left, cut from the same camera.*
+*The presenter cut out over the slides (no green screen), and a close-up
+that follows the person on the left, from the same camera.*
 
-- **Auto-framing:** in **Sources › All sources**, **＋ Add** a
-  **Close-up that follows people** (it was called auto-framed) and pick the wide camera to cut it from, who to
+- **A close-up that follows people:** in **Sources › All sources**, **＋ Add** a
+  **Close-up that follows people** (or use its button on the card in Sources ›
+  Close-ups & PTZ) and pick the wide camera under **Close-up of**, who to
   follow and the shot size (close-up, medium, wide). Add several for several
   people. Use **⋯** on its tile (or right-click it) during the show to change who it follows.
+  Its tile says **FOLLOWING** and who (just **FOLLOWING** on a small tile,
+  **NOT FOLLOWING** if this computer can't find people).
   - Best from a 4K camera: a 1080p close-up cut from 4K stays sharp. **Zoom
     limit** caps how far a smaller picture is enlarged.
   - Small movements are ignored, so the shot holds steady; when someone
-    leaves, the frame waits a moment and then widens.
+    leaves, the shot waits a moment and then widens.
   - The close-up uses the wide camera's frame rate and delay, and is
     recorded to its own file.
 - **Blur or replace the background, no green screen:** in a source's

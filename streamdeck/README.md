@@ -42,7 +42,7 @@ dials and the Stream Deck app's virtual decks).
 | Fade to Black | hold a second to fade the program (picture and sound) to black; a press fades back up | "BLACK" with an amber edge while it's black |
 | Instant Replay | play the last few seconds again (slow motion if set) while recording | red while it plays; press again to stop |
 | Macro | run one of Cutaway's macros | the macro's colour and name |
-| PTZ Camera | go to a preset, home, or pan/tilt/zoom while held (real or virtual PTZ) | the preset's name; the border shows the camera's tally |
+| PTZ Camera | go to a preset, home, or pan/tilt/zoom while held (a PTZ camera or a close-up you aim) | the preset's name; the border shows the camera's tally |
 | Teleprompter | roll/pause, faster, slower, back, forward, top | green while rolling, with the speed |
 | Viewer Comment | show the next chat comment, or hide it | amber while one's on screen, with how many are waiting |
 | Rundown | next segment, previous, or stop | the next key shows this segment's time left (an amber edge when over) and what's next |

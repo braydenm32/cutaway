@@ -168,7 +168,7 @@ impl App {
         let i = cam.find(&names).ok_or("there's no such camera")?;
         let name = names[i].clone();
         let e = self.engine.as_ref().ok_or("the engine isn't running")?;
-        let p = e.ptz(i).ok_or_else(|| format!("{name} has no PTZ controls (Sources › Close-ups & PTZ)"))?;
+        let p = e.ptz(i).ok_or_else(|| format!("{name} isn't a close-up you aim or a PTZ camera (Sources › Close-ups & PTZ)"))?;
         let virt = p.virt.clone();
         let presets: Vec<String> = self.cfg.sources[i].ptz.presets.iter().map(|p| p.name.clone()).collect();
         match cmd {
@@ -217,7 +217,7 @@ impl App {
         Ok("OK".into())
     }
 
-    /// The PTZ panel: pick a camera, steer it, zoom, and its presets.
+    /// The Close-ups & PTZ panel: pick a camera, steer it, zoom, and its presets.
     pub(super) fn ptz_panel(&mut self, ui: &mut egui::Ui) {
         let cams: Vec<(usize, String)> = self.cfg.sources.iter().enumerate().filter(|(_, s)| s.has_ptz()).map(|(i, s)| (i, s.name.clone())).collect();
         if cams.is_empty() || self.engine.is_none() {
@@ -227,7 +227,7 @@ impl App {
             self.ptz_cam = cams[0].0;
         }
         ui.add_space(4.0);
-        if !self.section_heading(ui, "ptz", "Camera controls", Section::Sources) {
+        if !self.section_heading(ui, "ptz", "CLOSE-UPS & PTZ", Section::Sources) {
             return;
         }
         let live = self.live_scene().map(|s| s.sources()).unwrap_or_default();

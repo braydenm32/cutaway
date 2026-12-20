@@ -212,7 +212,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Sources, "Name") => "What this source is called on its button, in the multiview and scenes, and in the name of its own file (ISO_01_Name: the recorded sources are numbered 01, 02, 03… in order, with no gaps). Once a source is running, it's renamed in Sources › People & names (a new name restarts it for a moment).",
         (Sources, "Name title") => "Who's in each picture and their role, set in Sources › People & names (saved as you type), for a name title that names whoever is on air (＋ Make a name title there, or on Graphics › All graphics). For a camera split into close-ups, set each close-up to its own person. A guest spot left empty uses the name the guest types.",
         (Sources, "Feed") => "How the network feed arrives. SRT (wait for a sender): another computer or app sends to this one. SRT (pull from an address): Cutaway fetches it from an address you type. RTMP: point OBS, a phone app or an encoder at Cutaway's own RTMP server.",
-        (Sources, "Type") => "Where the picture comes from, in groups: cameras and screens on this computer (or a phone), close-ups cut from another source, feeds from the network (SRT or RTMP, picked under Network feed, or NDI), and a media player or test picture. Two people on one camera? Use a close-up you aim, or one that follows them (these were called Virtual PTZ camera and Auto-framed close-up). To add a new one, ＋ Add under the list in Sources › All sources offers every kind.",
+        (Sources, "Type") => "Where the picture comes from, in groups: cameras and screens on this computer (or a phone), close-ups of part of a camera, feeds from the network (SRT or RTMP, picked under Network feed, or NDI), and a media player or test picture. Two people on one camera? Use a close-up you aim, or one that follows people; Sources › Close-ups & PTZ says which to use when. To add a new one, ＋ Add under the list in Sources › All sources offers every kind.",
         (Sources, "Device") => "Which camera or capture card. If it's unplugged, the source waits and connects by itself when it's back. Cameras with the same name are listed as \"Name\", \"Name (2)\", \"Name (3)\" and each source keeps the one you picked (numbered by the USB port they're in, so keep each in its port). A source never takes another source's camera while its own is unplugged.",
         (Sources, "Device modes") => "The sizes and frame rates the device says it can send. Picking one sets the capture size and frame rate to match.",
         (Sources, "Pattern") => "Which generated picture to show. Test pictures are for trying layouts and checking that sources line up; each flashes once a second.",
@@ -221,7 +221,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Sources, "Passphrase") => "For an SRT feed: only a sender with the same passphrase (10 to 79 characters) can connect, and the picture and sound are encrypted on the way. Put it in the sender too (in OBS, it's part of the address shown below). Empty: anyone on the network can send to this port.",
         (Sources, "Stream key") => "The key the sender has to use. Leave it empty to accept any stream; a key stops a stray stream from landing here.",
         (Sources, "NDI source") => "Which NDI source on your network: other computers running NDI Tools or OBS, NDI cameras and converters. Press Find to look. Needs the free NDI runtime, which Cutaway can install.",
-        (Sources, "Cut from") => "The source this one is cut out of, usually a wide shot. Sources › Close-ups & PTZ makes a close-up for each person from one camera in a click. From a 4K camera, a 1080p cut-out stays sharp; set it much bigger than the part it shows and Cutaway warns, as the file would be big for nothing. Splitting a camera again replaces its close-ups rather than adding more. It runs at that source's frame rate and delay, and records like any source.",
+        (Sources, "Close-up of") => "The source this close-up shows part of, usually a wide shot. Sources › Close-ups & PTZ makes a close-up for each person from one camera in a click (Split into close-ups…). From a 4K camera, a 1080p cut-out stays sharp; set it much bigger than the part it shows and Cutaway warns, as the file would be big for nothing. Splitting a camera again replaces its close-ups rather than adding more, and the buttons say so (Replace the close-ups with 2). It runs at that source's frame rate and delay, and records like any source.",
         (Sources, "Zoom limit") => "How far into the picture it may go. Further is tighter but softer, as fewer of the camera's pixels fill the frame.",
         (Sources, "Moves to presets take") => "How long a glide to a saved preset takes. Slower looks like a camera operator; quicker gets there before the moment's gone.",
         (Sources, "Capture size") => "The size Cutaway asks the device for. If it can't do exactly this, Cutaway converts, so every file stays consistent. Bigger takes more processing and disk.",
@@ -235,11 +235,11 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Sources, "Delay") => "Holds this source back, to line it up with slower sources or with the sound. Measure lip sync (Sound › Inputs) works it out with a clap.",
         (Sources, "Controlled by") => "How Cutaway moves the camera. Most network PTZ cameras use VISCA, a common control protocol (the camera's manual says which kind and port); NDI PTZ cameras can be moved through NDI itself.",
         (Sources, "Camera's address") => "The camera's IP address on your network (a port is optional), and its VISCA number: 1 unless cameras are daisy-chained.",
-        (Sources, "Speed") => "How fast pans, tilts and zooms move from the PTZ panel, Stream Deck dials and the remote. In the panel, Save here ▾ keeps the current shot as a preset, and ⌂ Home (on its own row, away from Zoom out) needs a one-second hold while that camera is on air.",
+        (Sources, "Speed") => "How fast pans, tilts and zooms move from the Close-ups & PTZ panel on Show, Stream Deck dials and the remote. In the panel, Save here ▾ keeps the current shot as a preset, and ⌂ Home (on its own row, away from Zoom out) needs a one-second hold while that camera is on air.",
         (Sources, "Mounted upside down") => "Flips the directions for a camera hung upside down, so left on the panel still moves the picture left.",
         (Sources, "Follow") => "Who the close-up keeps in shot: everyone, the closest person, or whoever's on the left, in the middle or on the right.",
         (Sources, "Shot") => "How tight it frames them: close-up is tightest, wide keeps more of the room.",
-        (Sources, "Moves take") => "How long each reframe glides for. Longer is calmer, like a patient camera operator; shorter keeps up with people who move a lot.",
+        (Sources, "Moves take") => "How long each move to keep people in the picture glides for. Longer is calmer, like a patient camera operator; shorter keeps up with people who move a lot.",
         (Sources, "Loop") => "After the last file, start again from the first.",
         (Sources, "At start") => "Start playing as soon as Cutaway starts, instead of waiting for Play.",
         (Sources, "When taken") => "Start from the beginning whenever a scene with this player goes on air, for videos that should always run from the top.",
@@ -668,9 +668,9 @@ mod tests {
         assert!(search("streaming", 8).contains(&Hit { page: Section::Streaming, label: None }));
         // By what the help says (not in any name).
         assert!(search("gate", 8).iter().any(|h| h.page == Section::Audio));
-        // Old names still find the renamed close-up kinds (the hover keeps the technical term).
-        assert!(search("virtual ptz", 8).contains(&Hit { page: Section::Sources, label: Some("Type".into()) }));
-        assert!(search("auto-framed", 8).contains(&Hit { page: Section::Sources, label: Some("Type".into()) }));
+        // (The close-up kinds' old names, virtual PTZ and auto-framed, are
+        // found by ⌘K's own list: ui/search.rs, OLD_NAMES.)
+        assert!(search("follows people", 8).contains(&Hit { page: Section::Sources, label: Some("Type".into()) }));
         assert!(search("zzzqqq", 8).is_empty());
         assert!(search("  ", 8).is_empty());
         assert!(search("e", 8).len() <= 8);

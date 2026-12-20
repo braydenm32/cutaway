@@ -152,6 +152,53 @@ fn bank_layout(n: usize, width: f32, height: f32, gap: f32, gap_y: f32, tall: bo
     BankLayout { rows: 2, button: vec2(w.floor(), h), thumbs: false }
 }
 
+/// What a tile's ⋯ offers for close-ups: splitting the camera, or (when it
+/// has close-ups already, which a new split replaces) saying so, in the
+/// words Sources › Close-ups & PTZ uses.
+fn split_label(has: usize, k: usize) -> String {
+    if has > 0 { format!("Replace the close-ups with {k}…") } else { format!("Split into {k} close-ups…") }
+}
+
+/// The chip on a tile whose close-up follows people, as long as fits in
+/// `room`: the full line, else its first words, else nothing (a small tile
+/// keeps its picture clear rather than a chip that runs off it).
+fn following_chip(problem: bool, people: u64, shot: &str, follow: &str, room: f32, width: impl Fn(&str) -> f32) -> Option<String> {
+    let (full, short) = if problem {
+        ("NOT FOLLOWING · whole picture".to_string(), "NOT FOLLOWING")
+    } else if people == 0 {
+        ("FOLLOWING · looking for people".to_string(), "FOLLOWING")
+    } else {
+        (format!("FOLLOWING · {shot} · {follow}"), "FOLLOWING")
+    };
+    if width(&full) <= room {
+        Some(full)
+    } else if width(short) <= room {
+        Some(short.to_string())
+    } else {
+        None
+    }
+}
+
+/// A tile's close-up words: "AUTO" is left to auto switching, a split of a
+/// camera that has close-ups says it replaces them, and the chip gets
+/// shorter, then goes, rather than run off a small tile.
+#[cfg(test)]
+#[test]
+fn tile_close_up_words() {
+    assert_eq!(split_label(0, 2), "Split into 2 close-ups…");
+    assert_eq!(split_label(2, 3), "Replace the close-ups with 3…");
+    // (A width of 6 px a letter.)
+    let w = |t: &str| t.chars().count() as f32 * 6.0;
+    assert_eq!(following_chip(false, 1, "Close-up", "Person on the left", 400.0, w).as_deref(), Some("FOLLOWING · Close-up · Person on the left"));
+    assert_eq!(following_chip(false, 0, "Close-up", "Everyone", 400.0, w).as_deref(), Some("FOLLOWING · looking for people"));
+    assert_eq!(following_chip(true, 0, "Close-up", "Everyone", 400.0, w).as_deref(), Some("NOT FOLLOWING · whole picture"));
+    assert_eq!(following_chip(false, 1, "Close-up", "Person on the left", 120.0, w).as_deref(), Some("FOLLOWING"));
+    assert_eq!(following_chip(true, 0, "Close-up", "Everyone", 60.0, w).as_deref(), Some("FOLLOWING").filter(|_| false));
+    for (problem, people) in [(false, 0), (false, 2), (true, 0)] {
+        assert!(!following_chip(problem, people, "Wide", "Everyone", 400.0, w).unwrap().contains("AUTO"));
+    }
+}
+
 /// What a multiview tile's ⋯ (or right-click) menu picked.
 enum TilePick {
     Framing(crate::config::FramingConfig),
@@ -160,10 +207,11 @@ enum TilePick {
     Split(usize),
 }
 
-/// A multiview tile's ⋯ menu, the same as its right-click one: who an
-/// auto-framed source follows and how tight, a media player's playlist, or
-/// splitting a camera into close-ups.
-fn tile_menu(ui: &mut egui::Ui, framing: Option<&crate::config::FramingConfig>, player: Option<&crate::engine::player::PlayerState>, split: bool) -> Option<TilePick> {
+/// A multiview tile's ⋯ menu, the same as its right-click one: who a
+/// close-up that follows people follows and how tight, a media player's
+/// playlist, or splitting a camera into close-ups (`split`: how many it
+/// has already, which new ones replace, as Sources says too).
+fn tile_menu(ui: &mut egui::Ui, framing: Option<&crate::config::FramingConfig>, player: Option<&crate::engine::player::PlayerState>, split: Option<usize>) -> Option<TilePick> {
     let mut pick = None;
     if let Some(cfg) = framing {
         ui.label(RichText::new("Follow").strong());
@@ -196,10 +244,13 @@ fn tile_menu(ui: &mut egui::Ui, framing: Option<&crate::config::FramingConfig>, 
             ui.close();
         }
     }
-    if split {
+    if let Some(has) = split {
         ui.label(RichText::new("Close-ups of the people in it").strong());
+        if has > 0 {
+            ui.label(RichText::new(format!("It has {has} close-ups already: these replace them.")).color(TEXT_DIM).size(TEXT_BODY));
+        }
         for k in [2, 3] {
-            if ui.button(format!("Split into {k} close-ups…")).clicked() {
+            if ui.button(split_label(has, k)).clicked() {
                 pick = Some(TilePick::Split(k));
                 ui.close();
             }
@@ -4074,8 +4125,14 @@ impl App {
         if self.mv_selected.is_some_and(|i| i >= n || preview_mode) {
             self.mv_selected = None;
         }
-        // Sources that can be split into close-ups (not ones cut from another).
-        let splittable: Vec<bool> = (0..n).map(|i| self.cfg.sources.get(i).is_some_and(|s| s.framed_from().is_none() && s.virtual_ptz_of().is_none())).collect();
+        // Sources that can be split into close-ups (not ones cut from
+        // another), with how many close-ups you aim each has already.
+        let splittable: Vec<Option<usize>> = (0..n)
+            .map(|i| {
+                let s = self.cfg.sources.get(i).filter(|s| s.framed_from().is_none() && s.virtual_ptz_of().is_none())?;
+                Some(self.cfg.sources.iter().filter(|c| c.virtual_ptz_of().is_some_and(|f| f.trim().eq_ignore_ascii_case(s.name.trim()))).count())
+            })
+            .collect();
         for (i, (name, slot, inv_aspect, offline, detail)) in infos.iter().enumerate() {
             let (r, c) = (i / cols, i % cols);
             let tile_h = tile_w * inv_aspect;
@@ -4114,8 +4171,8 @@ impl App {
             let mut right = bar.right() - 2.0;
             let player_state = players[i].as_ref().map(|p| p.state.lock_ok().clone());
             let framing_cfg = framers[i].as_ref().map(|f| f.cfg.lock_ok().clone());
-            let can_split = player_state.is_none() && framing_cfg.is_none() && splittable.get(i).copied().unwrap_or(false);
-            let has_menu = player_state.is_some() || framing_cfg.is_some() || can_split;
+            let can_split = splittable.get(i).copied().flatten().filter(|_| player_state.is_none() && framing_cfg.is_none());
+            let has_menu = player_state.is_some() || framing_cfg.is_some() || can_split.is_some();
             if has_menu {
                 let br = Rect::from_min_size(pos2(right - 24.0, bar.top() + 1.0), vec2(24.0, label_h - 2.0));
                 let dots = ui.interact(br, ui.scope_id().with(("tile_menu", i)), Sense::click());
@@ -4129,7 +4186,7 @@ impl App {
                         picked = Some((i, p));
                     }
                 });
-                dots.on_hover_text(if player_state.is_some() { "Playlist" } else if framing_cfg.is_some() { "Who to follow, and how tight" } else { "Split into close-ups" });
+                dots.on_hover_text(if player_state.is_some() { "Playlist" } else if framing_cfg.is_some() { "Who to follow, and how tight" } else if can_split.is_some_and(|has| has > 0) { "Replace its close-ups" } else { "Split into close-ups" });
                 right -= 26.0;
             }
             // Media player transport.
@@ -4171,22 +4228,21 @@ impl App {
             job.wrap = egui::text::TextWrapping::truncate_at_width((right - bar.left() - 12.0).max(10.0));
             let galley = ui.fonts_mut(|f| f.layout_job(job));
             painter.galley(pos2(bar.left() + 8.0, bar.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
-            // Auto-framing: who it's following.
+            // A close-up that follows people: who it's following ("AUTO"
+            // is the scene bank's auto switching, so not that word here).
             if let Some(f) = &framers[i] {
                 let cfg = framing_cfg.clone().unwrap_or_default();
                 let people = f.people.load(std::sync::atomic::Ordering::Relaxed);
-                let text = if f.problem.lock_ok().is_some() {
-                    "AUTO-FRAME OFF · whole picture".to_string()
-                } else if people == 0 {
-                    "AUTO · looking for people".to_string()
-                } else {
-                    format!("AUTO · {} · {}", cfg.shot.label(), cfg.follow.label())
-                };
                 let font = FontId::proportional(TEXT_SMALL);
-                let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
-                let chip = Rect::from_min_size(pic.left_top() + vec2(5.0, 5.0), galley.size() + vec2(10.0, 4.0));
-                painter.rect_filled(chip, 3.0, Color32::from_black_alpha(150));
-                painter.galley(chip.min + vec2(5.0, 2.0), galley, Color32::WHITE);
+                let width = |t: &str| painter.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x;
+                // (5 px from each edge of the picture, 5 px inside the chip.)
+                let problem = f.problem.lock_ok().is_some();
+                if let Some(text) = following_chip(problem, people, cfg.shot.label(), cfg.follow.label(), tile_w - 20.0, width) {
+                    let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
+                    let chip = Rect::from_min_size(pic.left_top() + vec2(5.0, 5.0), galley.size() + vec2(10.0, 4.0));
+                    painter.rect_filled(chip, 3.0, Color32::from_black_alpha(150));
+                    painter.galley(chip.min + vec2(5.0, 2.0), galley, Color32::WHITE);
+                }
             }
             let stroke = if selected {
                 Stroke::new(3.0, ACCENT)
@@ -4231,7 +4287,9 @@ impl App {
                 format!("{base}\n⋯ or right-click: playlist.")
             } else if framing_cfg.is_some() {
                 format!("{base}\n⋯ or right-click: who to follow, and how tight.")
-            } else if can_split {
+            } else if can_split.is_some_and(|has| has > 0) {
+                format!("{base}\n⋯ or right-click: replace its close-ups.")
+            } else if can_split.is_some() {
                 format!("{base}\n⋯ or right-click: split into close-ups.")
             } else {
                 base.to_string()
@@ -5614,7 +5672,7 @@ impl App {
                 let mut parts = Vec::new();
                 if let Some(f) = s.input.framing() {
                     match f.problem.lock_ok().clone() {
-                        Some(_) => parts.push("auto-framing off".to_string()),
+                        Some(_) => parts.push("not following people".to_string()),
                         None => parts.push(format!("following {}", match f.people.load(std::sync::atomic::Ordering::Relaxed) {
                             0 => "no one".to_string(),
                             1 => "1 person".to_string(),
@@ -6383,6 +6441,10 @@ impl App {
             SettingsAction::Undo => self.undo(ctx),
             SettingsAction::Redo => self.redo(ctx),
             SettingsAction::Go(place) => self.go(place),
+            SettingsAction::CloseupHelp(show) => {
+                self.cfg.ui.hide_closeup_help = !show;
+                self.cfg_dirty = true;
+            }
             SettingsAction::EditLayout(name) => self.edit_scene_layout(&name),
             SettingsAction::Run(a) => {
                 if let Err(e) = self.run_action(a) {
