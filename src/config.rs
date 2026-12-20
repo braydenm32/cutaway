@@ -503,7 +503,7 @@ impl TransitionMode {
     pub fn fixed_length(self) -> Option<&'static str> {
         match self {
             TransitionMode::Cut => Some("A cut is instant. The length is for Mix and the other transitions."),
-            TransitionMode::Stinger => Some("A stinger lasts as long as its video (Scenes › More › Stinger & fade to black)."),
+            TransitionMode::Stinger => Some("A stinger lasts as long as its video (Scenes › Switching)."),
             _ => None,
         }
     }

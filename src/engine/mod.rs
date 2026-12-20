@@ -1820,7 +1820,7 @@ impl Engine {
                 }
                 None => {
                     let info = self.stinger.info();
-                    let why = info.problem.unwrap_or_else(|| if info.loading { "the stinger is still loading".into() } else { "no stinger video is set (Scenes › More › Stinger & fade to black)".into() });
+                    let why = info.problem.unwrap_or_else(|| if info.loading { "the stinger is still loading".into() } else { "no stinger video is set (Scenes › Switching)".into() });
                     self.status.lock_ok().push(LogLevel::Warning, format!("Mixed instead of the stinger: {why}"));
                     mode = TransitionMode::Mix;
                 }
