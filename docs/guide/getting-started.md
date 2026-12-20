@@ -5,8 +5,9 @@
 ## First run
 
 - **Your first show:** the first time Cutaway opens, a short guide walks
-  through cameras, **naming your people**, the microphone, **your scenes**,
-  where recordings go, going live (optional), the pre-show check, a test
+  through cameras, (optional) **checking your cameras**, **naming your
+  people**, the microphone, **your scenes**,
+  where recordings go, going live (optional), the **Pre-show check**, a test
   recording, (optional) **editing afterwards** and (optional) **switching from
   a phone or Stream Deck**. Each step has a button to
   the right page and ticks itself off when it's done. The cameras step counts
@@ -24,10 +25,16 @@
   names**, so the first name box is the next click) and
   **Close-ups…** (a close-up of each person from one camera). The cameras
   step also says how to add your screen (**＋ Add → Screen, window or app**).
+  Once there's a camera, **Check your cameras** follows it: its **Check
+  cameras…** button opens the camera check on **Sources › All sources**. It's
+  optional, so it's skipped until a check's results are kept, then says when
+  the cameras were last checked.
   **Record a test** has a button that starts recording; once a recording is
   saved, the step says where to find it (the Recording saved card, or Record & stream ›
   Recordings) with a **Recordings…** button. On a Mac the guide says up front that macOS
-  will ask about the camera and microphone (choose Allow). Your scenes turns on **Edit layout**, and Editing
+  will ask about the camera and microphone (choose Allow). Your scenes turns on **Edit layout**, and its **Ready-made layouts…**
+  button opens **Scenes › Scenes**, where **＋ New scene** and **Add missing layouts** have a layout for
+  the cameras you have. Editing
   afterwards opens **Record & stream › Quality and files** with its **For editing** part unfolded, where the DaVinci Resolve,
   Premiere Pro and Final Cut projects are switched on. **Switch from a phone
   or Stream Deck** is skipped like Going live until you want it: its button
@@ -115,8 +122,14 @@
   file failing, a mic gone quiet, the drive low on space) plus warnings in
   the log you haven't looked at yet. Click it: **Now** lists the problems and
   everything at a glance, **Log** is everything Cutaway has noted this session
-  (**Warnings only**, and **Copy** to paste it into a message), and **Run
-  pre-show check** runs the check.
+  (**Warnings only**, and **Copy** to paste it into a message). Under both,
+  **Checks** has the two things to run before a show, each one click away:
+  **Check cameras…** (each camera's colour, brightness, focus and flicker, so
+  they match; it opens on **Sources › All sources**) and **Pre-show check**
+  (every source, the sound, the drive, the encoder and the stream servers;
+  it runs straight away). The tick under it, **Run it by itself before
+  recording or going live**, is off unless you turn it on. Search (⌘K) finds
+  both by name.
 - **No sound in the recording:** while you record, Cutaway listens to the
   recording mix. If it stays silent (below about −60 dB, quieter than any
   room) for 45 seconds, because a mic is off, muted, unplugged or the wrong

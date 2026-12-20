@@ -111,6 +111,12 @@ fn place_in(area: usize, last: &HashMap<String, (String, String)>) -> (usize, us
     (area, t, s)
 }
 
+/// The status light's Checks: what each looks at, in a line, and the
+/// pre-show check's tick.
+pub(super) const CHECK_CAMERAS_HINT: &str = "Each camera's colour, brightness, focus and flicker, so they match.";
+pub(super) const PRE_SHOW_CHECK_HINT: &str = "Every source, the sound, the drive, the encoder and the stream servers.";
+pub(super) const PRE_SHOW_CHECK_TICK: &str = "Run it by itself before recording or going live";
+
 /// What an area page shows for one of its sections.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Target {
@@ -118,8 +124,6 @@ pub(super) enum Target {
     Page(Section, Option<&'static str>),
     /// Record & stream › Recordings: the takes so far.
     Takes,
-    /// Record & stream › Quality and files › Before you start: the pre-show check.
-    Check,
     /// More › App › Updates & about.
     About,
     /// More › App › Help: the first-show guide and the keys.
@@ -134,7 +138,6 @@ pub(super) fn target(area: &str, tab: &str, sect: &str) -> Option<Target> {
     use Section as P;
     let custom = match (area, tab, sect) {
         ("record", "takes", _) => Some(Target::Takes),
-        ("record", "recording", "check") => Some(Target::Check),
         ("more", "app", "about") => Some(Target::About),
         ("more", "app", "help") => Some(Target::Help),
         ("sources", "people", _) => Some(Target::People),
@@ -993,7 +996,8 @@ impl App {
     }
 
     /// One light for Health and the Log: "All good" or "N to check". Click
-    /// for what's going on now, the log, and the pre-show check.
+    /// for what's going on now, the log, and the two checks (Check cameras
+    /// and the pre-show check, with its tick).
     fn status_light(&mut self, ui: &mut egui::Ui) {
         let (problems, warnings) = self.to_check();
         let n = problems.len() + warnings;
@@ -1009,7 +1013,7 @@ impl App {
         p.circle_filled(rect.left_center() + vec2(14.0, 0.0), 5.0, color);
         p.text(rect.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER, &text, FontId::proportional(TEXT_BODY), if n == 0 { TEXT_DIM } else { AMBER });
         let tip = match (problems.len(), warnings) {
-            (0, 0) => "Sources, drives, files and sound are fine. Click for details, the log and the pre-show check".to_string(),
+            (0, 0) => "Sources, drives, files and sound are fine. Click for details, the log and the checks".to_string(),
             (p, 0) => format!("{p} problem{} now. Click to see", if p == 1 { "" } else { "s" }),
             (0, w) => format!("{w} new warning{} in the log. Click to see", if w == 1 { "" } else { "s" }),
             (p, w) => format!("{p} problem{} now and {w} new warning{} in the log. Click to see", if p == 1 { "" } else { "s" }, if w == 1 { "" } else { "s" }),
@@ -1023,7 +1027,7 @@ impl App {
             self.shell.status_tab = tab;
             egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&r));
         }
-        let mut check = false;
+        let (mut check, mut cameras) = (false, false);
         egui::Popup::from_toggle_button_response(&r)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .width(500.0)
@@ -1042,12 +1046,6 @@ impl App {
                     if ui.add(egui::Button::selectable(self.shell.status_tab == StatusTab::Log, log)).clicked() {
                         self.shell.status_tab = StatusTab::Log;
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Run pre-show check").on_hover_text("Sources, sound, disk, encoder and stream servers").clicked() {
-                            check = true;
-                            ui.close();
-                        }
-                    });
                 });
                 ui.separator();
                 match self.shell.status_tab {
@@ -1059,14 +1057,51 @@ impl App {
                             ui.add_space(4.0);
                             ui.separator();
                         }
-                        egui::ScrollArea::vertical().id_salt("status_now").max_height(360.0).show(ui, |ui| self.health_body(ui));
+                        egui::ScrollArea::vertical().id_salt("status_now").max_height(300.0).show(ui, |ui| self.health_body(ui));
                     }
                     StatusTab::Log => self.log_panel(ui),
                 }
+                // Checks: the two things to run before a show, each one click away.
+                ui.separator();
+                ui.label(RichText::new("Checks").size(TEXT_SMALL).color(TEXT_DIM));
+                egui::Grid::new("status_checks").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                    if ui.button("Check cameras…").on_hover_text("Opens on Sources › All sources. Advice only: it changes nothing itself").clicked() {
+                        cameras = true;
+                        ui.close();
+                    }
+                    ui.label(RichText::new(CHECK_CAMERAS_HINT).size(TEXT_SMALL).color(TEXT_DIM));
+                    ui.end_row();
+                    if ui.button("Pre-show check").on_hover_text("Runs it now").clicked() {
+                        check = true;
+                        ui.close();
+                    }
+                    ui.label(RichText::new(PRE_SHOW_CHECK_HINT).size(TEXT_SMALL).color(TEXT_DIM));
+                    ui.end_row();
+                    ui.label("");
+                    let mut always = self.cfg.ui.check_before_start;
+                    if ui.checkbox(&mut always, PRE_SHOW_CHECK_TICK).on_hover_text(crate::settings::pre_show_check_help()).changed() {
+                        self.remember(super::undo::Kind::Settings, "Pre-show check before starting");
+                        self.cfg.ui.check_before_start = always;
+                        self.cfg_dirty = true;
+                    }
+                    ui.end_row();
+                });
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
             });
         if check {
             self.start_precheck(None);
+        }
+        if cameras {
+            self.open_camera_check();
+        }
+    }
+
+    /// Check cameras, opened on Sources › All sources as its button there
+    /// does (from the status light's Checks and the first-show guide).
+    pub(super) fn open_camera_check(&mut self) {
+        self.go("sources/cameras/list");
+        if let Some(win) = self.settings.as_mut() {
+            win.want_camcheck();
         }
     }
 
@@ -1141,7 +1176,7 @@ impl App {
     // ---- area pages -----------------------------------------------------------------
 
     /// The open area's page (any area but Show): its section's Settings page,
-    /// or the takes, the pre-show check, About or Help.
+    /// or the takes, About or Help.
     pub(super) fn area_page(&mut self, ui: &mut egui::Ui) {
         let (a, t, s) = self.place();
         let tab = &AREAS[a].tabs[t];
@@ -1241,7 +1276,6 @@ impl App {
             }
             Some(Target::People) => self.people_page(ui),
             Some(Target::Takes) => self.takes_page(ui),
-            Some(Target::Check) => self.check_page(ui),
             Some(Target::About) => self.about_page(ui),
             Some(Target::Help) => self.help_page(ui),
             None => {}
@@ -1369,19 +1403,6 @@ impl App {
             self.takes_list(ui);
         });
         ui.ctx().request_repaint_after(Duration::from_secs(1));
-    }
-
-    /// Record & stream › Quality and files › Before you start.
-    fn check_page(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(8.0);
-        ui.label(RichText::new("Before you start").size(TEXT_HEADING).color(Color32::WHITE));
-        ui.label(RichText::new("The pre-show check looks at every source, the sound, the drive, the encoder and the stream servers, and says what to fix.").color(TEXT_DIM));
-        ui.add_space(6.0);
-        if ui.button("Run pre-show check").clicked() {
-            self.start_precheck(None);
-        }
-        ui.add_space(4.0);
-        ui.label(RichText::new("It's also one click away under the status light at the top right. To run it by itself before every Record and Go live, turn on \"Check before recording or going live\" in More › App › General.").size(TEXT_SMALL).color(TEXT_DIM));
     }
 
     /// More › App › Updates & about.

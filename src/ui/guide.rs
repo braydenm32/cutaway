@@ -125,6 +125,10 @@ impl App {
 
         // Each step's state, for the steps and the folded button's count.
         let cam_state = if cams > 0 && cams_alive == cams { Step::Done } else { Step::Todo };
+        // Check cameras: once there's a camera to check. Optional, like
+        // Going live: done once a check's results are kept.
+        let cams_checked = cam_list.iter().filter_map(|&i| self.cfg.sources[i].camera.last_check.as_ref().map(|l| l.when.clone())).max();
+        let camcheck_state = (cams > 0).then_some(if cams_checked.is_some() { Step::Done } else { Step::Skip });
         let people_state = (!people.is_empty()).then_some(if named == people.len() && name_title { Step::Done } else { Step::Todo });
         let mic_state = if mics > 0 && heard { Step::Done } else { Step::Todo };
         let scenes_state = if scenes_seen { Step::Done } else { Step::Todo };
@@ -135,7 +139,7 @@ impl App {
         let edit_state = if timelines { Step::Done } else { Step::Skip };
         // Optional like Going live: set up once the remote is on.
         let remote_state = if self.cfg.remote.enabled { Step::Done } else { Step::Skip };
-        let states = [Some(cam_state), people_state, Some(mic_state), Some(scenes_state), Some(folder_state), Some(live_state), Some(check_state), Some(rec_state), Some(edit_state), Some(remote_state)];
+        let states = [Some(cam_state), camcheck_state, people_state, Some(mic_state), Some(scenes_state), Some(folder_state), Some(live_state), Some(check_state), Some(rec_state), Some(edit_state), Some(remote_state)];
         let counted = states.iter().flatten().filter(|s| **s != Step::Skip).count();
         let done_n = states.iter().flatten().filter(|s| **s == Step::Done).count();
         // Skipped steps are optional: they neither count nor hold this back.
@@ -174,6 +178,7 @@ impl App {
         let mut go_part: Option<(Section, &str)> = None;
         let mut go: Option<Section> = None;
         let mut check = false;
+        let mut check_cameras = false;
         let mut record = false;
         let mut done = false;
         let mut remote_on = false;
@@ -234,6 +239,16 @@ impl App {
                     go_place = Some("sources/cameras/list");
                 }
 
+                if let Some(camcheck_state) = camcheck_state {
+                    let text = match &cams_checked {
+                        Some(when) => format!("Last checked {when}. Run it again when the lights or a camera change."),
+                        None => "Optional: skip this with one camera you're happy with. Check cameras measures each camera's picture, and a white page held in front of it, and says what to change so they match. It changes nothing itself.".to_string(),
+                    };
+                    if step(ui, camcheck_state, "Check your cameras", text, Some("Check cameras…"), None) {
+                        check_cameras = true;
+                    }
+                }
+
                 if let Some(people_state) = people_state {
                     let people_text = format!(
                         "Who is in each picture, for the name titles that follow whoever is on air ({named} of {} named{}). Saved as you type; a new camera name restarts that camera for a moment. Two people on one camera? Give each a close-up.",
@@ -273,8 +288,13 @@ impl App {
                     go = Some(Section::Audio);
                 }
 
-                let scenes_text = "A scene is a layout: which cameras show and where (one full screen, two or more side by side, picture in picture). The buttons along the bottom take them. Show › Edit layout (or E) lets you drag the frames on the picture to change them. Try taking scene 2 (the 2 key), then change one.".to_string();
-                if step(ui, scenes_state, "Your scenes", scenes_text, Some("Edit layout"), None) {
+                let scenes_text = "A scene is a layout: which cameras show and where (one full screen, two or more side by side, picture in picture). The buttons along the bottom take them. Show › Edit layout (or E) lets you drag the frames on the picture to change them. Try taking scene 2 (the 2 key), then change one. Ready-made layouts for your cameras are under ＋ New scene, in Scenes › Scenes.".to_string();
+                let mut layouts = |ui: &mut egui::Ui| {
+                    if ui.button("Ready-made layouts…").on_hover_text("Scenes › Scenes: ＋ New scene, or Add missing layouts under the list").clicked() {
+                        go_place = Some("scenes/scenes/list");
+                    }
+                };
+                if step(ui, scenes_state, "Your scenes", scenes_text, Some("Edit layout"), Some(&mut layouts)) {
                     edit_layout = true;
                 }
 
@@ -299,9 +319,9 @@ impl App {
                 if step(
                     ui,
                     check_state,
-                    "Run the check",
-                    "Tests every picture, the sound, the disk and the stream servers, and says what to fix.".into(),
-                    Some("Run the check"),
+                    "Pre-show check",
+                    "Tests every picture, the sound, the disk and the stream servers, and says what to fix. It's under the status light (top right) from then on.".into(),
+                    Some("Run pre-show check"),
                     None,
                 ) {
                     check = true;
@@ -386,6 +406,9 @@ impl App {
         if edit_layout {
             self.edit_mode = true;
         }
+        if check_cameras {
+            self.open_camera_check();
+        }
         if check {
             self.guide_checked = true;
             self.start_precheck(None);
@@ -394,7 +417,7 @@ impl App {
             self.toggle_record();
         }
         // Gone to a page: out of its way, a click from coming back.
-        if go.is_some() || go_place.is_some() || go_part.is_some() || edit_layout || check || record {
+        if go.is_some() || go_place.is_some() || go_part.is_some() || edit_layout || check || check_cameras || record {
             self.guide_folded = true;
         }
         if done || !open {
