@@ -149,7 +149,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   (restarts cameras)** on the bar at the bottom.
 - **The Sources area** has tabs: **All sources** (every source, with **If it drops
   while on air** first), **Close-ups & PTZ** (close-ups you aim, close-ups that
-  follow people and PTZ cameras), **People & names**, and under **More ▾**
+  follow people and PTZ cameras), **People & names**, and under **Other ▾**
   **Guests**, **Network & phone feeds** (SRT, RTMP, NDI, phone cameras) and
   **Media & playlists** (media players, with ⏮ ⏯ ⏭ ⟲ for the one picked). It
   remembers the source you had picked, by name, on this computer. A source's
@@ -371,7 +371,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   shots, and a pause after you switch by hand.
 - **Frame styling:** rounded corners, borders and drop shadows on framed
   sources (they disappear smoothly as a frame grows to full screen). They're
-  in Scenes › More ▾ › Program picture and apply as you change them; the
+  in Scenes › Other ▾ › Program picture and apply as you change them; the
   program's size, frame rate and background there wait for **Apply
   (restarts cameras)**.
 - **Graphics:** logos/watermarks (PNG with transparency) and name titles
@@ -405,7 +405,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   comes on for as long as you set, then goes off. It starts and stops by
   itself when you go live (or record), or from its **⟳** button, a key, the
   remote, the Stream Deck or MIDI (`rotation:Sponsors`). Set it up in
-  **Graphics › More ▾ › Rotating graphics**, where **Start now** / **Stop**
+  **Graphics › Other ▾ › Rotating graphics**, where **Start now** / **Stop**
   start or stop it straight away.
 - **Time on screen:** hover a graphic's button to see how many times and how
   long it's been on since you went live, and every recording's folder gets
@@ -418,7 +418,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
 - **Clocks and countdowns:** clock graphics show the time of day, a
   countdown to a time ("Starting in 4:59"), a countdown or stopwatch you
   start from a button, key or cue, or the time left in the rundown segment
-  (red when it runs over). They're in **Graphics › More ▾ › Clocks &
+  (red when it runs over). They're in **Graphics › Other ▾ › Clocks &
   timers**, where each timer has **▶ Start** and **⟲** too. A countdown to a
   time that has gone by counts to the same time the next day, so one to
   00:30 set at 23:50 shows 40:00 (for an hour after its time it rests at
@@ -427,12 +427,12 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
 - **One clock format:** 24-hour or 12-hour is one setting for the whole
   show: the top bar's clock, clock graphics, the second screen and
   scheduled times all follow it. Choose at the top
-  of **Graphics › More ▾ › Clocks & timers** or in **More › App › General**. (A show from before this keeps the format its on-air clock
+  of **Graphics › Other ▾ › Clocks & timers** or in **More › App › General**. (A show from before this keeps the format its on-air clock
   had.)
 - **The Graphics area:** **All graphics** lists every graphic in the
   order of their Alt (⌥) keys, with a preview of the one you pick beside
   **Show** / **Take off**, and adds every kind (**＋ More kinds…** has each
-  clock and timer, the ticker and the web page); **More ▾** has **Clocks &
+  clock and timer, the ticker and the web page); **Other ▾** has **Clocks &
   timers**, **Captions**, **Rotating graphics** and **Tickers & web
   overlays**. Changes save as you make
   them, with Undo, and the graphic you picked is still picked when you come
@@ -522,7 +522,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
 - **Talkback:** hold **TALK** (or `B`, or a Stream Deck key) and your mic
   goes to the presenters' headphones and the guests — never the recording or
   stream — with the rest dipped while you talk. Headphones, talkback and
-  more outputs are set in **Sound › More ▾ › Headphones & talkback**, which
+  more outputs are set in **Sound › Other ▾ › Headphones & talkback**, which
   shows the talkback key as it's set now.
 - **Automatic mic mixing:** for panels and round tables. The mics you tick
   share one level, the way broadcast automixers do: whoever is talking is
@@ -540,7 +540,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   own input strip, so they're recorded and can duck.
 - **Syrinscape:** start your Syrinscape Online moods and sounds from
   Cutaway's sound panel, scenes, the rundown, the Stream Deck and MIDI, or
-  with ▶ beside each button in **Sound › More ▾ › Syrinscape**, which also
+  with ▶ beside each button in **Sound › Other ▾ › Syrinscape**, which also
   has Syrinscape's volume. Its
   sound comes in through a virtual cable or Cutaway's **Sound from an app**
   input (captures one app's audio, on Mac and Windows).
@@ -585,7 +585,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
 - **Keyboard** shortcuts for everything you do during a show. Move any of
   them to another key or turn one off, and add your own keys for any
   command (a scene, a graphic, a pad, a macro, a camera move) in
-  **More › Control › Shortcuts**. A key you pick wins over a built-in
+  **More › Remote control › Shortcuts**. A key you pick wins over a built-in
   one (the built-in's row then shows its key struck through, "taken by your
   own shortcut"), mistakes like a key given two jobs are flagged on the row
   they belong to as you go. On a Mac, Control isn't used for shortcuts (⌘, ⇧ and ⌥ are),
@@ -606,7 +606,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   moves, the teleprompter, viewer comments (read them before one goes on
   air), timers, the rundown, sound pads, mics with faders and the media
   player, plus **tally pages** for phones mounted on cameras and a **prompter
-  page** for a tablet. **More › Control**
+  page** for a tablet. **More › Remote control**
   shows a QR code for the remote's address with the PIN in it: scan it with
   the phone's camera and the remote opens already signed in.
 - **Stream Deck plugin:** keys with live pictures of every scene and source,
@@ -633,7 +633,7 @@ Recordings start with the **Take name** from Record & stream › Quality and fil
   you've given them a Take name of your own). The interface size and the
   update choices belong to this computer, not the show: switching shows,
   importing settings or starting over leaves them as they are.
-- **Import settings** (More › App › Shows) lists what the file would do
+- **Import settings** (More › Shows) lists what the file would do
   before you say yes: where it streams, the web pages it shows, where it
   records, and whether it turns on the phone remote, guests or OSC from
   other devices. Stream destinations come in switched off, and no keys or

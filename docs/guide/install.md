@@ -154,7 +154,7 @@ Settings are in `%APPDATA%\Cutaway\config.toml`, recordings go to
 | Encoding | VideoToolbox: H.264, HEVC, ProRes | The graphics card's H.264/HEVC encoder (NVIDIA, AMD, Intel), or Microsoft's software H.264. No ProRes |
 | Decoding (players, network sources, replays, MJPEG webcams) | VideoToolbox | Media Foundation on the graphics card, or in software if the card can't (set `CUTAWAY_SOFTWARE_DECODE=1` to always use software) |
 | Audio | CoreAudio | Windows audio (WASAPI) and **ASIO** (interfaces show as "ASIO: …", every channel) |
-| Live captions | Apple's speech recognition | **Whisper**, on the PC: the speech model downloads once from Graphics › More ▾ › Captions (57 MB Fast, 181 MB Accurate) |
+| Live captions | Apple's speech recognition | **Whisper**, on the PC: the speech model downloads once from Graphics › Other ▾ › Captions (57 MB Fast, 181 MB Accurate) |
 | Close-ups that follow people, background removal | Apple's Vision | Open models (YuNet, PP-HumanSeg) on the graphics card through ONNX Runtime and DirectML |
 | Virtual camera | A camera extension: **Record & stream › Screens & virtual camera › Install…** once, with Cutaway in Applications (not in builds you make yourself unless you sign them) | Windows 11's virtual camera: **Record & stream › Screens & virtual camera › Install…** asks for administrator rights once |
 | Log | `~/Library/Logs/Cutaway` | `%LOCALAPPDATA%\Cutaway\Logs` |

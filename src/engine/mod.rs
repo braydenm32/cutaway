@@ -1910,7 +1910,7 @@ impl Engine {
         self.auto.enabled.store(on, Ordering::Relaxed);
         self.auto.wake();
         if on && self.config().auto_switch.rules.is_empty() {
-            self.status.lock_ok().push(LogLevel::Info, "Auto switching has no rules yet: add them in Scenes › More › Auto-switching.");
+            self.status.lock_ok().push(LogLevel::Info, "Auto switching has no rules yet: add them in Scenes › Other › Auto-switching.");
         }
         (self.waker)();
     }
