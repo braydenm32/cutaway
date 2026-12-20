@@ -4,7 +4,7 @@
 
 ## Network sources
 
-In **Sources › Network & phone feeds** (or Cameras), set a source's type to **Network feed**
+In **Sources › Network & phone feeds** (or All sources), add a **Network feed**
 (then pick SRT or RTMP under **Feed**) or **NDI** and the settings show the
 address to send to. To
 hear a network source (or the media player), add an audio input whose device
@@ -31,9 +31,10 @@ raise it for Wi-Fi or the internet.
 
 ## Phone cameras
 
-1. **Sources › Guests › ＋ Phone camera** (or a video source of type
-   **Phone camera**), then **Apply** on the bar at the bottom. Remote guests turn on with it, for the page the
-   phone opens.
+1. **Sources › All sources › ＋ Add → Phone camera** (the same as **＋ Phone
+   camera** in Network & phone feeds and in Guests), then **Apply** on the
+   bar at the bottom. A phone joins through the guest link, so adding one
+   switches Guests on if it was off, and Cutaway says so when it does.
 2. **Scan the QR code** (in those settings, or **QR** in the main window's
    guests panel) with the phone's camera app, and allow the camera. The phone
    shows its picture and **● Sending** once Cutaway has it.
@@ -47,7 +48,7 @@ Safari on iPhone or Chrome on Android (they send H.264, which Cutaway takes).
 
 ## PTZ cameras
 
-In **Sources › Cameras**, open a camera's **PTZ camera control**: choose
+In **Sources › All sources**, open a camera's **PTZ camera control**: choose
 **VISCA over IP** (Sony and most PTZ cameras, port 52381), **VISCA over
 TCP** or **UDP** (PTZOptics and others), or **NDI** for an NDI PTZ camera,
 and its address. Save presets there or from the **PTZ** panel in the main
@@ -90,7 +91,7 @@ the camera stopping (a new close-up starts once you press Apply).
 *The presenter cut out over the slides (no green screen), and an auto-framed
 close-up of the person on the left, cut from the same camera.*
 
-- **Auto-framing:** in **Sources › Cameras**, add a source of type
+- **Auto-framing:** in **Sources › All sources**, **＋ Add** a
   **Close-up that follows people** (it was called auto-framed) and pick the wide camera to cut it from, who to
   follow and the shot size (close-up, medium, wide). Add several for several
   people. Use **⋯** on its tile (or right-click it) during the show to change who it follows.
@@ -115,7 +116,7 @@ close-up of the person on the left, cut from the same camera.*
 
 ## Checking your cameras match
 
-**Sources › Cameras › Check cameras…** looks at each camera's picture before
+**Sources › All sources › Check cameras…** looks at each camera's picture before
 the show and tells you what to change on each camera so they all match and
 look their best. It only gives advice: it never changes a camera or the
 picture, and everything is measured on your computer.

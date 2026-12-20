@@ -1,4 +1,4 @@
-//! Sources › Cameras › Check cameras: reads each camera's normal picture
+//! Sources › All sources › Check cameras: reads each camera's normal picture
 //! and a white page held in front of it, then says what to change on each
 //! camera so they match (the measuring is `engine::camcheck`). Advice only.
 
@@ -232,7 +232,7 @@ fn dot(ui: &mut egui::Ui, m: Mark) {
 }
 
 impl SettingsUi {
-    /// The Check cameras button (Sources › Cameras), or nothing when no
+    /// The Check cameras button (Sources › All sources), or nothing when no
     /// camera is running.
     pub(super) fn camcheck_button(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         let cams = checkable(&self.draft.sources, &info.slots);

@@ -85,7 +85,7 @@ Cutaway only sees the Drive files it made.
   edit is on V1, with every angle on its own track above, ready to swap in.
 - **Composite scenes** (side by side, picture-in-picture) cut to the
   `Program` file; single-camera scenes cut to that camera's file.
-- **Close-ups saved as a crop** (their **Record** row in Sources › Cameras:
+- **Close-ups saved as a crop** (their **Record** row in Sources › All sources:
   **as a crop of Cam 1**) have no file of their own: their angle and shots are the wide
   camera's file, zoomed and moved to the same shot (Final Cut: Transform,
   and Trim when the close-up isn't the timeline's shape; Resolve: the
