@@ -163,6 +163,7 @@ mod tests {
         assert!(is_newer("0.9.11", "0.9.10"));
         assert!(is_newer("0.9.12", "0.9.11"));
         assert!(is_newer("0.9.13", "0.9.12"));
+        assert!(is_newer("0.9.14", "0.9.13"));
         assert!(is_newer("v1.0", "0.9.12"));
         assert!(!is_newer("v0.6.0", "0.6.0"));
         assert!(!is_newer("0.5.9", "0.6.0"));
