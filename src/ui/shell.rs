@@ -823,7 +823,7 @@ impl App {
 
         // ---- the light, and "Typing"
         self.status_light(ui);
-        if ui.ctx().egui_wants_keyboard_input() {
+        if ui.ctx().text_edit_focused() {
             ui.label(RichText::new("⌨ Typing").color(AMBER()).size(TEXT_BODY))
                 .on_hover_text("A box has the keyboard, so number keys, Space and the rest type into it. Press Esc or click elsewhere to use your show keys again.");
         }

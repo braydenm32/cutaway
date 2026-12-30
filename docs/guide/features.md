@@ -389,7 +389,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
 - **Fine moves and swapping sources.** In Edit layout, Tab picks the next
   frame, the arrow keys move the picked one a pixel at a time (Shift: ten),
   ⌘ + arrows (Ctrl on Windows) make it bigger or smaller, and with **✥ Move
-  picture** on or Option/Alt held the arrows move its picture inside it. Drag
+  picture** on or Option/Alt held the arrows move its picture inside it.
+  Backspace or Delete takes the picked frame out of the scene. Drag
   a source from the multiview onto a frame, right-click it, or use **Swap for
   ▾**, to show another source in the same place and size, such as
   Cam 3 left where Cam 2 left was; one already in the scene trades places.
