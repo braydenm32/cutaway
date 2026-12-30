@@ -542,8 +542,8 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Control, "OSC") => "Accepts OSC commands over the network: QLab, Companion, TouchOSC, lighting desks.",
         (Control, "From other devices") => "Lets QLab, Companion, TouchOSC or a lighting desk on another computer or tablet send OSC. Off, only programs on this computer can. OSC has no PIN, so with this on anything on the same network can start or stop the stream and recording: turn it on only on a network you trust.",
         (Control, "Listen on UDP port") => "The port OSC commands arrive on. A new port takes effect when you let go of it.",
-        (Control, "Send state to") => "Where Cutaway sends its state as OSC whenever it changes (scenes, tally, recording, levels, and /stream: connecting, live, or trouble with /stream/live as \"1 of 2\"), so a controller can show it. Optional.",
-        (Control, "MIDI control") => "Lets MIDI controllers' pads, keys and faders run commands. Map them below with Learn. A \"while held\" sound pad or talkback:on stops when you let go of the pad.",
+        (Control, "Send state to") => "Where Cutaway sends its state as OSC whenever it changes (scenes, tally, recording, levels, /ftb while it's black, and /stream: connecting, live, or trouble with /stream/live as \"1 of 2\"), so a controller can show it. Optional.",
+        (Control, "MIDI control") => "Lets MIDI controllers' pads, keys and faders run commands. Map them below with Learn, then choose what each does or type any command. A \"while held\" sound pad or talkback:on stops when you let go of the pad.",
         (Control, "Controller") => "Which MIDI device to listen to, or every one connected. It can be plugged in at any time: it works within a second or two. It's this computer's setting: switching shows leaves it as it is. The mappings go with the show.",
         (Control, "Light up pads") => "Lights pads on controllers that support it, to show what's on air.",
 

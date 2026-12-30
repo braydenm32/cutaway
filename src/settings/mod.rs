@@ -479,6 +479,8 @@ pub struct SettingsUi {
     vcam_job: Arc<Mutex<Option<Result<String, String>>>>,
     vcam_busy: bool,
     learning: Option<usize>,
+    /// The key or MIDI pad whose command is being typed (its table and row).
+    typing_command: Option<(&'static str, usize)>,
     /// A shortcut waiting for its key.
     key_capture: Option<shortcuts::KeyCapture>,
     /// Speech recognition languages (asked for once).
@@ -636,6 +638,7 @@ impl SettingsUi {
             vcam_job: Arc::new(Mutex::new(None)),
             vcam_busy: false,
             learning: None,
+            typing_command: None,
             key_capture: None,
             languages: None,
             plugin_note: None,

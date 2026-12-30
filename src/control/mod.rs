@@ -500,7 +500,8 @@ impl Action {
             },
             "vcam" | "virtualcamera" | "virtual-camera" | "virtual_camera" => Action::VirtualCamera(toggle(rest)?),
             "screen" | "secondscreen" | "second-screen" | "second_screen" => Action::SecondScreen(toggle(rest)?),
-            other => return Err(format!("unknown command \"{other}\"")),
+            "" => return Err("there's no command yet".into()),
+            other => return Err(format!("\"{other}\" isn't a command Cutaway knows")),
         })
     }
 }
@@ -948,8 +949,45 @@ pub fn held_suggestions(cfg: &Config) -> Vec<(String, String)> {
     v
 }
 
+/// A command typed for a key or a MIDI pad: what it does in words, or what's
+/// wrong with it. `list` is what the picker beside it offers. Only a MIDI
+/// control can be a fader.
+pub fn check_typed(command: &str, list: &[(String, String)], midi: bool) -> Result<String, String> {
+    let c = command.trim();
+    if let Some((_, words)) = list.iter().find(|(code, _)| code.eq_ignore_ascii_case(c)) {
+        return Ok(words.clone());
+    }
+    if let Some(input) = c.strip_prefix("fader:").map(str::trim).filter(|x| midi && !x.is_empty()) {
+        return Ok(format!("Fader: {input} level"));
+    }
+    match Action::parse(c)? {
+        Action::Wait(_) => Err("waiting only works in macros and cues".into()),
+        a => Ok(a.describe()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_typed_command_is_checked_in_plain_words() {
+        use super::{check_typed, held_suggestions, Config};
+        let list = held_suggestions(&Config::default());
+        let check = |c: &str| check_typed(c, &list, false);
+        // One the picker offers reads as it does there; any other in words.
+        assert_eq!(check(" Record "), Ok("Record on/off".into()));
+        assert_eq!(check("record:on"), Ok("Start recording".into()));
+        assert_eq!(check("cut:2"), Ok("Cut to scene 2".into()));
+        // Not a command, not finished, nothing yet, or no use on a key.
+        assert_eq!(check("sceen:2"), Err("\"sceen\" isn't a command Cutaway knows".into()));
+        assert_eq!(check("scene:"), Err("\"scene\" needs something after the colon".into()));
+        assert_eq!(check(""), Err("there's no command yet".into()));
+        assert_eq!(check("wait:2"), Err("waiting only works in macros and cues".into()));
+        // A fader is a MIDI control's, never a key's.
+        assert!(check("fader:Mic").is_err());
+        assert_eq!(check_typed("fader:Mic", &list, true), Ok("Fader: Mic level".into()));
+        assert!(check_typed("fader:", &list, true).is_err());
+    }
+
     #[test]
     fn held_talkback_is_offered_for_keys_and_pads_only() {
         use super::{held_suggestions, shortcuts, suggestions, Config};

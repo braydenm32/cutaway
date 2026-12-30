@@ -385,8 +385,8 @@ impl Keymap {
                 map.problems.push(format!("Shortcut {}: \"{}\" isn't a key Cutaway knows", i + 1, k.key));
                 continue;
             };
-            if let Err(e) = Action::parse(&k.command) {
-                map.problems.push(format!("{}: {e}", combo.label()));
+            if let Some(p) = command_problem(&k.key, &k.command) {
+                map.problems.push(p);
                 continue;
             }
             add(&mut map, combo, Binding::Command(k.command.trim().to_string()), format!("\"{}\"", k.command.trim()));
@@ -496,9 +496,17 @@ pub fn capture_problem(m: Modifiers) -> Option<&'static str> {
     (cfg!(target_os = "macos") && m.ctrl && !m.command).then_some("Control isn't used for shortcuts on a Mac: use ⌘, ⇧ or ⌥ with the key instead.")
 }
 
-/// A command in words, from the same list Settings offers.
+/// What's wrong with the command one of your own keys runs, as `Keymap::new`
+/// lists it.
+pub fn command_problem(key: &str, command: &str) -> Option<String> {
+    let e = Action::parse(command).err()?;
+    Some(format!("{}: {e}", KeyCombo::parse(key)?.label()))
+}
+
+/// A command in words, from the same list Settings offers. One that was
+/// typed says what it does.
 pub fn describe_command(cfg: &crate::config::Config, command: &str) -> String {
-    super::held_suggestions(cfg).into_iter().find(|(code, _)| code == command.trim()).map(|(_, words)| words).unwrap_or_else(|| command.trim().to_string())
+    super::held_suggestions(cfg).into_iter().find(|(code, _)| code == command.trim()).map(|(_, words)| words).or_else(|| Action::parse(command).ok().map(|a| a.describe())).unwrap_or_else(|| command.trim().to_string())
 }
 
 #[cfg(test)]
@@ -567,14 +575,6 @@ mod tests {
     }
 
     #[test]
-    fn yours_and_the_built_in_ones() {
-        let mut cfg = KeysConfig::default();
-        let map = Keymap::new(&cfg);
-        assert!(map.problems.is_empty(), "{:?}", map.problems);
-        assert_eq!(map.find(KeyCombo::plain(Key::M)), Some(&Binding::Builtin(Builtin::Marker)));
-        assert_eq!(map.find(KeyCombo::parse("Cmd+R").unwrap()), Some(&Binding::Builtin(Builtin::Record)));
-        assert_eq!(map.find(KeyCombo::parse("Shift+N").unwrap()), Some(&Binding::Builtin(Builtin::PreviousSegment)));
-    #[test]
     fn a_held_key_is_let_go_even_if_shift_went_first() {
         // Down with Shift ("?"), Shift let go, then up ("/").
         assert_eq!(held_place(Key::Questionmark, Some(Key::Slash)), held_place(Key::Slash, Some(Key::Slash)));
@@ -583,6 +583,14 @@ mod tests {
         assert_eq!(held_place(Key::B, None), Key::B);
     }
 
+    #[test]
+    fn yours_and_the_built_in_ones() {
+        let mut cfg = KeysConfig::default();
+        let map = Keymap::new(&cfg);
+        assert!(map.problems.is_empty(), "{:?}", map.problems);
+        assert_eq!(map.find(KeyCombo::plain(Key::M)), Some(&Binding::Builtin(Builtin::Marker)));
+        assert_eq!(map.find(KeyCombo::parse("Cmd+R").unwrap()), Some(&Binding::Builtin(Builtin::Record)));
+        assert_eq!(map.find(KeyCombo::parse("Shift+N").unwrap()), Some(&Binding::Builtin(Builtin::PreviousSegment)));
 
         // Marker moved to Cmd+M, captions turned off, a key of your own on C.
         cfg.builtin.insert("marker".into(), "Cmd+M".into());

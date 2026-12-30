@@ -243,7 +243,8 @@ it's taken: by hand, from a controller, or by automatic switching.
 
 **MIDI** (macOS and Windows): pick the controller (it stays picked on this
 computer whichever show is open; the mappings go with the show), then **＋ Add a mapping**, press
-**Learn** and hit the pad, key or fader. Pads can run any command above
+**Learn** and hit the pad, key or fader. Choose what it does from the list, or
+pick **Type a command…** and type [any command above](#every-command)
 (a "while held" sound pad or `talkback:on` stops when you let go);
 faders (CC) can set an input's level. Pads light up for the scene on air, the
 one in preview, recording, live, auto, graphics and inputs that are on. A
