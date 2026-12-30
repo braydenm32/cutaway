@@ -21,7 +21,8 @@
     start (on Windows a graphics card can only run so many) moves
     to the next encoder on the list instead of failing, and the Log says so.
   - An encoder that stops during a recording is started again, and that
-    picture carries on in a new file (see [Recording](features.md#recording)).
+    picture carries on in a new file. The same encoder gets the first tries,
+    then the next on the list (see [Recording](features.md#recording)).
 - **Drawing the picture:** the graphics card puts each scene together, and a 4K
   program is fine. Scenes with many 4K sources in small frames are the most
   work for it.
