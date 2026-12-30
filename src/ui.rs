@@ -4461,8 +4461,14 @@ impl App {
                     }
                     right -= 24.0;
                 }
-                if let Some(item) = st.items.get(st.index) {
-                    painter.text(pic.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, item, FontId::proportional(TEXT_SMALL), Color32::from_white_alpha(200));
+                // (Not over NO SIGNAL and the like.)
+                if let Some(item) = st.items.get(st.index).filter(|_| wait == waiting::TileWait::Fine) {
+                    let font = FontId::proportional(TEXT_SMALL);
+                    let item = crate::settings::shorten(ui, item, font.clone(), tile_w - 20.0);
+                    let galley = painter.layout_no_wrap(item, font, Color32::WHITE);
+                    let chip = Rect::from_min_size(pic.left_top() + vec2(5.0, 5.0), galley.size() + vec2(10.0, 4.0));
+                    painter.rect_filled(chip, 3.0, Color32::from_black_alpha(150));
+                    painter.galley(chip.min + vec2(5.0, 2.0), galley, Color32::WHITE);
                 }
             }
             // The source's name and who's in it: no number, so it can't be
