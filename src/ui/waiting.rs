@@ -27,7 +27,7 @@ pub(super) fn link_bars(painter: &egui::Painter, rect: Rect, q: crate::engine::g
     let (lit, color) = match q {
         LinkQuality::Good => (3, GREEN_BRIGHT()),
         LinkQuality::Weak => (2, AMBER_BRIGHT()),
-        LinkQuality::Poor => (1, ERROR()),
+        LinkQuality::Poor => (1, DARK.error),
     };
     let w = rect.width() / 4.0;
     for k in 0..3 {
@@ -118,8 +118,8 @@ pub(super) fn draw_tile_wait(painter: &egui::Painter, pic: Rect, wait: TileWait,
     painter.rect_filled(pic, 3.0, Color32::from_black_alpha(170));
     let small = pic.height() < 90.0;
     let (title, color) = match wait {
-        TileWait::Connecting => ("Connecting", Color32::from_gray(225)),
-        TileWait::Waiting => ("Standing by", Color32::from_gray(225)),
+        TileWait::Connecting => ("Connecting", DARK.text_label),
+        TileWait::Waiting => ("Standing by", DARK.text_label),
         TileWait::Reconnecting => ("Reconnecting", AMBER_BRIGHT()),
         _ => ("NO SIGNAL", AMBER_BRIGHT()),
     };
@@ -203,7 +203,7 @@ impl App {
                 .stroke(Stroke::new(1.0, LINE()))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::same(20))
-                .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(120) })
+                .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: SHADOW() })
                 .show(ui, |ui| {
                     ui.set_width(440.0);
                     let takes = st.takes.len();
@@ -255,7 +255,7 @@ impl App {
                         }
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.add(egui::Button::new(RichText::new("OK").color(Color32::WHITE)).fill(legacy(ACCENT().gamma_multiply(0.6), ACCENT_FILL())).min_size(vec2(80.0, 28.0))).clicked() {
+                            if ui.add(egui::Button::new(RichText::new("OK").color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(80.0, 28.0))).clicked() {
                                 close = true;
                             }
                             if let Some(dir) = st.rescued.first().or(st.takes.first()) {
@@ -353,7 +353,7 @@ impl App {
         let mut act: Option<Do> = None;
         let files = crate::crash::file_manager();
         let width = (self.desk.width() - 60.0).clamp(300.0, 520.0);
-        let big = |text: &str| egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(legacy(ACCENT().gamma_multiply(0.6), ACCENT_FILL())).min_size(vec2(0.0, 28.0));
+        let big = |text: &str| egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, 28.0));
         let plain = |text: &str| egui::Button::new(text.to_string()).min_size(vec2(0.0, 28.0));
         egui::Area::new(egui::Id::unique("crash_card")).order(egui::Order::Foreground).pivot(Align2::CENTER_TOP).fixed_pos(pos2(self.desk.center().x, self.desk.top() + 10.0)).show(ctx, |ui| {
             egui::Frame::new()
@@ -361,7 +361,7 @@ impl App {
                 .stroke(Stroke::new(1.0, LINE()))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::same(18))
-                .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(120) })
+                .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: SHADOW() })
                 .show(ui, |ui| {
                     ui.set_width(width);
                     let title = |ui: &mut egui::Ui, text: &str| {
@@ -502,6 +502,7 @@ impl App {
 }
 
 /// A strip of film running under a splicer; once done, it stops with a tick.
+/// (Artwork: film is dark in every look.)
 fn film_strip(painter: &egui::Painter, area: Rect, t: f32, done: bool) {
     let painter = painter.with_clip_rect(area);
     let band = Rect::from_center_size(area.center(), vec2(area.width(), 44.0));
@@ -512,13 +513,14 @@ fn film_strip(painter: &egui::Painter, area: Rect, t: f32, done: bool) {
     let holes = |y: f32, x: f32| {
         for k in 0..4 {
             let hx = x + 6.0 + k as f32 * 12.0;
+            // (The holes, and the frames below: the same in every look.)
             painter.rect_filled(Rect::from_min_size(pos2(hx, y), vec2(6.0, 4.0)), 1.0, Color32::from_gray(70));
         }
     };
     let mid = area.center().x;
     while x < band.right() + fw {
         let frame = Rect::from_min_size(pos2(x + 3.0, band.top() + 8.0), vec2(fw - 6.0, band.height() - 16.0));
-        // Frames past the splicer are mended (lit); the ones still to come are dim.
+        // Frames past the splicer are mended (lit); the ones still to come are dim. (In every look.)
         let mended = done || frame.center().x > mid;
         painter.rect_filled(frame, 2.0, if mended { Color32::from_rgb(52, 74, 104) } else { Color32::from_rgb(36, 39, 46) });
         holes(band.top() + 2.0, x);
@@ -527,9 +529,9 @@ fn film_strip(painter: &egui::Painter, area: Rect, t: f32, done: bool) {
     }
     if done {
         let c = area.center();
-        painter.circle_filled(c, 15.0, GREEN());
-        painter.line_segment([c + vec2(-6.0, 0.0), c + vec2(-1.5, 5.0)], Stroke::new(2.5, Color32::WHITE));
-        painter.line_segment([c + vec2(-1.5, 5.0), c + vec2(7.0, -5.0)], Stroke::new(2.5, Color32::WHITE));
+        painter.circle_filled(c, 15.0, GREEN_BRIGHT());
+        painter.line_segment([c + vec2(-6.0, 0.0), c + vec2(-1.5, 5.0)], Stroke::new(2.5, Color32::BLACK));
+        painter.line_segment([c + vec2(-1.5, 5.0), c + vec2(7.0, -5.0)], Stroke::new(2.5, Color32::BLACK));
     } else {
         // The splicer: a bright bar the film runs through, with a little spark.
         let bar = Rect::from_center_size(pos2(mid, area.center().y), vec2(6.0, area.height()));

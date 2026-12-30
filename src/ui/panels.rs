@@ -43,6 +43,7 @@ pub(super) fn left_text(elapsed: f64, planned: f64) -> (String, bool) {
     }
 }
 
+/// (The show's own colour, not the look's.)
 fn color_of(s: &str, fallback: u32) -> Color32 {
     let c = parse_color(s).unwrap_or(fallback);
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
@@ -187,7 +188,7 @@ impl App {
                         });
                     });
                     if let Some(notes) = Some(st.notes.trim().to_string()).filter(|n| !n.is_empty()) {
-                        ui.add(egui::Label::new(RichText::new(notes).color(legacy(Color32::from_gray(200), TEXT_STRONG())).size(TEXT_BODY)).wrap());
+                        ui.add(egui::Label::new(RichText::new(notes).color(TEXT_LABEL()).size(TEXT_BODY)).wrap());
                     }
                     ui.ctx().request_repaint_after(Duration::from_millis(250));
                 }
@@ -206,7 +207,7 @@ impl App {
                 }
                 let next_text = if running { "Next ▶" } else { "Start ▶" };
                 let can_next = !running || st.next.is_some();
-                if ui.add_enabled(can_next, egui::Button::new(RichText::new(next_text).strong()).fill(if can_next { ACCENT() } else { RAISED() }).min_size(vec2(84.0, 0.0))).on_hover_text(format!("Next segment{}", self.key_hint(crate::control::shortcuts::Builtin::NextSegment))).clicked() {
+                if ui.add_enabled(can_next, egui::Button::new(RichText::new(next_text).strong().color(if can_next { Color32::WHITE } else { TEXT_STRONG() })).fill(if can_next { ACCENT_FILL() } else { RAISED() }).min_size(vec2(84.0, 0.0))).on_hover_text(format!("Next segment{}", self.key_hint(crate::control::shortcuts::Builtin::NextSegment))).clicked() {
                     cmd = Some(RundownCmd::Next);
                 }
                 if ui.add_enabled(running, egui::Button::new("■")).on_hover_text("Stop the rundown").clicked() {
@@ -565,7 +566,7 @@ impl App {
                     let text = RichText::new(&b.name).size(TEXT_BODY).color(if playing { Color32::BLACK } else if matches!(b.kind, SyrinKind::StopAll) { Color32::WHITE } else { TEXT_STRONG() });
                     let fill = match (b.kind, playing) {
                         (SyrinKind::StopAll, _) => ERROR_DIM(),
-                        (_, true) => Color32::from_rgb(150, 110, 220),
+                        (_, true) => SOUND_ON(),
                         _ => RAISED(),
                     };
                     let what = match b.kind {
@@ -664,13 +665,13 @@ impl App {
         };
         let mut left = vec![(now.format(crate::engine::timers::time_format(twelve, true)).to_string(), big.clone(), Color32::WHITE)];
         if let Some(r) = recording {
-            left.push((format!("● REC {}", super::fmt_clock(r)), small.clone(), REC_DOT()));
+            left.push((format!("● REC {}", super::fmt_clock(r)), small.clone(), DARK.rec_dot));
         }
         boxed(area.left_top() + vec2(pad, pad), Align2::LEFT_TOP, left);
         if let Some((name, elapsed, planned)) = segment {
             let (t, over) = left_text(elapsed, planned);
             // Left of the full-screen button's corner.
-            boxed(area.right_top() + vec2(-76.0, pad), Align2::RIGHT_TOP, vec![(name, small, Color32::from_gray(220)), (t, big, if over { ERROR() } else { Color32::WHITE })]);
+            boxed(area.right_top() + vec2(-76.0, pad), Align2::RIGHT_TOP, vec![(name, small, DARK.text_label), (t, big, if over { DARK.error } else { Color32::WHITE })]);
         }
     }
 }

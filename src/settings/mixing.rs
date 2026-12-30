@@ -249,7 +249,7 @@ impl SettingsUi {
                 let talk = !talk_mic.is_empty() && a.name.trim().eq_ignore_ascii_case(&talk_mic);
                 let lit = on && !talk;
                 let b = egui::Button::new(RichText::new(if on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if talk { TEXT_DIM() } else { TEXT_STRONG() }))
-                    .fill(if lit { GREEN() } else if talk { RAISED() } else { OFF() })
+                    .fill(if lit { GREEN_BRIGHT() } else if talk { RAISED() } else { OFF() })
                     .min_size(vec2(48.0, 22.0));
                 let tip = if talk { crate::ui::TALKBACK_MIC } else if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" };
                 ui.horizontal(|ui| {

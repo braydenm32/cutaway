@@ -304,7 +304,7 @@ impl SettingsUi {
                 ui.horizontal_wrapped(|ui| {
                     let on = info.graphics_now.iter().any(|x| &x.name == name && x.on);
                     let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 4.5, if on { AMBER() } else if named > 0 { GREEN() } else { LINE() });
+                    ui.painter().circle_filled(rect.center(), 4.5, if on { AMBER() } else if named > 0 { GREEN() } else { TEXT_DIM() });
                     let what = if *auto > 0 { format!("on by itself for {auto} s for someone new") } else { "on when you press it".to_string() };
                     let r = ui.add(egui::Label::new(RichText::new(format!("Name title \u{201c}{name}\u{201d} follows who's on air · {what}")).color(TEXT_STRONG())).sense(egui::Sense::click()));
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Show its settings").clicked() {
@@ -673,6 +673,7 @@ impl SettingsUi {
                 }
                 let pw = if ui.available_width() > 760.0 { 320.0 } else { 260.0 };
                 let (rect, _) = ui.allocate_exact_size(vec2(pw, pw * canvas.1 as f32 / canvas.0.max(1) as f32), egui::Sense::hover());
+                // (Stands for the picture behind it.)
                 ui.painter().rect_filled(rect, 3.0, Color32::from_rgb(40, 46, 56));
                 if let Some((_, tex, size)) = self.previews.get(&key) {
                     // (Where the program puts it.)
@@ -784,7 +785,8 @@ fn look_picker(ui: &mut egui::Ui, g: &mut Graphic, show: &ShowColors) {
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, picked, look.label()));
             let p = ui.painter_at(rect);
             let pic = egui::Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(rect.width() - 8.0, 58.0));
-            p.rect_filled(rect, 5.0, if r.hovered() || r.has_focus() { legacy(RAISED().gamma_multiply(1.4), HOVER()) } else { RAISED() });
+            p.rect_filled(rect, 5.0, if r.hovered() || r.has_focus() { HOVER() } else { RAISED() });
+            // (Stands for the picture behind the title.)
             p.rect_filled(pic, 2.0, Color32::from_rgb(78, 88, 104));
             look_sample(&p.with_clip_rect(pic), pic, &Graphic { look, ..shown.clone() });
             p.text(egui::pos2(rect.center().x, rect.bottom() - 12.0), egui::Align2::CENTER_CENTER, look.label(), egui::FontId::proportional(TEXT_BODY), if picked { TEXT_STRONG() } else { TEXT_DIM() });
@@ -801,6 +803,7 @@ fn look_picker(ui: &mut egui::Ui, g: &mut Graphic, show: &ShowColors) {
 /// over a second line, low in a small picture.
 fn look_sample(p: &egui::Painter, pic: egui::Rect, g: &Graphic) {
     let d = Graphic::default();
+    // (The title's own colours.)
     let color = |v: &str, fallback: &str| {
         let [r, g, b] = rgb_of(v, fallback);
         Color32::from_rgb(r, g, b)
@@ -808,6 +811,7 @@ fn look_sample(p: &egui::Painter, pic: egui::Rect, g: &Graphic) {
     let (text, back, accent) = (color(&g.text_color, &d.text_color), color(&g.box_color, &d.box_color), color(&g.accent_color, &d.accent_color));
     let back = back.gamma_multiply(g.box_opacity.clamp(0.0, 1.0));
     let on_accent = crate::engine::title_looks::on_accent(g);
+    // (Its own colour too.)
     let on_accent = Color32::from_rgb(on_accent[0], on_accent[1], on_accent[2]);
     // (A box from left, top, width and height within the picture.)
     let area = |x: f32, y: f32, w: f32, h: f32| egui::Rect::from_min_size(pic.min + vec2(x, y), vec2(w, h));

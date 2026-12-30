@@ -397,8 +397,8 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
         let p = ui.painter();
         p.hline(rect.x_range(), rect.top(), Stroke::new(1.0, LINE()));
-        p.text(pos2(rect.left(), rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), legacy(Color32::from_gray(225), TEXT_STRONG()));
-        p.text(pos2(rect.left() + 0.5, rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), legacy(Color32::from_gray(225), TEXT_STRONG()));
+        p.text(pos2(rect.left(), rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), TEXT_SOFT());
+        p.text(pos2(rect.left() + 0.5, rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), TEXT_SOFT());
         rect
     }
 
@@ -460,7 +460,7 @@ fn mics_out_of_sight_are_counted() {
 /// scenes in the bank).
 pub(super) fn count_chip(p: &egui::Painter, r: Rect, text: std::sync::Arc<egui::Galley>, hovered: bool) {
     let color = if hovered { Color32::WHITE } else { TEXT_STRONG() };
-    p.rect_filled(r, r.height() / 2.0, if hovered { TAKE_HOVER() } else { legacy(Color32::from_rgb(58, 64, 78), OFF()) });
+    p.rect_filled(r, r.height() / 2.0, if hovered { TAKE_HOVER() } else { OFF() });
     p.galley_with_override_text_color(r.center() - text.size() / 2.0, text, color);
 }
 

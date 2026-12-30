@@ -206,7 +206,7 @@ impl SettingsUi {
                     (SyrinKind::Mood, false) => ("▶", "Play this mood now"),
                     (_, false) => ("▶", "Play this sound now"),
                 };
-                let fill = if playing { Color32::from_rgb(150, 110, 220) } else { RAISED() };
+                let fill = if playing { SOUND_ON() } else { RAISED() };
                 if ui.add(egui::Button::new(RichText::new(text).color(if playing { Color32::BLACK } else { TEXT_STRONG() })).fill(fill).min_size(vec2(32.0, 22.0))).on_hover_text(tip).clicked() {
                     run = Some(match (b.kind, playing) {
                         (SyrinKind::StopAll, _) => SyrinCmd::StopAll,

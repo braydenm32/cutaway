@@ -1091,7 +1091,7 @@ impl App {
                 let text_x = rect.left() + 32.0;
                 super::bold_text(&p, pos2(text_x, rect.center().y - 7.0), Align2::LEFT_CENTER, &if slim { fmt_clock(t) } else { format!("REC {}", fmt_clock(t)) }, TEXT_STATE, Color32::WHITE);
                 let hint_lit = self.rec_hold.active() || self.rec_hint_until.is_some_and(|u| Instant::now() < u);
-                p.text(pos2(text_x, rect.center().y + 9.0), Align2::LEFT_CENTER, "hold to stop", FontId::proportional(TEXT_SMALL), if hint_lit { Color32::WHITE } else { Color32::from_white_alpha(190) });
+                p.text(pos2(text_x, rect.center().y + 9.0), Align2::LEFT_CENTER, "hold to stop", FontId::proportional(TEXT_SMALL), if hint_lit { Color32::WHITE } else { Color32::from_white_alpha(228) });
                 ui.ctx().request_repaint_after(Duration::from_millis(50));
                 r.on_hover_text(format!("Hold for a second to stop recording (the key{} asks first)\nRecording to {}", self.key_hint(Builtin::Record), folder.display()));
             }
@@ -1163,7 +1163,7 @@ impl App {
                 }
             }
         } else if self.cfg.streaming.destinations.iter().any(|d| d.enabled) {
-            let btn = pill(RichText::new("◉ Go live").size(TEXT_STATE).strong().color(LIVE()), RAISED()).stroke(Stroke::new(1.5, LIVE_EDGE()));
+            let btn = pill(RichText::new("◉ Go live").size(TEXT_STATE).strong().color(LIVE_SOFT()), RAISED()).stroke(Stroke::new(1.5, LIVE_EDGE()));
             let names: Vec<String> = self.cfg.streaming.destinations.iter().filter(|d| d.enabled).map(|d| d.name.clone()).collect();
             if ui.add(btn).on_hover_text(format!("Stream to {}", names.join(", "))).clicked() {
                 self.toggle_stream();
@@ -1542,7 +1542,7 @@ impl App {
         };
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-            ui.painter().circle_filled(rect.center(), 4.5, if shown.is_some() { GREEN() } else { LINE() });
+            ui.painter().circle_filled(rect.center(), 4.5, if shown.is_some() { GREEN() } else { TEXT_DIM() });
             match shown {
                 Some(what) => {
                     let how = if self.display_fullscreen { "full screen" } else { "in a window" };

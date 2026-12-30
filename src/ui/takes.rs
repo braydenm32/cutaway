@@ -517,7 +517,7 @@ impl App {
                 .stroke(Stroke::new(1.0, LINE()))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::same(14))
-                .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(120) })
+                .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: SHADOW() })
                 .show(ui, |ui| {
                     ui.set_width(360.0);
                     ui.horizontal(|ui| {
@@ -562,7 +562,7 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(note).size(TEXT_BODY).color(ACCENT())).wrap());
                     }
                     ui.add_space(8.0);
-                    let button = |text: &str| egui::Button::new(text).fill(legacy(Color32::from_rgb(46, 51, 62), HOVER())).min_size(vec2(0.0, 28.0));
+                    let button = |text: &str| egui::Button::new(text).fill(HOVER()).min_size(vec2(0.0, 28.0));
                     ui.horizontal(|ui| {
                         if ui.add(button("Open in Resolve")).on_hover_text("Start DaVinci Resolve and build a project from this recording: every camera on its own track, with your live edit on top").clicked() {
                             action = Some(TakeAction::Resolve(r.folder.clone()));

@@ -494,6 +494,7 @@ impl SettingsUi {
                                     let look = self.draft.sources.iter().find(|s| s.uid == *u).map(|s| s.look.clone()).unwrap_or_default();
                                     let rgb = camcheck::apply_look(p.rgb, &look).map(|v| (v * 255.0).round() as u8);
                                     let sw = Rect::from_min_size(r.right_bottom() - vec2(44.0, 30.0), vec2(40.0, 26.0));
+                                    // (The page's colour, as the picture has it.)
                                     ui.painter().rect_filled(sw, 3.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
                                     ui.painter().rect_stroke(sw, 3.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
                                 }

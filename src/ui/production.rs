@@ -9,6 +9,7 @@ use crate::settings::Section;
 use eframe::egui::{self, vec2, Color32, Rect, RichText};
 use std::time::{Duration, Instant};
 
+/// (The show's own colour, not the look's.)
 fn color_of(s: &str, fallback: u32) -> Color32 {
     let c = crate::config::parse_color(s).unwrap_or(fallback);
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
@@ -164,7 +165,7 @@ impl App {
                 let fill = color_of(&m.color, 0x6a4fc9);
                 let text = RichText::new(if busy { format!("{} …", m.name) } else { m.name.clone() }).strong().size(TEXT_BODY).color(Color32::WHITE);
                 let tip = if m.commands.is_empty() { "No steps yet (More › Show tools › Macros)".to_string() } else { m.commands.join("\n") };
-                if ui.add(egui::Button::new(text).fill(if busy { fill } else { fill.gamma_multiply(0.75) }).min_size(vec2(64.0, 28.0))).on_hover_text(tip).clicked() {
+                if ui.add(egui::Button::new(text).fill(if busy { fill } else { fill.lerp_to_gamma(DARK.panel, 0.25) }).min_size(vec2(64.0, 28.0))).on_hover_text(tip).clicked() {
                     run = Some(i);
                 }
             }
@@ -257,10 +258,10 @@ impl App {
             for (i, name) in &cams {
                 let on_air = tally.on_air(*i);
                 let picked = self.ptz_cam == *i;
-                let text = RichText::new(name).size(TEXT_BODY).color(if picked && on_air { Color32::WHITE } else if on_air { ON_AIR() } else if picked { ON_SELECTION() } else { TEXT_STRONG() });
+                let text = RichText::new(name).size(TEXT_BODY).color(if picked && on_air { Color32::WHITE } else if on_air { ON_AIR_TEXT() } else if picked { ON_SELECTION() } else { TEXT_STRONG() });
                 let button = egui::Button::selectable(picked, text);
                 // (Red on the blue of a picked one can't be read.)
-                if ui.add(if picked && on_air { button.fill(ON_AIR()) } else { button }).on_hover_text(if on_air { "On air" } else { "" }).clicked() {
+                if ui.add(if picked && on_air { button.fill(ON_AIR_FILL()) } else { button }).on_hover_text(if on_air { "On air" } else { "" }).clicked() {
                     self.ptz_cam = *i;
                 }
             }
@@ -297,7 +298,7 @@ impl App {
             } else if self.ptz_drive.take().is_some() {
                 send.push(PtzCmd::Stop);
             }
-            painter.circle_filled(knob, 13.0, if resp.dragged() { ACCENT() } else { Color32::from_gray(160) });
+            painter.circle_filled(knob, 13.0, if resp.dragged() { ACCENT() } else { TEXT_DIM() });
             resp.on_hover_text("Drag to pan and tilt; let go to stop");
             ui.vertical(|ui| {
                 // Zoom: hold.
@@ -529,10 +530,10 @@ impl App {
             }
             for m in messages.iter().rev().take(40).rev() {
                 let showing = self.comment_on == Some(m.id);
-                let color = color_of(m.color.as_deref().unwrap_or(m.platform.color()), 0x9b6bff);
+                let color = readable(color_of(m.color.as_deref().unwrap_or(m.platform.color()), 0x9b6bff), if showing { AMBER_BRIGHT() } else if m.id > self.comment_cursor { RAISED() } else { PANEL() });
                 let mut job = egui::text::LayoutJob::default();
                 job.append(&m.author, 0.0, egui::TextFormat { color, font_id: egui::FontId::proportional(TEXT_BODY), ..Default::default() });
-                job.append(&format!("  {}", m.text), 0.0, egui::TextFormat { color: if showing { Color32::BLACK } else { legacy(Color32::from_gray(225), TEXT_STRONG()) }, font_id: egui::FontId::proportional(TEXT_BODY), ..Default::default() });
+                job.append(&format!("  {}", m.text), 0.0, egui::TextFormat { color: if showing { Color32::BLACK } else { TEXT_SOFT() }, font_id: egui::FontId::proportional(TEXT_BODY), ..Default::default() });
                 job.wrap.max_width = ui.available_width() - 8.0;
                 let fill = if showing { AMBER_BRIGHT() } else if m.id > self.comment_cursor { RAISED() } else { Color32::TRANSPARENT };
                 let r = egui::Frame::new().fill(fill).corner_radius(4.0).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
@@ -768,6 +769,7 @@ pub(super) fn draw_prompter(ui: &egui::Ui, area: egui::Rect, cfg: &crate::config
     let fg = color_of(&cfg.text_color, 0xffffff);
     painter.rect_filled(area, 0.0, bg);
     if text.trim().is_empty() {
+        // (A grey that reads on black and on white: the prompter has its own colours.)
         painter.text(area.center(), egui::Align2::CENTER_CENTER, "No script (More › Show tools › Teleprompter)", egui::FontId::proportional(TEXT_TITLE), Color32::from_gray(120));
         return;
     }

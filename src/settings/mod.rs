@@ -2565,7 +2565,6 @@ pub(super) fn tick_name(ui: &mut egui::Ui, on: &mut bool, name: &str, room: f32)
 pub(super) fn on_card(ui: &mut egui::Ui) {
     let v = &mut ui.visuals_mut().widgets.inactive;
     v.weak_bg_fill = LINE();
-    v.bg_fill = LINE();
 }
 
 /// What a list's row says, laid out `width` wide (with a button's
@@ -2778,7 +2777,7 @@ pub(super) fn column_head(ui: &mut egui::Ui, text: &str) {
 /// A small ⓘ.
 pub(super) fn info_icon(ui: &mut egui::Ui) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(15.0, 15.0), egui::Sense::hover());
-    let c = if resp.hovered() { ACCENT() } else { legacy(Color32::from_rgb(120, 128, 142), PLACEHOLDER()) };
+    let c = if resp.hovered() { ACCENT() } else { PLACEHOLDER() };
     let p = ui.painter();
     p.circle_stroke(rect.center(), 6.5, egui::Stroke::new(1.1, c));
     p.text(rect.center() + vec2(0.0, 0.5), egui::Align2::CENTER_CENTER, "i", egui::FontId::proportional(TEXT_SMALL), c);
@@ -2919,7 +2918,7 @@ pub(super) fn list_buttons(ui: &mut egui::Ui, n: usize, sel: usize, add: Option<
 /// Some(false): keep it.
 pub(super) fn remove_question(ui: &mut egui::Ui, name: &str, used: &str) -> Option<bool> {
     let mut answer = None;
-    egui::Frame::new().fill(legacy(Color32::from_rgb(52, 30, 34), PANEL().lerp_to_gamma(ERROR(), 0.15))).corner_radius(6).inner_margin(10).show(ui, |ui| {
+    egui::Frame::new().fill(ERROR_SOFT()).corner_radius(6).inner_margin(10).show(ui, |ui| {
         ui.label(RichText::new(format!("Remove {name}?")).strong().color(TEXT_STRONG()));
         hint(ui, used);
         ui.horizontal(|ui| {
@@ -3282,8 +3281,9 @@ pub(crate) fn display_map_with(ui: &mut egui::Ui, displays: &[crate::platform::d
         let r = Rect::from_min_size(pos2(area.left() + (d.x - min_x) * scale, area.top() + (d.y - min_y) * scale), vec2(d.w * scale, d.h * scale)).shrink(3.0);
         let resp = ui.interact(r, ui.scope_id().with(("display", i)), Sense::click());
         let chosen = selected == Some(i);
-        let fill = if chosen { ACCENT().gamma_multiply(0.35) } else if resp.hovered() { RAISED().gamma_multiply(1.4) } else { RAISED() };
+        let fill = if chosen { ACCENT().gamma_multiply(0.35) } else if resp.hovered() { HOVER() } else { RAISED() };
         painter.rect_filled(r, 6.0, fill);
+        let on_picture = matches!(pictures.get(i), Some(Some(_)));
         if let Some(Some(tex)) = pictures.get(i) {
             let pic = r.shrink(4.0);
             painter.image(*tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -3294,19 +3294,19 @@ pub(crate) fn display_map_with(ui: &mut egui::Ui, displays: &[crate::platform::d
         if d.main {
             // The menu bar / taskbar side.
             let bar = if cfg!(windows) { Rect::from_min_max(pos2(r.left() + 6.0, r.bottom() - 9.0), pos2(r.right() - 6.0, r.bottom() - 5.0)) } else { Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 5.0), pos2(r.right() - 6.0, r.top() + 9.0)) };
-            painter.rect_filled(bar, 2.0, Color32::from_white_alpha(60));
+            painter.rect_filled(bar, 2.0, if on_picture { Color32::WHITE } else { TEXT_STRONG() }.gamma_multiply(0.24));
         }
         let small = r.height() < 70.0 || r.width() < 110.0;
-        painter.text(r.center() - vec2(0.0, if small { 0.0 } else { 14.0 }), Align2::CENTER_CENTER, format!("{}", i + 1), FontId::proportional(if small { 16.0 } else { 22.0 }), Color32::WHITE);
+        painter.text(r.center() - vec2(0.0, if small { 0.0 } else { 14.0 }), Align2::CENTER_CENTER, format!("{}", i + 1), FontId::proportional(if small { TEXT_HEADING } else { TEXT_TITLE }), if on_picture { Color32::WHITE } else { TEXT_STRONG() });
         if !small {
             let mut name = d.name.clone();
             let max_chars = ((r.width() - 12.0) / 6.5).max(4.0) as usize;
             if name.chars().count() > max_chars {
                 name = name.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…";
             }
-            painter.text(r.center() + vec2(0.0, 8.0), Align2::CENTER_CENTER, name, FontId::proportional(TEXT_SMALL), Color32::from_gray(225));
+            painter.text(r.center() + vec2(0.0, 8.0), Align2::CENTER_CENTER, name, FontId::proportional(TEXT_SMALL), if on_picture { DARK.text_label } else { TEXT_SOFT() });
             let note = if ours == Some(i) { format!("{}×{} · Cutaway is here", d.pixels.0, d.pixels.1) } else { format!("{}×{}", d.pixels.0, d.pixels.1) };
-            painter.text(r.center() + vec2(0.0, 23.0), Align2::CENTER_CENTER, note, FontId::proportional(TEXT_SMALL), TEXT_DIM());
+            painter.text(r.center() + vec2(0.0, 23.0), Align2::CENTER_CENTER, note, FontId::proportional(TEXT_SMALL), if on_picture { DARK.text_label } else { TEXT_DIM() });
         }
         let resp = resp.on_hover_text(format!("{} {}: {}×{}{}", i + 1, d.name, d.pixels.0, d.pixels.1, if d.main { " (main display)" } else { "" }));
         if resp.clicked() {
@@ -3406,7 +3406,7 @@ pub(super) fn input_channels<'a>(applied: &Config, levels: &'a [Vec<f32>], uid: 
 /// A level meter (dB) filling `rect` as far as the level reaches: green, amber near the top, red at the limit.
 fn paint_level(ui: &egui::Ui, rect: egui::Rect, db: f32) {
     let p = ui.painter();
-    p.rect_filled(rect, 2.0, Color32::from_black_alpha(90));
+    p.rect_filled(rect, 2.0, METER_BACK());
     let frac = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
     if frac > 0.0 {
         let colour = if db > -3.0 { METER_RED() } else if db > -12.0 { AMBER_BRIGHT() } else { GREEN_BRIGHT() };
@@ -3419,7 +3419,7 @@ fn paint_level(ui: &egui::Ui, rect: egui::Rect, db: f32) {
 pub fn qr_code(ui: &mut egui::Ui, text: &str, size: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
     let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else {
-        ui.painter().rect_filled(rect, 4.0, egui::Color32::from_gray(40));
+        ui.painter().rect_filled(rect, 4.0, LINE());
         return resp;
     };
     let n = code.width();

@@ -162,6 +162,7 @@ impl App {
         // The top stick claps open and shut.
         let t = s.since.elapsed().as_secs_f32();
         let open = (((t * 1.4).sin() + 1.0) * 0.5).powf(3.0) * 0.32;
+        // (Artwork, the same in every look.)
         painter.rect_filled(board, 6.0, Color32::from_rgb(28, 31, 38));
         painter.rect_stroke(board, 6.0, Stroke::new(1.5, slate.line), egui::StrokeKind::Inside);
         let stripes = |r: egui::Rect, angle: f32| {
@@ -174,6 +175,7 @@ impl App {
                 let x0 = r.left() + k as f32 * sw;
                 let skew = r.height() * 0.6;
                 let pts = vec![map(egui::pos2(x0, r.bottom())), map(egui::pos2(x0 + skew, r.top())), map(egui::pos2(x0 + skew + sw, r.top())), map(egui::pos2(x0 + sw, r.bottom()))];
+                // (Black and white in every look.)
                 let c = if k % 2 == 0 { Color32::from_gray(235) } else { Color32::from_gray(25) };
                 painter.add(egui::Shape::convex_polygon(pts, c, Stroke::NONE));
             }

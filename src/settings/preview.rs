@@ -226,9 +226,9 @@ fn caption(ui: &mut egui::Ui, _r: Rect, text: &str) {
 pub(super) fn placeholder(ui: &mut egui::Ui, text: &str) {
     let w = WIDE.min(ui.available_width());
     let (r, _) = ui.allocate_exact_size(vec2(w, w * 9.0 / 16.0 * 0.5), Sense::hover());
-    ui.painter().rect_filled(r, 4.0, Color32::from_rgb(18, 20, 25));
+    ui.painter().rect_filled(r, 4.0, PICTURE_BACK());
     dashed_rect(ui.painter(), r.shrink(1.0), Stroke::new(1.0, LINE()));
-    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(TEXT_BODY), TEXT_DIM());
+    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(TEXT_BODY), DARK.text_dim);
     ui.add_space(8.0);
 }
 
