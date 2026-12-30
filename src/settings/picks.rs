@@ -21,8 +21,8 @@ pub const DESK: &str = "desk-";
 
 #[derive(Default)]
 struct State {
-    /// Bumped when Settings is opened anew: an answer that arrives for an
-    /// older one is dropped.
+    /// Bumped when Settings is opened anew, goes to another page or shows
+    /// another show: an answer that arrives for an older one is dropped.
     generation: u64,
     open: HashSet<String>,
     done: HashMap<String, Vec<PathBuf>>,
@@ -33,7 +33,8 @@ fn state() -> &'static Mutex<State> {
     S.get_or_init(Default::default)
 }
 
-/// Settings was opened afresh: forget any answers still waiting.
+/// Settings was opened afresh, or shows another page or another show: forget
+/// any answers still waiting.
 pub fn reset() {
     if let Ok(mut s) = state().lock() {
         s.generation += 1;
@@ -91,20 +92,25 @@ fn open(ctx: &eframe::egui::Context, key: &str, what: What, filter: Option<(&str
                 }
                 .unwrap_or_default()
             });
-            if let Ok(mut s) = state().lock() {
-                if s.generation == generation || key.starts_with(DESK) {
-                    s.open.remove(&key);
-                    if !picked.is_empty() {
-                        s.done.insert(key, picked);
-                    }
-                }
-            }
+            answered(generation, key, picked);
             ctx.request_repaint();
         }
     });
     if spawned.is_err() {
         if let Ok(mut s) = state().lock() {
             s.open.remove(&key);
+        }
+    }
+}
+
+/// The window opened at `generation` for `key` closed with `picked` (nothing
+/// if it was cancelled).
+fn answered(generation: u64, key: String, picked: Vec<PathBuf>) {
+    let Ok(mut s) = state().lock() else { return };
+    if s.generation == generation || key.starts_with(DESK) {
+        s.open.remove(&key);
+        if !picked.is_empty() {
+            s.done.insert(key, picked);
         }
     }
 }
@@ -143,6 +149,26 @@ mod tests {
         let mut found = Vec::new();
         look(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
         assert!(found.is_empty(), "{found:?}");
+    }
+
+    /// A file chosen in a window that was opened for another show, or on
+    /// another page, goes nowhere (review keys 6). The desk's own still count.
+    #[test]
+    fn a_file_chosen_for_another_show_or_page_is_dropped() {
+        use crate::config::Config;
+        use crate::settings::{Section, SettingsUi};
+        let file = || vec![PathBuf::from("/a")];
+        let opened = || state().lock().unwrap().generation;
+        let mut win = SettingsUi::new(Config::default()).open_at(Section::Recording);
+        let at = opened();
+        win.replaced(&Config::default());
+        answered(at, "page-of-another-show".into(), file());
+        assert_eq!(take_one("page-of-another-show"), None);
+        let at = opened();
+        win.go_to(Section::Streaming);
+        answered(at, "page-elsewhere".into(), file());
+        answered(at, "desk-report-test".into(), file());
+        assert_eq!((take_one("page-elsewhere"), take_one("desk-report-test")), (None, Some(PathBuf::from("/a"))));
     }
 
     /// Settings opened afresh drops its own answers, not the desk's.

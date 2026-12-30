@@ -523,7 +523,14 @@ impl SettingsUi {
                 if self.failed.take().is_some() || self.message.as_ref().is_some_and(|(_, err)| *err) {
                     self.message = None;
                 }
-                self.rebase_any(now);
+                // Compared with what was sent, not with the settings before it:
+                // that's in effect now, and the page has only what it holds
+                // back to put on top. (Compared with before, whatever the app
+                // finished off as it went in, like a new thing's identity,
+                // counts as changed in both places: the page would send its
+                // own again each frame, or add the same thing again.)
+                self.draft = now.with_edits(sent, &self.draft);
+                self.original = now.clone();
             }
             Err(e) => {
                 self.message = Some((e, true));
@@ -543,6 +550,8 @@ impl SettingsUi {
     /// Everything was replaced (a show loaded, settings imported or reset):
     /// the page starts again from `now`, with nothing held.
     pub fn replaced(&mut self, now: &Config) {
+        // (A file window still open was for the show before.)
+        picks::reset();
         self.forget_derived();
         self.draft = now.clone();
         self.original = now.clone();
@@ -881,6 +890,30 @@ mod tests {
         win.drop_held();
         assert!(!win.held(Section::Sources));
         assert!(!win.unapplied());
+    }
+
+    /// What the app finishes off as it saves a change (the identity of a new
+    /// thing in a list, here) comes back to the page and isn't sent again
+    /// (review keys 1), and what's held for Apply is still held.
+    #[test]
+    fn whats_finished_off_as_its_saved_isnt_sent_again() {
+        use crate::config::Segment;
+        let mut applied = two();
+        applied.rundown.segments = vec![Segment { name: "Intro".into(), ..Default::default() }];
+        applied.assign_uids();
+        let ctx = egui::Context::default();
+        let mut win = SettingsUi::new(applied.clone()).open_at(Section::Rundown);
+        win.draft.sources[1].device = "test:bars".into();
+        win.draft.rundown.segments.push(Segment { name: "Interview".into(), ..Default::default() });
+        let Some(SettingsAction::Live { cfg, base, .. }) = win.live_step(&ctx) else { panic!("nothing to save") };
+        let mut now = applied.with_edits(&base, &cfg);
+        now.assign_uids();
+        win.applied_live(Ok(()), &cfg, &now);
+        assert!(win.live_step(&ctx).is_none(), "sent once");
+        assert_eq!(win.draft.rundown.segments, now.rundown.segments);
+        assert_eq!(now.rundown.segments.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Intro", "Interview"]);
+        assert_eq!(win.draft.sources[1].device, "test:bars");
+        assert!(win.held(Section::Sources));
     }
 
     /// A change that failed isn't sent again until it changes; leaving

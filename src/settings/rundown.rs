@@ -86,8 +86,10 @@ impl SettingsUi {
                             &mut self.sel_segment,
                             edit,
                             true,
-                            |list| Some(Segment { name: unique(list.iter().map(|s| s.name.clone()).collect(), if list.is_empty() { "Intro" } else { "Segment" }), ..Default::default() }),
-                            |s, list| Segment { name: unique(list.iter().map(|s| s.name.clone()).collect(), &format!("{} copy", s.name)), uid: 0, ..s.clone() },
+                            // (Its identity from the start: this page saves as you go, so
+                            // one given later would look like another segment.)
+                            |list| Some(Segment { name: unique(list.iter().map(|s| s.name.clone()).collect(), if list.is_empty() { "Intro" } else { "Segment" }), uid: crate::config::next_uid(), ..Default::default() }),
+                            |s, list| Segment { name: unique(list.iter().map(|s| s.name.clone()).collect(), &format!("{} copy", s.name)), uid: crate::config::next_uid(), ..s.clone() },
                         );
                     }
                 });

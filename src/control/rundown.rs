@@ -131,8 +131,12 @@ impl Rundown {
             match running.as_ref().and_then(|s| find(s.uid)) {
                 Some(at) => self.current = Some(at),
                 None => {
-                    // Where it was: before the first after it that's still there.
-                    self.current = Some(old.iter().skip(i).find_map(|s| find(s.uid)).unwrap_or(new.len()));
+                    // Where it was: after the nearest one before it that's still
+                    // there, so that one put in its place comes next (or before
+                    // the first after it, if they've changed about).
+                    let after = old.iter().take(i).rev().find_map(|s| find(s.uid)).map_or(0, |at| at + 1);
+                    let before = old.iter().skip(i).find_map(|s| find(s.uid)).unwrap_or(new.len());
+                    self.current = Some(after.min(before));
                     self.removed = running;
                 }
             }
@@ -337,6 +341,41 @@ mod tests {
         r.follow(&new, &new[..1]);
         assert_eq!((r.status(&new[..1]).name.as_str(), r.target(&RundownCmd::Next, &new[..1])), ("Outro", None));
         assert_eq!(r.target(&RundownCmd::Stop, &new[..1]), Some(None));
+        // Another added at the end takes its place: it's next (review keys 4).
+        let mut more = new[..1].to_vec();
+        more.push(Segment { name: "Goodbye".into(), uid: 9, ..Default::default() });
+        r.follow(&new[..1], &more);
+        assert_eq!((r.status(&more).next.as_deref(), r.target(&RundownCmd::Next, &more)), (Some("Goodbye"), Some(Some(1))));
+    }
+
+    /// One put in where the running one was taken out comes next, wherever in
+    /// the show that is; and if the others have changed about, Next goes to
+    /// the one that came after it.
+    #[test]
+    fn one_put_in_the_running_ones_place_comes_next() {
+        let named = |l: &[(&str, u64)]| l.iter().map(|(n, uid)| Segment { name: n.to_string(), uid: *uid, ..Default::default() }).collect::<Vec<_>>();
+        let whole = named(&[("Intro", 1), ("Interview", 2), ("Outro", 3)]);
+        for (running, without, with) in [
+            (0, named(&[("Interview", 2), ("Outro", 3)]), named(&[("New", 9), ("Interview", 2), ("Outro", 3)])),
+            (1, named(&[("Intro", 1), ("Outro", 3)]), named(&[("Intro", 1), ("New", 9), ("Outro", 3)])),
+            (2, named(&[("Intro", 1), ("Interview", 2)]), named(&[("Intro", 1), ("Interview", 2), ("New", 9)])),
+        ] {
+            let mut r = Rundown::default();
+            r.go(Some(running));
+            r.follow(&whole, &without);
+            r.follow(&without, &with);
+            assert_eq!(r.status(&with).next.as_deref(), Some("New"), "{running}");
+        }
+        let mut r = Rundown::default();
+        r.go(Some(1));
+        r.follow(&whole, &named(&[("Outro", 3), ("Intro", 1)]));
+        assert_eq!(r.target(&RundownCmd::Next, &whole[..2]), Some(Some(0)), "the Outro, now first");
+        // The only one, taken out and another put in.
+        let mut r = Rundown::default();
+        r.go(Some(0));
+        r.follow(&whole[..1], &[]);
+        r.follow(&[], &whole[1..2]);
+        assert_eq!(r.target(&RundownCmd::Next, &whole[1..2]), Some(Some(0)));
     }
 
     /// Going back to a segment and on again counts it once (numbers audit #10).
