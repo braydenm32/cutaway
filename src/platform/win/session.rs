@@ -106,6 +106,16 @@ mod tests {
     /// the app has saved.
     #[test]
     fn windows_waits_while_the_recording_is_saved() {
+        // (There's one `SESSION` for the whole app: no other test may see
+        // this shutdown, while it's on or after.)
+        let _turn = crate::engine::guests::test_turn();
+        struct Over;
+        impl Drop for Over {
+            fn drop(&mut self) {
+                SESSION.begin_again();
+            }
+        }
+        let _over = Over;
         let window = unsafe { open() }.expect("a hidden window");
         let has_reason = || {
             let mut n = 0u32;

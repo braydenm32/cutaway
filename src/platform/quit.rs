@@ -138,7 +138,7 @@ impl Session {
     }
 
     /// As when Cutaway has just been opened.
-    #[cfg(all(test, not(windows)))]
+    #[cfg(test)]
     pub fn begin_again(&self) {
         *self.lock() = Ending::default();
     }
