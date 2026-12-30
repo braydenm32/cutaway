@@ -575,7 +575,7 @@ impl App {
                         SyrinKind::Element => "sound (press again to stop)",
                         SyrinKind::StopAll => "stops everything",
                     };
-                    if ui.add(egui::Button::new(text).fill(fill).min_size(vec2(0.0, BUTTON))).on_hover_text(format!("{} — {what}", b.name)).clicked() {
+                    if ui.add(egui::Button::new(text).fill(fill).min_size(vec2(0.0, BUTTON))).on_hover_text(format!("{}: {what}", b.name)).clicked() {
                         pressed = Some(i);
                     }
                 }

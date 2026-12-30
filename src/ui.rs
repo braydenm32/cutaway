@@ -5918,7 +5918,7 @@ impl App {
                 })
                 .response;
             if d.congested {
-                ui.label(RichText::new("   ⚠ connection too slow — dropping frames").size(TEXT_BODY).color(AMBER()));
+                ui.label(RichText::new("   ⚠ connection too slow: dropping frames").size(TEXT_BODY).color(AMBER()));
             }
             if let Some(m) = &d.message {
                 // The encoder's own failure is already said once above.
@@ -5929,7 +5929,7 @@ impl App {
                 if d.state == DestState::Failed && m.contains("Record & stream › Streaming") && ui.small_button("Open streaming settings").clicked() {
                     open_settings = true;
                 }
-                resp.on_hover_text(format!("{whole}{} — {m}", d.service.label()));
+                resp.on_hover_text(format!("{whole}{}: {m}", d.service.label()));
             } else {
                 resp.on_hover_text(format!("{whole}{}", d.service.label()));
             }
@@ -6972,7 +6972,7 @@ impl App {
         let mut actual_full = None;
         let multiview = self.cfg.display.output == DisplayOutput::Multiview;
         let prompter = (self.cfg.display.output == DisplayOutput::Prompter).then(|| (self.cfg.prompter.clone(), self.prompter.script.clone(), self.prompter.pos));
-        let mut builder = egui::ViewportBuilder::default().with_title("Cutaway — Output").with_icon(app_icon()).with_inner_size([960.0, 540.0]).with_fullscreen(self.display_open_full);
+        let mut builder = egui::ViewportBuilder::default().with_title("Cutaway: Output").with_icon(app_icon()).with_inner_size([960.0, 540.0]).with_fullscreen(self.display_open_full);
         // (How it opens stays the same while it's open: after that, full
         // screen goes on and off by command, following the window's real
         // state.)

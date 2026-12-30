@@ -101,7 +101,7 @@ impl SettingsUi {
                 let scenes: Vec<String> = self.draft.effective_scenes().iter().map(|s| s.name.clone()).collect();
                 let suggestions = crate::control::suggestions(&self.draft);
                 let Some(s) = self.draft.rundown.segments.get_mut(self.sel_segment) else {
-                    hint(ui, "No segments yet. Add one for each part of the show — intro, interview, ad break, outro…");
+                    hint(ui, "No segments yet. Add one for each part of the show: intro, interview, ad break, outro…");
                     return;
                 };
                 egui::Grid::new("segment").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {

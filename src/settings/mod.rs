@@ -1746,7 +1746,7 @@ impl SettingsUi {
             label(ui, "Backup copy");
             ui.horizontal(|ui| {
                 let mut text = o.backup_folder.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-                if ui.add(egui::TextEdit::singleline(&mut text).hint_text("off — choose a folder on another drive").desired_width(300.0)).changed() {
+                if ui.add(egui::TextEdit::singleline(&mut text).hint_text("off: choose a folder on another drive").desired_width(300.0)).changed() {
                     o.backup_folder = if text.trim().is_empty() { None } else { Some(PathBuf::from(text.trim())) };
                 }
                 if ui.button("Choose…").clicked() {
@@ -1785,7 +1785,7 @@ impl SettingsUi {
                 "These settings write about {}/hour ({}){}.",
                 crate::util::human_size((rate * 3600.0) as u64),
                 if measured.is_some() { "measured on this recording" } else { "estimated" },
-                free.map(|f| format!(" — the drive has room for about {}", crate::engine::health::fmt_left(f as f64 / rate.max(1.0)))).unwrap_or_default()
+                free.map(|f| format!(". The drive has room for about {}", crate::engine::health::fmt_left(f as f64 / rate.max(1.0)))).unwrap_or_default()
             ));
             hint(ui, "Recordings are written so that if Cutaway closes mid-recording they keep everything up to about the last second, and after a power cut all but the last few seconds; Cutaway mends them next time it opens.");
             if let Some(b) = cfg.output.backup_folder.as_ref() {
@@ -1814,15 +1814,15 @@ impl SettingsUi {
                 ui.end_row();
                 label(ui, "Codec");
                 egui::ComboBox::from_id_salt("codec").selected_text(crate::engine::encode::codec_name(o.codec.video_codec())).width(260.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut o.codec, Codec::H264, "H.264 — opens everywhere");
-                    ui.selectable_value(&mut o.codec, Codec::H265, "H.265 — smaller files, slower to edit on older computers");
+                    ui.selectable_value(&mut o.codec, Codec::H264, "H.264: opens everywhere");
+                    ui.selectable_value(&mut o.codec, Codec::H265, "H.265: smaller files, slower to edit on older computers");
                     ui.separator();
                     let prores_ok = crate::engine::encode::codec_problem(Codec::Prores.video_codec()).is_none();
                     for (c, text) in [
-                        (Codec::ProresProxy, "ProRes 422 Proxy — light editing copies"),
+                        (Codec::ProresProxy, "ProRes 422 Proxy: light editing copies"),
                         (Codec::ProresLt, "ProRes 422 LT"),
-                        (Codec::Prores, "ProRes 422 — smooth editing, big files"),
-                        (Codec::ProresHq, "ProRes 422 HQ — highest quality"),
+                        (Codec::Prores, "ProRes 422: smooth editing, big files"),
+                        (Codec::ProresHq, "ProRes 422 HQ: highest quality"),
                     ] {
                         ui.add_enabled_ui(prores_ok, |ui| {
                             ui.selectable_value(&mut o.codec, c, text);

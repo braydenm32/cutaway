@@ -1,4 +1,4 @@
-# Cutaway settings — example.
+# Cutaway settings: an example.
 #
 # The app creates its own settings file on first run (with whatever cameras and
 # audio inputs it finds) and everything here can be changed in the app.
@@ -54,8 +54,9 @@ multiview_width = 480       # each source tile in the app
 
 # Rounded corners, borders and shadows on framed sources (not full-screen ones).
 [style]
-corner_radius = 0.0         # pixels of the program picture
-border_width = 0.0          # pixels; 0 = none
+for_1080 = true             # sizes are in pixels of a 1080p picture (a 4K one gets twice as many)
+corner_radius = 0.0         # 0 = square
+border_width = 0.0          # 0 = none
 border_color = "#ffffff"
 shadow = 0.0                # 0 … 1
 
@@ -386,7 +387,7 @@ vertical = true             # gets the vertical (9:16) version instead of the pr
 # ---- other screens -------------------------------------------------------------------
 
 [display]
-output = "off"              # off | program | multiview | prompter — on another screen
+output = "off"              # off | program | multiview | prompter, on another screen
 fullscreen = true
 virtual_camera = false      # turn the "Cutaway" webcam on at start (macOS and Windows 11; install it
                             # first in Record & stream › Other ▾ › Screens & virtual camera)
@@ -435,7 +436,7 @@ check_updates = true        # ask GitHub for a newer Cutaway when it starts
 auto_update = false         # download it by itself and put it in when Cutaway closes
 
 # ---- fade to black and instant replay -------------------------------------------
-# (in [transition]: ftb_ms = 1000, ftb_audio = true — the sound fades too)
+# (in [transition]: ftb_ms = 1000, ftb_audio = true: the sound fades too)
 
 [replay]
 seconds = 8.0               # how much the Replay button plays again

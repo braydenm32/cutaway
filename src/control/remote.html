@@ -955,7 +955,7 @@ function renderMore(s) {
     return r;
   }, (r, p) => {
     r._name = p.name;
-    setText(r.children[0], p.name + (p.item ? ' — ' + p.item : ''));
+    setText(r.children[0], p.name + (p.item ? ': ' + p.item : ''));
     setClass(r.children[2], p.playing ? 'toggle on' : ''); setText(r.children[2], p.playing ? '⏸ Pause' : '▶ Play');
   });
   // PTZ: presets, home, and a nudge.
