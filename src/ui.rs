@@ -4011,6 +4011,10 @@ impl App {
             }
         };
         if self.cfg.ui.profile.trim() != open {
+            // (Recordings are named after the show that's open: the engine names them.)
+            if let Some(e) = &self.engine {
+                let _ = e.update_config(&self.live_settings());
+            }
             // The settings file says which show is open. (Now: after a crash
             // it would open the one that was deleted, or had another name.)
             self.write_settings(true);

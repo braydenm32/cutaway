@@ -697,7 +697,7 @@ impl Engine {
         let name = format!("Clip {number}");
         let _ = self.add_marker_as(Some(name.clone()), true);
         let (clips, status, waker) = (self.clips.clone(), self.status.clone(), self.waker.clone());
-        std::thread::Builder::new().name("save clip".into()).spawn(move || {
+        let saving = std::thread::Builder::new().name("save clip".into()).spawn(move || {
             // Let what's on screen now reach the file first.
             std::thread::sleep(Duration::from_nanos((VIDEO_LATENCY + 700_000_000) as u64));
             let msg = match clips.save(seconds, number) {
@@ -710,6 +710,8 @@ impl Engine {
             status.lock_ok().push(msg.0, msg.1);
             waker();
         })?;
+        // (Quitting waits for it, as for a recording: or a big clip is cut off.)
+        self.finalizers.lock_ok().push(saving);
         Ok(format!("Clip {number}"))
     }
 

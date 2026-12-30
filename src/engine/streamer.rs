@@ -519,8 +519,17 @@ impl StreamSession {
         }
         let id = self.ctx.tap_id;
         self.ctx.mix_taps.lock_ok().retain(|(i, ..)| *i != id);
+        // (Windows gives an encoder 10 s for its last pictures. One whose
+        // driver never answers is left behind after this: or the stream would
+        // be ending for ever, and Cutaway could never quit.)
+        let last = Instant::now() + Duration::from_secs(15);
         for j in [self.video_job.take(), self.tall_job.take(), self.audio_job.take()].into_iter().flatten() {
-            let _ = j.join();
+            while !j.is_finished() && Instant::now() < last {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if j.is_finished() {
+                let _ = j.join();
+            }
         }
         // Encoders are gone, so destination queues end; anyone still
         // connecting or waiting to retry is told to give up.

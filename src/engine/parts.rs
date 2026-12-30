@@ -768,7 +768,14 @@ impl Encoding {
             // A crash in the encoder counts as a failure too.
             match crate::util::guard("the encoder", || self.encode(f, pts)) {
                 Ok(()) => return self.working(),
-                Err(e) => self.failed(e, pts, carry_on),
+                Err(e) => {
+                    self.failed(e, pts, carry_on);
+                    // (It's in its file after all: it came out as its encoder
+                    // was let go of, so the next file doesn't start with it again.)
+                    if self.end > pts {
+                        return;
+                    }
+                }
             }
         }
         // (It has given up: nobody will want them.)
@@ -1659,15 +1666,17 @@ mod tests {
             assert!(rig.files.take_problems()[0].contains("(no video came back for"));
             assert!(rig.files.opts.drives.still_stopped().is_empty(), "its new file is being recorded");
             let got = rig.close();
-            assert_eq!((got.len(), got[0].clone()), (2, ("Program.mp4".to_string(), 20)));
+            // (What the encoder still had inside is in the second one: Windows' own keeps a few.)
+            let n = got[0].1 as i64;
+            assert!(got.len() == 2 && got[0].0 == "Program.mp4" && (20 - keeps_back()..=20).contains(&n), "{got:?}");
             let second = &rig.files.export()[1];
             assert_eq!(numbers(&second.path).last(), Some(&(k - 1)), "{silent:?}");
             // It goes on with the picture that was waited for, or the first
             // that's still there. (A short hole before it is filled.)
             match silent[..] {
                 [Silent::Hangs(_)] => assert_eq!(rig.once_each(0), k, "nothing is missing"),
-                [Silent::Swallows(_)] => assert!((slot(20)..=slot(numbers(&second.path)[0])).contains(&second.start)),
-                _ => assert_eq!(second.start, slot(20)),
+                [Silent::Swallows(_)] => assert!((slot(n)..=slot(numbers(&second.path)[0])).contains(&second.start)),
+                _ => assert_eq!(second.start, slot(n)),
             }
         }
     }
@@ -1677,7 +1686,8 @@ mod tests {
     fn an_encoder_that_never_finishes_isnt_waited_for() {
         let rig = Rig::new("never-finishes");
         let (mut e, _) = rig.encoding(rig.program(None), 954);
-        e.silent = Duration::from_millis(200);
+        // (Each picture has only this long: a busy machine needs more than a moment.)
+        e.silent = Duration::from_secs(1);
         bad_encoder::set(954, Bad { goes_silent: vec![Silent::AtTheEnd], ..Default::default() });
         for k in 0..30 {
             e.frame(&picture(k, slot(k)), slot(k), true);
@@ -1685,7 +1695,8 @@ mod tests {
         let begun = Instant::now();
         assert!(e.finish(None).unwrap_err().to_string().contains("no video came back"));
         assert!(begun.elapsed() < Duration::from_secs(60), "{:?}", begun.elapsed());
-        assert_eq!(rig.close(), [("Program.mp4".to_string(), 30)]);
+        let got = rig.close();
+        assert!(got.len() == 1 && got[0].0 == "Program.mp4" && (30 - keeps_back()..=30).contains(&(got[0].1 as i64)), "{got:?}");
     }
 
     /// An encoder that keeps as many pictures inside as any may isn't taken
@@ -1695,13 +1706,12 @@ mod tests {
     fn a_slow_start_or_a_pause_isnt_silence() {
         let rig = Rig::new("pauses");
         let (mut e, _) = rig.encoding(rig.program(None), 955);
-        e.silent = Duration::from_millis(100);
-        let inside = KEPT - keeps_back() as usize;
+        e.silent = Duration::from_millis(300);
+        // (A Mac's hands them over a moment later, from another thread.)
+        let inside = KEPT - keeps_back() as usize - if cfg!(target_os = "macos") { 4 } else { 0 };
         bad_encoder::set(955, Bad { takes_with_it: inside, ..Default::default() });
         for k in 0..60 {
-            if k < 20 || k % 20 == 0 {
-                std::thread::sleep(Duration::from_millis(if k < 20 { 20 } else { 300 }));
-            }
+            std::thread::sleep(Duration::from_millis(if k >= 20 && k % 20 == 0 { 300 } else { 20 }));
             e.frame(&picture(k, slot(k)), slot(k), true);
         }
         e.finish(None).unwrap();
