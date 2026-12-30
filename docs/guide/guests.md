@@ -31,8 +31,9 @@
    - **Seeing the program:** in **Sources › Other ▾ › Guests**, tick
      **the program** (beside **Guests see**).
 
-   Set these before they join. A guest who's already on gets the change when
-   they reload their page.
+   Set these before you send the link. A guest who already has the page open
+   gets the change when they reload it and press **Join** again (if they're
+   on, they drop out of the show for a moment).
 4. **During the show:** take their spot like any camera; their level is on
    their audio strip; hold **✕** for a second to disconnect them (a quick
    click only says so, so a slip beside **Copy link** can't drop their call).
