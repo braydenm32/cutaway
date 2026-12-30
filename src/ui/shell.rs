@@ -1304,7 +1304,7 @@ impl App {
         self.cfg.ui.clock_12h = twelve;
         self.cfg.sync_clock_format();
         if let Some(e) = &self.engine {
-            e.graphics.update(&self.cfg.graphics);
+            e.graphics.update(&self.cfg.colored_graphics());
         }
         self.cfg_dirty = true;
     }

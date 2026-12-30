@@ -57,6 +57,7 @@ pub mod switcher;
 pub mod take;
 pub mod text;
 pub mod timers;
+pub mod title_looks;
 pub mod watchdog;
 
 use crate::util::LockExt;
@@ -761,7 +762,7 @@ impl Engine {
         let tall_preview = FrameSlot::new();
         let tall = Arc::new(Mutex::new(TallState { generation: 1, cfg: cfg.vertical.clone(), names: cfg.sources.iter().map(|s| s.name.clone()).collect() }));
         let preview_bus = FrameSlot::new();
-        let graphics = graphics::Graphics::new(&cfg.graphics, (cw, ch), timers::Timers::new());
+        let graphics = graphics::Graphics::new(&cfg.colored_graphics(), (cw, ch), timers::Timers::new());
         graphics.set_people(cfg.sources.iter().map(graphics::Person::of).collect());
         let looks = Arc::new(Mutex::new(LookState { generation: 1, looks: cfg.sources.iter().map(|s| s.look.clone()).collect(), style: cfg.style.clone() }));
         let preview_width = Arc::new(AtomicU32::new(cfg.program.preview_width));
@@ -1367,8 +1368,8 @@ impl Engine {
             l.looks = new_looks;
             l.style = new.style.clone();
         }
-        if old.graphics != new.graphics {
-            self.graphics.update(&new.graphics);
+        if old.graphics != new.graphics || old.show_colors != new.show_colors {
+            self.graphics.update(&new.colored_graphics());
         }
         self.graphics.set_people(new.sources.iter().map(graphics::Person::of).collect());
         self.apply_captions(&new.captions);
