@@ -237,6 +237,69 @@ fn logo_texture(ctx: &egui::Context) -> egui::TextureHandle {
 
 const MIN_WINDOW: [f32; 2] = [1000.0, 640.0];
 
+/// The least room the Show screen has to have, in points: Edit layout with its
+/// tools and both monitors is what needs the most.
+const LEAST_ROOM: [f32; 2] = [640.0, 400.0];
+
+/// The biggest interface size a window has room for (`window` is its size at
+/// 100%). Bigger than that and the desk would draw over itself, so it's drawn
+/// at this until the window is bigger. Never under 100%.
+pub(crate) fn most_zoom(window: egui::Vec2) -> f32 {
+    (window.x / LEAST_ROOM[0]).min(window.y / LEAST_ROOM[1]).max(1.0)
+}
+
+/// The interface size that's drawn: the one asked for, or less while the
+/// window is too small for it.
+#[derive(Default)]
+struct Zoom {
+    /// Asked for: the setting, or Ctrl+Plus and Ctrl+Minus.
+    wanted: f32,
+    given: f32,
+    seen: f32,
+}
+
+impl Zoom {
+    /// What to change the size to, if anything: `now` is what's drawn and
+    /// `window` the window's size in points at that.
+    fn fit(&mut self, now: f32, window: egui::Vec2) -> Option<f32> {
+        // Changed by neither the setting nor this: the keyboard.
+        if self.seen > 0.0 && now != self.seen && now != self.given {
+            self.wanted = now;
+        }
+        self.seen = now;
+        if window.x < 1.0 || window.y < 1.0 {
+            return None;
+        }
+        self.given = self.wanted.min(most_zoom(window * now));
+        ((self.given - now).abs() > 0.001).then_some(self.given)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_big_interface_size_waits_for_a_window_with_room_for_it() {
+    let (small, usual) = (egui::vec2(1000.0, 640.0), egui::vec2(1480.0, 920.0));
+    assert!((most_zoom(small) - 1.5625).abs() < 0.001);
+    assert_eq!(most_zoom(egui::vec2(1280.0, 800.0)), 2.0);
+    assert!(most_zoom(usual) > 2.0, "the whole range at the usual size");
+    assert_eq!(most_zoom(egui::vec2(300.0, 200.0)), 1.0, "never smaller than 100% for it");
+    // 200% in the smallest window: less, and 200% again once there's room.
+    let mut z = Zoom { wanted: 2.0, ..Default::default() };
+    let given = z.fit(2.0, small / 2.0).unwrap();
+    assert!((given - 1.5625).abs() < 0.001);
+    assert_eq!(z.fit(2.0, small / 2.0), Some(given), "asked again before it's drawn");
+    assert_eq!(z.fit(given, small / given), None);
+    assert_eq!(z.fit(given, usual / given), Some(2.0));
+    assert_eq!(z.fit(2.0, usual / 2.0), None);
+    // Ctrl+Plus is a size asked for too, and a minimised window changes nothing.
+    assert_eq!(z.fit(2.1, usual / 2.1), None);
+    assert_eq!(z.fit(2.1, egui::Vec2::ZERO), None);
+    assert_eq!(z.wanted, 2.1);
+    // Sizes with room are what was asked for, 75% among them.
+    let mut z = Zoom { wanted: 0.75, ..Default::default() };
+    assert_eq!(z.fit(1.0, small), Some(0.75));
+}
+
 /// The first window's size on a screen of `screen` points: the usual size,
 /// smaller to leave room for the menu bar, title bar and dock or taskbar.
 fn first_window_size(inner: egui::Vec2, screen: egui::Vec2) -> egui::Vec2 {
@@ -412,6 +475,7 @@ pub struct App {
     column_dragged: bool,
     /// The right-hand column: Arrange panels, the audio strip's height.
     column: column::ColumnState,
+    zoom: Zoom,
     waker: Waker,
     edit_mode: bool,
     selected_layer: Option<usize>,
@@ -650,7 +714,8 @@ impl App {
         fonts::install(&cc.egui_ctx);
         theme::choose(theme::palette_for(cfg.ui.look, system_dark(&cc.egui_ctx)));
         style(&cc.egui_ctx);
-        cc.egui_ctx.set_zoom_factor(cfg.ui.scale.clamp(0.5, 3.0));
+        let scale = cfg.ui.scale.clamp(0.5, 3.0);
+        cc.egui_ctx.set_zoom_factor(scale);
         let ctx = cc.egui_ctx.clone();
         let waker: Waker = Arc::new(move || ctx.request_repaint());
         // Cmd+Q, Quit in the Dock and logging out come through the same
@@ -743,6 +808,7 @@ impl App {
             textures: HashMap::new(),
             column_dragged: false,
             column: Default::default(),
+            zoom: Zoom { wanted: scale, ..Default::default() },
             waker,
             edit_mode: false,
             bank_move: None,
@@ -3919,15 +3985,8 @@ impl App {
             let width = |h: f32| h * canvas_aspect * 2.0 + gap + h * ta + tall_gap;
             let w = h * canvas_aspect;
             let left = avail.center().x - width(h) / 2.0;
-            let mut pv = Rect::from_min_size(pos2(left, avail.top()), vec2(w, h));
-            let mut pg = Rect::from_min_size(pos2(left + w + gap, avail.top()), vec2(w, h));
-            // (Too narrow for two side by side, as at a big interface size in
-            // a small window: one over the other, so TAKE stays readable.)
-            let over = vec2(avail.width(), avail.width() / canvas_aspect).min(vec2((avail.height() - gap) / 2.0 * canvas_aspect, (avail.height() - gap) / 2.0));
-            if tall_aspect.is_none() && w < 110.0 && over.x > w {
-                pv = Rect::from_min_size(pos2(avail.center().x - over.x / 2.0, avail.top()), over);
-                pg = pv.translate(vec2(0.0, over.y + gap));
-            }
+            let pv = Rect::from_min_size(pos2(left, avail.top()), vec2(w, h));
+            let pg = Rect::from_min_size(pos2(left + w + gap, avail.top()), vec2(w, h));
             self.preview_monitor(ui, pv);
             self.program_monitor(ui, pg);
             tall_rect = Rect::from_min_size(pos2(pg.right() + tall_gap, avail.top()), vec2(h * ta, h));
@@ -4459,15 +4518,22 @@ impl App {
         // the label on the picture; TAKE and CUT always show.)
         let row = ui.available_width();
         let (arrows, tiny) = (row < 480.0, row < 330.0);
+        // (Narrower than all that still needs: Redo goes under SCENE's ⋯,
+        // then ON AIR loses its dot. Nothing is ever drawn over Undo.)
+        let (redo_away, dotless) = edit_bar_fit(ui, row, in_preview);
+        let (redo_tip, can_redo) = (
+            match self.history.can_redo() {
+                Some(l) => format!("Redo: {l}{redo_key}"),
+                None => format!("Nothing to redo{redo_key}"),
+            },
+            self.history.can_redo().is_some(),
+        );
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Done").on_hover_text("Back to Switch (Esc). Your changes are saved as you make them.").clicked() {
                     self.edit_mode = false;
                 }
-                if ui.add_enabled(self.history.can_redo().is_some(), egui::Button::new(if arrows { "↷" } else { "↷ Redo" })).on_hover_text(match self.history.can_redo() {
-                    Some(l) => format!("Redo: {l}{redo_key}"),
-                    None => format!("Nothing to redo{redo_key}"),
-                }).clicked() {
+                if !redo_away && ui.add_enabled(can_redo, egui::Button::new(if arrows { "↷" } else { "↷ Redo" })).on_hover_text(&redo_tip).clicked() {
                     redo_clicked = true;
                 }
                 if ui.add_enabled(self.history.can_undo().is_some(), egui::Button::new(if arrows { "↶" } else { "↶ Undo" })).on_hover_text(match self.history.can_undo() {
@@ -4494,7 +4560,7 @@ impl App {
                             ui.add(egui::Label::new(RichText::new(what).color(GREEN()).size(TEXT_BODY)).truncate()).on_hover_text("With Preview on you edit the next shot. Take (or Cut) puts it on air.");
                         }
                     } else {
-                        let chip = egui::Button::new(RichText::new("● ON AIR").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(ON_AIR_FILL()).sense(Sense::hover());
+                        let chip = egui::Button::new(RichText::new(if dotless { "ON AIR" } else { "● ON AIR" }).strong().size(TEXT_BODY).color(Color32::WHITE)).fill(ON_AIR_FILL()).sense(Sense::hover());
                         ui.add(chip).on_hover_text("You're editing the scene on air: the recording and the stream show each change");
                         if ui.button(if tiny { "Preview" } else { "Edit in preview" }).on_hover_text("Turn on Preview: edit the next shot without it showing, then Take it").clicked() {
                             preview_on = true;
@@ -4619,6 +4685,12 @@ impl App {
                     fresh = crate::settings::new_scene_menu(ui, &self.cfg.sources, &self.scenes, true);
                 }
                 let mut rest = |ui: &mut egui::Ui| {
+                    if redo_away {
+                        if ui.add_enabled(can_redo, egui::Button::new("↷ Redo")).on_hover_text(&redo_tip).clicked() {
+                            redo_clicked = true;
+                        }
+                        ui.separator();
+                    }
                     if scene_step == 2 {
                         changed |= crate::settings::scene_cues_menu(ui, &mut scene, &cue_suggestions);
                         fresh = crate::settings::new_scene_menu(ui, &self.cfg.sources, &self.scenes, true);
@@ -4652,7 +4724,7 @@ impl App {
                     rest(ui);
                 } else {
                     let r = ui.menu_button("⋯", rest).response;
-                    r.on_hover_text("More for this scene: duplicate it, remove it, put its layout back");
+                    r.on_hover_text(if redo_away { "Redo, and more for this scene: duplicate it, remove it, put its layout back" } else { "More for this scene: duplicate it, remove it, put its layout back" });
                 }
             });
         });
@@ -4976,6 +5048,12 @@ impl App {
                 dots.on_hover_text(if player_state.is_some() { "Playlist" } else if framing_cfg.is_some() { "Who to follow, and how tight" } else if can_split.is_some_and(|has| has > 0) { "Replace its close-ups" } else { "Split into close-ups" });
                 right -= 26.0;
             }
+            // Whether the bar has hardly room for a name (a small tile, a
+            // player's buttons): the dot is on the picture then, top right,
+            // and what's written there stops short of it.
+            let bar_room = right - bar.left() - if player_state.is_some() { 3.0 * 24.0 } else { 0.0 };
+            let dot_on_picture = (on_air || in_preview) && bar_room < 80.0 && wait == waiting::TileWait::Fine;
+            let label_room = tile_w - if dot_on_picture && !links.contains_key(name) { 42.0 } else { 20.0 };
             // Media player transport.
             if let Some(st) = &player_state {
                 if st.duration > 0 {
@@ -4997,7 +5075,7 @@ impl App {
                 // (Not over NO SIGNAL and the like.)
                 if let Some(item) = st.items.get(st.index).filter(|_| wait == waiting::TileWait::Fine) {
                     let font = FontId::proportional(TEXT_SMALL);
-                    let item = crate::settings::shorten(ui, item, font.clone(), tile_w - 20.0);
+                    let item = crate::settings::shorten(ui, item, font.clone(), label_room);
                     let galley = painter.layout_no_wrap(item, font, Color32::WHITE);
                     let chip = Rect::from_min_size(pic.left_top() + vec2(5.0, 5.0), galley.size() + vec2(10.0, 4.0));
                     painter.rect_filled(chip, CORNER_SMALL, Color32::from_black_alpha(150));
@@ -5015,7 +5093,7 @@ impl App {
             // over NO SIGNAL and the like.)
             let mut name_left = bar.left() + 8.0;
             if on_air || in_preview {
-                if right - bar.left() >= 80.0 || wait != waiting::TileWait::Fine {
+                if !dot_on_picture {
                     // (Closer in on a small tile, so "Cam 1" stays whole.)
                     let (dot, words) = if right - bar.left() >= 80.0 { (12.0, 22.0) } else { (8.0, 15.0) };
                     tally_dot(&painter, pos2(bar.left() + dot, bar.center().y), on_air, Color32::WHITE);
@@ -5023,8 +5101,7 @@ impl App {
                 } else {
                     // (Under a guest's connection warning.)
                     let at = pic.right_top() + vec2(-11.0, if links.contains_key(name) { 34.0 } else { 11.0 });
-                    painter.circle_filled(at, 8.0, Color32::from_black_alpha(170));
-                    tally_dot(&painter, at, on_air, Color32::WHITE);
+                    tally_dot_on_picture(&painter, at, on_air);
                 }
             }
             // (No room beside a player's buttons on a small tile: its tip says it.)
@@ -5053,7 +5130,7 @@ impl App {
                 let width = |t: &str| painter.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x;
                 // (5 px from each edge of the picture, 5 px inside the chip.)
                 let problem = f.problem.lock_ok().is_some();
-                if let Some(text) = following_chip(problem, people, lost[i], cfg.shot.label(), cfg.follow.label(), tile_w - 20.0, width) {
+                if let Some(text) = following_chip(problem, people, lost[i], cfg.shot.label(), cfg.follow.label(), label_room, width) {
                     let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
                     let chip = Rect::from_min_size(pic.left_top() + vec2(5.0, 5.0), galley.size() + vec2(10.0, 4.0));
                     painter.rect_filled(chip, CORNER_SMALL, Color32::from_black_alpha(150));
@@ -5417,8 +5494,12 @@ impl App {
             let on = c.showing();
             let status = c.status();
             let ok = status == "listening";
-            let color = if !ok { if on { AMBER_BRIGHT() } else { AMBER() } } else if on { ON_SELECTION() } else { TEXT_DIM() };
-            let b = egui::Button::selectable(on, RichText::new("CC").strong().color(color));
+            // (On but not working: black on lit amber, as amber can't be read on the blue.)
+            let color = if !ok { if on { Color32::BLACK } else { AMBER() } } else if on { ON_SELECTION() } else { TEXT_DIM() };
+            let mut b = egui::Button::selectable(on, RichText::new("CC").strong().color(color));
+            if on && !ok {
+                b = b.fill(AMBER_BRIGHT());
+            }
             let tip = if ok { format!("Live captions on screen{}", self.key_hint(Builtin::Captions)) } else { format!("Live captions: {status}") };
             if ui.add(b).on_hover_text(tip).clicked() {
                 c.set_showing(!on);
@@ -7070,9 +7151,10 @@ impl App {
                         painter.rect_stroke(rr, 0.0, Stroke::new(3.0, color), StrokeKind::Outside);
                         // (A hollow dot for next and a filled one for on air, as on the desk.)
                         let label = if i == 1 && recording { format!("{name}  ·  REC") } else { name };
+                        let label = crate::settings::shorten(ui, &label, FontId::proportional(TEXT_HEADING), rr.width() - 32.0);
                         let r = painter.text(rr.left_bottom() + vec2(24.0, -8.0), Align2::LEFT_BOTTOM, label, FontId::proportional(TEXT_HEADING), Color32::WHITE);
                         if i == 1 || preview_name.is_some() {
-                            tally_dot(&painter, pos2(rr.left() + 14.0, r.center().y), i == 1, Color32::WHITE);
+                            tally_dot_on_picture(&painter, pos2(rr.left() + 14.0, r.center().y), i == 1);
                         }
                     }
                     let n = tiles.len().max(1);
@@ -7092,9 +7174,12 @@ impl App {
                         let color = if *on_air { ON_AIR() } else if *pv { GREEN_BRIGHT() } else { Color32::from_gray(70) };
                         painter.rect_stroke(rr, 0.0, Stroke::new(if *on_air || *pv { 3.0 } else { 1.0 }, color), StrokeKind::Outside);
                         let lit = *on_air || *pv;
-                        let r = painter.text(rr.left_bottom() + vec2(if lit { 20.0 } else { 6.0 }, -6.0), Align2::LEFT_BOTTOM, format!("{} {}", i + 1, name), FontId::proportional(TEXT_STATE), Color32::WHITE);
+                        let from = if lit { 20.0 } else { 6.0 };
+                        // (Cut to its own picture, so it never runs into the next one's.)
+                        let label = crate::settings::shorten(ui, &format!("{} {}", i + 1, name), FontId::proportional(TEXT_STATE), rr.width() - from - 6.0);
+                        let r = painter.text(rr.left_bottom() + vec2(from, -6.0), Align2::LEFT_BOTTOM, label, FontId::proportional(TEXT_STATE), Color32::WHITE);
                         if lit {
-                            tally_dot(&painter, pos2(rr.left() + 11.0, r.center().y), *on_air, Color32::WHITE);
+                            tally_dot_on_picture(&painter, pos2(rr.left() + 11.0, r.center().y), *on_air);
                         }
                     }
                 }
@@ -7623,7 +7708,9 @@ impl App {
         if let Some(e) = &self.engine {
             e.switcher.follow_bank(&self.scenes);
         }
-        ctx.set_zoom_factor(self.cfg.ui.scale.clamp(0.5, 3.0));
+        // (Drawn from the next frame, or as much of it as the window has room for.)
+        self.zoom.wanted = self.cfg.ui.scale.clamp(0.5, 3.0);
+        ctx.request_repaint();
         if restart {
             // Starts in the background; the monitors show how it's going.
             self.vcam_wanted = vcam_was;
@@ -7772,6 +7859,12 @@ impl eframe::App for App {
         if theme::choose(theme::palette_for(self.cfg.ui.look, system_dark(ctx))) {
             style(ctx);
             self.logo = logo_texture(ctx);
+        }
+        if let Some(z) = self.zoom.fit(ctx.zoom_factor(), ctx.content_rect().size()) {
+            // (This frame is laid out again at the new size, before it's seen.)
+            ctx.set_zoom_factor(z);
+            ctx.request_discard("interface size");
+            ctx.request_repaint();
         }
         // Before anything is drawn or a controller's command is read, so no
         // page or button sees the Preview that was on just for the edit.
@@ -7924,13 +8017,23 @@ impl eframe::App for App {
         let bank_height = 104.0 + (self.bank_rows - 1) as f32 * (BANK_BUTTON.y + 6.0);
         egui::Panel::bottom("bank").exact_size(bank_height).frame(egui::Frame::new().fill(PANEL()).inner_margin(egui::Margin::symmetric(14, 6))).show(ui, |ui| self.scene_bank(ui));
         // The column on the right: drag its edge to make it wider (kept with the show).
-        let widest = (ui.available_width() * 0.6).max(300.0);
+        // (Never so wide that Edit layout's tools don't fit beside it.)
+        let widest = (ui.available_width() * 0.6).min(ui.available_width() - DESK_LEAST - 28.0).max(300.0);
         // Its usual width leaves the program room on a small screen.
         let usual = COLUMN_WIDTH.min((ui.available_width() * 0.38).max(300.0));
         let width = if self.cfg.ui.column_width > 0.0 { self.cfg.ui.column_width } else { usual };
-        let column = egui::Panel::right(("column", self.column.resets))
+        let width = width.clamp(280.0, widest).round();
+        let salt = ("column", self.column.resets);
+        if self.column.width != width {
+            // Another window or interface size: at the width that goes with
+            // it, not the one egui remembers from before.
+            self.column.width = width;
+            let id = ui.scope_id().with(salt);
+            ctx.data_mut(|d| d.remove::<egui::PanelState>(id));
+        }
+        let column = egui::Panel::right(salt)
             .resizable(true)
-            .default_size(width.clamp(280.0, widest))
+            .default_size(width)
             .size_range(280.0..=widest)
             .frame(egui::Frame::new().fill(PANEL()).inner_margin(egui::Margin::symmetric(12, 6)))
             .show(ui, |ui| self.right_column(ui));
@@ -8144,6 +8247,47 @@ fn monitor_badge(rect: Rect) -> (Rect, f32) {
     }
 }
 
+/// How wide buttons with these words are, side by side.
+fn buttons_wide(ui: &egui::Ui, words: &[&str]) -> f32 {
+    let (between, sides) = (ui.spacing().item_spacing.x, ui.spacing().button_padding.x * 2.0);
+    words.iter().map(|w| ui.painter().layout_no_wrap(w.to_string(), egui::TextStyle::Button.resolve(ui.style()), Color32::WHITE).size().x + sides + between).sum::<f32>() - between
+}
+
+/// What the top line of Edit layout's bar gives up in a very narrow desk
+/// (`row` wide): whether Redo goes under SCENE's ⋯, and ON AIR loses its dot.
+fn edit_bar_fit(ui: &egui::Ui, row: f32, in_preview: bool) -> (bool, bool) {
+    let redo_away = buttons_wide(ui, if in_preview { &["TAKE", "CUT", "↶", "↷", "Done"] } else { &["● ON AIR", "Preview", "↶", "↷", "Done"] }) > row;
+    (redo_away, redo_away && !in_preview && buttons_wide(ui, &["● ON AIR", "Preview", "↶", "Done"]) > row)
+}
+
+/// In the narrowest desk there is, Undo and Done have their own place beside
+/// TAKE and CUT, or beside ON AIR and Preview: nothing is drawn over them.
+#[cfg(test)]
+#[test]
+fn undo_is_never_under_cut() {
+    with_fonts(|ui| {
+        // (The app's own margins and text sizes.)
+        style(ui.ctx());
+        ui.set_style(ui.ctx().global_style());
+        for (in_preview, left) in [(true, ["TAKE", "CUT"]), (false, ["● ON AIR", "Preview"])] {
+            let (redo_away, dotless) = edit_bar_fit(ui, DESK_LEAST, in_preview);
+            assert!(redo_away || in_preview, "it doesn't all fit, so Redo goes first");
+            let mut words = left.to_vec();
+            if dotless {
+                words[0] = "ON AIR";
+            }
+            words.extend(["↶", "Done"]);
+            words.extend((!redo_away).then_some("↷"));
+            let wide = buttons_wide(ui, &words);
+            assert!(wide <= DESK_LEAST, "{words:?} are {wide} wide");
+        }
+        assert_eq!(edit_bar_fit(ui, 330.0, false), (false, false), "with room, nothing goes");
+    });
+}
+
+/// The narrowest the monitors and Edit layout's tools can be.
+const DESK_LEAST: f32 = 260.0;
+
 /// Between the program picture and the sources under it, between two
 /// sources, and the height of a source's name bar.
 const MONITOR_GAP: f32 = 12.0;
@@ -8174,11 +8318,13 @@ fn tile_grid(area: egui::Vec2, n: usize, aspect: f32) -> (usize, f32) {
 /// How tall the program picture is (with the preview or the vertical version
 /// beside it: together `aspect` times as wide as tall, and `gaps` more) over
 /// `n` sources in `area`. At least `share` of the height, and then as much
-/// more as the sources can spare, up to the whole width: they give up at
-/// most a fifth of the size they'd have, and never go under 120 wide for it.
+/// more as the sources can spare, up to the whole width. Up to four of them
+/// give up at most a fifth of the size they'd have, and never go under 120
+/// wide for it. More than four are small as it is: they keep their size, and
+/// the program gets only what would be left empty under them.
 fn program_height(area: egui::Vec2, aspect: f32, gaps: f32, share: f32, n: usize, tile_aspect: f32) -> f32 {
     let widest = (area.x - gaps) / aspect;
-    let least = (area.y * share).max(120.0).min(widest);
+    let least = (area.y * share).max(120.0).min(widest).min(area.y);
     if n == 0 {
         return (area.y - MONITOR_GAP).clamp(least, widest.max(least));
     }
@@ -8186,7 +8332,7 @@ fn program_height(area: egui::Vec2, aspect: f32, gaps: f32, share: f32, n: usize
     if tile <= 0.0 {
         return least;
     }
-    let tile = (tile * 0.8).max(tile.min(120.0));
+    let tile = if n > 4 { tile } else { (tile * 0.8).max(tile.min(120.0)) };
     let cols = (((area.x + TILE_GAP) / (tile + TILE_GAP) + 0.001) as usize).clamp(1, n);
     let rows = n.div_ceil(cols) as f32;
     let sources = rows * (tile / tile_aspect + TILE_LABEL) + (rows - 1.0) * TILE_GAP;
@@ -8206,7 +8352,31 @@ fn the_program_picture_fills_the_desk() {
         let h = program_height(desk, hd, 0.0, 0.62, 4, hd);
         let was = desk.y * 0.62;
         assert!(h >= was * grows, "{window}: {h} was {was}");
+        // Five or more: the sources are as big as they were, and any more
+        // room for the program is what was empty under them.
+        for (aspect, gaps, share) in [(hd, 0.0, 0.62), (hd * 2.0, 14.0, 0.5)] {
+            for n in 5..=12 {
+                let was = (desk.y * share).min((desk.x - gaps) / aspect);
+                let h = program_height(desk, aspect, gaps, share, n, hd);
+                let empty = |h: f32| {
+                    let room = desk.y - h - MONITOR_GAP;
+                    let (cols, w) = tile_grid(vec2(desk.x, room), n, hd);
+                    let rows = n.div_ceil(cols) as f32;
+                    (w, room - rows * (w / hd + TILE_LABEL) - (rows - 1.0) * TILE_GAP)
+                };
+                let (before, now) = (empty(was), empty(h));
+                assert!(now.0 >= before.0 - 0.1 && now.1 <= before.1 + 0.1, "{window}, {n} sources, preview {}: {now:?}, was {before:?} (tile width, empty height)", gaps > 0.0);
+            }
+        }
     }
+    // The least desk there is (LEAST_ROOM), with Preview on: the sources
+    // still have a row under the two monitors.
+    let least = vec2(DESK_LEAST, 210.0);
+    let h = program_height(least, hd * 2.0, 14.0, 0.5, 6, hd);
+    assert!(least.y - h - MONITOR_GAP > 60.0, "the sources have {} left", least.y - h - MONITOR_GAP);
+    // Under Edit layout's tools there: all of the picture shows, however low it is.
+    assert!(program_height(vec2(DESK_LEAST, 95.0), hd, 0.0, 0.62, 4, hd) <= 95.0);
+    assert!(program_height(vec2(DESK_LEAST, 95.0), hd, 0.0, 0.62, 0, hd) <= 95.0);
     assert!((program_height(vec2(1008.0, 734.0), hd, 0.0, 0.62, 4, hd) * hd - 1008.0).abs() < 1.0, "the whole width at the usual size");
     for desk in [vec2(1008.0, 734.0), vec2(780.0, 614.0), vec2(1420.0, 894.0), vec2(560.0, 454.0), vec2(260.0, 214.0), vec2(1800.0, 500.0)] {
         for (aspect, gaps, share) in [(hd, 0.0, 0.62), (hd * 2.0, 14.0, 0.5), (hd + 0.5625, 14.0, 0.62)] {
@@ -8239,6 +8409,12 @@ fn tally_dot(painter: &egui::Painter, center: egui::Pos2, on_air: bool, color: C
     } else {
         painter.circle_stroke(center, 3.25, Stroke::new(1.5, color));
     }
+}
+
+/// The same over a picture: on a dark disc, so it shows on a white one.
+fn tally_dot_on_picture(painter: &egui::Painter, center: egui::Pos2, on_air: bool) {
+    painter.circle_filled(center, 8.0, Color32::from_black_alpha(170));
+    tally_dot(painter, center, on_air, Color32::WHITE);
 }
 
 /// Text drawn a second time half a pixel over, for a bold look (the

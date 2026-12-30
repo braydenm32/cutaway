@@ -29,6 +29,9 @@ pub(super) struct ColumnState {
     pub arrange: bool,
     /// Bumped by Reset width, so the column forgets the width it was dragged to.
     pub resets: u32,
+    /// How wide the column was last told to be (its own width, or the usual one
+    /// for the window and the interface size).
+    pub width: f32,
     /// The audio strip's height besides its meters (measured last frame).
     pub audio_rest: Option<f32>,
     /// A scroll asked for by "more below".
@@ -402,7 +405,7 @@ impl App {
         rect
     }
 
-    /// Mics out of sight past either end of the strips: "‹ 2" and "+3 ›" on
+    /// Mics out of sight past either end of the strips: "‹ +2" and "+3 ›" on
     /// the AUDIO line, over the edge they're past (so they cover no ON
     /// button). A click scrolls a page that way. `inputs` is each one's name
     /// and whether it's on, `x` how far they're scrolled, `view` what shows
@@ -410,16 +413,23 @@ impl App {
     pub(super) fn strips_out_of_sight(&mut self, ui: &mut egui::Ui, heading: Rect, view: Rect, x: f32, step: f32, inputs: &[(&str, bool)]) {
         let (left, right) = hidden_strips(x, view.width(), step, inputs.len());
         let page = (view.width() / step).floor().max(1.0) * step;
-        let mut at = view.right().min(heading.right());
         let named = |some: &[(&str, bool)]| some.iter().map(|(n, on)| if *on { n.to_string() } else { format!("{n} (off)") }).collect::<Vec<_>>().join(", ");
+        let mut sides = Vec::new();
         for (count, text, tip, to) in [
             (right, format!("+{right} ›"), format!("{right} more to the right: {}", named(&inputs[inputs.len() - right..])), x + page),
-            (left, format!("‹ {left}"), format!("{left} more to the left: {}", named(&inputs[..left])), (x - page).max(0.0)),
+            (left, format!("‹ +{left}"), format!("{left} more to the left: {}", named(&inputs[..left])), (x - page).max(0.0)),
         ] {
             if count == 0 {
                 continue;
             }
             let g = ui.painter().layout_no_wrap(text, FontId::proportional(TEXT_BODY), TEXT_STRONG());
+            sides.push((g, tip, to));
+        }
+        // (In a narrow column both don't fit left of the edge: they start
+        // clear of the word AUDIO, and go on over the mixes' end of the line.)
+        let both = sides.iter().map(|(g, ..)| g.size().x + 14.0 + 6.0).sum::<f32>() - 6.0;
+        let mut at = strips_edge(view.right(), heading, both);
+        for (g, tip, to) in sides {
             let size = vec2(g.size().x + 14.0, 18.0);
             let r = Rect::from_min_size(pos2(at - size.x, heading.center().y + 2.0 - size.y / 2.0), size);
             let resp = ui.interact(r.expand2(vec2(2.0, 3.0)), ui.scope_id().with(("strips_edge", to < x)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -430,6 +440,25 @@ impl App {
             at = r.left() - 6.0;
         }
     }
+}
+
+/// Where the buttons that count the mics out of sight end: over the edge the
+/// mics are past, or as far right of it as they need to be clear of AUDIO.
+fn strips_edge(view_right: f32, heading: Rect, both: f32) -> f32 {
+    view_right.max(heading.left() + 44.0 + both).min(heading.right())
+}
+
+#[cfg(test)]
+#[test]
+fn the_mics_out_of_sight_never_cover_audio() {
+    // The narrowest column with STREAM beside REC MIX: "‹ +2" and "+3 ›" are about 80 together.
+    let heading = Rect::from_min_size(pos2(12.0, 0.0), vec2(256.0, 20.0));
+    for view_right in [40.0, 90.0, 130.0, 200.0, 268.0] {
+        let end = strips_edge(view_right, heading, 80.0);
+        assert!(end - 80.0 >= heading.left() + 40.0, "over AUDIO: {end}");
+        assert!(end <= heading.right());
+    }
+    assert_eq!(strips_edge(200.0, heading, 36.0), 200.0, "over the edge where there's room");
 }
 
 /// How many of `n` strips, one every `step`, aren't wholly in view past the
