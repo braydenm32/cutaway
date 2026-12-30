@@ -334,6 +334,8 @@ impl InputShared {
         self.raw_tap.lock_ok().take().map_or(0, |t| t.dropped)
     }
     pub fn set_gain_db(&self, db: f64) {
+        // (Not a number would silence every mix it's in.)
+        let db = if db.is_nan() { 0.0 } else { db };
         self.gain.store((10f64.powf(db / 20.0) as f32).to_bits(), Ordering::Relaxed);
     }
     /// Turn on or off now (with a short fade so it doesn't click).
@@ -620,9 +622,9 @@ pub struct MixLoudness {
 }
 
 /// How far behind real time the mix runs, so every input has delivered.
-pub fn mix_latency(max_delay: Ns) -> Ns {
-    60_000_000 + max_delay
-}
+/// (An input's own delay needs no more: it's given a later time, so its
+/// sound is ready early.)
+pub const MIX_LATENCY: Ns = 60_000_000;
 
 /// Master section of one mix.
 struct Master {
@@ -664,6 +666,8 @@ struct Strip {
     level: f32,
     target: f32,
     step: f32,
+    /// The fader's gain at the end of the last block (a move slides from it).
+    gain: f32,
     realigns: u64,
     warned_at: Option<std::time::Instant>,
     meter: MeterAcc,
@@ -685,6 +689,7 @@ impl Strip {
             level: on,
             target: on,
             step: 0.0,
+            gain: shared.gain(),
             realigns: 0,
             warned_at: None,
             meter: MeterAcc::default(),
@@ -974,8 +979,9 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
             let mut talkback_sig: Option<Vec<f32>> = None;
             for (i, inp) in inputs.iter().enumerate() {
                 let strip = &mut strips[i];
-                let Some(buf) = processed[i].as_ref() else { continue };
                 let g = inp.shared.gain();
+                let g_from = std::mem::replace(&mut strip.gain, g);
+                let Some(buf) = processed[i].as_ref() else { continue };
                 if wanted.contains(&MixKind::Input(i)) {
                     solos.push((i, buf.iter().map(|s| s * g).collect()));
                 }
@@ -1013,7 +1019,9 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                     }
                     let duck = if ducked { duck_from + (duck_to - duck_from) * (k as f32 / frames as f32) } else { 1.0 };
                     let am = am_a + (am_b - am_a) * (k as f32 / frames as f32);
-                    let gl = g * strip.level * duck * am;
+                    // (A fader that's moving slides too, or it would click.)
+                    let fader = g_from + (g - g_from) * (k as f32 / frames as f32);
+                    let gl = fader * strip.level * duck * am;
                     let (l, r) = (f[0] * gl, f[1] * gl);
                     if post {
                         post_buf[2 * k] = l;
@@ -1460,6 +1468,107 @@ mod tests {
         // Switched off: nothing changes.
         let out = mix(&[0.3, 0.003], vec![mic(), mic()], tracks, |_| {});
         assert!((out[1][100] - 0.003).abs() < 1e-4, "{}", out[1][100]);
+    }
+
+    /// An input with a lip sync delay is heard that much later, to the
+    /// sample, and is whole with the usual wait: its sound is ready early.
+    #[test]
+    fn a_delayed_input_is_whole_without_a_longer_wait() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (now, later) = (InputShared::new(&input(false)), InputShared::new(&input(false)));
+        // Clicks every half second, arriving as they're captured.
+        let ((tx_a, rx_a), (tx_b, rx_b)) = (crossbeam_channel::unbounded(), crossbeam_channel::unbounded());
+        let s1 = stop.clone();
+        std::thread::spawn(move || {
+            let mut t = clock::now() / BLOCK_NS * BLOCK_NS;
+            while !s1.load(Ordering::Relaxed) {
+                clock::sleep_until(t + BLOCK_NS);
+                let b = AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: vec![if t % (NS_PER_SEC / 2) == 0 { 0.5 } else { 0.0 }; BLOCK * 2] };
+                let _ = (tx_a.send(b.clone()), tx_b.send(b));
+                t += BLOCK_NS;
+            }
+        });
+        let inputs = [(rx_a, 0, &now), (rx_b, 150_000_000, &later)].map(|(rx, delay, s)| MixInput { rx, left: 1, right: 2, delay, shared: s.clone(), gaps_expected: false });
+        let taps: MixTaps = Arc::new(Mutex::new(Vec::new()));
+        let rxs = [0, 1].map(|i| {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            taps.lock_ok().push((i as u64, MixKind::Track { input: i, post_fader: true }, tx));
+            rx
+        });
+        let master = MixShared::new(&crate::config::MixConfig { limiter: false, ..Default::default() });
+        let s2 = stop.clone();
+        let th = std::thread::spawn(move || run_mixer(inputs.into(), vec!["Now".into(), "Later".into()], taps, master, Arc::new(Mutex::new(Status::default())), s2, 60_000_000));
+        std::thread::sleep(std::time::Duration::from_millis(2_600));
+        stop.store(true, Ordering::Relaxed);
+        th.join().unwrap();
+        // Where each click starts, in samples since the clock's zero.
+        let clicks = rxs.map(|r| {
+            let (mut found, mut up) = (Vec::new(), false);
+            for b in r.try_iter() {
+                for (k, f) in b.samples.chunks_exact(2).enumerate() {
+                    if (f[0] > 0.25) != up {
+                        up = !up;
+                        if up {
+                            found.push(b.pts * MIX_RATE as i64 / NS_PER_SEC + k as i64);
+                        }
+                    }
+                }
+            }
+            found
+        });
+        let apart: Vec<i64> = clicks[1].iter().filter_map(|c| clicks[0].iter().find(|a| (c - *a - 7_200).abs() < 1_000).map(|a| c - a)).collect();
+        assert!(apart.len() >= 3, "every click in both: {clicks:?}");
+        assert!(apart.iter().all(|d| (d - 7_200).abs() <= 24), "150 ms is 7200 samples: {apart:?}");
+        // (A busy computer can make both late.)
+        assert!(later.resyncs() <= now.resyncs(), "{} {}", later.resyncs(), now.resyncs());
+    }
+
+    /// Riding a fader slides the level rather than jumping it a hundred
+    /// times a second. Nothing fades in when the mixer starts.
+    #[test]
+    fn a_moving_fader_leaves_no_steps_in_the_mix() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let shared = InputShared::new(&crate::config::AudioConfig { gain_db: -6.0, ..input(false) });
+        let (audio, rx) = crossbeam_channel::unbounded();
+        let now = clock::now();
+        for t in (now - 300_000_000..now + 8 * NS_PER_SEC).step_by(BLOCK_NS as usize) {
+            audio.send(AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: vec![0.5; BLOCK * 2] }).unwrap();
+        }
+        let inputs = vec![MixInput { rx, left: 1, right: 2, delay: 0, shared: shared.clone(), gaps_expected: false }];
+        let taps: MixTaps = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = crossbeam_channel::unbounded();
+        taps.lock_ok().push((1, MixKind::Recording, tx));
+        let master = MixShared::new(&crate::config::MixConfig { limiter: false, ..Default::default() });
+        let s2 = stop.clone();
+        let th = std::thread::spawn(move || run_mixer(inputs, vec!["Music".into()], taps, master, Arc::new(Mutex::new(Status::default())), s2, 60_000_000));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let at = |db: f32| 0.5 * 10f32.powf(db / 20.0);
+        let start: Vec<f32> = rx.try_iter().flat_map(|b| b.samples).step_by(2).collect();
+        let peak = start.iter().fold(0f32, |a, b| a.max(*b));
+        assert!((peak - at(-6.0)).abs() < 0.01, "starts at its own level: {peak}");
+        // Down 30 dB and back up again, a decibel or so at a time; then all at once.
+        for db in (0..60).map(|k| -6.0 - (30 - i32::abs(30 - k)) as f64) {
+            shared.set_gain_db(db);
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        shared.set_gain_db(-60.0);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        stop.store(true, Ordering::Relaxed);
+        th.join().unwrap();
+        let ride: Vec<f32> = rx.try_iter().flat_map(|b| b.samples).step_by(2).collect();
+        let step = ride.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(step < 0.002, "the biggest step between two samples: {step}");
+        let end = *ride.last().unwrap();
+        assert!((end - at(-60.0)).abs() < 1e-4, "and ends where the fader is: {end}");
+    }
+
+    /// A level that isn't a number plays as 0 dB rather than silencing the
+    /// whole mix. Minus infinity is still all the way down.
+    #[test]
+    fn a_level_that_isnt_a_number_doesnt_silence_the_mix() {
+        let level = |db: f64| crate::config::AudioConfig { gain_db: db, ..Default::default() };
+        let out = mix(&[0.1, 0.2, 0.4], vec![input(false), level(f64::NAN), level(f64::NEG_INFINITY)], vec![MixKind::Recording], |_| {});
+        assert!((out[0][100] - 0.3).abs() < 0.01, "{}", out[0][100]);
     }
 
     #[test]

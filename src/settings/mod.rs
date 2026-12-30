@@ -1742,9 +1742,9 @@ impl SettingsUi {
                     ui.end_row();
                 }
                 label(ui, "Audio in video files");
-                egui::ComboBox::from_id_salt("abr").selected_text(format!("AAC {} kbps", o.audio_bitrate_kbps)).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("abr").selected_text(aac_label(o.audio_bitrate_kbps, "recorded")).show_ui(ui, |ui| {
                     for r in [128, 160, 192, 256, 320] {
-                        ui.selectable_value(&mut o.audio_bitrate_kbps, r, format!("AAC {r} kbps"));
+                        ui.selectable_value(&mut o.audio_bitrate_kbps, r, aac_label(r, "recorded"));
                     }
                 });
                 ui.end_row();
@@ -2044,7 +2044,7 @@ impl SettingsUi {
                 label(ui, "Audio bitrate");
                 egui::ComboBox::from_id_salt("stream_abr").selected_text(format!("AAC {} kbps", s.audio_bitrate_kbps)).show_ui(ui, |ui| {
                     for r in [96, 128, 160, 192, 256, 320] {
-                        ui.selectable_value(&mut s.audio_bitrate_kbps, r, aac_label(r));
+                        ui.selectable_value(&mut s.audio_bitrate_kbps, r, aac_label(r, "sent"));
                     }
                 });
                 ui.end_row();
@@ -3021,10 +3021,10 @@ fn wav_ends(inputs: &[String], wavs: &[String]) -> Option<String> {
 const TWITCH_KBPS: u32 = 6000;
 
 /// An AAC bitrate in the list: Windows' encoder tops out at 192 kbps, so
-/// higher ones say what's really sent there.
-fn aac_label(kbps: u32) -> String {
+/// higher ones say what's really `done` ("sent", "recorded") there.
+fn aac_label(kbps: u32, done: &str) -> String {
     if cfg!(windows) && kbps > 192 {
-        format!("AAC {kbps} kbps (sent as 192 on Windows)")
+        format!("AAC {kbps} kbps ({done} as 192 on Windows)")
     } else {
         format!("AAC {kbps} kbps")
     }

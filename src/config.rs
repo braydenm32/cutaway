@@ -2744,12 +2744,69 @@ impl Config {
         Ok(())
     }
 
+    /// Inputs renamed since `old` (told by their identity): what picks one by
+    /// name goes on picking the same one. That's the talkback mic (or it
+    /// would go into the recording), what outputs leave out, automatic
+    /// switching, scenes' sound, the headphones and captions.
+    pub fn follow_inputs(&mut self, old: &Config) {
+        let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        let names: Vec<String> = self.audio.iter().map(|a| a.name.clone()).collect();
+        // (All worked out from the old names, so two can swap.)
+        let renamed: Vec<(String, String)> = old
+            .audio
+            .iter()
+            .filter_map(|o| self.audio.iter().find(|a| a.uid == o.uid && a.uid != 0 && !same(&a.name, &o.name)).map(|a| (o.name.clone(), a.name.clone())))
+            .collect();
+        if renamed.is_empty() {
+            return;
+        }
+        // `was`: what was picked there before. A name that's new there and
+        // is an input's now was picked with the new names.
+        let follow = |n: &mut String, was: &[String]| {
+            if was.iter().any(|w| same(w, n)) || !names.iter().any(|a| same(a, n)) {
+                if let Some((_, new)) = renamed.iter().find(|(o, _)| same(o, n)) {
+                    *n = new.clone();
+                }
+            }
+        };
+        let one = |n: &mut String, was: &String| follow(n, std::slice::from_ref(was));
+        one(&mut self.mix.talkback_input, &old.mix.talkback_input);
+        // (These can also be a whole mix, by its own word.)
+        if !["program", "stream"].iter().any(|w| same(w, &self.mix.monitor_source)) {
+            one(&mut self.mix.monitor_source, &old.mix.monitor_source);
+        }
+        if !["recording", "stream"].iter().any(|w| same(w, &self.captions.source)) {
+            one(&mut self.captions.source, &old.captions.source);
+        }
+        for (i, o) in self.mix.outputs.iter_mut().enumerate() {
+            let was = old.mix.outputs.get(i).map_or(&[][..], |x| &x.minus);
+            o.minus.iter_mut().for_each(|n| follow(n, was));
+        }
+        for (i, r) in self.auto_switch.rules.iter_mut().enumerate() {
+            one(&mut r.input, old.auto_switch.rules.get(i).map_or(&String::new(), |x| &x.input));
+        }
+        for s in &mut self.scenes {
+            let was = old.scenes.iter().find(|x| x.name == s.name);
+            s.audio_on.iter_mut().for_each(|n| follow(n, was.map_or(&[], |x| &x.audio_on)));
+            s.audio_off.iter_mut().for_each(|n| follow(n, was.map_or(&[], |x| &x.audio_off)));
+        }
+    }
+
+    /// A level saved as "not a number" (a controller could send one once) is
+    /// 0 dB: it would silence the whole mix.
+    fn mend_levels(&mut self) {
+        for a in self.audio.iter_mut().filter(|a| a.gain_db.is_nan()) {
+            a.gain_db = 0.0;
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading {}", path.display()))?;
         let mut cfg: Config =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         cfg.validate()?;
+        cfg.mend_levels();
         cfg.adopt_clock_format();
         // (An older file: keep what OSC did then, and from now on only what's chosen.)
         cfg.osc.from_network = Some(cfg.osc.from_other_devices());
@@ -2769,6 +2826,7 @@ impl Config {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let mut cfg: Config = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         cfg.validate()?;
+        cfg.mend_levels();
         cfg.adopt_clock_format();
         cfg.osc.from_network = Some(cfg.osc.from_other_devices());
         for (_, v) in cfg.secrets_mut() {
@@ -3609,6 +3667,74 @@ mod tests {
         let mut cfg = Config::default();
         cfg.audio.push(AudioConfig { channels: 2, program_left: 3, ..Default::default() });
         assert!(cfg.validate().is_err());
+    }
+
+    /// A file saved with a level that isn't a number (from before they were
+    /// refused) plays at 0 dB again.
+    #[test]
+    fn a_saved_level_that_isnt_a_number_is_mended() {
+        let path = std::env::temp_dir().join(format!("cutaway-nan-{}.toml", std::process::id()));
+        std::fs::write(&path, "[[audio]]\nname = \"Room\"\ngain_db = nan\n[[audio]]\nname = \"Desk\"\ngain_db = -inf\n").unwrap();
+        let levels = [Config::load(&path).unwrap(), Config::load_import(&path).unwrap().0].map(|c| c.audio.iter().map(|a| a.gain_db).collect::<Vec<_>>());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(levels, [[0.0, f64::NEG_INFINITY], [0.0, f64::NEG_INFINITY]]);
+    }
+
+    /// An input renamed: everything kept that picks it by name goes on
+    /// picking the same one.
+    #[test]
+    fn a_renamed_input_keeps_its_places() {
+        let mic = |name: &str, uid| AudioConfig { name: name.into(), uid, ..Default::default() };
+        let mut old = Config::default();
+        old.audio = vec![mic("Mic 5", 1), mic("Host", 2), mic("Room", 3)];
+        old.mix.talkback_input = "mic 5".into();
+        old.mix.monitor_source = "Mic 5".into();
+        old.captions.source = "Mic 5".into();
+        old.mix.outputs = vec![AudioOutput { minus: vec!["Host".into(), "Mic 5".into()], ..Default::default() }];
+        old.auto_switch.rules = vec![AutoRule { input: "Mic 5".into(), ..Default::default() }, AutoRule { input: "Room".into(), ..Default::default() }];
+        old.scenes = vec![Scene { name: "Wide".into(), audio_on: vec!["Mic 5".into()], audio_off: vec!["Host".into()], ..Default::default() }];
+        let places = |c: &Config| {
+            let (o, s) = (&c.mix.outputs[0], &c.scenes[0]);
+            [&c.mix.talkback_input, &c.mix.monitor_source, &c.captions.source, &o.minus[0], &o.minus[1], &c.auto_switch.rules[0].input, &c.auto_switch.rules[1].input, &s.audio_on[0], &s.audio_off[0]].map(|n| n.to_string()).join(", ")
+        };
+        let mut new = old.clone();
+        new.audio[0].name = "Producer".into();
+        new.follow_inputs(&old);
+        assert_eq!(places(&new), "Producer, Producer, Producer, Host, Producer, Producer, Room, Producer, Host");
+        // And back again.
+        let mut back = new.clone();
+        back.audio[0].name = "Mic 5".into();
+        back.follow_inputs(&new);
+        assert_eq!(places(&back), "Mic 5, Mic 5, Mic 5, Host, Mic 5, Mic 5, Room, Mic 5, Host");
+        // Two that swap names are followed together, not one after the other.
+        let mut swapped = old.clone();
+        (swapped.audio[0].name, swapped.audio[1].name) = ("Host".into(), "Mic 5".into());
+        swapped.follow_inputs(&old);
+        assert_eq!(places(&swapped), "Host, Host, Host, Mic 5, Host, Host, Room, Host, Mic 5");
+        // What was picked in the same go already has the new names.
+        let mut picked = old.clone();
+        (picked.audio[0].name, picked.audio[1].name) = ("Host".into(), "Mic 5".into());
+        picked.mix.talkback_input = "Host".into();
+        picked.mix.outputs[0].minus = vec!["Host".into(), "Room".into()];
+        picked.follow_inputs(&old);
+        assert_eq!(picked.mix.talkback_input, "Host");
+        // Removed, or nothing renamed: left as it is. The mixes aren't inputs.
+        let mut gone = old.clone();
+        gone.audio.remove(0);
+        gone.follow_inputs(&old);
+        assert_eq!(gone.mix.talkback_input, "mic 5");
+        old.audio[1].name = "Program".into();
+        old.mix.monitor_source = "program".into();
+        old.captions.source = "recording".into();
+        let mut new = old.clone();
+        new.audio[1].name = "Desk".into();
+        new.follow_inputs(&old);
+        assert_eq!((new.mix.monitor_source.as_str(), new.captions.source.as_str()), ("program", "recording"));
+        // Another show's settings (no identities in common) stay as saved.
+        let mut show = old.clone();
+        show.audio = vec![mic("Someone", 11), mic("Mic 5", 12)];
+        show.follow_inputs(&old);
+        assert_eq!(show.mix.talkback_input, "mic 5");
     }
 
     #[test]
