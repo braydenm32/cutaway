@@ -843,7 +843,9 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   a problem report for you to attach. It never sends anything itself. See
   [Getting help](first-hour.md#getting-help).
 - **Pre-show check:** one button checks every source for a picture, every
-  input for sound, the disk, and that every stream server answers. It lists
+  input for sound, the disk, and that every stream server answers. (Sound pads
+  and another app's music are silent until you play them, so they're listed as
+  ready, without a warning; a silent mic gets one.) It lists
   a graphic whose picture is missing, a web page that isn't loading and
   captions that aren't working. (A broken graphic that no scene, macro, key,
   rundown or rotation puts on is listed as not in use, without a warning.) It says
