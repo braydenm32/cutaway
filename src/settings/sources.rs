@@ -137,6 +137,17 @@ fn with_free_port(device: &str, taken: &[(bool, u16)]) -> String {
     device.replacen(&format!(":{port}"), &format!(":{free}"), 1)
 }
 
+/// Under a network input whose password isn't here: what that means, and
+/// what to do about it.
+fn type_again(ui: &mut egui::Ui, device: &str) {
+    if let Some(what) = netsrc::parse_spec(device).as_ref().and_then(netsrc::missing_secret) {
+        ui.label("");
+        let place = crate::secrets::place();
+        ui.add(egui::Label::new(RichText::new(format!("⚠ Its {what} isn't here: it couldn't be read from the {place}, or these settings were imported. Nobody can connect until you type it in again.")).color(AMBER())).wrap());
+        ui.end_row();
+    }
+}
+
 /// A stream key for an RTMP input: random (from the system), long enough
 /// that nobody else on the network can guess it.
 fn random_key() -> String {
@@ -927,12 +938,17 @@ impl SettingsUi {
                         Some(NetSpec::SrtListen { port, passphrase }) => (port, passphrase.unwrap_or_default()),
                         _ => (9000, String::new()),
                     };
+                    // (One that couldn't be read is typed in again from nothing.)
+                    let lost = Some(pass.clone()).filter(|p| crate::secrets::missing(p));
+                    if lost.is_some() {
+                        pass.clear();
+                    }
                     let a = ui.add(egui::DragValue::new(&mut port).range(1024..=65535)).changed();
                     ui.end_row();
                     label(ui, "Passphrase");
                     let b = ui
                         .horizontal(|ui| {
-                            let c = ui.add(egui::TextEdit::singleline(&mut pass).desired_width(200.0).hint_text("none (anyone can send)")).changed();
+                            let c = ui.add(egui::TextEdit::singleline(&mut pass).desired_width(200.0).hint_text(if lost.is_some() { "type it in again" } else { "none (anyone can send)" })).changed();
                             let d = ui.button("New").on_hover_text("A random passphrase").clicked();
                             if d {
                                 pass = format!("{}{}", crate::engine::guests::new_id(), crate::engine::guests::new_id());
@@ -942,10 +958,15 @@ impl SettingsUi {
                         .inner;
                     if a || b {
                         let pass = pass.trim();
-                        src.device = if pass.is_empty() { format!("srt-in:{port}") } else { format!("srt-in:{port}?passphrase={}", crate::net::google::encode(pass)) };
+                        src.device = match lost.filter(|_| !b) {
+                            Some(p) => format!("srt-in:{port}?passphrase={p}"),
+                            None if pass.is_empty() => format!("srt-in:{port}"),
+                            None => format!("srt-in:{port}?passphrase={}", crate::net::google::encode(pass)),
+                        };
                     }
                     ui.end_row();
-                    if let Some(NetSpec::SrtListen { passphrase: Some(p), .. }) = netsrc::parse_spec(&src.device) {
+                    type_again(ui, &src.device);
+                    if let Some(NetSpec::SrtListen { passphrase: Some(p), .. }) = netsrc::parse_spec(&src.device).filter(|s| netsrc::missing_secret(s).is_none()) {
                         if let Err(e) = crate::net::srt::check_passphrase(&p) {
                             ui.label("");
                             ui.add(egui::Label::new(RichText::new(format!("⚠ {e}")).color(AMBER())).wrap());
@@ -957,19 +978,24 @@ impl SettingsUi {
                     label(ui, "Address");
                     ui.add(egui::TextEdit::singleline(&mut src.device).desired_width(320.0).hint_text("srt://host:port?streamid=..."));
                     ui.end_row();
+                    type_again(ui, &src.device);
                 }
                 SourceKind::Rtmp => {
                     let (mut port, mut key) = match netsrc::parse_spec(&src.device) {
                         Some(NetSpec::RtmpListen { port, key }) => (port, key),
                         _ => (1935, String::new()),
                     };
+                    let lost = Some(key.clone()).filter(|k| crate::secrets::missing(k));
+                    if lost.is_some() {
+                        key.clear();
+                    }
                     label(ui, "Listen on port");
                     let a = ui.add(egui::DragValue::new(&mut port).range(1024..=65535)).changed();
                     ui.end_row();
                     label(ui, "Stream key");
                     let b = ui
                         .horizontal(|ui| {
-                            let c = ui.add(egui::TextEdit::singleline(&mut key).desired_width(160.0).hint_text("any")).changed();
+                            let c = ui.add(egui::TextEdit::singleline(&mut key).desired_width(160.0).hint_text(if lost.is_some() { "type it in again" } else { "any" })).changed();
                             let d = ui.button("New key").clicked();
                             if d {
                                 key = random_key();
@@ -978,9 +1004,10 @@ impl SettingsUi {
                         })
                         .inner;
                     if a || b {
-                        src.device = format!("rtmp-in:{port}/{}", key.trim());
+                        src.device = format!("rtmp-in:{port}/{}", lost.filter(|_| !b).as_deref().unwrap_or(key.trim()));
                     }
                     ui.end_row();
+                    type_again(ui, &src.device);
                 }
                 SourceKind::Ndi => {
                     label(ui, "NDI source");

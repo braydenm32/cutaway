@@ -26,7 +26,7 @@ use crate::net::{rtmp::RtmpPublisher, srt::SrtSender};
 use anyhow::{bail, Result};
 use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender, TrySendError};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -63,6 +63,9 @@ pub struct StreamStatus {
     /// counts from, on the desk, the phone and OSC alike (None while it's
     /// still connecting).
     pub on_air_since: Option<Instant>,
+    /// A YouTube destination has been live in this stream (so an event there
+    /// may have started, and is Cutaway's to end).
+    pub been_on_youtube: bool,
     pub stopping: bool,
     pub encoder: String,
     pub destinations: Vec<DestStatus>,
@@ -150,6 +153,9 @@ struct DestShared {
     /// packets because the connection is slow).
     need_key: AtomicBool,
     congested: AtomicBool,
+    /// How far behind the connection is when its queue here can't tell (an
+    /// SRT one takes everything, however slow the way out is), in hundredths.
+    strain: AtomicU32,
     /// Set when this destination's video encoder has stopped: nothing more
     /// will come, so the destination says so and stops instead of sitting
     /// on "Connecting…" or "Live" with no picture.
@@ -174,7 +180,7 @@ impl Fanout {
         self.dests
             .iter()
             .filter(|(_, d)| d.connected.load(Ordering::Relaxed))
-            .map(|(tx, _)| tx.len() as f32 / tx.capacity().unwrap_or(1).max(1) as f32)
+            .map(|(tx, d)| (tx.len() as f32 / tx.capacity().unwrap_or(1).max(1) as f32).max(d.strain.load(Ordering::Relaxed) as f32 / 100.0))
             .fold(0.0, f32::max)
     }
 
@@ -306,6 +312,7 @@ impl StreamSession {
             st.stream = StreamStatus {
                 since: Some(Instant::now()),
                 on_air_since: None,
+                been_on_youtube: false,
                 stopping: false,
                 encoder: encoder.clone(),
                 destinations: enabled
@@ -603,6 +610,14 @@ impl Output {
         }
     }
 
+    /// How far behind the connection is, when the queue before it can't tell.
+    fn strain(&self) -> f32 {
+        match self {
+            Output::Rtmp(_) => 0.0,
+            Output::Srt(s, _) => s.strain(),
+        }
+    }
+
     fn close(self) {
         match self {
             Output::Rtmp(p) => p.close(),
@@ -780,6 +795,7 @@ impl Destination {
         if st.stream.on_air_since.is_none() && st.stream.destinations.iter().any(|d| d.state == DestState::Live) {
             st.stream.on_air_since = Some(Instant::now());
         }
+        st.stream.been_on_youtube |= st.stream.destinations.iter().any(|d| d.service == Service::Youtube && d.state == DestState::Live);
         drop(st);
         (self.waker)();
     }
@@ -816,6 +832,7 @@ impl Destination {
             let ended = match Output::connect(&self.cfg) {
                 Ok(out) => {
                     while self.rx.try_recv().is_ok() {} // stale packets
+                    self.shared.strain.store(0, Ordering::Relaxed);
                     self.shared.need_key.store(true, Ordering::Relaxed);
                     self.shared.connected.store(true, Ordering::Relaxed);
                     self.force_key.store(true, Ordering::Relaxed);
@@ -957,7 +974,9 @@ impl Destination {
                 kbps = if kbps == 0.0 { rate } else { kbps * 0.6 + rate * 0.4 };
                 last_bytes = bytes;
                 last_sample = Instant::now();
-                let congested = self.shared.congested.swap(false, Ordering::Relaxed);
+                let strain = out.strain();
+                self.shared.strain.store((strain * 100.0) as u32, Ordering::Relaxed);
+                let congested = self.shared.congested.swap(false, Ordering::Relaxed) || strain > 0.3;
                 let became_live = !live && config.is_some();
                 if became_live {
                     live = true;
@@ -1107,6 +1126,23 @@ mod tests {
         assert_eq!(a.current, 6000, "back to what was set, no further");
         a.disabled = true;
         assert_eq!(a.step(0.9, at(s + 10)), None);
+    }
+
+    /// An SRT connection's queue never fills, so what it says itself lowers
+    /// the bitrate, while it's connected.
+    #[test]
+    fn a_struggling_srt_connection_lowers_the_bitrate() {
+        let (tx, _rx) = bounded(10);
+        let d = Arc::new(DestShared::default());
+        d.connected.store(true, Ordering::Relaxed);
+        let fan = Fanout { dests: vec![(tx, d.clone())] };
+        let t0 = Instant::now();
+        let mut a = Adapt::new(6000, t0);
+        assert_eq!(a.step(fan.backlog(), t0 + Duration::from_secs(3)), None);
+        d.strain.store(50, Ordering::Relaxed);
+        assert_eq!(a.step(fan.backlog(), t0 + Duration::from_secs(4)), Some(4500));
+        d.connected.store(false, Ordering::Relaxed);
+        assert_eq!(fan.backlog(), 0.0, "not while it isn't connected");
     }
 
     #[test]

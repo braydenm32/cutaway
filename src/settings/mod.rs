@@ -40,6 +40,7 @@ use eframe::egui::{self, vec2, Align, Color32, Layout, RichText};
 pub use graphics::GraphicsView;
 pub use mixing::MixView;
 pub use switching::SwitchView;
+pub use upload::GoogleJobs;
 pub use sources::SourcesView;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -445,10 +446,11 @@ pub struct SettingsUi {
     sel_source: usize,
     sel_audio: usize,
     sel_dest: usize,
-    /// Signing in to Google (Record & stream › Upload).
-    google: Option<upload::GoogleSignIn>,
-    /// Scheduling on YouTube, while it's under way.
-    schedule_job: Option<scheduled::ScheduleJob>,
+    /// Signing in to Google (Record & stream › Upload) and scheduling on
+    /// YouTube, while they're under way.
+    jobs: std::rc::Rc<std::cell::RefCell<upload::GoogleJobs>>,
+    /// Scheduled stream › Take it off YouTube: asking first.
+    confirm_event_delete: bool,
     show_keys: HashSet<usize>,
     encoders: Arc<Mutex<Option<EncoderLists>>>,
     confirm_discard: bool,
@@ -612,8 +614,8 @@ impl SettingsUi {
             sel_source: 0,
             sel_audio: 0,
             sel_dest: 0,
-            google: None,
-            schedule_job: None,
+            jobs: Default::default(),
+            confirm_event_delete: false,
             show_keys: HashSet::new(),
             encoders: Arc::new(Mutex::new(None)),
             confirm_discard: false,
@@ -981,7 +983,7 @@ impl SettingsUi {
 
     /// Waiting for an answer or a key: the show's keys stay off meanwhile.
     pub fn busy(&self) -> bool {
-        self.key_capture.is_some() || self.confirm_discard || self.confirm_forget || self.confirm_replace.is_some() || self.confirm_remove.is_some()
+        self.key_capture.is_some() || self.confirm_discard || self.confirm_forget || self.confirm_event_delete || self.confirm_replace.is_some() || self.confirm_remove.is_some()
     }
 
     /// Open one of the page's folded parts (by the id it's drawn with).
@@ -1043,6 +1045,7 @@ impl SettingsUi {
         if let Some(a) = self.confirm_replace_window(ctx) {
             action = Some(a);
         }
+        self.confirm_event_delete_window(ctx);
         if close {
             if self.dirty() {
                 self.confirm_discard = true;
@@ -2082,7 +2085,14 @@ impl SettingsUi {
                     label(ui, if d.service.is_srt() { "Stream ID (optional)" } else { "Stream key" });
                     ui.horizontal(|ui| {
                         let show = self.show_keys.contains(&sel);
-                        ui.add(egui::TextEdit::singleline(&mut d.key).password(!show).desired_width(300.0));
+                        // (One that couldn't be read is typed in again from nothing.)
+                        let lost = crate::secrets::missing(&d.key);
+                        let mut typed = String::new();
+                        let key = if lost { &mut typed } else { &mut d.key };
+                        ui.add(egui::TextEdit::singleline(key).password(!show).desired_width(300.0));
+                        if !typed.is_empty() {
+                            d.key = typed;
+                        }
                         if ui.button(if show { "Hide" } else { "Show" }).clicked() {
                             if show {
                                 self.show_keys.remove(&sel);
@@ -2714,7 +2724,7 @@ pub(super) fn short_device(device: &str) -> String {
         d if d.starts_with("guest:") => "Remote guest (link)".into(),
         d if d.starts_with("guest-screen:") => "Guest's screen".into(),
         d if d.starts_with("phone:") => "Phone camera".into(),
-        d if d.starts_with("srt-in:") => format!("SRT input :{}", &d[7..]),
+        d if d.starts_with("srt-in:") => format!("SRT input :{}", d[7..].split('?').next().unwrap_or("")),
         d if d.starts_with("rtmp-in:") => format!("RTMP input :{}", d[8..].split('/').next().unwrap_or("")),
         d => d.chars().take(28).collect(),
     }

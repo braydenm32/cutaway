@@ -307,7 +307,7 @@ fn read_head(conn: &mut impl Read) -> String {
 /// The sign-in server couldn't be reached (a connection that dropped, not a
 /// refusal): worth another try.
 #[derive(Debug)]
-struct Unreachable(String);
+pub(crate) struct Unreachable(String);
 
 impl std::fmt::Display for Unreachable {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {

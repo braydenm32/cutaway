@@ -508,6 +508,9 @@ pub struct App {
     offline_sources: Vec<bool>,
     /// Inputs already asked about being heard on one side only (by uid).
     one_side_asked: HashSet<u64>,
+    /// What Google and YouTube have been asked (Record & stream), answered
+    /// or not, whatever page is open.
+    google_jobs: std::rc::Rc<std::cell::RefCell<crate::settings::GoogleJobs>>,
     /// The scheduled start this session already went live for.
     scheduled_done: Option<String>,
     /// Slow motion ticked in the Replay button's menu.
@@ -655,6 +658,7 @@ impl App {
             dropped: None,
             offline_sources: Vec::new(),
             one_side_asked: HashSet::new(),
+            google_jobs: Default::default(),
             scheduled_done: None,
             replay_slow: false,
             qr_for: None,
@@ -768,12 +772,13 @@ impl App {
         app.vcam_wanted = app.cfg.display.virtual_camera;
         app.start_engine();
         app.apply_control_settings();
-        if !app.cfg.held_secrets.is_empty() {
+        let missing = app.cfg.missing_secrets().len();
+        if missing > 0 {
             app.toast(
                 format!(
                     "{} saved key(s) or password(s) couldn't be read from the {}. Allow Cutaway to use them and restart, or type them in again on their pages.",
-                    app.cfg.held_secrets.len(),
-                    if cfg!(windows) { "Credential Manager" } else { "Keychain" }
+                    missing,
+                    crate::secrets::place()
                 ),
                 true,
             );
@@ -2958,6 +2963,48 @@ impl App {
         }
     }
 
+    /// What Google and YouTube have answered: put in the settings, whatever
+    /// page is open now (or none).
+    fn google_answers(&mut self, ctx: &egui::Context) {
+        if let Some(win) = self.settings.as_mut() {
+            win.google_answered();
+            return;
+        }
+        let answers = self.google_jobs.borrow_mut().answers();
+        for a in answers {
+            let base = self.live_settings();
+            let mut cfg = base.clone();
+            let (text, problem) = a.put_in(&mut cfg);
+            if cfg != base {
+                self.settings_action(SettingsAction::Live { cfg, base: Box::new(base), label: "Scheduled stream".into() }, ctx);
+            }
+            self.toast(text, problem);
+        }
+    }
+
+    /// YouTube is still being asked about this show's event: its answer
+    /// belongs in this show.
+    fn youtube_unanswered(&mut self) -> bool {
+        let waiting = self.google_jobs.borrow().scheduling();
+        if waiting {
+            self.toast("Cutaway is still talking to YouTube about this show's scheduled stream. Try again in a moment.".into(), true);
+        }
+        waiting
+    }
+
+    /// What became of the scheduled YouTube event (engine/youtube_event.rs).
+    fn event_news(&mut self, news: Vec<crate::engine::youtube_event::EventNews>) {
+        for n in news {
+            if n.over && self.cfg.schedule.youtube_id == n.id && !self.cfg.schedule.youtube_done {
+                self.cfg.schedule.youtube_done = true;
+                self.cfg_dirty = true;
+            }
+            if let Some((text, problem)) = n.say {
+                self.toast(text, problem);
+            }
+        }
+    }
+
     /// The header line before a scheduled stream (within a day).
     fn scheduled_line(&self) -> Option<(String, Color32)> {
         let s = &self.cfg.schedule;
@@ -3328,6 +3375,9 @@ impl App {
         for c in cues {
             self.run_cues(&c);
         }
+        let Some(e) = &self.engine else { return };
+        let news = std::mem::take(&mut e.status.lock_ok().event_news);
+        self.event_news(news);
         self.watch_dropped_sources();
         let Some(e) = &self.engine else { return };
         // A sharper monitor picture while a second screen shows it big (the
@@ -3554,6 +3604,9 @@ impl App {
         let dir = crate::config::profiles_dir(path);
         if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
             self.toast("Stop recording and streaming before switching shows".into(), true);
+            return;
+        }
+        if self.youtube_unanswered() {
             return;
         }
         self.end_temp_preview();
@@ -6835,7 +6888,7 @@ impl App {
 
     /// A settings window on the settings as they are now.
     fn new_settings(&self) -> SettingsUi {
-        let win = SettingsUi::new(self.live_settings());
+        let win = SettingsUi::new(self.live_settings()).with_jobs(self.google_jobs.clone());
         match self.settings_page {
             Some(section) => win.open_at(section),
             None => win,
@@ -7054,6 +7107,9 @@ impl App {
     fn replace_settings(&mut self, mut cfg: Config, show: Option<String>, ctx: &egui::Context) {
         if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
             self.toast("Stop recording and streaming first: this changes every setting".into(), true);
+            return;
+        }
+        if self.youtube_unanswered() {
             return;
         }
         self.end_temp_preview();
@@ -7350,6 +7406,7 @@ impl eframe::App for App {
         }
         self.handle_requests();
         self.poll_status();
+        self.google_answers(ctx);
         // A comment's time on screen and the prompter's scrolling keep
         // going while the window is minimised (the phone and the second
         // screen still show them).
@@ -7518,6 +7575,15 @@ impl eframe::App for App {
             self.cfg = self.cfg.with_edits(&base, &cfg);
             self.cfg_dirty = true;
         }
+        // An event being made on YouTube right now isn't forgotten.
+        let until = Instant::now() + Duration::from_secs(20);
+        while self.google_jobs.borrow().scheduling() && !crate::forget::wanted() && Instant::now() < until {
+            for a in self.google_jobs.borrow_mut().answers() {
+                a.put_in(&mut self.cfg);
+                self.cfg_dirty = true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         self.finish_starting();
         self.remote = None;
         self.midi = None;
@@ -7544,6 +7610,14 @@ impl eframe::App for App {
             // What was still to go up is kept for the next start.
             if !crate::forget::wanted() {
                 self.uploads.keep_saved(&self.cfg, &e);
+            }
+            // (The YouTube event it just ended.)
+            let news = std::mem::take(&mut e.status.lock_ok().event_news);
+            self.event_news(news);
+            if self.cfg_dirty && !crate::forget::wanted() {
+                self.save_config();
+                // (On disk before Cutaway closes.)
+                self.saver.wait();
             }
         }
         if let Some(h) = crate::engine::guests::started_hub() {

@@ -33,6 +33,7 @@ pub mod framing;
 pub mod ptz;
 pub mod vertical;
 pub mod web;
+pub mod youtube_event;
 pub mod replay;
 pub mod rotation;
 pub mod graphics;
@@ -76,6 +77,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use streamer::{StreamSession, StreamStatus};
+use youtube_event::{EventNews, YoutubeEvent};
 use switcher::Switcher;
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -240,6 +242,8 @@ pub struct Status {
     /// The cues of scenes automatic switching took (taken by the desk,
     /// which runs cues, as for a take by hand).
     pub auto_cues: Vec<Vec<String>>,
+    /// What became of scheduled YouTube events (for the desk).
+    pub event_news: Vec<EventNews>,
     pub rec: RecState,
     pub last_take: Option<recorder::TakeReport>,
     /// Recordings that are saved, their podcast included, for the automatic
@@ -501,6 +505,8 @@ pub struct Engine {
     take: Mutex<Option<recorder::Take>>,
     /// Background jobs finishing files/streams; joined on shutdown.
     finalizers: Mutex<Vec<JoinHandle<()>>>,
+    /// The scheduled YouTube event: see `youtube_event`.
+    youtube_event: Arc<YoutubeEvent>,
     /// Set when Cutaway quits: a podcast copy being made stops (quitting
     /// doesn't wait for it).
     podcast_stop: Arc<AtomicBool>,
@@ -965,6 +971,7 @@ impl Engine {
             stream_started: Mutex::new(None),
             take: Mutex::new(None),
             finalizers: Mutex::new(Vec::new()),
+            youtube_event: Default::default(),
             podcast_stop: Arc::new(AtomicBool::new(false)),
             stop,
             threads,
@@ -1893,6 +1900,7 @@ impl Engine {
         let names: Vec<String> = cfg.streaming.destinations.iter().filter(|d| d.enabled).map(|d| d.name.clone()).collect();
         self.status.lock_ok().push(LogLevel::Info, format!("Going live to {} ({})", names.join(", "), session.encoder));
         *self.stream.lock_ok() = Some(session);
+        self.youtube_event.going_live(&cfg, &self.status, &self.waker);
         if cfg.streaming.record_when_live && !self.is_recording() {
             if let Err(e) = self.record_when_saved() {
                 self.status.lock_ok().push(LogLevel::Error, format!("Couldn't start recording: {e:#}"));
@@ -1908,14 +1916,19 @@ impl Engine {
         self.status.lock_ok().stream.stopping = true;
         (self.waker)();
         let (status, waker) = (self.status.clone(), self.waker.clone());
+        let (event, cfg) = (self.youtube_event.clone(), self.config());
         let handle = std::thread::spawn(move || {
             let since = status.lock_ok().stream.live_clock_from();
             session.stop();
             let mut st = status.lock_ok();
+            let been_on_youtube = st.stream.been_on_youtube;
             let length = since.map(|s| fmt_duration(s.elapsed())).unwrap_or_else(|| "it never connected".into());
             st.stream = StreamStatus::default();
             st.push(LogLevel::Info, format!("Stream ended ({length})"));
             drop(st);
+            if been_on_youtube {
+                event.stopped(&cfg, &status, &waker);
+            }
             waker();
         });
         self.finalizers.lock_ok().push(handle);
@@ -2146,7 +2159,9 @@ impl Engine {
         if self.is_recording() {
             self.stop_recording();
         }
+        self.youtube_event.closing();
         self.wait_finalized();
+        self.youtube_event.wait_ended(Duration::from_secs(20));
         guests::hub().detach_engine();
         if let Some((_, outs)) = self.ndi_out.lock_ok().take() {
             self.stop_ndi_outputs(outs);

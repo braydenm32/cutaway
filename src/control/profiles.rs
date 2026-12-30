@@ -42,6 +42,12 @@ fn entries(dir: &Path) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
+
+/// The saved shows' files.
+pub fn files(dir: &Path) -> Vec<PathBuf> {
+    entries(dir).into_iter().map(|(_, p)| p).collect()
+}
+
 /// The file the show `name` is saved in.
 fn find(dir: &Path, name: &str) -> Option<PathBuf> {
     entries(dir).into_iter().find(|(n, _)| n.trim().eq_ignore_ascii_case(name.trim())).map(|(_, p)| p)
