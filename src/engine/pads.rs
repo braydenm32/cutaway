@@ -70,25 +70,25 @@ impl PadBank {
         b
     }
 
-    /// New pad settings: sounds whose file changed are (re)loaded in the
-    /// background; what's playing carries on if its pad still exists.
+    /// New pad settings: sounds whose file changed (or couldn't be read) are
+    /// (re)loaded in the background; what's playing carries on if its pad still exists.
     pub fn set_pads(&self, pads: &[Pad]) {
         let mut to_load = Vec::new();
         {
             let mut b = self.bank.lock_ok();
             let old = std::mem::take(&mut b.sounds);
             let mut sounds = Vec::with_capacity(pads.len());
-            for (i, p) in pads.iter().enumerate() {
+            for p in pads {
                 // Keep a sound already loaded from the same file, wherever it was.
                 let same = old.iter().find(|l| match l {
-                    Loaded::Ready(f, _) | Loaded::Loading(f) | Loaded::Failed(f, _) => *f == p.file,
-                    Loaded::None => false,
+                    Loaded::Ready(f, _) | Loaded::Loading(f) => *f == p.file,
+                    Loaded::Failed(..) | Loaded::None => false,
                 });
                 let l = match same {
                     Some(l) if !p.file.as_os_str().is_empty() => l.clone(),
                     _ if p.file.as_os_str().is_empty() => Loaded::None,
                     _ => {
-                        to_load.push((i, p.file.clone()));
+                        to_load.push(p.file.clone());
                         Loaded::Loading(p.file.clone())
                     }
                 };
@@ -99,22 +99,24 @@ impl PadBank {
             let n = pads.len();
             b.voices.retain(|v| v.pad < n);
         }
-        for (i, file) in to_load {
-            let bank = self.bank.clone();
-            let _ = std::thread::Builder::new().name("loading a pad".into()).spawn(move || {
-                let result = crate::media::audiofile::load(&file);
-                let mut b = bank.lock_ok();
-                // Still wanted (settings may have changed meanwhile)?
-                if let Some(slot) = b.sounds.get_mut(i) {
-                    if matches!(slot, Loaded::Loading(f) if *f == file) {
-                        *slot = match result {
-                            Ok(s) => Loaded::Ready(file, Arc::new(s)),
-                            Err(e) => Loaded::Failed(file, format!("{e:#}")),
-                        };
-                    }
-                }
-            });
+        for file in to_load {
+            self.load(file);
         }
+    }
+
+    /// Load `file` in the background, for every pad waiting for it.
+    fn load(&self, file: PathBuf) {
+        let bank = self.bank.clone();
+        let _ = std::thread::Builder::new().name("loading a pad".into()).spawn(move || {
+            let result = match crate::media::audiofile::load(&file) {
+                Ok(s) => Loaded::Ready(file.clone(), Arc::new(s)),
+                Err(e) => Loaded::Failed(file.clone(), format!("{e:#}")),
+            };
+            // (Pads may have moved or gone meanwhile: found by their file.)
+            for slot in bank.lock_ok().sounds.iter_mut().filter(|l| matches!(l, Loaded::Loading(f) if *f == file)) {
+                *slot = result.clone();
+            }
+        });
     }
 
     /// Wait until every sound has loaded (tests, headless runs).
@@ -167,7 +169,16 @@ impl PadBank {
         let sound = match b.sounds.get(i) {
             Some(Loaded::Ready(_, s)) => s.clone(),
             Some(Loaded::Loading(_)) => return Err(format!("{} is still loading", pad.name)),
-            Some(Loaded::Failed(_, e)) => return Err(format!("{}: {e}", pad.name)),
+            Some(Loaded::Failed(f, e)) => {
+                // Its drive may be plugged in by now: try it again, for the next press.
+                let (file, why) = (f.clone(), format!("{}: {e}. Trying it again", pad.name));
+                for l in b.sounds.iter_mut().filter(|l| matches!(l, Loaded::Failed(f, _) if *f == file)) {
+                    *l = Loaded::Loading(file.clone());
+                }
+                drop(b);
+                self.load(file);
+                return Err(why);
+            }
             _ => return Err(format!("{} has no sound file", pad.name)),
         };
         // Restarting: the old one fades quickly under the new.
@@ -374,5 +385,52 @@ mod tests {
         let out = block(&b);
         let _ = std::fs::remove_file(&path);
         assert!(out.iter().all(|s| (s - 0.25).abs() < 0.001), "{:?}", &out[..4]);
+    }
+
+    fn wav_of(name: &str, seconds: usize) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("cutaway-pad-{name}-{}.wav", std::process::id()));
+        let mut w = crate::media::wav::WavWriter::create(&path, crate::media::wav::SampleFormat::from_bits(16), 2, 48_000).unwrap();
+        w.write(&vec![0.25f32; RATE * 2 * seconds]).unwrap();
+        w.finish().unwrap();
+        path
+    }
+
+    /// A pad above goes, or two swap places, while a long sound is loading:
+    /// it's still found when it's ready, on every pad that has it.
+    #[test]
+    fn a_pad_that_moves_while_loading_still_loads() {
+        let long = wav_of("long", 60);
+        let pad = |name: &str, file: &PathBuf| Pad { name: name.into(), file: file.clone(), ..Default::default() };
+        let b = PadBank::new(&[pad("Gone", &"/no/such.wav".into()), pad("Bed", &long)]);
+        assert!(b.state()[1].loading, "(it takes a moment)");
+        b.set_pads(&[pad("Bed", &long), pad("Bed again", &long)]);
+        assert!(b.wait_loaded(std::time::Duration::from_secs(10)), "{:?}", b.state());
+        let _ = std::fs::remove_file(&long);
+        assert_eq!((b.play(0), b.play(1)), (Ok(()), Ok(())));
+    }
+
+    /// A file that was missing (its drive wasn't plugged in) is tried again
+    /// when the pad is pressed, and when the pads' settings change.
+    #[test]
+    fn a_missing_sound_is_tried_again() {
+        let wait = std::time::Duration::from_secs(10);
+        let file = wav_of("missing", 1);
+        let away = file.with_extension("away");
+        std::fs::rename(&file, &away).unwrap();
+        let pads = [Pad { name: "Sting".into(), file: file.clone(), ..Default::default() }];
+        let (b, c) = (PadBank::new(&pads), PadBank::new(&pads));
+        assert!(b.wait_loaded(wait) && c.wait_loaded(wait));
+        // Still missing: says why, each time.
+        for _ in 0..2 {
+            assert!(b.press(0).unwrap_err().contains("Trying it again"));
+            assert!(b.wait_loaded(wait));
+            assert!(b.state()[0].problem.is_some());
+        }
+        std::fs::rename(&away, &file).unwrap();
+        let _ = b.press(0);
+        c.set_pads(&pads);
+        assert!(b.wait_loaded(wait) && c.wait_loaded(wait));
+        let _ = std::fs::remove_file(&file);
+        assert_eq!((b.press(0), c.press(0)), (Ok(true), Ok(true)));
     }
 }
