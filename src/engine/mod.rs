@@ -400,6 +400,10 @@ pub fn next_boundary(fps: u32) -> Ns {
     grid_time(grid_index(clock::now() + 20_000_000, fps), fps)
 }
 
+/// The longest side of the program's background picture (a bigger one is
+/// made smaller as it's loaded).
+const MAX_BACKGROUND: u32 = 8192;
+
 /// Crop/colour/key per source and the frame style, as the compositor uses them.
 pub struct LookState {
     pub generation: u64,
@@ -633,6 +637,8 @@ impl Engine {
         let bg = parse_color(&cfg.program.background_color).unwrap_or(0xff10131a);
         let background_image = match &cfg.program.background_image {
             Some(p) if !p.as_os_str().is_empty() => match image::open(p) {
+                // (Graphics cards refuse a picture past a size: 16384 across on most.)
+                Ok(img) if img.width().max(img.height()) > MAX_BACKGROUND => Some(img.resize(MAX_BACKGROUND, MAX_BACKGROUND, image::imageops::FilterType::Triangle).to_rgba8()),
                 Ok(img) => Some(img.to_rgba8()),
                 Err(e) => {
                     status.lock_ok().push(LogLevel::Warning, format!("Background image {}: {e}", p.display()));
@@ -2865,6 +2871,26 @@ mod tests {
         e.shutdown();
     }
 
+    /// A background picture bigger than the graphics card takes is made
+    /// smaller, rather than stopping the show from starting.
+    #[test]
+    fn a_huge_background_picture_doesnt_stop_the_show() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.sources = vec![small("Bars", "test:smpte")];
+        // (Where the engine can't start at all, there's nothing to see.)
+        match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(mut e) => e.shutdown(),
+            Err(err) => return eprintln!("skipping: the engine can't start here ({err:#})"),
+        }
+        let p = std::env::temp_dir().join(format!("cutaway-huge-{}.png", std::process::id()));
+        image::RgbaImage::from_pixel(40_000, 40, image::Rgba([90, 90, 90, 255])).save(&p).unwrap();
+        cfg.program.background_image = Some(p.clone());
+        let e = Engine::start(&cfg, Arc::new(|| {}));
+        let _ = std::fs::remove_file(&p);
+        e.map(|mut e| e.shutdown()).expect("the show starts");
     }
 
     fn tiny() -> Frame {
