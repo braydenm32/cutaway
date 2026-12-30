@@ -466,7 +466,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   time that has gone by counts to the same time the next day, so one to
   00:30 set at 23:50 shows 40:00 (for an hour after its time it rests at
   0:00). The second screen can also show the time and the segment clock
-  just for the presenters.
+  just for the presenters. A new clock goes in a corner where no other
+  graphic is.
 - **One clock format:** 24-hour or 12-hour is one setting for the whole
   show: the top bar's clock, clock graphics, the second screen and
   scheduled times all follow it. Choose at the top

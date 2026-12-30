@@ -7,11 +7,12 @@ use super::timers::{clock_text, Timers};
 use super::VIDEO_LATENCY;
 use crate::config::{parse_color, Graphic, GraphicKind};
 use crate::media::{clock, Ns};
-use super::text::{draw_text, fonts, text_width};
+use super::text::{draw_text, ellipsize, fonts, text_width};
+use super::title_looks;
 use ab_glyph::{Font, PxScale, ScaleFont};
 use image::RgbaImage;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// One graphic as the compositor draws it.
 #[derive(Clone)]
@@ -56,6 +57,8 @@ pub struct Comment {
 struct CommentItem {
     style: crate::config::CommentsConfig,
     image: Option<Arc<RgbaImage>>,
+    /// Where it is, worked out as it's shown.
+    rect: [f32; 4],
     version: u64,
     visible: bool,
     changed_at: Ns,
@@ -76,12 +79,96 @@ impl CommentItem {
     }
 }
 
-/// A ticker's text strip, drawn once and slid along.
+/// A ticker's moving text, slid along. A long one is far wider than a
+/// picture the graphics card can take, so it's in pieces side by side,
+/// each drawn when it's about to be seen.
 struct TickerStrip {
-    image: Arc<RgbaImage>,
+    text: super::text::Line,
+    rgb: [u8; 3],
+    baseline: f32,
+    height: u32,
     /// One pass of the text (it repeats), in strip pixels.
     cycle: f32,
+    /// How wide each piece is (the last can be narrower), and all of them:
+    /// a pass, then as much again as the band shows.
+    piece: u32,
+    total: u32,
+    pieces: Vec<Option<Arc<RgbaImage>>>,
     version: u64,
+}
+
+/// The widest strip drawn in one piece, and the width of each when it's in
+/// several.
+const ONE_PIECE: u32 = 8192;
+const PIECE: u32 = 2048;
+/// Extra columns drawn at each side of a piece, so it's as sharp at its
+/// edges as in the middle and pieces meet without a seam.
+const SPILL: u32 = 2;
+
+impl TickerStrip {
+    fn new(cfg: &Graphic, canvas: (u32, u32), version: u64) -> TickerStrip {
+        let (_, regular) = fonts(&cfg.font);
+        let (text_px, band_h) = ticker_sizes(canvas);
+        let items: Vec<&str> = cfg.title.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let joined = if items.is_empty() { " ".to_string() } else { format!("{}     •     ", items.join("     •     ")) };
+        let text = super::text::line(&regular, text_px, &joined);
+        let cycle = text.width.max(1.0).ceil();
+        let band_w = (cfg.width.clamp(0.05, 1.0) * canvas.0 as f32).ceil();
+        let total = (cycle + band_w) as u32;
+        let piece = if total <= ONE_PIECE { total } else { PIECE };
+        let ascent = regular.as_scaled(PxScale::from(text_px)).ascent();
+        TickerStrip { text, rgb: rgb_of(&cfg.text_color, 0xffffff), baseline: (band_h + ascent * 0.72) / 2.0, height: band_h as u32, cycle, piece, total, pieces: vec![None; total.div_ceil(piece) as usize], version }
+    }
+
+    /// The strip from `from` (which can be before its start), `w` wide.
+    fn draw(&self, from: f32, w: u32) -> RgbaImage {
+        let mut img = RgbaImage::new(w.max(1), self.height);
+        let mut at = (from / self.cycle).floor() * self.cycle - from;
+        while at < w as f32 {
+            self.text.draw(&mut img, at, self.baseline, self.rgb);
+            at += self.cycle;
+        }
+        img
+    }
+
+    /// What shows between `from` and `to` along the strip, for a band whose
+    /// text starts at `x` on the picture and is drawn `scale` times as
+    /// big: each piece's number, picture, the part of it (left and right,
+    /// as shares) and where that goes (left and right, in pixels).
+    fn showing(&mut self, from: f32, to: f32, x: f32, scale: f32) -> Vec<(usize, Arc<RgbaImage>, [f32; 2], [f32; 2])> {
+        let mut out = Vec::new();
+        let first = (from.max(0.0) as u32 / self.piece) as usize;
+        let mut left = from;
+        for i in first..self.pieces.len() {
+            if left >= to {
+                break;
+            }
+            let start = i as u32 * self.piece;
+            let width = self.piece.min(self.total - start);
+            let end = (start + width) as f32;
+            // Pieces meet on a whole pixel of the picture.
+            let right = if end >= to { to } else { from + ((x + (end - from) * scale).round() - x) / scale };
+            if right > left {
+                if self.pieces[i].is_none() {
+                    self.pieces[i] = Some(Arc::new(self.draw(start as f32 - SPILL as f32, width + SPILL * 2)));
+                }
+                let img = self.pieces[i].clone().unwrap();
+                let along = |v: f32| (v - start as f32 + SPILL as f32) / img.width() as f32;
+                let uv = [along(left), along(right)];
+                out.push((i, img, uv, [x + (left - from) * scale, x + (right - from) * scale]));
+            }
+            left = right;
+        }
+        // A long one only keeps what's showing: at 4K it would add up.
+        if self.pieces.len() > 4 {
+            for (i, p) in self.pieces.iter_mut().enumerate() {
+                if !out.iter().any(|o| o.0 == i) {
+                    *p = None;
+                }
+            }
+        }
+        out
+    }
 }
 
 struct Item {
@@ -193,11 +280,13 @@ pub(crate) const LOG_MAX: usize = 100_000;
 
 /// Layer keys for things that aren't in the graphics list.
 const COMMENT_KEY: usize = 1 << 20;
-const STRIP_KEY: usize = 1 << 21;
+/// (A ticker's pieces count on from here, a million to each graphic.)
+const STRIP_KEY: usize = 1 << 40;
 
 impl Graphics {
     pub fn new(cfgs: &[Graphic], canvas: (u32, u32), timers: Arc<Timers>) -> Arc<Self> {
         let g = Arc::new(Graphics { canvas, items: Mutex::new(Vec::new()), versions: Default::default(), timers, comment: Mutex::new(CommentItem::default()), log: Mutex::new(Vec::new()), follow: Mutex::new(Follow::default()) });
+        super::shaping::get_ready(Vec::new());
         g.update(cfgs);
         let now = clock::now();
         for it in g.items.lock_ok().iter_mut() {
@@ -284,6 +373,10 @@ impl Graphics {
     /// whoever is on air, without a showing by themselves for them (they
     /// aren't new on air because a graphic was edited).
     pub fn update(&self, cfgs: &[Graphic]) {
+        // Logos are read from the disk before taking the lock every program
+        // frame needs, and only the ones that changed.
+        let had: Vec<Graphic> = self.items.lock_ok().iter().map(|i| i.cfg.clone()).collect();
+        let mut pictures: Vec<_> = cfgs.iter().map(|c| (c.kind == GraphicKind::Image && !had.contains(c)).then(|| picture(&c.image))).collect();
         let person = self.follow.lock_ok().on_air.clone();
         let mut items = self.items.lock_ok();
         let mut old: Vec<Item> = std::mem::take(&mut *items);
@@ -314,16 +407,19 @@ impl Graphics {
                     p
                 }
                 Some(mut p) => {
-                    let (image, error, text) = self.render(cfg);
+                    let (image, error, text) = self.render(cfg, pictures[i].take());
                     let strip = self.render_strip(cfg);
+                    // (The same logo, moved or faded: nothing new for the graphics card.)
+                    let same_picture = cfg.kind == GraphicKind::Image && matches!((&image, &p.image), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+                    let version = if same_picture { p.version } else { self.next_version() };
                     // A page carries on unless what it shows changed.
                     let same_page = p.cfg.kind == GraphicKind::Web && p.cfg.url == cfg.url && p.cfg.page_size == cfg.page_size;
                     let (web, web_seen) = if same_page { (p.web.take(), p.web_seen) } else { (open_page(cfg), 0) };
                     let image = if same_page { p.image.take() } else { image };
-                    Item { cfg: cfg.clone(), image, error, version: self.next_version(), visible: p.visible, changed_at: p.changed_at, from_alpha: p.from_alpha, text, strip, web, web_seen, wanted: p.wanted, auto_until: p.auto_until }
+                    Item { cfg: cfg.clone(), image, error, version, visible: p.visible, changed_at: p.changed_at, from_alpha: p.from_alpha, text, strip, web, web_seen, wanted: p.wanted, auto_until: p.auto_until }
                 }
                 None => {
-                    let (image, error, text) = self.render(cfg);
+                    let (image, error, text) = self.render(cfg, pictures[i].take());
                     let strip = self.render_strip(cfg);
                     Item { cfg: cfg.clone(), image, error, version: self.next_version(), visible: false, changed_at: 0, from_alpha: 0.0, text, strip, web: open_page(cfg), web_seen: 0, wanted: false, auto_until: None }
                 }
@@ -349,6 +445,8 @@ impl Graphics {
     pub fn set_people(&self, people: Vec<Person>) {
         let mut f = self.follow.lock_ok();
         if f.people != people {
+            // (Fonts for their names are found now, not as each comes on air.)
+            super::shaping::get_ready(people.iter().flat_map(|p| [p.name.clone(), p.role.clone()]).collect());
             f.people = people;
             f.checked = 0;
         }
@@ -418,42 +516,53 @@ impl Graphics {
         }
     }
 
-    fn render(&self, cfg: &Graphic) -> (Option<Arc<RgbaImage>>, Option<String>, (String, bool)) {
+    /// Draw a graphic (`logo`: a logo's picture, if it's been read already).
+    fn render(&self, cfg: &Graphic, logo: Option<Result<Arc<RgbaImage>, String>>) -> (Option<Arc<RgbaImage>>, Option<String>, (String, bool)) {
         let mut text = (String::new(), false);
         let r = match cfg.kind {
-            GraphicKind::Image => load_image(&cfg.image),
-            GraphicKind::Title => Ok(render_title(cfg, self.canvas)),
+            GraphicKind::Image => logo.unwrap_or_else(|| picture(&cfg.image)),
+            GraphicKind::Title => Ok(Arc::new(render_title(cfg, self.canvas))),
             GraphicKind::Clock => {
                 text = clock_text(cfg, &self.timers, chrono::Local::now());
-                Ok(render_clock(cfg, &text.0, text.1, self.canvas))
+                Ok(Arc::new(render_clock(cfg, &text.0, text.1, self.canvas)))
             }
-            GraphicKind::Ticker => Ok(render_ticker_band(cfg, self.canvas)),
+            GraphicKind::Ticker => Ok(Arc::new(render_ticker_band(cfg, self.canvas))),
             // (Drawn by the browser as it goes.)
             GraphicKind::Web => return (None, None, text),
         };
         match r {
-            Ok(img) => (Some(Arc::new(img)), None, text),
+            Ok(img) => (Some(img), None, text),
             Err(e) => (None, Some(e), text),
         }
     }
 
     fn render_strip(&self, cfg: &Graphic) -> Option<TickerStrip> {
-        (cfg.kind == GraphicKind::Ticker).then(|| {
-            let (image, cycle) = render_ticker_strip(cfg, self.canvas);
-            TickerStrip { image: Arc::new(image), cycle, version: self.next_version() }
-        })
+        (cfg.kind == GraphicKind::Ticker).then(|| TickerStrip::new(cfg, self.canvas, self.next_version()))
     }
 
     /// Show a viewer comment (None: hide it).
     pub fn set_comment(&self, comment: Option<&Comment>, style: &crate::config::CommentsConfig) {
+        // (Drawn before taking the lock every program frame needs: a new
+        // emoji's font may have to be found first.)
+        let image = comment.map(|cm| Arc::new(render_comment(cm, style, self.canvas)));
+        let rect = image.as_ref().map(|img| {
+            let w = style.width.clamp(0.05, 1.0);
+            let h = w * self.canvas.0 as f32 / self.canvas.1 as f32 * img.height() as f32 / img.width() as f32;
+            if !style.y_is_bottom {
+                return [style.x, style.y, w, h];
+            }
+            // It grows upwards, and starts above anything it would cover.
+            clear_of([style.x, style.y - h, w, h], &self.standing(None), true)
+        });
         let mut c = self.comment.lock_ok();
         let t = clock::now() - VIDEO_LATENCY;
         c.from_alpha = c.alpha_at(t);
         c.changed_at = t;
         c.style = style.clone();
-        match comment {
-            Some(cm) => {
-                c.image = Some(Arc::new(render_comment(cm, style, self.canvas)));
+        match image {
+            Some(image) => {
+                c.image = Some(image);
+                c.rect = rect.unwrap_or_default();
                 c.version = self.next_version();
                 c.visible = true;
             }
@@ -474,8 +583,7 @@ impl Graphics {
             return;
         }
         it.cfg.title = text.to_string();
-        let (image, cycle) = render_ticker_strip(&it.cfg, self.canvas);
-        it.strip = Some(TickerStrip { image: Arc::new(image), cycle, version: self.versions.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 });
+        it.strip = self.render_strip(&it.cfg);
     }
 
     /// What a clock graphic shows now.
@@ -554,9 +662,33 @@ impl Graphics {
         }
     }
 
+    /// Where the graphics that are up are once they've come on: at `t`, or
+    /// (None) those that are on or come on by themselves. Not the big ones
+    /// everything is drawn over, like a web page across the picture.
+    fn standing(&self, t: Option<Ns>) -> Vec<[f32; 4]> {
+        let items = self.items.lock_ok();
+        let up = |i: &Item| match t {
+            Some(t) => i.alpha_at(t) > 0.001,
+            None => i.visible || i.wanted || (i.follows() && i.cfg.auto_secs > 0),
+        };
+        let places = items.iter().filter(|i| up(i)).filter_map(|i| Some(place(&i.cfg, i.image.as_ref()?.dimensions(), self.canvas)));
+        places.filter(|r| r[2] * r[3] < 0.4).collect()
+    }
+
+    /// What captions keep clear of at `t`: the graphics that are up, and a
+    /// viewer comment.
+    pub fn in_the_way(&self, t: Ns) -> Vec<[f32; 4]> {
+        let mut all = self.standing(Some(t));
+        let c = self.comment.lock_ok();
+        if c.alpha_at(t) > 0.001 && c.image.is_some() {
+            all.push(c.rect);
+        }
+        all
+    }
+
     /// What to draw for the program frame at time `t`.
     pub fn layers(&self, t: Ns) -> Vec<GraphicLayer> {
-        let (cw, ch) = (self.canvas.0 as f32, self.canvas.1 as f32);
+        let cw = self.canvas.0 as f32;
         let mut items = self.items.lock_ok();
         let mut out = Vec::new();
         let wall = chrono::Local::now() + chrono::Duration::nanoseconds(t - clock::now());
@@ -588,30 +720,21 @@ impl Graphics {
             let m = motion(it.cfg.motion, k, at, it.cfg.opacity.clamp(0.0, 1.0));
             out.push(GraphicLayer { key: (i, it.version), image: img.clone(), rect: m.rect, alpha: m.alpha, stream_only: false, uv: m.uv });
             // A ticker's text slides along inside its band, right of the label.
-            if let Some(strip) = &it.strip {
+            if let Some(strip) = &mut it.strip {
                 let band_px = w * cw;
                 let label_px = ticker_label_width(&it.cfg, self.canvas);
                 let shown = (band_px - label_px).max(1.0);
-                let sw = strip.image.width() as f32;
                 let speed = it.cfg.speed.clamp(0.5, 60.0) / 60.0 * cw; // pixels a second
-                let phase = ((t as f64 / 1e9 * speed as f64) % strip.cycle.max(1.0) as f64) as f32;
-                let u0 = phase / sw;
-                let u1 = (phase + shown) / sw;
+                let phase = ((t as f64 / 1e9 * speed as f64) % strip.cycle as f64) as f32;
                 // It moves (and grows) with its band; a wipe shows as much
                 // of it as of the band.
                 let wipe = it.cfg.motion == crate::config::Motion::Wipe;
                 let scale = if wipe { 1.0 } else { m.rect[2] / w };
-                let x = m.rect[0] + label_px / cw * scale;
-                let full = shown / cw * scale;
-                let mut sw_frac = full;
-                let mut u1 = u1;
-                if wipe {
-                    let edge = m.rect[0] + m.rect[2];
-                    sw_frac = (edge - x).clamp(0.0, full);
-                    u1 = u0 + (u1 - u0) * sw_frac / full.max(1e-6);
-                }
-                if sw_frac > 0.0 {
-                    out.push(GraphicLayer { key: (STRIP_KEY + i, strip.version), image: strip.image.clone(), rect: [x, m.rect[1], sw_frac, m.rect[3]], alpha: m.alpha, stream_only: false, uv: [u0, 0.0, u1, 1.0] });
+                let x = m.rect[0] * cw + label_px * scale;
+                let to = if wipe { ((m.rect[0] + m.rect[2]) * cw - x).clamp(0.0, shown) } else { shown };
+                let version = strip.version;
+                for (k, image, uv, across) in strip.showing(phase, phase + to, x, scale) {
+                    out.push(GraphicLayer { key: (STRIP_KEY + (i << 20) + k, version), image, rect: [across[0] / cw, m.rect[1], (across[1] - across[0]) / cw, m.rect[3]], alpha: m.alpha, stream_only: false, uv: [uv[0], 0.0, uv[1], 1.0] });
                 }
             }
         }
@@ -619,9 +742,7 @@ impl Graphics {
         let c = self.comment.lock_ok();
         let alpha = c.alpha_at(t);
         if let (Some(img), true) = (&c.image, alpha > 0.001) {
-            let w = c.style.width.clamp(0.05, 1.0);
-            let h = w * cw / ch * img.height() as f32 / img.width() as f32;
-            out.push(GraphicLayer { key: (COMMENT_KEY, c.version), image: img.clone(), rect: [c.style.x, c.style.y, w, h], alpha, stream_only: false, uv: FULL_UV });
+            out.push(GraphicLayer { key: (COMMENT_KEY, c.version), image: img.clone(), rect: c.rect, alpha, stream_only: false, uv: FULL_UV });
         }
         out
     }
@@ -651,6 +772,55 @@ fn renames(old: &[Item], cfgs: &[Graphic]) -> Vec<(String, usize)> {
             only.then(|| (o.name.clone(), *i))
         })
         .collect()
+}
+
+/// `rect` moved up (or down) until it covers none of these, with a little
+/// air between; where it was if there's no room for that.
+pub fn clear_of(rect: [f32; 4], others: &[[f32; 4]], up: bool) -> [f32; 4] {
+    const AIR: f32 = 0.015;
+    const EDGE: f32 = 0.04;
+    let [x, mut y, w, h] = rect;
+    let over = |y: f32| others.iter().find(|o| overlap([x, y - AIR / 2.0, w, h + AIR], **o));
+    // (Each step clears at least one for good.)
+    for _ in 0..=others.len() {
+        let Some(o) = over(y) else { return [x, y, w, h] };
+        y = if up { o[1] - AIR - h } else { o[1] + o[3] + AIR };
+        if y < EDGE || y + h > 1.0 - EDGE {
+            break;
+        }
+    }
+    rect
+}
+
+/// Whether two graphics' places overlap.
+fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
+/// A new clock's place: top right, or the next corner (then below) that no
+/// graphic in the show has, whether it's on now or not.
+pub fn place_new_clock(mut clock: Graphic, others: &[Graphic], canvas: (u32, u32)) -> Graphic {
+    let size = |g: &Graphic| match g.kind {
+        GraphicKind::Image => picture(&g.image).map_or((1, 1), |p| p.dimensions()),
+        GraphicKind::Title => render_title(g, canvas).dimensions(),
+        GraphicKind::Clock => render_clock(g, "00:00", false, canvas).dimensions(),
+        GraphicKind::Ticker => (canvas.0, ticker_sizes(canvas).1 as u32),
+        GraphicKind::Web => (g.page_size[0].max(1), g.page_size[1].max(1)),
+    };
+    // (A web page across the whole picture has everything over it.)
+    let taken: Vec<[f32; 4]> = others.iter().map(|g| place(g, size(g), canvas)).filter(|r| r[2] * r[3] < 0.4).collect();
+    let mine = size(&clock);
+    let (left, right, top) = (0.05, clock.x, clock.y);
+    let spots = [(right, top), (left, top), (0.5 - clock.width / 2.0, top), (right, 0.25), (left, 0.25), (right, 0.45), (left, 0.45)];
+    for (x, y) in spots {
+        (clock.x, clock.y) = (x, y);
+        let at = place(&clock, mine, canvas);
+        if !taken.iter().any(|t| overlap(at, *t)) {
+            return clock;
+        }
+    }
+    (clock.x, clock.y) = (right, top);
+    clock
 }
 
 /// A web graphic's page, opened in the background.
@@ -694,10 +864,33 @@ fn motion(kind: crate::config::Motion, k: f32, rect: [f32; 4], opacity: f32) -> 
 /// picture), for the size of the picture drawn for it.
 pub fn place(cfg: &Graphic, image: (u32, u32), canvas: (u32, u32)) -> [f32; 4] {
     if cfg.kind == GraphicKind::Title && !cfg.look.is_box() {
-        return super::title_looks::place(cfg, image, canvas);
+        return title_looks::place(cfg, image, canvas);
     }
     let w = cfg.width.clamp(0.01, 1.0);
+    // A title or clock whose box grew for its words is shown at the size
+    // it's drawn.
+    if matches!(cfg.kind, GraphicKind::Title | GraphicKind::Clock) && image.0 as f32 > (w * canvas.0 as f32).ceil() + 0.5 {
+        let grown = image.0 as f32 / canvas.0 as f32;
+        return [title_looks::grown_x(cfg.x, w, grown), cfg.y, grown, image.1 as f32 / canvas.1 as f32];
+    }
     [cfg.x, cfg.y, w, w * canvas.0 as f32 / canvas.1 as f32 * image.1 as f32 / image.0 as f32]
+}
+
+/// A logo's picture. It's read once: again only when the file changed.
+pub fn picture(path: &Path) -> Result<Arc<RgbaImage>, String> {
+    // (Kept only while something shows it.)
+    type Known = std::collections::HashMap<PathBuf, ((Option<std::time::SystemTime>, u64), Weak<RgbaImage>)>;
+    static KNOWN: OnceLock<Mutex<Known>> = OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+    let stamp = std::fs::metadata(path).map(|m| (m.modified().ok(), m.len())).unwrap_or_default();
+    if let Some(img) = known.lock_ok().get(path).filter(|k| k.0 == stamp).and_then(|k| k.1.upgrade()) {
+        return Ok(img);
+    }
+    let img = Arc::new(load_image(path)?);
+    let mut known = known.lock_ok();
+    known.retain(|_, k| k.1.strong_count() > 0);
+    known.insert(path.to_path_buf(), (stamp, Arc::downgrade(&img)));
+    Ok(img)
 }
 
 fn load_image(path: &Path) -> Result<RgbaImage, String> {
@@ -733,28 +926,31 @@ pub(super) fn rgb_of(s: &str, fallback: u32) -> [u8; 3] {
     [(c >> 16) as u8, (c >> 8) as u8, c as u8]
 }
 
-/// The widest a title or clock is drawn. Its words are on one line, however
-/// long, and the graphics card can't take a picture much wider: the whole
-/// program would stop. (It's shown at its set width either way.)
+/// The widest a title or clock is drawn. They're within the picture, and a
+/// graphics card can't take one much wider: the whole program would stop.
 const WIDEST: u32 = 8192;
 
 /// A lower-third name title, in its look: a box with the name and a smaller
 /// line under it, or one of the ready-made ones (`title_looks`).
 pub fn render_title(cfg: &Graphic, canvas: (u32, u32)) -> RgbaImage {
     if !cfg.look.is_box() {
-        return super::title_looks::render(cfg, canvas);
+        return title_looks::render(cfg, canvas);
     }
     let (bold, regular) = fonts(&cfg.font);
     let ch = canvas.1 as f32;
-    let title_px = (ch * 0.048).max(10.0);
-    let sub_px = (ch * 0.032).max(8.0);
-    let pad = ch * 0.022;
-    let bar = (ch * 0.008).max(2.0);
     let has_sub = !cfg.subtitle.trim().is_empty();
+    let sizes = |k: f32| ((ch * 0.048 * k).max(10.0), (ch * 0.032 * k).max(8.0), ch * 0.022 * k, (ch * 0.008 * k).max(2.0));
+    let (title_px, sub_px, pad, bar) = sizes(1.0);
+    let sides = pad * 2.0 + bar;
     let tw = text_width(&bold, title_px, &cfg.title);
     let sw = if has_sub { text_width(&regular, sub_px, &cfg.subtitle) } else { 0.0 };
-    let min_w = cfg.width.clamp(0.05, 1.0) * canvas.0 as f32;
-    let w = (tw.max(sw) + pad * 2.0 + bar).max(min_w).ceil() as u32;
+    let set = cfg.width.clamp(0.05, 1.0) * canvas.0 as f32;
+    let natural = tw.max(sw) + sides;
+    let (k, w) = title_looks::sized(natural, natural, title_looks::short_name(title_px) + sides, set, canvas.0 as f32, title_looks::readable(canvas, title_px));
+    let (title_px, sub_px, pad, bar) = sizes(k);
+    let room = w - pad * 2.0 - bar + 1.0;
+    let (title, subtitle) = (ellipsize(&bold, title_px, &cfg.title, room), ellipsize(&regular, sub_px, &cfg.subtitle, room));
+    let w = w.ceil() as u32;
     let h = (pad * 2.0 + title_px * 1.05 + if has_sub { sub_px * 1.35 } else { 0.0 }).ceil() as u32;
     let box_rgb = rgb_of(&cfg.box_color, 0x101820);
     let text_rgb = rgb_of(&cfg.text_color, 0xffffff);
@@ -768,43 +964,52 @@ pub fn render_title(cfg: &Graphic, canvas: (u32, u32)) -> RgbaImage {
     }
     let x = bar + pad;
     let ascent = bold.as_scaled(PxScale::from(title_px)).ascent();
-    draw_text(&mut img, &bold, title_px, x, pad + ascent, &cfg.title, text_rgb);
+    draw_text(&mut img, &bold, title_px, x, pad + ascent, &title, text_rgb);
     if has_sub {
         let sub_ascent = regular.as_scaled(PxScale::from(sub_px)).ascent();
         let dim = [((text_rgb[0] as u16 * 3 + box_rgb[0] as u16) / 4) as u8, ((text_rgb[1] as u16 * 3 + box_rgb[1] as u16) / 4) as u8, ((text_rgb[2] as u16 * 3 + box_rgb[2] as u16) / 4) as u8];
-        draw_text(&mut img, &regular, sub_px, x, pad + title_px * 1.05 + sub_px * 0.25 + sub_ascent, &cfg.subtitle, dim);
+        draw_text(&mut img, &regular, sub_px, x, pad + title_px * 1.05 + sub_px * 0.25 + sub_ascent, &subtitle, dim);
     }
     shrunk(img, WIDEST)
 }
 
 /// A clock: an optional label over the time, in a box like a title's.
-/// The box is sized for the widest digits so it doesn't twitch each second.
+/// The box is sized for the widest digits so it doesn't twitch each second,
+/// and grows for a longer time (see `title_looks::sized`).
 pub fn render_clock(cfg: &Graphic, text: &str, over: bool, canvas: (u32, u32)) -> RgbaImage {
     let (bold, regular) = fonts(&cfg.font);
     let ch = canvas.1 as f32;
-    let label = cfg.title.trim();
-    let time_px = (ch * 0.06).max(12.0);
-    let label_px = (ch * 0.026).max(8.0);
-    let pad = ch * 0.018;
+    let sizes = |k: f32| ((ch * 0.06 * k).max(12.0), (ch * 0.026 * k).max(8.0), ch * 0.018 * k);
+    let (time_px, label_px, pad) = sizes(1.0);
     let widest: String = text.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
-    let tw = text_width(&bold, time_px, &widest).max(text_width(&bold, time_px, text));
+    let tw = |px: f32| text_width(&bold, px, &widest).max(text_width(&bold, px, text));
+    let label = cfg.title.trim();
     let lw = if label.is_empty() { 0.0 } else { text_width(&regular, label_px, label) };
-    let min_w = cfg.width.clamp(0.03, 1.0) * canvas.0 as f32;
-    let w = (tw.max(lw) + pad * 2.0).max(min_w).ceil() as u32;
+    let set = cfg.width.clamp(0.03, 1.0) * canvas.0 as f32;
+    let natural = tw(time_px).max(lw) + pad * 2.0;
+    let (k, w) = title_looks::sized(natural, natural, text_width(&bold, time_px, "00:00") + pad * 2.0, set, canvas.0 as f32, title_looks::readable(canvas, time_px));
+    let (time_px, label_px, pad) = sizes(k);
+    let label = ellipsize(&regular, label_px, label, w - pad * 2.0 + 1.0);
+    let lw = text_width(&regular, label_px, &label);
+    let w = w.ceil() as u32;
     let label_h = if label.is_empty() { 0.0 } else { label_px * 1.3 };
     let h = (pad * 2.0 + label_h + time_px * 1.0).ceil() as u32;
     let box_rgb = rgb_of(&cfg.box_color, 0x101820);
     let text_rgb = if over { [255, 92, 92] } else { rgb_of(&cfg.text_color, 0xffffff) };
     let box_a = (cfg.box_opacity.clamp(0.0, 1.0) * 255.0) as u8;
     let mut img = RgbaImage::from_pixel(w.max(2), h.max(2), image::Rgba([box_rgb[0], box_rgb[1], box_rgb[2], box_a]));
+    // In the middle of the box, by the height of the digits and capitals.
+    let digits = title_looks::cap_height(&bold) * time_px;
+    let mut lines = digits;
     if !label.is_empty() {
+        let capitals = title_looks::cap_height(&regular) * label_px;
+        let gap = label_px * 0.75;
+        lines += capitals + gap;
         let dim = [((text_rgb[0] as u16 * 3 + box_rgb[0] as u16) / 4) as u8, ((text_rgb[1] as u16 * 3 + box_rgb[1] as u16) / 4) as u8, ((text_rgb[2] as u16 * 3 + box_rgb[2] as u16) / 4) as u8];
-        let ascent = regular.as_scaled(PxScale::from(label_px)).ascent();
-        draw_text(&mut img, &regular, label_px, (w as f32 - lw) / 2.0, pad + ascent, label, dim);
+        draw_text(&mut img, &regular, label_px, (w as f32 - lw) / 2.0, (h as f32 - lines) / 2.0 + capitals, &label, dim);
     }
-    let ascent = bold.as_scaled(PxScale::from(time_px)).ascent();
     let x = (w as f32 - text_width(&bold, time_px, text)) / 2.0;
-    draw_text(&mut img, &bold, time_px, x, pad + label_h + ascent * 0.92, text, text_rgb);
+    draw_text(&mut img, &bold, time_px, x, (h as f32 + lines) / 2.0, text, text_rgb);
     shrunk(img, WIDEST)
 }
 
@@ -852,47 +1057,21 @@ pub fn render_ticker_band(cfg: &Graphic, canvas: (u32, u32)) -> RgbaImage {
     img
 }
 
-/// The moving text: every item once, then again (enough to fill the band
-/// at any point in the cycle). Returns the strip and one cycle's width.
+/// The start of the moving text, as wide as the band, and how long one
+/// pass of it is.
 pub fn render_ticker_strip(cfg: &Graphic, canvas: (u32, u32)) -> (RgbaImage, f32) {
-    let (_, regular) = fonts(&cfg.font);
-    let (text_px, band_h) = ticker_sizes(canvas);
-    let items: Vec<&str> = cfg.title.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let joined = if items.is_empty() { " ".to_string() } else { format!("{}     •     ", items.join("     •     ")) };
-    let cycle = text_width(&regular, text_px, &joined).max(1.0).ceil();
-    let band_w = cfg.width.clamp(0.05, 1.0) * canvas.0 as f32;
-    let copies = ((band_w / cycle).ceil() as usize + 1).max(2);
-    let w = ((cycle * copies as f32).ceil() as u32).min(16_384);
-    let text_rgb = rgb_of(&cfg.text_color, 0xffffff);
-    let mut img = RgbaImage::new(w.max(2), band_h as u32);
-    let ascent = regular.as_scaled(PxScale::from(text_px)).ascent();
-    for k in 0..copies {
-        draw_text(&mut img, &regular, text_px, k as f32 * cycle, (band_h + ascent * 0.72) / 2.0, &joined, text_rgb);
-    }
-    (img, cycle)
+    let strip = TickerStrip::new(cfg, canvas, 0);
+    (strip.draw(0.0, (cfg.width.clamp(0.05, 1.0) * canvas.0 as f32).ceil() as u32), strip.cycle)
 }
 
-/// A comment's words as up to four lines no wider than `max_w` pixels: a
-/// word too long for a line (a web address) goes on to the next, and what
+/// A comment's words as up to four lines no wider than `max_w` pixels: what
 /// doesn't fit in four ends with "…".
-fn comment_lines(font: &ab_glyph::FontArc, size: f32, text: &str, max_w: f32) -> Vec<String> {
-    let mut words: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        let mut part = String::new();
-        for c in word.chars() {
-            part.push(c);
-            if text_width(font, size, &part) > max_w && part.chars().count() > 1 {
-                part.pop();
-                words.push(std::mem::replace(&mut part, c.to_string()));
-            }
-        }
-        words.push(part);
-    }
-    let mut lines = super::text::wrap(font, size, &words.join(" "), max_w);
+fn comment_lines(font: &super::text::Face, size: f32, text: &str, max_w: f32) -> Vec<String> {
+    let mut lines = super::text::wrap(font, size, text, max_w);
     if lines.len() > 4 {
         let last = format!("{} {}", lines[3], lines[4]);
         lines.truncate(3);
-        lines.push(super::text::ellipsize(font, size, &last, max_w));
+        lines.push(ellipsize(font, size, &last, max_w));
     }
     lines
 }
@@ -914,12 +1093,15 @@ pub fn render_comment(c: &Comment, style: &crate::config::CommentsConfig, canvas
     let name_rgb = rgb_of(&c.color, 0x9b6bff);
     let bar = (ch * 0.006).max(2.0) as i32;
     super::text::fill_rect(&mut img, 0, 0, bar, h as i32, [name_rgb[0], name_rgb[1], name_rgb[2], 255]);
-    let name = super::text::ellipsize(&bold, name_px, &c.author, w - pad * 2.0);
+    let name = ellipsize(&bold, name_px, &c.author, w - pad * 2.0);
     let a = bold.as_scaled(PxScale::from(name_px)).ascent();
     draw_text(&mut img, &bold, name_px, pad, pad + a, &name, name_rgb);
+    let right = super::text::reads_right(&c.text);
     let a2 = regular.as_scaled(PxScale::from(text_px)).ascent();
     for (k, l) in lines.iter().enumerate() {
-        draw_text(&mut img, &regular, text_px, pad, pad + name_px * 1.35 + k as f32 * text_px * 1.25 + a2, l, text_rgb);
+        // (Arabic and Hebrew start each line at the right.)
+        let x = if right { w - pad - text_width(&regular, text_px, l) } else { pad };
+        draw_text(&mut img, &regular, text_px, x, pad + name_px * 1.35 + k as f32 * text_px * 1.25 + a2, l, text_rgb);
     }
     img
 }
@@ -1101,9 +1283,9 @@ mod tests {
         let words = "Author, speaker and professor of modern history ".repeat(9);
         let canvas = (3840, 2160);
         let img = render_title(&Graphic::title("T", &words, "Guest"), canvas);
-        assert_eq!(img.width(), 8192);
+        assert_eq!(img.width(), 3456, "in the picture's safe area");
         let img = render_clock(&Graphic::clock("C", crate::config::ClockKind::Time, &words), "19:30", false, canvas);
-        assert!(img.width() <= 8192, "{}", img.width());
+        assert!(img.width() <= 3456, "{}", img.width());
     }
 
     /// A ticker's label sits inside its box, in the middle, at every size
@@ -1374,5 +1556,143 @@ mod tests {
         g.set_comment(None, &style);
         assert!(!g.comment_showing());
         assert!(g.layers(clock::now()).iter().all(|l| l.key.0 != COMMENT_KEY));
+    }
+
+    /// A clock with more digits keeps its size and widens (audit M6), and
+    /// what's in the box is in the middle of it (audit M17).
+    #[test]
+    fn clocks_keep_their_size_and_sit_in_the_middle() {
+        use crate::config::ClockKind;
+        let canvas = (1920, 1080);
+        for label in ["", "Back in"] {
+            let cfg = Graphic { box_opacity: 1.0, ..Graphic::clock("C", ClockKind::Time, label) };
+            let img = |text: &str| render_clock(&cfg, text, false, canvas);
+            let (short, long) = (img("9:59"), img("10:59:59 PM"));
+            assert_eq!(short.height(), long.height(), "{label}");
+            assert!(long.width() > short.width() && short.width() == 288);
+            let at = place(&cfg, long.dimensions(), canvas);
+            assert!((at[0] + at[2] - 0.95).abs() < 0.002, "its right edge stays: {at:?}");
+            for i in [&short, &long] {
+                let paper = *i.get_pixel(0, 0);
+                let inked = |y: u32| (0..i.width()).any(|x| *i.get_pixel(x, y) != paper);
+                let above = (0..i.height()).take_while(|y| !inked(*y)).count() as i32;
+                let below = (0..i.height()).rev().take_while(|y| !inked(*y)).count() as i32;
+                assert!((above - below).abs() <= 3, "{label:?}: {above} above, {below} below");
+            }
+        }
+    }
+
+    /// Two thousand letters at 4K, all the way round: every part of the band
+    /// has the right part of the text, from pictures the graphics card can
+    /// take (audit B14).
+    #[test]
+    fn long_tickers_are_whole_all_the_way_round() {
+        let text: Vec<String> = (1..).map(|n| format!("{n}. The council meets tonight about the new harbour bridge")).take(36).collect();
+        for canvas in [(3840, 2160), (1920, 1080)] {
+            let cfg = Graphic { fade_ms: 0, ..Graphic::ticker("Ticker", &text.join("\n"), "Now") };
+            assert!(cfg.title.chars().count() > 2000);
+            let g = Graphics::new(&[Graphic { visible: true, ..cfg.clone() }], canvas, Timers::new());
+            let whole = TickerStrip::new(&cfg, canvas, 0);
+            let label = ticker_label_width(&cfg, canvas);
+            let shown = canvas.0 as f32 - label;
+            let speed = cfg.speed / 60.0 * canvas.0 as f32;
+            for k in 0..60 {
+                let t = (whole.cycle as f64 * k as f64 / 60.0 / speed as f64 * 1e9) as Ns;
+                let phase = ((t as f64 / 1e9 * speed as f64) % whole.cycle as f64) as f32;
+                let layers = g.layers(t);
+                let mut x = label;
+                for l in &layers[1..] {
+                    assert!(l.image.width() <= 8192);
+                    let (from, w) = (l.rect[0] * canvas.0 as f32, l.rect[2] * canvas.0 as f32);
+                    assert!((from - x).abs() < 0.02, "no gap: {from} after {x}");
+                    let (u0, u1) = (l.uv[0] * l.image.width() as f32, l.uv[2] * l.image.width() as f32);
+                    assert!((u1 - u0 - w).abs() < 0.05 && u0 >= 0.0 && u1 <= l.image.width() as f32, "not stretched: {w} from {u0} to {u1}");
+                    // The same letters as the text has there.
+                    let at = phase + from - label;
+                    let (a, cut) = (at.ceil(), (u0 + at.ceil() - at).round() as u32);
+                    let n = 40.min(w as u32 - 1);
+                    let want = whole.draw(a, n);
+                    let got = image::imageops::crop_imm(&*l.image, cut, 0, n, want.height()).to_image();
+                    let off = want.pixels().zip(got.pixels()).filter(|(a, b)| a[3].abs_diff(b[3]) > 24).count();
+                    assert!(off < 20, "at {k} of 60: {off} pixels differ");
+                    x = from + w;
+                }
+                assert!((x - label - shown).abs() < 0.05, "to the band's end: {x}");
+            }
+            // Only what's showing is kept.
+            let kept = g.items.lock_ok()[0].strip.as_ref().unwrap().pieces.iter().flatten().count();
+            assert!(kept <= 3, "{kept}");
+        }
+    }
+
+    /// Moving or fading a logo doesn't read its file again or send it to the
+    /// graphics card again (audit B13); a file that changed is picked up.
+    #[test]
+    fn a_logo_is_read_once() {
+        let p = std::env::temp_dir().join(format!("cutaway-once-{}.png", std::process::id()));
+        RgbaImage::new(40, 20).save(&p).unwrap();
+        let logo = Graphic { image: p.clone(), visible: true, fade_ms: 0, ..Default::default() };
+        let g = Graphics::new(&[logo.clone()], (1280, 720), Timers::new());
+        let first = g.layers(clock::now())[0].clone();
+        let moved = Graphic { x: 0.3, opacity: 0.5, ..logo.clone() };
+        g.update(&[moved.clone()]);
+        let now = g.layers(clock::now())[0].clone();
+        assert!(Arc::ptr_eq(&first.image, &now.image) && now.key == first.key && now.rect[0] == 0.3);
+        // Another picture under the same name: seen at the next change.
+        RgbaImage::new(30, 30).save(&p).unwrap();
+        g.update(&[Graphic { x: 0.4, ..moved }]);
+        let now = g.layers(clock::now())[0].clone();
+        assert_eq!(now.image.dimensions(), (30, 30));
+        assert_ne!(now.key, first.key);
+        std::fs::remove_file(&p).unwrap();
+        g.update(&[logo]);
+        assert!(g.list()[0].2.is_some(), "gone: says so");
+    }
+
+    /// New clocks go where nothing is (audit M12).
+    #[test]
+    fn new_clocks_land_clear_of_other_graphics() {
+        use crate::config::ClockKind;
+        let canvas = (1920, 1080);
+        let p = std::env::temp_dir().join(format!("cutaway-corner-{}.png", std::process::id()));
+        RgbaImage::new(200, 100).save(&p).unwrap();
+        let clock = |name: &str| Graphic::clock(name, ClockKind::Time, "");
+        let mut all: Vec<Graphic> = Vec::new();
+        assert_eq!(place_new_clock(clock("A"), &all, canvas), clock("A"), "top right when it's free");
+        all.push(Graphic { image: p.clone(), ..Default::default() });
+        all.push(Graphic::web("Alerts", "https://example.com"));
+        for name in ["A", "B", "C", "D"] {
+            let new = place_new_clock(clock(name), &all, canvas);
+            let at = |g: &Graphic| place(g, if g.kind == GraphicKind::Image { (200, 100) } else { render_clock(g, "00:00", false, canvas).dimensions() }, canvas);
+            assert!(all.iter().filter(|g| g.kind != GraphicKind::Web).all(|g| !overlap(at(g), at(&new))), "{name}: {:?}", at(&new));
+            all.push(new);
+        }
+        assert_eq!((all[2].x, all[2].y), (0.05, 0.05), "then top left");
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    /// A new show's comments sit above a name title however long they are;
+    /// a saved show's stay where they were (audit M12).
+    #[test]
+    fn comments_land_clear_of_titles() {
+        use crate::config::CommentsConfig;
+        let title = Graphic { fade_ms: 0, visible: true, ..Graphic::title("T", "Maya Chen", "Host") };
+        let words = "loving the show tonight, everyone here says hi ";
+        let shown = |style: CommentsConfig, title: &Graphic, n: usize| {
+            let g = Graphics::new(&[title.clone()], (1920, 1080), Timers::new());
+            let style = CommentsConfig { fade_ms: 0, ..style };
+            g.set_comment(Some(&Comment { author: "ana".into(), text: words.repeat(n), color: "#ff5500".into() }), &style);
+            let l = g.layers(clock::now());
+            (l[0].rect, l.last().unwrap().rect)
+        };
+        for n in [1, 3, 8] {
+            let (t, c) = shown(CommentsConfig::default(), &title, n);
+            assert!(!overlap(t, c) && (c[1] + c[3] - 0.74).abs() < 0.001, "{n}: {c:?}");
+            // A title someone keeps higher up: above that.
+            let (t, c) = shown(CommentsConfig::default(), &Graphic { y: 0.6, ..title.clone() }, n);
+            assert!(!overlap(t, c) && c[1] > 0.0, "{n}: {c:?} {t:?}");
+            let old = CommentsConfig { y: 0.62, y_is_bottom: false, ..Default::default() };
+            assert_eq!(shown(old, &title, n).1[1], 0.62);
+        }
     }
 }

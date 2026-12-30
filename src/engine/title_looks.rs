@@ -7,7 +7,7 @@
 //! of its capitals rather than its line height, so the space above and
 //! below it looks even whatever the font.
 
-use super::text::{draw_text, ellipsize, fill_rect, fonts, text_width};
+use super::text::{draw_text, ellipsize, fill_rect, fonts, text_width, Face};
 use crate::config::{Graphic, TitleLook};
 use ab_glyph::{Font, FontArc, PxScale};
 use image::RgbaImage;
@@ -17,8 +17,15 @@ use image::RgbaImage;
 const EDGE: f32 = 0.025;
 /// How far in from the sides a banner's text stays.
 const BANNER_EDGE: f32 = 0.05;
-/// The smallest a long name makes its title, before it's shortened with "…".
+/// How close to the picture's edge a title or clock's box grows.
+const SAFE: f32 = 0.05;
+/// The smallest a name or a time gets to fit, as a share of the picture's
+/// shorter side: past that it's shortened with "…".
+const READABLE: f32 = 0.028;
+/// The smallest a narrow width set for a title makes it.
 const SMALLEST: f32 = 0.35;
+/// How wide a short name is, as a share of the size it's written in.
+const SHORT_NAME: f32 = 4.85;
 /// How much smaller a long second line gets by itself, before the whole
 /// title does.
 const SMALLER_ROLE: f32 = 0.8;
@@ -101,15 +108,15 @@ fn contrast(a: Rgb, b: Rgb) -> f32 {
 }
 
 /// The height of a font's capitals, at size 1.
-fn cap_height(font: &FontArc) -> f32 {
+pub(super) fn cap_height(font: &FontArc) -> f32 {
     let g = font.glyph_id('H').with_scale(PxScale::from(1000.0));
     font.outline_glyph(g).map(|o| -o.px_bounds().min.y / 1000.0).filter(|h| (0.3..1.2).contains(h)).unwrap_or(0.7)
 }
 
-/// A title's words, sized to fit.
+/// A title's words, at the size they're written.
 struct Fitted {
-    bold: FontArc,
-    regular: FontArc,
+    bold: Face,
+    regular: Face,
     /// Every size is multiplied by this (pixels for a share of 1).
     unit: f32,
     name: String,
@@ -123,11 +130,46 @@ struct Fitted {
     text_w: f32,
 }
 
-/// Size a title's words for `width` pixels, `sides` of it (a share, as the
-/// sizes are) taken by its bar and side gaps: a long second line gets a little smaller, then the whole
-/// title does, as a long name always has; past `SMALLEST` the words are
-/// shortened with "…".
-fn fit(cfg: &Graphic, canvas: (u32, u32), s: &Sizes, sides: f32, width: f32) -> Fitted {
+/// The size a title or clock is written at (a share of its full size) and
+/// how wide its box is, in pixels. Its words keep their size, whoever they
+/// name, and the box grows past the width `set` for it, within the
+/// picture's safe area; only words too long for that get smaller.
+///
+/// `natural` is how wide the box needs to be at full size, `least` the same
+/// with a long second line written a little smaller first, and `short` what
+/// a short name (or a time) needs: set narrower than that, it's a small
+/// title, for everyone. `readable` is the smallest it gets to fit.
+pub(super) fn sized(natural: f32, least: f32, short: f32, set: f32, canvas_w: f32, readable: f32) -> (f32, f32) {
+    let room = set.max(canvas_w * (1.0 - SAFE * 2.0)).min(canvas_w);
+    let k = (set / short).max(set / least).clamp(SMALLEST, 1.0);
+    let k = k.min((room / least).max(readable));
+    (k, (natural * k).clamp(set, room))
+}
+
+/// Where a box that grew to `w` goes across the picture, set to be `set`
+/// wide at `x` (all as shares of it): it grows away from the side it's
+/// nearer, or both ways from the middle, and stays in the safe area.
+pub(super) fn grown_x(x: f32, set: f32, w: f32) -> f32 {
+    let middle = x + set / 2.0 - 0.5;
+    let at = if middle.abs() < 0.02 { x + (set - w) / 2.0 } else if middle > 0.0 { x + set - w } else { x };
+    at.min((1.0 - SAFE).max(x + set) - w).max(SAFE.min(x))
+}
+
+/// How wide a short name is, written at `px`.
+pub(super) fn short_name(px: f32) -> f32 {
+    px * SHORT_NAME
+}
+
+/// The smallest a line is written, as a share of its full size `px`.
+pub(super) fn readable(canvas: (u32, u32), px: f32) -> f32 {
+    (READABLE * canvas.0.min(canvas.1) as f32 / px).min(1.0)
+}
+
+/// Size a title's words for a title set to be `set` pixels wide, `sides` of
+/// it (a share, as the sizes are) taken by its bar and side gaps (see
+/// `sized`), and how wide that makes it. Words still too long are shortened
+/// with "…".
+fn fit(cfg: &Graphic, canvas: (u32, u32), s: &Sizes, sides: f32, set: f32) -> (Fitted, f32) {
     let (bold, regular) = fonts(&cfg.font);
     let (name, role) = (cfg.title.trim(), cfg.subtitle.trim());
     // (Only a second line: it takes the name's place.)
@@ -135,16 +177,23 @@ fn fit(cfg: &Graphic, canvas: (u32, u32), s: &Sizes, sides: f32, width: f32) -> 
     let full = canvas.0.min(canvas.1) as f32;
     let sides = sides * full;
     let (nw, rw) = (text_width(&bold, s.name * full, name), text_width(&regular, s.role * full, role));
-    let k = (width / (nw.max(rw * SMALLER_ROLE) + sides)).clamp(SMALLEST, 1.0);
+    let short = sides + short_name(s.name * full);
+    let (k, width) = sized(nw.max(rw) + sides, nw.max(rw * SMALLER_ROLE) + sides, short, set, canvas.0 as f32, readable(canvas, s.name * full));
+    let width = width.round();
     let room = width - sides * k;
     let name_px = s.name * full * k;
     let role_px = s.role * full * k * (room / (rw * k).max(1.0)).clamp(SMALLER_ROLE, 1.0);
-    // (Half a pixel over is rounding, not too long.)
-    let name = ellipsize(&bold, name_px, name, room + 0.5);
-    let role = ellipsize(&regular, role_px, role, room + 0.5);
+    // (A pixel over is rounding, not too long.)
+    let name = ellipsize(&bold, name_px, name, room + 1.0);
+    let role = ellipsize(&regular, role_px, role, room + 1.0);
     let text_w = text_width(&bold, name_px, &name).max(text_width(&regular, role_px, &role));
     let (name_cap, role_cap) = (cap_height(&bold) * name_px, cap_height(&regular) * role_px);
-    Fitted { bold, regular, unit: full * k, name, role, name_px, role_px, name_cap, role_cap, text_w }
+    (Fitted { bold, regular, unit: full * k, name, role, name_px, role_px, name_cap, role_cap, text_w }, width)
+}
+
+/// How wide a title in one of these looks is set to be, in pixels.
+fn set_width(cfg: &Graphic, canvas: (u32, u32)) -> f32 {
+    (cfg.width.clamp(0.05, 1.0 - EDGE * 2.0) * canvas.0 as f32).round().max(2.0)
 }
 
 /// Draw a title in one of these looks (`cfg.look`; not the box).
@@ -155,8 +204,7 @@ pub fn render(cfg: &Graphic, canvas: (u32, u32)) -> RgbaImage {
     }
     let two = cfg.look == TitleLook::TwoTone;
     let s = if two { TWO_TONE } else { ACCENT_BAR };
-    let w = (cfg.width.clamp(0.05, 1.0 - EDGE * 2.0) * canvas.0 as f32).round().max(2.0);
-    let f = fit(cfg, canvas, &s, s.bar + s.side * 2.0, w);
+    let (f, w) = fit(cfg, canvas, &s, s.bar + s.side * 2.0, set_width(cfg, canvas));
     let has_role = !f.role.is_empty();
     let top = (s.top * f.unit).round();
     let name_line = top + f.name_cap.round();
@@ -189,7 +237,7 @@ pub fn render(cfg: &Graphic, canvas: (u32, u32)) -> RgbaImage {
 fn banner(cfg: &Graphic, canvas: (u32, u32), c: &Colors) -> RgbaImage {
     let s = BANNER;
     let w = canvas.0 as f32;
-    let f = fit(cfg, canvas, &s, 0.0, w * (1.0 - BANNER_EDGE * 2.0));
+    let (f, _) = fit(cfg, canvas, &s, 0.0, w * (1.0 - BANNER_EDGE * 2.0));
     let line = (s.bar * f.unit).round().max(2.0);
     let top = (s.top * f.unit).round();
     let name_line = line + top + f.name_cap.round();
@@ -218,7 +266,9 @@ pub fn place(cfg: &Graphic, image: (u32, u32), canvas: (u32, u32)) -> [f32; 4] {
         let at = (at * of).min(of * (1.0 - edge) - size).max(of * edge).round();
         (at / of, size / of)
     };
-    let x = if cfg.look == TitleLook::BoldBanner { 0.0 } else { cfg.x };
+    let set = set_width(cfg, canvas) / canvas.0.max(1) as f32;
+    let w = image.0 as f32 / canvas.0.max(1) as f32;
+    let x = if cfg.look == TitleLook::BoldBanner { 0.0 } else if w > set + 1e-4 { grown_x(cfg.x, set, w) } else { cfg.x };
     let ((x, w), (y, h)) = (along(x, image.0, canvas.0), along(cfg.y, image.1, canvas.1));
     [x, y, w, h]
 }
@@ -240,7 +290,7 @@ mod tests {
     }
 
     /// The box as it was before there were looks, step for step: titles in
-    /// existing shows must not change.
+    /// existing shows must not change (but a long name's isn't squeezed).
     fn box_before(cfg: &Graphic, canvas: (u32, u32)) -> RgbaImage {
         use ab_glyph::ScaleFont;
         let (bold, regular) = fonts(&cfg.font);
@@ -272,9 +322,13 @@ mod tests {
                 for g in [old, new] {
                     let img = render_title(&g, canvas);
                     assert!(img == box_before(&g, canvas), "{name} at {canvas:?}");
-                    // And where it always was: its width set, its height following.
-                    let h = 0.36 * canvas.0 as f32 / canvas.1 as f32 * img.height() as f32 / img.width() as f32;
-                    assert_eq!(placed(&g, img.dimensions(), canvas), [0.05, 0.76, 0.36, h]);
+                    // And where it always was: its width set, its height
+                    // following. (A long one is wider, not smaller.)
+                    let grown = img.width() as f32 / canvas.0 as f32;
+                    let w = if grown > 0.37 { grown } else { 0.36 };
+                    let h = w * canvas.0 as f32 / canvas.1 as f32 * img.height() as f32 / img.width() as f32;
+                    let at = placed(&g, img.dimensions(), canvas);
+                    assert!(at.iter().zip([0.05, 0.76, w, h]).all(|(a, b)| (a - b).abs() < 1e-5), "{at:?}");
                 }
             }
         }
@@ -333,18 +387,62 @@ mod tests {
         assert_eq!(on_accent(&g(&Graphic::default().accent_color)), [255; 3]);
     }
 
+    /// Long names and people named together are written as big as anyone
+    /// (audit B9): the box grows, away from the side it's at, inside the
+    /// picture's safe area.
     #[test]
-    fn a_long_name_gets_smaller_then_shorter() {
-        let canvas = (1920, 1080);
-        let f = |name: &str, width: f32| fit(&title(TitleLook::AccentBar, name, "Host"), canvas, &ACCENT_BAR, ACCENT_BAR.bar + ACCENT_BAR.side * 2.0, width);
-        let (short, long, longest) = (f("Maya Chen", 700.0), f("Alexandra Constantinopoulos-Whitfield", 700.0), f("Alexandra Constantinopoulos-Whitfield", 200.0));
-        assert!(long.name_px < short.name_px && long.name.ends_with("Whitfield"), "{} {}", long.name_px, long.name);
-        assert!(longest.name.ends_with('…'), "{}", longest.name);
-        // A long second line gets a little smaller by itself first.
-        let long = "Professor of comparative literature, York";
-        let width = text_width(&short.regular, short.role_px, long) * 0.9;
-        let role = |r: &str| fit(&title(TitleLook::AccentBar, "Maya Chen", r), canvas, &ACCENT_BAR, 0.0, width);
-        let (host, prof) = (role("Host"), role(long));
-        assert!(prof.role_px < host.role_px && prof.name_px == host.name_px, "{} {}", prof.role_px, prof.name_px);
+    fn long_names_keep_their_size() {
+        for look in [TitleLook::Box, TitleLook::AccentBar, TitleLook::TwoTone] {
+            for canvas in [(1920, 1080), (3840, 2160), (1280, 720)] {
+                let at = |name: &str, role: &str, x: f32, width: f32| {
+                    let g = Graphic { x, width, ..title(look, name, role) };
+                    let img = render_title(&g, canvas);
+                    (img.height(), placed(&g, img.dimensions(), canvas), img.width())
+                };
+                let what = format!("{look:?} in {canvas:?}");
+                let (h, short, _) = at("Maya Chen", "Host", 0.05, 0.36);
+                assert!((short[2] - 0.36).abs() < 0.001, "{what}: as wide as it's set");
+                for name in ["Christopher Montgomery-Smith", "Maya Chen, Sam Lee & Alex Morgan"] {
+                    let (long_h, left, px) = at(name, "Hosts", 0.05, 0.36);
+                    assert_eq!(long_h, h, "{what}: {name} is as big");
+                    assert!(left[2] > 0.36 && (left[0] - 0.05).abs() < 0.001 && left[0] + left[2] <= 0.951, "{what}: {left:?}");
+                    assert!((left[2] * canvas.0 as f32 - px as f32).abs() < 0.6 && (left[3] * canvas.1 as f32 - h as f32).abs() < 0.6, "{what}: shown at the size it's drawn");
+                    let (_, right, _) = at(name, "Hosts", 0.59, 0.36);
+                    assert!((right[0] + right[2] - 0.95).abs() < 0.002, "{what}: on the right, it grows to the left: {right:?}");
+                    let (_, middle, _) = at(name, "Hosts", 0.32, 0.36);
+                    assert!((middle[0] + middle[2] / 2.0 - 0.5).abs() < 0.002, "{what}: {middle:?}");
+                }
+                // A long second line widens it too.
+                assert_eq!(at("Maya Chen", "Professor of comparative literature, York", 0.05, 0.36).0, h, "{what}");
+                // Set narrow, it's a small title, the same for everyone.
+                let (small, a, _) = at("Christopher Montgomery", "", 0.05, 0.1);
+                let (small2, b, _) = at("Maya Chen, Sam Lee & Alex Morgan", "", 0.05, 0.1);
+                assert!(small == small2 && small < h && b[2] > a[2], "{what}: {small} {small2}");
+            }
+        }
+    }
+
+    /// Only names too long for the picture get smaller, to a size that can
+    /// still be read, and then they're shortened.
+    #[test]
+    fn names_too_long_for_the_picture_get_smaller_then_shorter() {
+        for canvas in [(1920, 1080), (1080, 1920), (3840, 2160)] {
+            let full = ACCENT_BAR.name * canvas.0.min(canvas.1) as f32;
+            let sides = ACCENT_BAR.bar + ACCENT_BAR.side * 2.0;
+            let f = |name: &str, role: &str| fit(&title(TitleLook::AccentBar, name, role), canvas, &ACCENT_BAR, sides, canvas.0 as f32 * 0.36);
+            let (long, w) = f(&"Alexandra Constantinopoulos, ".repeat(if canvas.0 > canvas.1 { 3 } else { 2 }), "Hosts");
+            assert!(long.name_px < full && !long.name.ends_with('…'), "{canvas:?}: {} {}", long.name_px, long.name);
+            assert!((w - canvas.0 as f32 * 0.9).abs() < 2.0);
+            let (longest, _) = f(&"Alexandra Constantinopoulos, ".repeat(9), "Hosts");
+            assert!(longest.name.ends_with('…'), "{}", longest.name);
+            assert!((longest.name_px - READABLE * canvas.0.min(canvas.1) as f32).abs() < 0.1, "{}", longest.name_px);
+            // A second line too long gets a little smaller by itself first.
+            let (prof, _) = f("Maya Chen", &"W".repeat(if canvas.0 > canvas.1 { 60 } else { 34 }));
+            assert!(prof.name_px == full && prof.role_px < ACCENT_BAR.role * full / ACCENT_BAR.name, "{canvas:?}: {} {}", prof.name_px, prof.role_px);
+        }
+        // One endless word in a box is still big enough to read.
+        let g = title(TitleLook::Box, &"Donaudampfschifffahrt".repeat(8), "");
+        let img = render_title(&g, (1920, 1080));
+        assert!(img.height() > 40 && img.width() == 1728, "{:?}", img.dimensions());
     }
 }

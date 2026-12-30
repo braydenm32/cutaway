@@ -2409,7 +2409,8 @@ impl CompositorLoop {
                     // A scene that shows no graphics (captions stay).
                     graphics::fade_all(&mut graphics, self.switcher.graphics_shown());
                     if let Some((_, c)) = &*self.captions.lock_ok() {
-                        graphics.extend(c.layer());
+                        let hidden = graphics.is_empty();
+                        graphics.extend(c.layer_clear_of(|| if hidden { Vec::new() } else { self.graphics.in_the_way(t) }));
                     }
                     serial += 1;
                     match self.comp.render(&layout, bus.as_deref(), &graphics, t, serial, &wants) {

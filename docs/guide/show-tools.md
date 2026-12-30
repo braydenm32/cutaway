@@ -27,10 +27,15 @@
     change it.
 - **Box opacity** (under **Colours**) is how solid the background is, in
   every look. Raise it if a name is hard to read over a bright picture.
-- **Long names** make the title smaller so they fit, and a very long one
-  ends in "…" (a title in the Box look only gets smaller). Except for Box, a
-  title set too close to the picture's edge is moved in, so nothing is cut
-  off.
+- **Long names** make the box wider, not the words smaller: **Width** is how
+  wide it is for a short name, and it grows away from the side it's on. Only
+  a name too long for the picture gets smaller, never too small to read, and
+  then ends in "…". Except for Box, a title set too close to the picture's
+  edge is moved in, so nothing is cut off.
+- **Any language, and emoji:** names, comments, tickers and clocks' labels
+  can be in any language this computer has a font for (Macs and Windows PCs
+  come with nearly all of them), including ones read from right to left, and
+  can have emoji. The one thing left out is a character no font here has.
 
 ## Replay, macros, ticker, comments and the teleprompter
 
@@ -65,7 +70,9 @@
   key (free; it goes in the [YouTube and Google sign-in](after-the-show.md#youtube-and-google-sign-in)
   card on **Record & stream › Other ▾ › Upload**, and this page says whether it's there).
   Comments appear in the Show screen's **Comments** panel; click one to put
-  it on screen (styled in those settings), or **Show next**. The Comments panel
+  it on screen (styled in those settings), or **Show next**. In a new show a
+  comment sits just above where titles go, and moves up if one is in its way.
+  The Comments panel
   appears on **Show** once you've set a Twitch channel or a YouTube stream
   here. The page itself is always there, so you can set it up before going live.
 - **Teleprompter:** **More › Show tools › Teleprompter:** type or paste the script, or
@@ -129,7 +136,9 @@ Cutaway records from audio *inputs*, so route the DAW's output to one:
   asks for **Speech Recognition** permission; on Windows, press
   **Download** for the speech model (once). Captions appear on the stream,
   and on the recording too if you choose (**Show on**). **CC** (or `C`)
-  shows and hides them during the show.
+  shows and hides them during the show. In a new show they move out of the
+  way of titles, tickers and comments. (Shows saved before this keep their
+  captions and comments where they are.)
   - Recognition runs on the Mac. If a language's on-device model isn't
     installed, Settings says so: turn on Dictation for it in System Settings
     → Keyboard, which downloads it.
