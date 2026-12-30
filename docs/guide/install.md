@@ -105,7 +105,9 @@ in **More › App › General**, beside **Updates**.
   download page instead. On Windows, move the Cutaway folder somewhere of
   your own. On a Mac, an administrator has to update it.
 - **If an update can't go in,** Cutaway says why and what to do: another
-  program, such as OBS or Zoom, may be holding its virtual camera.
+  program, such as OBS or Zoom, may be holding its virtual camera, or
+  antivirus may have taken part of the new version. The Cutaway you had stays,
+  and still opens.
 - **On Windows, an update that changes the virtual camera** asks you to
   reinstall it (**Record & stream › Other ▾ › Screens & virtual camera**),
   which needs administrator rights once.

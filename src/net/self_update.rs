@@ -7,7 +7,8 @@
 //! waits for it to finish, moves the old version aside, puts the new one in
 //! its place and, for "Restart to update", opens it. The old version is kept
 //! until the new one has been running for a few seconds: if the new one
-//! closes before then, the helper puts the old one back and opens that.
+//! closes before then (or, on Windows, gets stuck starting), the helper puts
+//! the old one back and opens that.
 
 use crate::util::LockExt;
 use super::update::Release;
@@ -150,6 +151,18 @@ impl Install {
     fn rolled_back(&self, version: &str) -> PathBuf {
         self.work.join(format!("rolled-back-{version}"))
     }
+
+    /// There once Windows' helper has begun to move things: from then on,
+    /// what's in `previous` is the version this update replaces.
+    fn moving(&self, version: &str) -> PathBuf {
+        self.work.join(format!("moving-{version}"))
+    }
+
+    /// Windows' helper is at work: it keeps this file open so nobody else can
+    /// (32: ERROR_SHARING_VIOLATION).
+    fn helper_busy(&self) -> bool {
+        self.platform == Platform::Windows && std::fs::OpenOptions::new().write(true).open(self.work.join("busy")).is_err_and(|e| e.raw_os_error() == Some(32))
+    }
 }
 
 fn writable(dir: &Path) -> bool {
@@ -232,7 +245,31 @@ pub fn prepare(release: &Release, me: &Install, cancel: &AtomicBool, progress: &
         bail!("the download doesn't hold {}", me.platform.item_name());
     }
     check_starts(&program, &release.version)?;
+    if me.platform == Platform::Windows {
+        note_unpacked(&new_item, &dir.join("unpacked.txt"))?;
+    }
     Ok(Staged { version: release.version.clone(), new_item })
+}
+
+/// The names of the new version's files: Windows' helper makes sure they're all
+/// still there before it lets go of the old one, since antivirus can take one
+/// in the hours before Cutaway is closed.
+fn note_unpacked(item: &Path, list: &Path) -> Result<()> {
+    fn files(dir: &Path, top: &Path, out: &mut String) -> Result<()> {
+        for e in std::fs::read_dir(dir)? {
+            let p = e?.path();
+            if p.is_dir() {
+                files(&p, top, out)?;
+            } else {
+                out.push_str(&p.strip_prefix(top)?.to_string_lossy());
+                out.push('\n');
+            }
+        }
+        Ok(())
+    }
+    let mut out = String::new();
+    files(item, item, &mut out)?;
+    Ok(std::fs::write(list, out)?)
 }
 
 /// Unpack a zip with the system's own tool: ditto on a Mac (it keeps the
@@ -330,6 +367,9 @@ struct Record {
     from: String,
     to: String,
     relaunch: bool,
+    /// It's been said how it went, but not everything's back in its place yet.
+    #[serde(default)]
+    told: bool,
 }
 
 /// The helper's instructions: everything it needs, written into the script.
@@ -346,6 +386,8 @@ pub struct Swap {
     pub started: PathBuf,
     /// Written by the helper when it had to put the old version back.
     pub rolled_back: PathBuf,
+    /// Written by Windows' helper just before the first thing moves.
+    pub moving: PathBuf,
     pub log: PathBuf,
     /// Open the new version afterwards (and watch that it starts).
     pub relaunch: bool,
@@ -376,6 +418,7 @@ impl Swap {
             new_item: staged.new_item.clone(),
             started: me.started(&staged.version),
             rolled_back: me.rolled_back(&staged.version),
+            moving: me.moving(&staged.version),
             log: me.log(),
             relaunch,
             launch,
@@ -457,11 +500,16 @@ exit 0
         )
     }
 
-    /// Windows' helper (PowerShell). Cutaway's own files in its folder (the
-    /// new version's names, and the ones the last update listed) are moved
-    /// aside, one at a time, and the new ones moved in. Nothing else in the folder is
+    /// Windows' helper (PowerShell 5.1). Cutaway's own files in its folder (the
+    /// new version's names, and the ones the last update listed) change places
+    /// with the new ones, one at a time. Nothing else in the folder is
     /// touched, so a Cutaway.exe left loose in Downloads can't take the rest
     /// of Downloads with it.
+    ///
+    /// Everything it moves stays on one drive (`work` is in Cutaway's own
+    /// folder), so each move is a rename: it happens or it doesn't. Whatever
+    /// goes wrong, or wherever it's stopped, there's a Cutaway.exe that opens,
+    /// and `after_start` finishes going back if the helper couldn't.
     pub fn powershell_script(&self) -> String {
         let work_name = self.previous.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| ".update".into());
         format!(
@@ -475,6 +523,7 @@ $New = {new}
 $Old = {old}
 $Started = {started}
 $Back = {back}
+$Mark = {mark}
 $Log = {log}
 $Relaunch = ${relaunch}
 # (A log that can't be written, on a full drive say, never stops the rest.
@@ -483,76 +532,200 @@ function Say($m) {{ try {{ Add-Content -LiteralPath $Log -Encoding UTF8 -Value (
 function Again([scriptblock]$b) {{
   for ($i = 0; ; $i++) {{ try {{ & $b; return }} catch {{ if ($i -ge 20) {{ throw }}; Start-Sleep -Milliseconds 500 }} }}
 }}
-# Only Cutaway's own files are touched: the new version's, and the ones the
-# last update put here. Anything else in the folder (if Cutaway.exe was put
-# on the Desktop, say) stays where it is.
-$Listed = Join-Path (Join-Path $Dir $Keep) 'files.txt'
-$Names = @(Get-ChildItem -LiteralPath $New -Force | ForEach-Object {{ $_.Name }})
-$Ours = @($Names)
-if (Test-Path -LiteralPath $Listed) {{ try {{ $Ours += @(Get-Content -LiteralPath $Listed | Where-Object {{ $_ -and $_ -notmatch '[\\/:]' -and $_ -ne '..' -and $_ -ne '.' }}) }} catch {{ Say "couldn't read the last update's list ($_)" }} }}
-# Things change places one at a time, the old one out and its new one straight
-# in, with Cutaway.exe last: if the computer shuts down half way, there's
-# still a Cutaway to open.
+function Why($e) {{ $w = $e.Exception; while ($w.InnerException) {{ $w = $w.InnerException }}; $w.Message }}
 $Exe = 'Cutaway.exe'
-$InOrder = @($Names | Where-Object {{ $_ -ne $Exe }}) + @($Names | Where-Object {{ $_ -eq $Exe }})
-function Swap([string]$n) {{
-  $At = Join-Path $Dir $n
-  $Was = Test-Path -LiteralPath $At
-  if ($Was) {{ Move-Item -LiteralPath $At -Destination $Old }}
-  try {{ Move-Item -LiteralPath (Join-Path $New $n) -Destination $Dir }} catch {{
-    # (Not left empty while it's tried again.)
-    if ($Was) {{ Move-Item -LiteralPath (Join-Path $Old $n) -Destination $Dir }}
-    throw
+$Aside = [IO.Path]::GetDirectoryName($New)
+$Work = [IO.Path]::GetDirectoryName($Log)
+# Held open until this is done: a Cutaway that's opened meanwhile sees it, and
+# leaves the update alone.
+$Busy = $null
+function Hold {{ [IO.File]::Open((Join-Path $Work 'busy'), 'OpenOrCreate', 'ReadWrite', 'None') }}
+# A name nothing has yet, for something that's in the way. (No longer than the
+# names the new version came with, so there's room for it.)
+function Spare {{ Join-Path $Aside ('x' + [Guid]::NewGuid().ToString('N').Substring(0, 7)) }}
+# A rename: it happens or it doesn't. (Move-Item, when a file in a folder is in
+# use, moves the others one by one and leaves the folder in two halves.)
+function Put([string]$From, [string]$To) {{
+  if ([IO.Directory]::Exists($From)) {{
+    [IO.Directory]::Move($From, $To)
+  }} else {{
+    [IO.File]::Move($From, $To)
   }}
 }}
-# Going back: only what was moved aside is put back, each in place of the new
-# one with its name, which goes beside where it came from. (It's moved, never
-# deleted: a folder with a file in use would be left half empty, and a program
-# that's still open can't be deleted but can be moved.) Anything that never
-# moved (another program was holding it) is still the old version's, so it's
-# left alone; and one that can't be put back doesn't stop the rest.
+# A file takes another's place in one step (MoveFileEx, replacing).
+function Over([string]$In, [string]$At) {{
+  [Microsoft.VisualBasic.FileIO.FileSystem]::MoveFile($In, $At, $true)
+}}
+# What's at $At goes to $Out and $In takes its place, or $At stays what it was.
+# (If even that's refused for a moment, the next try carries on from there.)
+# What's in $Out is never deleted: it may be all there is of the old version.
+function Trade([string]$In, [string]$At, [string]$Out) {{
+  if (-not (Test-Path -LiteralPath $In)) {{ throw "$(Split-Path -Leaf $In) has gone from the new version: antivirus may have taken it" }}
+  if ([IO.File]::Exists($In) -and [IO.File]::Exists($At)) {{
+    # A file is never missing, even if the computer stops here: the old one's
+    # copied out, whole, and only then replaced.
+    $Copy = Spare
+    try {{
+      if (-not [IO.File]::Exists($Out)) {{
+        [IO.File]::Copy($At, $Copy)
+        $f = [IO.File]::Open($Copy, 'Open', 'ReadWrite')
+        try {{ $f.Flush($true) }} finally {{ $f.Dispose() }}
+        [IO.File]::Move($Copy, $Out)
+      }}
+      Over $In $At
+      return
+    }} catch {{
+      # (A program that's open, or a DLL one has loaded, can't be replaced but
+      # can be renamed: that's next.)
+      try {{ [IO.File]::Delete($Copy) }} catch {{}}
+    }}
+  }}
+  $Away = $Out
+  if (Test-Path -LiteralPath $Out) {{ $Away = Spare }}
+  if (Test-Path -LiteralPath $At) {{
+    Put $At $Away
+  }}
+  try {{
+    Put $In $At
+  }} catch {{
+    $e = $_
+    foreach ($c in $Away, $Out) {{
+      if ((Test-Path -LiteralPath $c) -and -not (Test-Path -LiteralPath $At)) {{ try {{ Put $c $At }} catch {{}} }}
+    }}
+    throw $e
+  }}
+}}
+# The same file, only copied out and never replaced: nothing to put back.
+function Same([string]$a, [string]$c) {{
+  if (-not ([IO.File]::Exists($a) -and [IO.File]::Exists($c))) {{ return $false }}
+  if ((New-Object IO.FileInfo $a).Length -ne (New-Object IO.FileInfo $c).Length) {{ return $false }}
+  try {{ (Get-FileHash -LiteralPath $a).Hash -eq (Get-FileHash -LiteralPath $c).Hash }} catch {{ $false }}
+}}
+# Going back: only what was taken out is put back, each in place of the new
+# one with its name, Cutaway.exe first. What never moved is still the old
+# version's; and one that can't be put back doesn't stop the rest.
 $Moving = $false
-$Aside = Split-Path -Parent $New
+$ExeIn = $false
 function Restore {{
   if (-not $Moving) {{ return }}
   foreach ($x in @(Get-ChildItem -LiteralPath $Old -Force | Sort-Object {{ $_.Name -ne $Exe }})) {{
+    $Place = Join-Path $Dir $x.Name
+    $Out = Spare
+    if (Same $x.FullName $Place) {{ try {{ [IO.File]::Delete($x.FullName) }} catch {{}}; continue }}
     try {{
-      $At = Join-Path $Dir $x.Name
-      if (Test-Path -LiteralPath $At) {{ Again {{ Move-Item -LiteralPath $At -Destination $Aside }} }}
-      Again {{ Move-Item -LiteralPath $x.FullName -Destination $Dir }}
-    }} catch {{ Say "couldn't put $($x.Name) back ($_)" }}
+      Again {{
+        if ([IO.File]::Exists($x.FullName) -and [IO.File]::Exists($Place)) {{ try {{ Over $x.FullName $Place }} catch {{}} }}
+        if (Test-Path -LiteralPath $x.FullName) {{ Trade $x.FullName $Place $Out }}
+      }}
+    }} catch {{
+      Say "couldn't put $($x.Name) back ($(Why $_))"
+      if ($x.Name -eq $Exe) {{
+        # The new Cutaway.exe can't be moved: its own files stay with it.
+        if ($ExeIn -and [IO.File]::Exists($Place)) {{ return }}
+        # There's none at all: a file that can't be moved can often be copied.
+        if (-not [IO.File]::Exists($Place)) {{ try {{ [IO.File]::Copy($x.FullName, $Place) }} catch {{ Say "couldn't copy $Exe back ($(Why $_))" }} }}
+      }}
+    }}
+  }}
+  # (Both versions' files, so the next update still knows the old one's.)
+  try {{ Set-Content -LiteralPath $Listed -Value @($Ours | Select-Object -Unique) -Encoding UTF8 }} catch {{}}
+}}
+# The old version again. (Tried a few times: antivirus may be looking at it.)
+function Reopen {{
+  if ($null -ne $Busy) {{ $Busy.Dispose() }}
+  try {{ Again {{ {launch_old} }} }} catch {{ Say "couldn't open Cutaway again ($(Why $_))" }}
+}}
+# Throws if another program has a file so it can't be moved. (Moving it to its
+# own name asks Windows without changing anything. 0x80070020: in use;
+# 0x80070005: not allowed. Any other answer isn't about that.)
+function Free([string]$f) {{
+  try {{ [IO.File]::Move($f, $f) }} catch {{
+    $w = $_.Exception
+    while ($w.InnerException) {{ $w = $w.InnerException }}
+    if (@(-2147024864, -2147024891) -contains $w.HResult) {{ throw }}
   }}
 }}
+function Files([string]$p) {{
+  if ([IO.Directory]::Exists($p)) {{ [IO.Directory]::GetFiles($p, '*', 'AllDirectories') }} elseif ([IO.File]::Exists($p)) {{ $p }}
+}}
+try {{ $Busy = Hold }} catch {{}}
 Say "waiting for Cutaway ($Id) to close"
 try {{ Wait-Process -Id $Id -Timeout 1800 -ErrorAction SilentlyContinue }} catch {{}}
 if (Get-Process -Id $Id -ErrorAction SilentlyContinue) {{ Say "Cutaway didn't close; not updating"; exit 1 }}
 Start-Sleep -Milliseconds 300
 try {{
+  Add-Type -AssemblyName Microsoft.VisualBasic
+  if ($null -eq $Busy) {{ $Busy = Again {{ Hold }} }}
+  # All of the new version has to be here still: it may have waited for hours.
+  $Names = @(Get-ChildItem -LiteralPath $New -Force | ForEach-Object {{ $_.Name }})
+  $Unpacked = Join-Path ([IO.Path]::GetDirectoryName($Aside)) 'unpacked.txt'
+  $Want = @($Exe)
+  if (Test-Path -LiteralPath $Unpacked) {{ $Want += @(Get-Content -LiteralPath $Unpacked -Encoding UTF8 | Where-Object {{ $_ }}) }}
+  foreach ($w in $Want) {{ if (-not [IO.File]::Exists((Join-Path $New $w))) {{ throw "$w has gone from the new version: antivirus may have taken it" }} }}
+  # Only Cutaway's own files are touched: the new version's, and the ones the
+  # last update put here. Anything else in the folder (if Cutaway.exe was put
+  # on the Desktop, say) stays where it is.
+  $Listed = Join-Path $Work 'files.txt'
+  $Ours = @($Names)
+  if (Test-Path -LiteralPath $Listed) {{ try {{ $Ours += @(Get-Content -LiteralPath $Listed | Where-Object {{ $_ -and $_ -notmatch '[\\/:]' -and $_ -ne '..' -and $_ -ne '.' }}) }} catch {{ Say "couldn't read the last update's list ($_)" }} }}
+  $Here = @(Get-ChildItem -LiteralPath $Dir -Force | ForEach-Object {{ $_.Name }} | Where-Object {{ $_ -ne $Keep -and $Ours -contains $_ }})
+  # A file another program is using is noticed here, before anything has moved.
+  $All = @($Names | ForEach-Object {{ Files (Join-Path $New $_) }}) + @($Here | ForEach-Object {{ Files (Join-Path $Dir $_) }})
+  foreach ($f in $All) {{ Again {{ Free $f }} }}
   if (Test-Path -LiteralPath $Old) {{ Again {{ Remove-Item -LiteralPath $Old -Recurse -Force }} }}
-  New-Item -ItemType Directory -Path $Old | Out-Null
+  [void][IO.Directory]::CreateDirectory($Old)
+  # (From here on, what's in $Old belongs in $Dir if this is stopped.)
+  [IO.File]::WriteAllText($Mark, '')
+  Say "putting the new version in"
   $Moving = $true
-  foreach ($n in $InOrder) {{ Again {{ Swap $n }} }}
+  # Things change places one at a time, with Cutaway.exe last.
+  foreach ($n in @($Names | Where-Object {{ $_ -ne $Exe }}) + @($Exe)) {{ Again {{ Trade (Join-Path $New $n) (Join-Path $Dir $n) (Join-Path $Old $n) }} }}
+  $ExeIn = $true
   # (Then what the last version had and this one doesn't.)
-  foreach ($x in @(Get-ChildItem -LiteralPath $Dir -Force)) {{ if ($x.Name -ne $Keep -and $Ours -contains $x.Name -and $Names -notcontains $x.Name) {{ Again {{ Move-Item -LiteralPath $x.FullName -Destination $Old }} }} }}
-  try {{ Set-Content -LiteralPath $Listed -Value $Names -Encoding UTF8 }} catch {{ Say "couldn't note the new version's files ($_)" }}
+  foreach ($n in @($Here | Where-Object {{ $Names -notcontains $_ }})) {{ Again {{ Put (Join-Path $Dir $n) (Join-Path $Old $n) }} }}
+  try {{ Set-Content -LiteralPath $Listed -Value $Names -Encoding UTF8 }} catch {{ Say "couldn't note the new version's files ($(Why $_))" }}
+  Say "the new version is in place"
+  if (-not $Relaunch) {{
+    # (Antivirus may take a moment to make up its mind about it.)
+    for ($n = 0; $n -lt 10; $n++) {{
+      Start-Sleep -Milliseconds 500
+      if (-not [IO.File]::Exists((Join-Path $Dir $Exe))) {{ throw "$Exe has gone from the new version: antivirus may have taken it" }}
+    }}
+    exit 0
+  }}
 }} catch {{
-  Say "couldn't put the new version in place ($_); putting the old one back"
-  try {{ Restore }} catch {{ Say "couldn't put everything back ($_)" }}
-  if ($Relaunch) {{ {launch_old} }}
+  Say "couldn't put the new version in place ($(Why $_)); putting the old one back"
+  try {{ Restore }} catch {{ Say "couldn't put everything back ($(Why $_))" }}
+  if ($Relaunch) {{ Reopen }}
   exit 1
 }}
-Say "the new version is in place"
-if (-not $Relaunch) {{ exit 0 }}
 $p = $null
-try {{ $p = {launch} }} catch {{ Say "couldn't open the new version ($_)" }}
-for ($n = 0; $n -lt 240 -and -not (Test-Path -LiteralPath $Started); $n++) {{
-  if ($null -eq $p -or $p.HasExited) {{
+try {{ $p = Again {{ {launch} }} }} catch {{ Say "couldn't open the new version ($(Why $_))" }}
+$Limit = 240
+for ($n = 0; -not (Test-Path -LiteralPath $Started); $n++) {{
+  $Bad = $null
+  if ($null -eq $p) {{ $Bad = "the new version didn't open" }} elseif ($p.HasExited) {{
     Start-Sleep -Seconds 1
     if (Test-Path -LiteralPath $Started) {{ break }}
-    Say "the new version closed before it had started properly; going back"
-    try {{ Restore }} catch {{ Say "couldn't put everything back ($_)" }}
-    try {{ New-Item -ItemType File -Path $Back -Force | Out-Null }} catch {{}}
-    {launch_old}
+    $Bad = 'the new version closed before it had started properly'
+  }} elseif ($n -ge $Limit) {{
+    # Two minutes and it hasn't said it's running. If its window answers it's
+    # left alone (someone may be using it, or it's asking them something). If
+    # there's still none that answers ten seconds later, it's stuck.
+    try {{
+      $p.Refresh()
+      if ($p.MainWindowHandle -ne [IntPtr]::Zero -and $p.Responding) {{ Say "the new version is open, but hasn't said it started"; exit 0 }}
+    }} catch {{}}
+    if ($n -ge $Limit + 20) {{
+      $Bad = 'the new version got stuck starting'
+      try {{ $p.Kill(); [void]$p.WaitForExit(10000) }} catch {{ Say "couldn't close it ($(Why $_))" }}
+    }}
+  }}
+  if ($Bad) {{
+    Say "$Bad; going back"
+    try {{ [IO.File]::WriteAllText($Back, '') }} catch {{}}
+    try {{ Restore }} catch {{ Say "couldn't put everything back ($(Why $_))" }}
+    Reopen
     exit 1
   }}
   Start-Sleep -Milliseconds 500
@@ -567,6 +740,7 @@ exit 0
             old = ps(&self.previous),
             started = ps(&self.started),
             back = ps(&self.rolled_back),
+            mark = ps(&self.moving),
             log = ps(&self.log),
             relaunch = if self.relaunch { "true" } else { "false" },
             launch = self.launch,
@@ -608,10 +782,13 @@ fn no_wildcards(p: &Path) -> PathBuf {
 /// Hand over to the helper: it does the rest once Cutaway has closed.
 pub fn schedule(me: &Install, staged: &Staged, from: &str, relaunch: bool) -> Result<()> {
     std::fs::create_dir_all(&me.work)?;
-    let rec = Record { from: from.to_string(), to: staged.version.clone(), relaunch };
+    let rec = Record { from: from.to_string(), to: staged.version.clone(), relaunch, told: false };
     std::fs::write(me.record(), serde_json::to_vec_pretty(&rec)?).context("couldn't write down the update")?;
     let _ = std::fs::remove_file(me.started(&staged.version));
     let _ = std::fs::remove_file(me.rolled_back(&staged.version));
+    let _ = std::fs::remove_file(me.moving(&staged.version));
+    // (Its log starts afresh, so an old line is never taken for this one's reason.)
+    let _ = std::fs::rename(me.log(), me.work.join("update-before.log"));
     let swap = Swap::new(me, staged, std::process::id(), relaunch);
     match me.platform {
         Platform::Mac => {
@@ -681,7 +858,12 @@ pub enum Outcome {
 /// Look at what the last update left, and tidy up.
 pub fn after_start(me: &Install, current: &str) -> Option<Outcome> {
     let rec: Option<Record> = std::fs::read(me.record()).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    let Some(rec) = rec else {
+    // (Cutaway was opened again before the helper had finished: it's left to
+    // it, and looked at next time.)
+    if rec.as_ref().is_none_or(|r| r.to != current) && me.helper_busy() {
+        return None;
+    }
+    let Some(mut rec) = rec else {
         // Nothing waiting: unpacked updates that were never used.
         if let Ok(list) = std::fs::read_dir(&me.work) {
             for e in list.flatten() {
@@ -704,13 +886,51 @@ pub fn after_start(me: &Install, current: &str) -> Option<Outcome> {
         let why = std::fs::read(me.log()).ok().and_then(|l| String::from_utf8_lossy(&l).lines().last().map(|l| l.splitn(3, ' ').nth(2).unwrap_or(l).to_string())).unwrap_or_else(|| "the updater didn't run".into());
         Outcome::NotInstalled { to: rec.to.clone(), why }
     };
-    // The old version is back (or never left): the update is done with. The
-    // folder the old version was kept in stays until the next update, in
-    // case anything of it didn't make it back.
-    let _ = std::fs::remove_file(me.record());
+    // The old version is back (or never left): the update is done with, once
+    // all of it is in its place (if not, that's tried again at the next start).
+    // The folder it was kept in stays until the next update.
+    let whole = rec.from != current || !me.moving(&rec.to).exists() || put_rest_back(me, &me.staging(&rec.to));
+    let told = std::mem::replace(&mut rec.told, true);
+    if whole {
+        let _ = std::fs::remove_file(me.record());
+        let _ = std::fs::remove_file(me.moving(&rec.to));
+    } else if let Ok(b) = serde_json::to_vec_pretty(&rec) {
+        let _ = std::fs::write(me.record(), b);
+    }
     let _ = std::fs::remove_file(me.rolled_back(&rec.to));
     let _ = std::fs::remove_dir_all(me.staging(&rec.to));
-    Some(outcome)
+    (!told).then_some(outcome)
+}
+
+/// This is the old version, and Windows' helper was stopped half way, or
+/// couldn't put something back: what's still in `previous` goes back in its
+/// place, and what has its place goes to `aside`. True once it's all back.
+fn put_rest_back(me: &Install, aside: &Path) -> bool {
+    let _ = std::fs::create_dir_all(aside);
+    let mut whole = true;
+    for e in std::fs::read_dir(me.previous()).into_iter().flatten().flatten() {
+        let (from, name) = (e.path(), e.file_name());
+        let at = me.item.join(&name);
+        // (Cutaway.exe is this one, open now: it never left.)
+        if name.eq_ignore_ascii_case("Cutaway.exe") && at.exists() {
+            continue;
+        }
+        // A file takes the other's place in one step. If that one's in use (a
+        // DLL Cutaway has loaded), or it's a folder, it's moved away first.
+        if (at.is_file() || !at.exists()) && std::fs::rename(&from, &at).is_ok() {
+            continue;
+        }
+        let out = aside.join(format!("replaced-{}-{}", std::process::id(), name.to_string_lossy()));
+        if std::fs::rename(&at, &out).is_ok() {
+            if std::fs::rename(&from, &at).is_ok() {
+                continue;
+            }
+            let _ = std::fs::rename(&out, &at);
+        }
+        crate::logging::note(&format!("update: {} isn't back in its place yet", at.display()));
+        whole = false;
+    }
+    whole
 }
 
 /// The new version has been running a while: tell the helper (if it's
@@ -719,6 +939,7 @@ pub fn settled(me: &Install, current: &str) {
     let _ = std::fs::write(me.started(current), b"");
     let _ = std::fs::remove_dir_all(me.previous());
     let _ = std::fs::remove_dir_all(me.staging(current));
+    let _ = std::fs::remove_file(me.moving(current));
     let _ = std::fs::remove_file(me.record());
 }
 
@@ -893,12 +1114,16 @@ pub fn plain_reason(why: &str) -> String {
     let l = why.to_lowercase();
     // ("Access to the path '…' is denied": how Windows says a folder has a file
     // in use. Cutaway's folder was tried first, so it isn't about permission.)
-    if l.contains("cannot access the file") || l.contains("access to the path") || l.contains("being used by another process") || l.contains("resource busy") || l.contains("text file busy") {
+    if l.contains("cannot access the file") || l.contains("access to the path") || l.contains("unauthorized operation") || l.contains("being used by another process") || l.contains("resource busy") || l.contains("text file busy") {
         "another program is using Cutaway's files (OBS, Zoom or Teams can hold its virtual camera). Close them, then update again".into()
     } else if l.contains("access is denied") || l.contains("permission denied") || l.contains("operation not permitted") {
         "Cutaway wasn't allowed to replace its own files. Move it to a folder of your own (Windows), or ask an administrator (Mac), then update again".into()
     } else if l.contains("no space left") || l.contains("not enough space") || l.contains("disk full") {
         "the drive is full. Free some space, then update again".into()
+    } else if l.contains("antivirus may have taken it") {
+        "part of the new version has gone, so it wasn't used. Antivirus may have taken it: allow Cutaway there, then update again".into()
+    } else if l.starts_with("waiting for cutaway") || l.starts_with("putting the new version in") {
+        "it was stopped before it had finished (the computer may have shut down). You can update again".into()
     } else {
         why.to_string()
     }
@@ -935,7 +1160,11 @@ mod tests {
     fn failures_in_plain_words() {
         assert!(plain_reason("couldn't put the new version in place (The process cannot access the file because it is being used by another process.)").starts_with("another program"));
         assert!(plain_reason("couldn't put the new version in place (Access to the path 'D:\\Shows\\Cutaway\\licenses' is denied.); putting the old one back").starts_with("another program"));
+        assert!(plain_reason("couldn't put the new version in place (Attempted to perform an unauthorized operation.); putting the old one back").starts_with("another program"));
         assert!(plain_reason("Access is denied. (os error 5)").contains("allowed"));
+        assert!(plain_reason("couldn't put the new version in place (Cutaway.exe has gone from the new version: antivirus may have taken it); putting the old one back").contains("Antivirus may have taken it"));
+        assert!(plain_reason("waiting for Cutaway (1234) to close").starts_with("it was stopped before"));
+        assert!(plain_reason("putting the new version in").starts_with("it was stopped before"));
         assert_eq!(plain_reason("something else"), "something else");
     }
 
@@ -1022,7 +1251,7 @@ mod tests {
         fake_app(&me.item, "old");
         let staged = Staged { version: "9.9.9".into(), new_item: me.work.join("9.9.9/new/Cutaway.app") };
         fake_app(&staged.new_item, "new");
-        std::fs::write(me.record(), serde_json::to_vec(&Record { from: "0.7.1".into(), to: "9.9.9".into(), relaunch: false }).unwrap()).unwrap();
+        std::fs::write(me.record(), serde_json::to_vec(&Record { from: "0.7.1".into(), to: "9.9.9".into(), relaunch: false, told: false }).unwrap()).unwrap();
         let mut swap = Swap::new(&me, &staged, 999_999, false);
         swap.launch = "exit 9".into();
         swap.launch_old = "exit 9".into();
@@ -1041,11 +1270,11 @@ mod tests {
         let d = temp("report");
         let me = Install { platform: Platform::Mac, item: d.join("Cutaway.app"), work: d.join("Updates") };
         std::fs::create_dir_all(&me.work).unwrap();
-        std::fs::write(me.record(), serde_json::to_vec(&Record { from: "0.7.1".into(), to: "9.9.9".into(), relaunch: true }).unwrap()).unwrap();
+        std::fs::write(me.record(), serde_json::to_vec(&Record { from: "0.7.1".into(), to: "9.9.9".into(), relaunch: true, told: false }).unwrap()).unwrap();
         std::fs::write(me.rolled_back("9.9.9"), b"").unwrap();
         assert_eq!(after_start(&me, "0.7.1"), Some(Outcome::RolledBack { to: "9.9.9".into() }));
         assert_eq!(after_start(&me, "0.7.1"), None, "said once");
-        std::fs::write(me.record(), serde_json::to_vec(&Record { from: "0.7.1".into(), to: "9.9.9".into(), relaunch: false }).unwrap()).unwrap();
+        std::fs::write(me.record(), serde_json::to_vec(&Record { from: "0.7.1".into(), to: "9.9.9".into(), relaunch: false, told: false }).unwrap()).unwrap();
         std::fs::write(me.log(), "2026-10-22 09:00:00 waiting\n2026-10-22 09:00:01 couldn't move the old version aside; not updating\n").unwrap();
         assert_eq!(after_start(&me, "0.7.1"), Some(Outcome::NotInstalled { to: "9.9.9".into(), why: "couldn't move the old version aside; not updating".into() }));
     }
@@ -1057,7 +1286,7 @@ mod tests {
         let d = temp("ansi-log");
         let me = Install { platform: Platform::Windows, item: d.clone(), work: d.join(".update") };
         std::fs::create_dir_all(&me.work).unwrap();
-        std::fs::write(me.record(), serde_json::to_vec(&Record { from: "0.7.1".into(), to: "9.9.9".into(), relaunch: false }).unwrap()).unwrap();
+        std::fs::write(me.record(), serde_json::to_vec(&Record { from: "0.7.1".into(), to: "9.9.9".into(), relaunch: false, told: false }).unwrap()).unwrap();
         std::fs::write(me.log(), b"2026-10-22 09:00:01 couldn't move C:\\Caf\xe9\\Cutaway.exe\r\n").unwrap();
         let Some(Outcome::NotInstalled { why, .. }) = after_start(&me, "0.7.1") else { panic!() };
         assert!(why.starts_with("couldn't move C:\\Caf") && why.ends_with("\\Cutaway.exe"), "{why}");
@@ -1249,7 +1478,7 @@ mod tests {
             }
             std::fs::write(dir.join("my-notes.txt"), "mine").unwrap();
             std::fs::write(me.work.join("files.txt"), "Cutaway.exe\r\nREADME.md\r\nonnxruntime.dll\r\nold-only.dll\r\nlicenses\r\n..\r\n").unwrap();
-            std::fs::write(me.record(), serde_json::to_vec(&Record { from: "0.7.1".into(), to: "9.9.9".into(), relaunch: true }).unwrap()).unwrap();
+            std::fs::write(me.record(), serde_json::to_vec(&Record { from: "0.7.1".into(), to: "9.9.9".into(), relaunch: true, told: false }).unwrap()).unwrap();
             // (No process has this number, so the helper starts at once.)
             let mut swap = Swap::new(&me, &staged, 999_999, true);
             let opened = d.join("opened-old");
@@ -1267,9 +1496,24 @@ mod tests {
 
         /// The helper's script, with `before` put in front.
         fn script(&self, before: &str) -> PathBuf {
+            self.changed(before, &[])
+        }
+
+        /// The same, with some of its text changed (each has to be there once).
+        fn changed(&self, before: &str, changes: &[(&str, &str)]) -> PathBuf {
+            let mut text = self.swap.powershell_script();
+            for (from, to) in changes {
+                assert_eq!(text.matches(from).count(), 1, "{from}");
+                text = text.replace(from, to);
+            }
             let script = self.me.work.join("install.ps1");
-            std::fs::write(&script, format!("\u{feff}{before}{}", self.swap.powershell_script())).unwrap();
+            std::fs::write(&script, format!("\u{feff}{before}{text}")).unwrap();
             script
+        }
+
+        /// Every one of Cutaway's files is this version's.
+        fn all(&self, which: &str) -> bool {
+            BOTH.iter().all(|f| self.at(f) == which)
         }
 
         fn at(&self, f: &str) -> String {
@@ -1349,16 +1593,10 @@ mod tests {
                 std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
         }
-        // (So it's seen if the last line, opening the old version, fails.)
-        let script = a.script("");
-        let text = std::fs::read_to_string(&script).unwrap();
-        let last = format!("    {}\n    exit 1\n", a.swap.launch_old);
-        assert!(text.contains(&last));
-        std::fs::write(&script, text.replace(&last, &format!("    {}\n    Say 'the old version is open'\n    exit 1\n", a.swap.launch_old))).unwrap();
-        let Some(mut run) = powershell(&script) else { return eprintln!("skipping: no PowerShell here") };
+        let Some(mut run) = powershell(&a.script("")) else { return eprintln!("skipping: no PowerShell here") };
         assert!(!run.status().unwrap().success());
         let log = a.log();
-        assert!(!log.contains("couldn't") && log.contains("closed before it had started") && log.contains("the old version is open"), "{log}");
+        assert!(!log.contains("couldn't") && log.contains("closed before it had started"), "{log}");
         #[cfg(not(windows))]
         {
             // (Opened without waiting: the old one may still be writing.)
@@ -1377,97 +1615,378 @@ mod tests {
         assert_eq!(no_wildcards(Path::new("D:\\Shows [2`6]")), Path::new("D:\\Shows `[2``6`]"));
     }
 
+    /// The helper's look for files in use, before it moves anything. Taken out,
+    /// what follows has to cope on its own (as when a program takes hold of a
+    /// file just after the look).
+    const LOOK: (&str, &str) = ("  foreach ($f in $All) { Again { Free $f } }\n", "");
+
     /// Another program holds one of Cutaway's files the whole time, whichever
     /// one it is, and the log can't be written either: the update doesn't go
     /// in, and every old file is where it was. (`old-only.dll` goes last, so
-    /// everything else has to come back.)
+    /// everything else has to come back.) On Windows it's noticed before
+    /// anything has moved; with that look taken out, everything comes back.
+    /// (Only Windows shows that a folder isn't split: here a folder with a
+    /// file in use would simply move, so `hold` holds the folder itself.)
     #[test]
     fn a_held_file_never_costs_the_powershell_helper_the_app() {
-        let one = |item: &str, new: bool| {
-            let a = WinApp::new(&format!("ps-held-{}{}", if new { "new-" } else { "" }, item.replace('.', "-")));
+        let one = |item: &str, new: bool, look: bool| {
+            let a = WinApp::new(&format!("ps-held-{}{}{look}", if new { "new-" } else { "" }, item.replace('.', "-")));
             // (A folder where the log goes: nothing can be written to it.)
             std::fs::create_dir(&a.swap.log).unwrap();
             let held = hold(&if new { &a.swap.new_item } else { &a.dir }.join(item));
-            let Some(mut run) = powershell(&a.script("")) else { return eprintln!("skipping: no PowerShell here") };
+            let Some(mut run) = powershell(&a.changed("", if look { &[] } else { &[LOOK] })) else { return eprintln!("skipping: no PowerShell here") };
             let status = run.status().unwrap();
+            let case = format!("{item} held (new: {new}, look: {look})");
             let left: Vec<&str> = BOTH.iter().chain(&["old-only.dll"]).copied().filter(|f| !a.dir.join(f).exists()).collect();
             drop(held);
-            assert!(!status.success() && a.opened.exists(), "{item}: the old version opens again");
-            assert!(left.is_empty(), "{item} held (new: {new}): {left:?} gone");
+            assert!(!status.success() && a.opened.exists(), "{case}: the old version opens again");
+            assert!(left.is_empty(), "{case}: {left:?} gone");
             for f in BOTH.iter().chain(&["old-only.dll"]) {
-                assert_eq!(a.at(f), "old", "{item} held (new: {new}): {f} is back");
+                assert_eq!(a.at(f), "old", "{case}: {f} is back");
             }
+            assert_eq!(a.swap.moving.exists(), !(look && cfg!(windows)), "{case}: noticed before anything moves");
         };
         // (All at once: each takes the ten seconds the helper goes on trying.)
         std::thread::scope(|s| {
-            for item in ["licenses", "README.md", "onnxruntime.dll", "Cutaway.exe", "old-only.dll"] {
-                s.spawn(move || one(item, false));
-            }
-            for item in ["licenses", "Cutaway.exe"] {
-                s.spawn(move || one(item, true));
+            for look in [true, false] {
+                for item in ["licenses", "README.md", "onnxruntime.dll", "Cutaway.exe", "old-only.dll"] {
+                    s.spawn(move || one(item, false, look));
+                }
+                for item in ["licenses", "Cutaway.exe"] {
+                    s.spawn(move || one(item, true, look));
+                }
             }
         });
     }
 
+    /// Another program has a file only for a moment (antivirus, looking at it):
+    /// the update still goes in, whole.
+    #[test]
+    fn a_file_held_for_a_moment_doesnt_stop_the_powershell_helper() {
+        let one = |item: &str, new: bool, look: bool| {
+            let mut a = WinApp::new(&format!("ps-brief-{}{}{look}", if new { "new-" } else { "" }, item.replace('.', "-")));
+            a.opens(true, "");
+            let tried = a.d.join("tried");
+            let note = format!("[IO.File]::WriteAllText({}, ''); Start-Sleep -Milliseconds 500 }} }}", ps(&tried));
+            let mut changes = vec![("Start-Sleep -Milliseconds 500 } }", note.as_str())];
+            if !look {
+                changes.push(LOOK);
+            }
+            let held = hold(&if new { &a.swap.new_item } else { &a.dir }.join(item));
+            let Some(mut run) = powershell(&a.changed("", &changes)) else { return eprintln!("skipping: no PowerShell here") };
+            let mut run = run.spawn().unwrap();
+            // Let go once the helper has been refused.
+            while !tried.exists() && run.try_wait().unwrap().is_none() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            drop(held);
+            let status = run.wait().unwrap();
+            assert!(tried.exists() && status.success() && a.all("new"), "{item} (new: {new}, look: {look}): {}", a.log());
+            assert_eq!(a.at("old-only.dll"), "missing");
+        };
+        std::thread::scope(|s| {
+            for look in [true, false] {
+                for (item, new) in [("licenses", false), ("licenses", true), ("Cutaway.exe", false), ("Cutaway.exe", true)] {
+                    s.spawn(move || one(item, new, look));
+                }
+            }
+        });
+    }
+
+    /// A program that's running (or a DLL one has loaded) can't be written
+    /// over on Windows, but can be renamed: the update goes in all the same.
+    /// (Cutaway opened again just after it closed, here.) Elsewhere the
+    /// helper's writing over is made to fail instead.
+    #[test]
+    fn a_program_in_use_is_renamed_out_of_the_way() {
+        let mut a = WinApp::new("ps-running");
+        a.opens(true, "");
+        #[cfg(windows)]
+        let (mut running, changes) = {
+            let exe = a.dir.join("Cutaway.exe");
+            std::fs::copy(windows_powershell().ancestors().nth(3).unwrap().join("cmd.exe"), &exe).unwrap();
+            let child = Command::new(&exe).arg("/k").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            assert!(std::fs::OpenOptions::new().write(true).open(&exe).is_err(), "it's in use");
+            (child, [])
+        };
+        #[cfg(not(windows))]
+        let changes = [("  [Microsoft.VisualBasic.FileIO.FileSystem]::MoveFile($In, $At, $true)\n", "  throw 'in use'\n")];
+        let Some(mut run) = powershell(&a.changed("", &changes)) else { return eprintln!("skipping: no PowerShell here") };
+        let status = run.status().unwrap();
+        let open = {
+            #[cfg(windows)]
+            let r = running.try_wait().unwrap().is_none();
+            #[cfg(not(windows))]
+            let r = true;
+            r
+        };
+        #[cfg(windows)]
+        {
+            let _ = running.kill();
+            let _ = running.wait();
+        }
+        assert!(status.success() && a.all("new") && open, "{}", a.log());
+        assert!(a.swap.previous.join("Cutaway.exe").exists());
+    }
+
+    /// Antivirus takes something out of the new version: the old one stays, or
+    /// comes back. Before the update goes in (when Cutaway quits, hours later:
+    /// nobody's there to see), or just after.
+    #[test]
+    fn a_new_version_antivirus_has_been_at_never_goes_in() {
+        for (case, gone) in ["Cutaway.exe", "licenses/b.txt", "after"].into_iter().enumerate() {
+            let mut a = WinApp::new(&format!("ps-taken-{case}"));
+            a.swap.relaunch = false;
+            note_unpacked(&a.swap.new_item, &a.me.work.join("9.9.9").join("unpacked.txt")).unwrap();
+            let take = format!("  Say \"the new version is in place\"; [IO.File]::Delete({})\n", ps(&a.dir.join("Cutaway.exe")));
+            let script = if gone == "after" {
+                a.changed("", &[("  Say \"the new version is in place\"\n", &take)])
+            } else {
+                std::fs::remove_file(a.swap.new_item.join(gone)).unwrap();
+                a.script("")
+            };
+            let Some(mut run) = powershell(&script) else { return eprintln!("skipping: no PowerShell here") };
+            assert!(!run.status().unwrap().success(), "{gone}");
+            assert!(a.all("old") && a.at("old-only.dll") == "old", "{gone}: {}", a.log());
+            assert!(!a.opened.exists(), "it was closed, and stays closed");
+            assert_eq!(a.swap.moving.exists(), gone == "after", "{gone}: noticed before anything moves");
+            let Some(Outcome::NotInstalled { why, .. }) = after_start(&a.me, "0.7.1") else { panic!("{gone}") };
+            assert!(plain_reason(&why).contains("Antivirus"), "{why}");
+        }
+    }
+
     /// The new version closes at once, and a file in one of its folders is
     /// still in use: the folder is never left half empty, and the rest goes
-    /// back, with the old copy of that folder kept.
+    /// back. The old copy of that folder is kept, and goes back when Cutaway
+    /// is next opened.
     #[test]
     fn going_back_never_leaves_half_a_folder() {
         let mut a = WinApp::new("ps-back-held");
-        let file = a.dir.join("licenses").join("b.txt");
-        let take = if cfg!(windows) { format!("$global:Held = [IO.File]::Open({}, 'Open', 'Read', 'None');", ps(&file)) } else { format!("chattr +i {};", ps(&file)) };
+        let folder = a.dir.join("licenses");
+        let take = if cfg!(windows) { format!("$global:Held = [IO.File]::Open({}, 'Open', 'Read', 'Read');", ps(&folder.join("b.txt"))) } else { format!("chattr +i {};", ps(&folder)) };
         a.opens(false, &take);
         let Some(mut run) = powershell(&a.script("")) else { return eprintln!("skipping: no PowerShell here") };
         assert!(!run.status().unwrap().success());
         if !cfg!(windows) {
-            let _ = Command::new("chattr").args(["-R", "-i"]).arg(&a.d).status();
+            let _ = Command::new("chattr").arg("-i").arg(&folder).status();
         }
         let log = a.log();
         for f in ["Cutaway.exe", "README.md", "onnxruntime.dll", "old-only.dll"] {
             assert_eq!(a.at(f), "old", "{f} is back: {log}");
         }
-        assert!(["b", "c"].iter().all(|f| a.at(&format!("licenses/{f}.txt")) == a.at("licenses/a.txt")) && a.at("licenses/a.txt") != "missing", "all of one version: {log}");
-        if a.at("licenses/a.txt") == "new" {
-            assert!(a.swap.previous.join("licenses").join("a.txt").exists(), "its old copy is kept: {log}");
-        }
+        assert!(["a", "b", "c"].iter().all(|f| a.at(&format!("licenses/{f}.txt")) == "new"), "all of one version: {log}");
         assert!(a.opened.exists());
+        assert_eq!(after_start(&a.me, "0.7.1"), Some(Outcome::RolledBack { to: "9.9.9".into() }));
+        assert!(a.all("old"), "the folder goes back when it can: {log}");
     }
 
-    /// The helper stopped at any point (the computer shuts down just after
-    /// Cutaway closes): there's still a Cutaway.exe, but for the moment between
-    /// its own two moves, at most one other thing is missing, and the next
-    /// update goes in.
+    /// The new version closes at once but its Cutaway.exe can't be moved: it
+    /// keeps the files that came with it, rather than get the old version's.
+    #[test]
+    fn a_new_cutaway_that_cant_be_moved_keeps_its_own_files() {
+        let mut a = WinApp::new("ps-back-held-exe");
+        let exe = a.dir.join("Cutaway.exe");
+        let take = if cfg!(windows) { format!("$global:Held = [IO.File]::Open({}, 'Open', 'Read', 'Read');", ps(&exe)) } else { format!("chattr +i {};", ps(&exe)) };
+        a.opens(false, &take);
+        let Some(mut run) = powershell(&a.script("")) else { return eprintln!("skipping: no PowerShell here") };
+        assert!(!run.status().unwrap().success());
+        if !cfg!(windows) {
+            let _ = Command::new("chattr").arg("-i").arg(&exe).status();
+        }
+        assert!(a.all("new") && a.opened.exists(), "{}", a.log());
+        assert_eq!(after_start(&a.me, "9.9.9"), Some(Outcome::Updated { from: "0.7.1".into() }));
+    }
+
+    /// Opening Cutaway is refused for a moment (antivirus, looking at it):
+    /// it's tried again, for the new version and for the old one.
+    #[test]
+    fn opening_cutaway_is_tried_more_than_once() {
+        for starts in [true, false] {
+            let mut a = WinApp::new(&format!("ps-refused-{starts}"));
+            let refused = "if ($global:Tries++ -lt 2) { throw 'refused for a moment' };";
+            a.opens(starts, if starts { refused } else { "" });
+            if !starts {
+                a.swap.launch_old = format!("{refused} {}", a.swap.launch_old);
+            }
+            let Some(mut run) = powershell(&a.script("")) else { return eprintln!("skipping: no PowerShell here") };
+            assert_eq!(run.status().unwrap().success(), starts, "{}", a.log());
+            assert!(a.all(if starts { "new" } else { "old" }), "{}", a.log());
+            assert_eq!(a.opened.exists(), !starts, "{}", a.log());
+        }
+    }
+
+    /// The new version opens but never gets going: it's closed and the old one
+    /// comes back. If its window answers, though, it's left alone.
+    #[test]
+    fn a_new_version_that_gets_stuck_is_given_up() {
+        for answers in [false, true] {
+            let mut a = WinApp::new(&format!("ps-stuck-{answers}"));
+            let closed = a.d.join("closed");
+            // (Its process, or what the helper asks of one.)
+            a.swap.launch = if answers {
+                format!("New-Object PSObject -Property @{{ HasExited = $false; MainWindowHandle = [IntPtr]1; Responding = $true }} | Add-Member ScriptMethod Refresh {{}} -PassThru | Add-Member ScriptMethod Kill {{ [IO.File]::WriteAllText({}, '') }} -PassThru", ps(&closed))
+            } else if cfg!(windows) {
+                "Start-Process -FilePath $env:ComSpec -ArgumentList '/k' -WindowStyle Hidden -PassThru | ForEach-Object { $global:Stuck = $_; $_ }".into()
+            } else {
+                "Start-Process -FilePath 'sleep' -ArgumentList '600' -PassThru | ForEach-Object { $global:Stuck = $_; $_ }".into()
+            };
+            a.swap.launch_old = format!("if ($global:Stuck.HasExited) {{ [IO.File]::WriteAllText({}, '') }}; {}", ps(&closed), a.swap.launch_old);
+            let Some(mut run) = powershell(&a.changed("", &[("$Limit = 240\n", "$Limit = 2\n")])) else { return eprintln!("skipping: no PowerShell here") };
+            assert_eq!(run.status().unwrap().success(), answers, "{}", a.log());
+            assert!(a.all(if answers { "new" } else { "old" }), "{}", a.log());
+            assert_eq!((closed.exists(), a.opened.exists()), (!answers, !answers), "{}", a.log());
+        }
+    }
+
+    /// A folder this account can't change: Cutaway says so before it closes,
+    /// and the helper, if it came to that, changes nothing.
+    #[test]
+    fn a_folder_that_cant_be_changed_is_left_as_it_was() {
+        if powershell(Path::new("")).is_none() {
+            return eprintln!("skipping: no PowerShell here");
+        }
+        let a = WinApp::new("ps-no-leave");
+        let script = a.script("");
+        // (Nothing in it may be added, renamed or deleted; .update inside is left
+        // alone, so the helper gets as far as it can.)
+        #[cfg(windows)]
+        let lock = |on: bool| {
+            let icacls = windows_powershell().ancestors().nth(3).unwrap().join("icacls.exe");
+            for (p, rights) in [(a.dir.clone(), "*S-1-1-0:(WD,AD,DC)"), (a.dir.join("Cutaway.exe"), "*S-1-1-0:(DE)"), (a.dir.join("README.md"), "*S-1-1-0:(DE)"), (a.dir.join("onnxruntime.dll"), "*S-1-1-0:(DE)")] {
+                assert!(Command::new(&icacls).arg(p).args(if on { ["/deny", rights] } else { ["/remove:d", "*S-1-1-0"] }).stdout(Stdio::null()).status().unwrap().success());
+            }
+        };
+        #[cfg(not(windows))]
+        let lock = |on: bool| assert!(Command::new("chattr").arg(if on { "+i" } else { "-i" }).arg(&a.dir).status().unwrap().success());
+        lock(true);
+        let can = writable(&a.dir);
+        let status = powershell(&script).unwrap().status().unwrap();
+        lock(false);
+        assert!(!can, "said before Cutaway closes");
+        assert!(!status.success() && a.all("old") && a.at("old-only.dll") == "old" && a.opened.exists(), "{}", a.log());
+    }
+
+    /// Everything the helper moves stays in Cutaway's own folder, so on one
+    /// drive: Windows can't rename from one drive to another.
+    #[test]
+    fn windows_updates_are_made_ready_beside_the_app() {
+        let me = Install::of(Platform::Windows, Path::new("D:/Shows/Cutaway/Cutaway.exe"), Path::new("C:/Users/me/AppData")).unwrap();
+        for p in [me.staging("9.9.9"), me.previous(), me.log(), me.moving("9.9.9")] {
+            assert!(p.starts_with("D:/Shows/Cutaway/.update"), "{}", p.display());
+        }
+    }
+
+    /// The helper stopped at any point, going in or going back (the computer
+    /// shuts down just after Cutaway closes): there's always a Cutaway.exe,
+    /// and opening it makes the folder all of one version again.
     #[test]
     fn stopped_half_way_theres_still_a_cutaway() {
         if powershell(Path::new("")).is_none() {
             return eprintln!("skipping: no PowerShell here");
         }
-        // The helper's own moves, up to one of them.
-        let until = |left: u32| format!("$global:Left = {left}\nfunction Move-Item {{ if ($global:Left-- -le 0) {{ Stop-Process -Id $PID -Force; Start-Sleep 60 }}; Microsoft.PowerShell.Management\\Move-Item @args }}\n");
-        let one = |moves: u32| {
-            let mut a = WinApp::new(&format!("ps-stopped-{moves}"));
-            a.opens(true, "");
-            let done = powershell(&a.script(&until(moves))).unwrap().status().unwrap().success();
-            let (exe, log) = (a.at("Cutaway.exe"), a.log());
-            // Four things there were before (two moves each, Cutaway.exe the
-            // last of them), a new one, and one that isn't in the new version.
-            assert_eq!(done, moves >= 10, "{moves}: {log}");
-            assert_eq!(exe, match moves { 0..=7 => "old", 8 => "missing", _ => "new" }, "{moves}: {log}");
-            let gone: Vec<&str> = ["licenses", "README.md", "onnxruntime.dll", "Cutaway.exe"].into_iter().filter(|f| !a.dir.join(f).exists()).collect();
-            assert!(gone.len() <= 1 && gone.iter().all(|f| a.swap.previous.join(f).exists()), "{moves}: {gone:?} gone: {log}");
-            // The next update finds things as this one left them.
-            std::fs::create_dir_all(a.swap.new_item.join("licenses")).unwrap();
-            BOTH.iter().for_each(|f| std::fs::write(a.swap.new_item.join(f), "newer").unwrap());
-            let _ = std::fs::remove_file(&a.swap.started);
-            assert!(powershell(&a.script("")).unwrap().status().unwrap().success(), "{moves}: {}", a.log());
-            assert!(BOTH.iter().all(|f| a.at(f) == "newer"), "{moves}: {}", a.log());
+        // Each step of the helper's that changes something, up to one of them.
+        const STEPS: [&str; 14] = ["[IO.", "[void][IO.", "[Microsoft.", "Put ", "Over ", "return", "foreach (", "$Moving = $true", "$ExeIn = $true", "try { Set-Content", "try { [IO.File]::WriteAllText", "try { Restore", "Say \"", "Reopen"];
+        let next = std::sync::atomic::AtomicU32::new(0);
+        let last = std::sync::atomic::AtomicU32::new(u32::MAX);
+        let one = |step: u32| {
+            let mut a = WinApp::new(&format!("ps-stopped-{step}"));
+            a.opens(false, "");
+            let text: String = a.swap.powershell_script().lines().map(|l| {
+                let code = l.trim_start();
+                let gap = &l[..l.len() - code.len()];
+                if STEPS.iter().any(|s| code.starts_with(s)) { format!("{gap}Step; {code}\n") } else { format!("{l}\n") }
+            }).collect();
+            let script = a.me.work.join("install.ps1");
+            std::fs::write(&script, format!("\u{feff}$global:Left = {step}\nfunction Step {{ if ($global:Left-- -le 0) {{ Stop-Process -Id $PID -Force; Start-Sleep 60 }} }}\n{text}")).unwrap();
+            let _ = powershell(&script).unwrap().status().unwrap();
+            let log = a.log();
+            let stopped = !a.opened.exists();
+            let exe = a.at("Cutaway.exe");
+            assert!(exe == "old" || exe == "new", "step {step}: Cutaway.exe {exe}: {log}");
+            let gone: Vec<&str> = BOTH.into_iter().filter(|f| !a.dir.join(f).exists()).collect();
+            assert!(gone.iter().all(|f| f.starts_with("licenses/")), "step {step}: {gone:?} gone, and Cutaway may need them to open: {log}");
+            // Whichever Cutaway it is, it's opened.
+            let how = after_start(&a.me, if exe == "old" { "0.7.1" } else { "9.9.9" });
+            assert!(how.is_some(), "step {step}");
+            assert!(a.all(&exe), "step {step}: not all {exe}: {log}");
+            if exe == "old" {
+                assert_eq!(a.at("old-only.dll"), "old", "step {step}: {log}");
+                assert!(!a.me.record().exists() && !a.me.staging("9.9.9").exists(), "step {step}");
+            }
+            assert_eq!(a.at("my-notes.txt"), "mine");
+            if step % 5 == 0 {
+                // The next update finds things as this one left them.
+                std::fs::create_dir_all(a.swap.new_item.join("licenses")).unwrap();
+                BOTH.iter().for_each(|f| std::fs::write(a.swap.new_item.join(f), "newer").unwrap());
+                a.opens(true, "");
+                let _ = std::fs::remove_file(&a.swap.moving);
+                assert!(powershell(&a.script("")).unwrap().status().unwrap().success() && a.all("newer"), "step {step}: {}", a.log());
+            }
+            if !stopped {
+                last.fetch_min(step, Ordering::Relaxed);
+            }
         };
         std::thread::scope(|s| {
-            for start in 0..3 {
-                let one = &one;
-                s.spawn(move || (start..12).step_by(3).for_each(one));
+            for _ in 0..4 {
+                s.spawn(|| loop {
+                    let step = next.fetch_add(1, Ordering::Relaxed);
+                    if step > last.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    one(step);
+                });
             }
         });
+        let last = last.load(Ordering::Relaxed);
+        assert!((30..200).contains(&last), "it was stopped at every step ({last})");
+    }
+
+    /// Cutaway opened again while the helper is still at work: it touches
+    /// nothing, and says how it went at the next start. (Only Windows keeps a
+    /// file to one program like this.)
+    #[cfg(windows)]
+    #[test]
+    fn cutaway_leaves_a_helper_at_work_alone() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let a = WinApp::new("ps-busy");
+        let busy = std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(a.me.work.join("busy")).unwrap();
+        std::fs::create_dir_all(&a.swap.previous).unwrap();
+        std::fs::write(a.swap.previous.join("README.md"), "older").unwrap();
+        std::fs::write(&a.swap.moving, "").unwrap();
+        assert_eq!(after_start(&a.me, "0.7.1"), None);
+        assert!(a.me.record().exists() && a.swap.new_item.exists() && a.at("README.md") == "old");
+        drop(busy);
+        assert!(matches!(after_start(&a.me, "0.7.1"), Some(Outcome::NotInstalled { .. })));
+        assert_eq!(a.at("README.md"), "older");
+    }
+
+    /// Something that couldn't go back is tried again at each start, and said
+    /// only once. What an older update left behind is never taken for it.
+    #[test]
+    fn what_couldnt_go_back_is_tried_again() {
+        let a = WinApp::new("ps-rest");
+        std::fs::create_dir_all(a.swap.previous.join("licenses")).unwrap();
+        std::fs::write(a.swap.previous.join("licenses").join("a.txt"), "back").unwrap();
+        std::fs::write(a.swap.previous.join("onnxruntime.dll"), "back").unwrap();
+        std::fs::remove_file(a.dir.join("onnxruntime.dll")).unwrap();
+        // (The helper never got as far as moving anything.)
+        let record = std::fs::read(a.me.record()).unwrap();
+        assert!(after_start(&a.me, "0.7.1").is_some());
+        assert_eq!((a.at("onnxruntime.dll"), a.at("licenses/a.txt")), ("missing".into(), "old".into()));
+        // It did, and another program has a file in the folder.
+        std::fs::write(a.me.record(), record).unwrap();
+        std::fs::write(&a.swap.moving, "").unwrap();
+        if cfg!(windows) || powershell(Path::new("")).is_some() {
+            let held = hold(&a.dir.join("licenses"));
+            assert!(after_start(&a.me, "0.7.1").is_some());
+            drop(held);
+            assert_eq!((a.at("onnxruntime.dll"), a.at("licenses/a.txt"), a.at("licenses/b.txt")), ("back".into(), "old".into(), "old".into()));
+            assert_eq!(after_start(&a.me, "0.7.1"), None, "said once");
+        } else {
+            assert!(after_start(&a.me, "0.7.1").is_some());
+        }
+        assert_eq!(a.at("licenses/a.txt"), "back");
+        assert!(!a.me.record().exists());
+        assert_eq!(after_start(&a.me, "0.7.1"), None);
     }
 }
