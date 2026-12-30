@@ -2205,7 +2205,7 @@ impl App {
                         None => "",
                     }
                     .into(),
-                    verdict: precheck_verdict(&pc.items, pc.waiting == 0).0,
+                    verdict: precheck_verdict(&pc.items, pc.waiting == 0, pc.then.is_some()).0,
                     level: word(worst).into(),
                     waiting: pc.waiting,
                     items: pc.items.iter().filter(|i| i.level != Level::Ok).map(|i| show::CheckLine { level: word(i.level).into(), what: i.what.clone(), detail: i.detail.clone() }).collect(),
@@ -4710,7 +4710,7 @@ impl App {
                 ui.close();
             }
         });
-        more.on_hover_text("More transitions: Wipe, Push, Dip (through a colour), Stinger (a video over the change). Also replay, the second screen and the virtual camera");
+        more.on_hover_text("More transitions: Wipe, Push, Dip (through a colour), Stinger (a video over the change). Also the second screen and the virtual camera");
         if mode != self.cfg.transition.mode {
             self.cfg.transition.mode = mode;
             self.cfg_dirty = true;
@@ -6040,7 +6040,7 @@ impl App {
                 Some(Then::Live) => "Pre-show check: before going live",
                 None => "Pre-show check",
             });
-            let (verdict, vcolor) = precheck_verdict(&items, done);
+            let (verdict, vcolor) = precheck_verdict(&items, done, then.is_some());
             ui.label(RichText::new(verdict).strong().color(vcolor));
             ui.add_space(4.0);
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
@@ -7645,10 +7645,12 @@ mod small_tests {
     fn precheck_verdict_reads_worst_level() {
         use crate::engine::precheck::{CheckItem, Level};
         let it = |level| CheckItem { level, what: "x".into(), detail: String::new() };
-        assert_eq!(super::precheck_verdict(&[it(Level::Ok)], true).0, "Ready to record");
-        assert_eq!(super::precheck_verdict(&[it(Level::Ok), it(Level::Warn)], true).0, "1 warning: you can still start");
-        assert_eq!(super::precheck_verdict(&[it(Level::Warn), it(Level::Warn), it(Level::Ok)], true).0, "2 warnings: you can still start");
-        assert_eq!(super::precheck_verdict(&[it(Level::Warn), it(Level::Fail)], true).0, "Fix before going live");
+        assert_eq!(super::precheck_verdict(&[it(Level::Ok)], true, true).0, "Ready to record");
+        assert_eq!(super::precheck_verdict(&[it(Level::Ok), it(Level::Warn)], true, true).0, "1 warning: you can still start");
+        assert_eq!(super::precheck_verdict(&[it(Level::Warn), it(Level::Warn), it(Level::Ok)], true, true).0, "2 warnings: you can still start");
+        assert_eq!(super::precheck_verdict(&[it(Level::Warn), it(Level::Fail)], true, true).0, "Fix before going live");
+        // Run by hand there's no Start button, so it doesn't say you can.
+        assert_eq!(super::precheck_verdict(&[it(Level::Ok), it(Level::Warn)], true, false).0, "1 warning: worth a look");
     }
 
     #[test]
@@ -7684,12 +7686,13 @@ fn minutes(m: f32) -> String {
 }
 
 /// The one-line verdict under the pre-show check's heading, from its worst result so far.
-fn precheck_verdict(items: &[CheckItem], done: bool) -> (String, Color32) {
+/// `starts`: it opened on the way to recording or going live, so it has a Start button.
+fn precheck_verdict(items: &[CheckItem], done: bool, starts: bool) -> (String, Color32) {
     let worst = items.iter().map(|i| i.level).max().unwrap_or(Level::Ok);
     let warnings = items.iter().filter(|i| i.level == Level::Warn).count();
     match worst {
         Level::Fail => ("Fix before going live".into(), ERROR),
-        Level::Warn => (format!("{warnings} {}: you can still start", if warnings == 1 { "warning" } else { "warnings" }), AMBER),
+        Level::Warn => (format!("{warnings} {}: {}", if warnings == 1 { "warning" } else { "warnings" }, if starts { "you can still start" } else { "worth a look" }), AMBER),
         Level::Ok if done => ("Ready to record".into(), GREEN),
         Level::Ok => ("Checking…".into(), TEXT_DIM),
     }

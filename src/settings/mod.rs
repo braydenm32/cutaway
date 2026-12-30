@@ -2091,7 +2091,7 @@ impl SettingsUi {
             ui.set_max_width(520.0);
             ui.label(RichText::new("Nowhere to stream to yet").size(TEXT_HEADING).color(Color32::WHITE));
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new("This show records only, so the Show screen shows nothing about streaming. Add where to go live (YouTube, Twitch, Facebook, Kick, any RTMP server or an SRT receiver) and GO LIVE appears beside REC.").color(TEXT_DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new("This show records only, so the Show screen shows nothing about streaming. Add where to go live (YouTube, Twitch, Facebook, Kick, any RTMP server or an SRT receiver) and Go live appears beside Record.").color(TEXT_DIM)).wrap());
             ui.add_space(14.0);
             let add = ui.add(egui::Button::new(RichText::new("＋ Add a destination").size(TEXT_STATE).color(Color32::WHITE)).fill(ACCENT.gamma_multiply(0.55)).min_size(vec2(220.0, 40.0)));
             let mut picked = None;

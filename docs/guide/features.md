@@ -119,7 +119,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   **Which one?** on the box below brings it back.
 - **Split a camera into close-ups:** **Sources › Close-ups & PTZ** walks you
   through it: pick the camera and **＋ 2 close-ups** or **＋ 3 close-ups**, drag
-  each box onto a person, then **Apply (restarts cameras)** on the bar at the
+  each box onto a person, then **Apply** on the bar at the
   bottom. (**⋯** on a camera's tile, right-click
   it, or **Split into close-ups…** under the list in Sources › All sources do the same.) Each
   person gets a close-up you aim of their own ("Cam 1 left", "Cam 1
@@ -152,8 +152,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
 - **See it as you change it:** in **Sources** each source shows its picture
   above its settings (the multiview's own, so nothing is opened twice). Crop,
   mirror and colour show as you change them; a source you've only just added,
-  or changed in a way that restarts it, shows once you press **Apply
-  (restarts cameras)** on the bar at the bottom.
+  or changed in a way that restarts it, shows once you press **Apply**
+  on the bar at the bottom (**Apply (restarts cameras)** when a source that's
+  already running has to restart).
 - **The Sources area** has tabs: **All sources** (every source, with **If it drops
   while on air** first), **Close-ups & PTZ** (close-ups you aim, close-ups that
   follow people and PTZ cameras), **People & names**, and under **Other ▾**
@@ -527,8 +528,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   an input not applied yet says "Apply (below) to hear it". Its level, ON,
   where it's heard, ducking, auto-mix, recording and voice processing save
   as you change them; a new input, a new device, channels, name or delay
-  (which restart the input) wait for **Apply (restarts inputs)** on the bar
-  at the bottom. The rows most inputs never need (**Channels to capture**,
+  (which restart the input) wait for **Apply** on the bar at the bottom
+  (**Apply (restarts inputs)** when one that's already running restarts). The rows most inputs never need (**Channels to capture**,
   **Program left / right**, **Duck under voices**, **Auto-mix**, **One file
   per channel**) are under an **Advanced** fold, which opens by itself for
   an input that has one of them changed; **Delay** stays in view.
