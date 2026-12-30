@@ -453,10 +453,11 @@ impl Engine {
                 tc_seconds: out.timecode.then_some(tc_secs),
             },
             iso_numbers,
+            last_pictures: Default::default(),
             crops,
             program_stats,
         };
-        *self.take_monitor.lock_ok() = Some(TakeMonitor::new(folder.clone(), backup_folder.clone(), stats, take.opts.drives.clone()));
+        *self.take_monitor.lock_ok() = Some(TakeMonitor::new(folder.clone(), backup_folder.clone(), stats, take.opts.drives.clone()).hearing(take.files.sound.clone()));
         {
             let mut st = self.status.lock_ok();
             st.rec = RecState::Recording { since: take.started, folder: folder.clone() };
@@ -507,8 +508,10 @@ impl Engine {
     /// Source `i` joined the show, or restarted, during the take: it gets
     /// a file of its own straight away, from the next program frame,
     /// named for when it starts ("ISO_03_Cam_2 (from 00-20-14).mp4") and
-    /// placed there in the timelines. (No sound in it: the mix is in the
-    /// program and Mix.wav.) Returns the file's name.
+    /// placed there in the timelines. One that restarted shows its last
+    /// picture there until it's back, as the program does; one that hasn't
+    /// had a picture in this take starts its file with its first. (No sound
+    /// in it: the mix is in the program and Mix.wav.) Returns what to say.
     pub(crate) fn start_late_iso(&self, i: usize) -> Option<String> {
         let s = self.sources.get(i)?;
         if s.crop_of.is_some() {
@@ -551,8 +554,13 @@ impl Engine {
         });
         let (vtx, vrx) = bounded(8);
         let st = Arc::new(VideoStats::default());
-        let retimer = Some(recorder::Retimer::new(from, s.fps, s.slot.delay).from_first_picture());
-        take.video_jobs.push((label.clone(), recorder::spawn_video(picture, take.files.clone(), vrx, recorder::video_settings(late.codec, s.fps, rate, &late.backend), retimer, from, take.t1.clone(), st.clone(), proxy)));
+        let mut retimer = recorder::Retimer::new(from, s.fps, s.slot.delay).from_first_picture();
+        let last = take.last_pictures.get(&s.uid).filter(|_| take.files.has_pictures(s.uid as usize));
+        let carries_on = last.is_some();
+        if let Some(f) = last {
+            retimer = retimer.holding(f.scaled(s.size.0, s.size.1), clock::now());
+        }
+        take.video_jobs.push((label.clone(), recorder::spawn_video(picture, take.files.clone(), vrx, recorder::video_settings(late.codec, s.fps, rate, &late.backend), Some(retimer), from, take.t1.clone(), st.clone(), proxy)));
         let ef = ExportFile {
             path,
             name: s.name.clone(),
@@ -577,7 +585,7 @@ impl Engine {
         for c in self.sources.iter().filter(|c| c.crop_of == Some(s.uid)) {
             self.add_late_crop(take, c, offset);
         }
-        Some(file)
+        Some(if carries_on { format!("recorded to its own file from now ({file})") } else { "its own file starts with its first picture".into() })
     }
 
     /// Close-up `s`, saved as a crop, from `from` (from the start of the
@@ -1413,13 +1421,15 @@ impl SideFiles {
 }
 
 /// The entry for close-up `s`, saved as a crop, in the timelines: the
-/// wide camera's file (the newest, still going) from `start` (from the
-/// start of the take), with the shot it has now. None when it isn't a
-/// crop, or there's no such file.
+/// wide camera's file (the newest, still going, or about to go on in
+/// another: see `parts::waits`) from `start` (from the start of the take),
+/// with the shot it has now. None when it isn't a crop, or there's no such
+/// file.
 fn crop_file(s: &super::SourceHandle, files: &[ExportFile], start: Ns) -> Option<(ExportFile, Arc<super::ptz::VirtualPtz>)> {
     let wide = s.crop_of?;
     let virt = s.input.ptz().and_then(|p| p.virt.clone())?;
-    let file = files.iter().rev().find(|f| f.source == Some(wide as usize) && f.crop.is_none() && f.length.is_none())?;
+    let of_wide = |f: &&ExportFile| f.source == Some(wide as usize) && f.crop.is_none();
+    let file = files.iter().rev().filter(of_wide).find(|f| f.length.is_none()).or_else(|| files.iter().rev().find(of_wide))?;
     let first = super::ptz::shot_fraction(virt.position(), (file.width, file.height), s.size);
     let crop = export::Crop { of: wide as usize, size: s.size, keys: vec![(start, first)] };
     Some((ExportFile { name: s.name.clone(), has_audio: false, source: Some(s.uid as usize), length: None, clean: false, start: start.max(file.start), crop: Some(crop), ..file.clone() }, virt))
@@ -1444,7 +1454,7 @@ fn shot_log(uid: u64, t0: Ns, since: Ns, first: [f32; 4], keys: Arc<Mutex<Vec<(N
 
 /// The take's entries with every crop's shots filled in.
 fn with_shots(files: &[ExportFile], crops: &[recorder::CropLog]) -> Vec<ExportFile> {
-    let mut files = files.to_vec();
+    let mut files: Vec<ExportFile> = files.iter().filter(|f| !super::parts::waits(f, files)).cloned().collect();
     for f in &mut files {
         let Some(c) = f.crop.as_mut() else { continue };
         if let Some((_, _, keys)) = crops.iter().find(|k| Some(k.0 as usize) == f.source) {

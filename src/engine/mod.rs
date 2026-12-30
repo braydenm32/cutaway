@@ -1650,6 +1650,10 @@ impl Engine {
                 // the end of the take.
                 h.slot.stop_iso_tap();
                 if let Some(take) = self.take.lock_ok().as_mut() {
+                    // (What its next file shows until it's back.)
+                    if let Some(f) = h.slot.pick(clock::now()) {
+                        take.last_pictures.insert(h.uid, f.detached());
+                    }
                     take.files.source_ended(h.uid as usize, clock::now() - take.t0);
                 }
             }
@@ -1667,8 +1671,8 @@ impl Engine {
         if recording {
             for (i, sc) in new.sources.iter().enumerate() {
                 if keep[i].is_none() && sc.record {
-                    if let Some(file) = self.start_late_iso(i) {
-                        notes.push(format!("{}: recorded to its own file from now ({file})", sc.name));
+                    if let Some(starts) = self.start_late_iso(i) {
+                        notes.push(format!("{}: {starts}", sc.name));
                     }
                 }
             }
@@ -3465,7 +3469,7 @@ mod tests {
                 return;
             }
         };
-        bad_encoder::set(921, Bad { fails_after: vec![20], takes_with_it: 2, ..Default::default() });
+        bad_encoder::set(921, Bad { fails_after: vec![40], takes_with_it: 2, ..Default::default() });
         let main = match e.start_recording() {
             Ok(f) => f,
             Err(err) => {
@@ -3499,7 +3503,14 @@ mod tests {
         let length = report.duration.as_secs_f64();
         let both: f64 = program.iter().map(|p| secs(p)).sum();
         assert!((both - length).abs() < 0.4, "{both:.2} s of {length:.2}");
-        assert!((secs(&main.join("Program.mp4")) - 18.0 / 15.0).abs() < 0.1, "up to where it failed");
+        // Up to the last picture that came out before it failed (how many
+        // were still inside depends on this computer's encoder), and the next
+        // file is right there on the timeline.
+        let first = secs(&main.join("Program.mp4"));
+        assert!((1.0..38.0 / 15.0 + 0.1).contains(&first), "{first:.2} s");
+        let premiere = std::fs::read_to_string(main.join(format!("{} (Premiere).xml", name(&main)))).unwrap();
+        let laid: Vec<(String, i64)> = sessions::premiere_take(&premiere).unwrap().edit.angles.into_iter().filter(|a| a.name == "Program").map(|a| (a.file, a.at)).collect();
+        assert!(laid.len() == 2 && laid[0] == ("Program.mp4".to_string(), 0) && laid[1].1 == (first * 15.0).round() as i64, "{laid:?} for {first:.2} s");
         // The camera's file starts when it did, and so does its sound.
         let late = find("ISO_02_Late");
         assert!(late.len() == 1 && name(&late[0]).starts_with("ISO_02_Late (from 00-00-0"), "{late:?}");
@@ -3509,13 +3520,93 @@ mod tests {
             assert_eq!(std::fs::metadata(p).unwrap().len(), std::fs::metadata(&copy).unwrap().len(), "{}", copy.display());
         }
         // What goes with it: the notes, and each file in the timelines.
-        assert!(report.problems.iter().any(|p| p.starts_with("Program: its encoder stopped 00:00:01 into the recording")), "{:?}", report.problems);
+        assert!(report.problems.iter().any(|p| p.starts_with(&format!("Program: its encoder stopped 00:00:0{} into the recording", first as u32))), "{:?}", report.problems);
         let note = std::fs::read_to_string(main.join("Take.txt")).unwrap();
         let x = std::fs::read_to_string(main.join(format!("{}.fcpxml", name(&main)))).unwrap();
         for p in program.iter().chain(&late) {
             assert!(note.contains(&format!("  {}  (", name(p))), "{note}");
             assert!(x.contains(&name(p).replace(' ', "%20").replace('(', "%28").replace(')', "%29")), "{} in {x}", name(p));
         }
+        let place = |n: &str| note.find(&format!("  {n}  (")).unwrap();
+        assert!(place(&name(&program[1])) < place("ISO_01_Bars.mp4"), "the program's files first: {note}");
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A camera restarted during a recording takes a few seconds to come
+    /// back: its next file starts at once and holds its last picture until
+    /// then, as the program does, so the edit has no hole. One that never had
+    /// a picture still starts its file with its first.
+    #[test]
+    fn a_camera_restarted_during_a_recording_leaves_no_hole() {
+        use crate::config::SourceConfig;
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let root = std::env::temp_dir().join(format!("cutaway-restarted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.output.folder = root.clone();
+        cfg.output.export_timelines = true;
+        cfg.podcast.enabled = false;
+        // (The last two have no device here: the test shows their pictures.)
+        let src = |name: &str, device: &str| SourceConfig { name: name.into(), device: device.into(), width: 320, height: 180, fps: 15, ..Default::default() };
+        cfg.sources = vec![src("Bars", "test:smpte"), src("Cam", "no such camera"), src("Late", "no such camera either")];
+        cfg.assign_uids();
+        let mut e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return;
+            }
+        };
+        let show = |e: &Engine, i: usize, size: (u32, u32), n: usize| {
+            for k in 0..n {
+                let (w, h) = size;
+                e.sources[i].slot.push(VideoFrame::new_nv12(w, h, clock::now(), vec![60; (w * h) as usize], vec![128; (w * h / 2) as usize], k as u64));
+                std::thread::sleep(Duration::from_millis(66));
+            }
+        };
+        show(&e, 1, (320, 180), 2);
+        let main = match e.start_recording() {
+            Ok(f) => f,
+            Err(err) => {
+                eprintln!("skipping: {err:#}");
+                return;
+            }
+        };
+        show(&e, 1, (320, 180), 20);
+        // Both start again, at another size.
+        let mut new = cfg.clone();
+        for s in &mut new.sources[1..] {
+            (s.width, s.height) = (640, 360);
+        }
+        let notes = e.apply_lineup(&new);
+        e.update_config(&new).unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        show(&e, 1, (640, 360), 10);
+        show(&e, 2, (640, 360), 20);
+        e.stop_recording();
+        e.wait_finalized();
+        let report = e.status.lock_ok().last_take.clone().expect("a recording");
+        let name = |p: &std::path::Path| p.file_name().unwrap().to_string_lossy().to_string();
+        let premiere = std::fs::read_to_string(main.join(format!("{} (Premiere).xml", name(&main)))).unwrap();
+        let x = sessions::premiere_take(&premiere).unwrap().edit;
+        let files = |n: &str| -> Vec<(String, i64, i64)> { x.angles.iter().filter(|a| a.name == n).map(|a| (a.file.clone(), a.at, a.at + a.frames)).collect() };
+        let cam = files("Cam");
+        assert_eq!(cam.len(), 2, "{cam:?}");
+        assert!((0..=3).contains(&(cam[1].1 - cam[0].2)), "the second starts where the first ends: {cam:?}");
+        assert!((x.frames - cam[1].2).abs() <= 1, "and goes to the end: {cam:?} of {}", x.frames);
+        let late = files("Late");
+        assert!(late.len() == 1 && late[0].1 > cam[1].1 + 30, "with its first picture: {late:?}, {cam:?}");
+        for (f, from, to) in cam.iter().chain(&late) {
+            let long = crate::media::mp4::duration_secs(&main.join(f)).unwrap() * 15.0;
+            assert!((long - (to - from) as f64).abs() < 1.5, "{f} has {long:.1} of {from} to {to}");
+        }
+        // What's said as it happens names the file only when that's known.
+        assert!(notes.iter().any(|n| n.starts_with("Cam: ") && n.contains(&cam[1].0)), "{notes:?}");
+        assert!(notes.iter().any(|n| n.starts_with("Late: ") && n.contains("first picture")) && !notes.iter().any(|n| n.contains("ISO_03")), "{notes:?}");
+        assert!(report.problems.iter().all(|p| !p.contains("no video arrived, so no file was written: ISO_02")), "{:?}", report.problems);
         e.shutdown();
         let _ = std::fs::remove_dir_all(&root);
     }

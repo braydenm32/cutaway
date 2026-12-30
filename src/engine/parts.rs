@@ -1,7 +1,7 @@
 //! A recording's files as they come. Each picture being recorded (the
 //! program, a camera) usually has one file, from the first frame to the
-//! last. It gets more when its encoder fails part way (the graphics driver
-//! was reset, say): the file ends there, and it carries on in a new one,
+//! last. It gets more when its encoder fails part way (its driver reports
+//! an error, say): the file ends there, and it carries on in a new one,
 //! "Program (from 00-12-03).mp4". A camera whose first picture comes well
 //! into the recording has its file start there, named the same way.
 //!
@@ -22,16 +22,16 @@ use crate::media::{AudioConfig, Ns, VideoFrame, VideoPacket, NS_PER_SEC};
 use crate::util::LockExt;
 use anyhow::{anyhow, Result};
 use crossbeam_channel::{unbounded, Sender};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// A hole up to this long before a file's first picture is filled with that
-/// picture (the few an encoder took with it, a camera a moment late);
-/// anything longer isn't: the file starts later instead.
+/// A hole up to this long before a file's first picture is filled (the few an
+/// encoder took with it, a camera a moment late); anything longer isn't: the
+/// file starts later instead.
 pub const FILL: Ns = NS_PER_SEC;
 
 /// How long to wait before each new try at an encoder that failed.
@@ -42,10 +42,22 @@ const RECOVERED: Duration = Duration::from_secs(60);
 /// The most files one picture gets in a recording, and in a row that each
 /// ended before `RECOVERED` (an encoder that starts and fails, over and over,
 /// mustn't fill the folder).
-const MOST_FILES: usize = 20;
+const MOST_FILES: usize = 100;
 const MOST_SHORT: u32 = 8;
 /// Failed this many times in a row: said on screen.
 const SAY_AFTER: u32 = 3;
+/// On Automatic, the encoder that failed gets this many tries (over three
+/// seconds: a graphics driver that was reset is back by then) before the
+/// others on the list do.
+const SAME_AGAIN: u32 = 3;
+
+/// The pictures an encoder is still working on are kept so the next one can
+/// have them if it fails, up to this many. (More than any was seen to hold.)
+const KEPT: usize = 16;
+
+/// How long to wait for a broken encoder to be let go of: its driver may
+/// never answer.
+const LET_GO: Duration = Duration::from_secs(2);
 
 /// How long to wait before the `tries`-th try in a row (from 0).
 pub fn wait_before(tries: u32) -> Duration {
@@ -64,6 +76,8 @@ pub struct SoundFan {
     inner: Mutex<FanInner>,
     /// The program's clips take the mix too.
     clips: Option<Arc<ClipBuffer>>,
+    /// The mix's encoder stopped and hasn't come back: said while it lasts.
+    pub silent: AtomicBool,
 }
 
 #[derive(Default)]
@@ -138,6 +152,8 @@ pub struct Picture {
     pub clock: Ns,
     /// The last stretch of it, kept for clips and replays.
     pub clips: Option<Arc<ClipBuffer>>,
+    /// Which one it is, in the order they were set up (the program first).
+    order: usize,
     /// Its first file's name.
     first: String,
     /// The newest file, and whether that has been made.
@@ -154,10 +170,17 @@ struct Inner {
     /// Every video file, for the editor timelines.
     export: Vec<ExportFile>,
     names: HashSet<String>,
-    writers: Vec<(String, JoinHandle<Result<Written>>)>,
+    /// How many pictures there are.
+    pictures: usize,
+    /// Each file's writer, by its picture, when it starts and whether it's
+    /// a proxy: the order they're listed in.
+    writers: Vec<((usize, Ns, bool), String, JoinHandle<Result<Written>>)>,
     problems: Vec<String>,
     /// Said on screen that recording carried on by itself.
     said: bool,
+    said_slower: bool,
+    /// The files that have been made, by path.
+    made: HashSet<PathBuf>,
     journal: Option<Arc<Journal>>,
     /// For the journal, until there is one (None: there won't be).
     unwritten: Option<Vec<Entry>>,
@@ -176,7 +199,7 @@ pub struct TakeFiles {
 
 impl TakeFiles {
     pub fn new(opts: FileOpts, brand: Brand, ext: &str, status: Arc<Mutex<Status>>, sound: Arc<SoundFan>) -> Arc<TakeFiles> {
-        let inner = Inner { export: Vec::new(), names: HashSet::new(), writers: Vec::new(), problems: Vec::new(), said: false, journal: None, unwritten: Some(Vec::new()) };
+        let inner = Inner { export: Vec::new(), names: HashSet::new(), pictures: 0, writers: Vec::new(), problems: Vec::new(), said: false, said_slower: false, made: HashSet::new(), journal: None, unwritten: Some(Vec::new()) };
         Arc::new(TakeFiles { opts, brand, ext: ext.to_string(), status, sound, inner: Mutex::new(inner) })
     }
 
@@ -186,7 +209,12 @@ impl TakeFiles {
     pub fn picture(&self, label: String, stem: String, fps: u32, audio: Option<AudioConfig>, tracks: Vec<(String, AudioConfig)>, clock: Ns, clips: Option<Arc<ClipBuffer>>) -> Arc<Picture> {
         let first = self.name(&stem, clock);
         let newest = Mutex::new((self.opts.take_folder.join(&first), false));
-        Arc::new(Picture { label, stem, audio, tracks, fps, clock, clips, first, newest })
+        let order = {
+            let mut i = self.inner.lock_ok();
+            i.pictures += 1;
+            i.pictures
+        };
+        Arc::new(Picture { label, stem, audio, tracks, fps, clock, clips, order, first, newest })
     }
 
     /// A name for a file that starts at `at`, not taken yet; it is now.
@@ -207,12 +235,20 @@ impl TakeFiles {
     /// `add`, for one that starts during the recording.
     pub fn add_late(&self, f: ExportFile) {
         let mut i = self.inner.lock_ok();
-        i.note(Entry::File(journal_file(&f)));
+        if !waits(&f, &i.export) {
+            i.note(Entry::File(journal_file(&f)));
+        }
         i.export.push(f);
     }
 
     pub fn export(&self) -> Vec<ExportFile> {
         self.inner.lock_ok().export.clone()
+    }
+
+    /// Whether source `source` has had a picture in this recording.
+    pub fn has_pictures(&self, source: usize) -> bool {
+        let i = self.inner.lock_ok();
+        i.export.iter().any(|f| f.source == Some(source) && f.crop.is_none() && i.made.contains(&f.path))
     }
 
     /// Source `source` left the show `at` into the recording: its file ends.
@@ -250,9 +286,11 @@ impl TakeFiles {
         std::mem::take(&mut self.inner.lock_ok().problems)
     }
 
-    /// The files' writers. (All of them, once the encoders have ended.)
+    /// The files' writers, the program's first. (All of them, once the encoders have ended.)
     pub fn take_writers(&self) -> Vec<(String, JoinHandle<Result<Written>>)> {
-        std::mem::take(&mut self.inner.lock_ok().writers)
+        let mut writers = std::mem::take(&mut self.inner.lock_ok().writers);
+        writers.sort_by_key(|w| w.0);
+        writers.into_iter().map(|(_, label, w)| (label, w)).collect()
     }
 
     /// Makes a file and starts writing it: where its pictures and sound go.
@@ -273,7 +311,7 @@ impl TakeFiles {
         let opts = FileOpts { starts_at: at, tc_seconds: self.opts.tc_seconds.map(|t| t + secs(at)), ..self.opts.clone() };
         let (tx, rx) = unbounded();
         let writer = recorder::spawn_mp4(path, self.brand, pic.fps, pic.audio.clone(), pic.tracks.clone(), rx, self.status.clone(), label.clone(), opts);
-        self.inner.lock_ok().writers.push((label, writer));
+        self.inner.lock_ok().writers.push(((pic.order, at, p.proxy), label, writer));
         if pic.audio.is_some() {
             self.sound.join(tx.clone(), !pic.tracks.is_empty(), at);
         }
@@ -287,6 +325,7 @@ impl TakeFiles {
     fn made(&self, pic: &Picture, path: &Path, at: Ns, size: (u32, u32)) {
         let mut newest = pic.newest.lock_ok();
         let (was, carries_on) = std::mem::replace(&mut *newest, (path.to_path_buf(), true));
+        self.inner.lock_ok().made.insert(path.to_path_buf());
         if was == path {
             return;
         }
@@ -296,15 +335,22 @@ impl TakeFiles {
             let start = if f.crop.is_some() { f.start.max(at) } else { at };
             ExportFile { path: path.to_path_buf(), start, tc_frame: f.tc_frame.and(tc), width: size.0, height: size.1, ..f.clone() }
         };
-        let mut new = Vec::new();
-        for f in i.export.iter_mut().filter(|f| f.path == was) {
-            if !carries_on {
+        let (mut new, mut later) = (Vec::new(), Vec::new());
+        let waiting: Vec<bool> = i.export.iter().map(|f| waits(f, &i.export)).collect();
+        for (f, waiting) in i.export.iter_mut().zip(waiting).filter(|(f, _)| f.path == was) {
+            if waiting {
+                *f = moved(f);
+                later.push(f.clone());
+            } else if !carries_on {
                 *f = moved(f);
                 new.push(f.clone());
             } else if f.crop.is_none() || f.length.is_none() {
                 // (A close-up that has left the show stays with the old file.)
                 new.push(ExportFile { length: None, ..moved(f) });
             }
+        }
+        for f in later {
+            i.note(Entry::File(journal_file(&f)));
         }
         for f in new {
             i.note(Entry::File(journal_file(&f)));
@@ -350,6 +396,22 @@ impl TakeFiles {
             self.alert(text);
         }
     }
+
+    /// The same, for those that carried on with a slower encoder.
+    fn alert_slower(&self, text: String) {
+        if std::mem::replace(&mut self.inner.lock_ok().said_slower, true) {
+            self.log(LogLevel::Warning, text);
+        } else {
+            self.alert(text);
+        }
+    }
+}
+
+/// A close-up saved as a crop that joined while its wide camera's encoder
+/// was stopped: it's in the timelines from that camera's next file on (and
+/// not at all if there never is one).
+pub fn waits(f: &ExportFile, files: &[ExportFile]) -> bool {
+    f.crop.is_some() && files.iter().any(|w| w.crop.is_none() && w.path == f.path && w.length.is_some_and(|l| l <= f.start))
 }
 
 impl Inner {
@@ -360,6 +422,15 @@ impl Inner {
             (None, None) => {}
         }
     }
+}
+
+/// Which picture of its frame rate is at `t`, and when that one is.
+fn slot_at(t: Ns, fps: u32) -> i64 {
+    ((t as i128 * fps.max(1) as i128 + NS_PER_SEC as i128 / 2).div_euclid(NS_PER_SEC as i128)) as i64
+}
+
+fn slot_time(k: i64, fps: u32) -> Ns {
+    k * NS_PER_SEC / fps.max(1) as i64
 }
 
 fn secs(t: Ns) -> f64 {
@@ -398,6 +469,8 @@ struct PartState {
     to: Option<Sender<MuxMsg>>,
     end: Option<Ns>,
     over: bool,
+    /// The pictures its encoder has and hasn't handed over yet, by number.
+    inside: BTreeMap<i64, VideoFrame>,
 }
 
 /// How a file stops getting pictures.
@@ -420,8 +493,11 @@ impl Part {
         if let Some(c) = self.picture.clips.as_ref().filter(|_| !self.proxy) {
             c.push(&MuxMsg::Video(p.clone()));
         }
-        st.end = Some(st.end.unwrap_or(0).max(p.pts + NS_PER_SEC / self.picture.fps.max(1) as Ns));
-        // (Never before its start: some encoders round the times.)
+        // (By its number: some encoders round the times.)
+        let k = slot_at(p.pts, self.picture.fps);
+        st.end = Some(st.end.unwrap_or(0).max(slot_time(k + 1, self.picture.fps)));
+        st.inside.retain(|n, _| *n > k);
+        // (Never before its start.)
         p.pts = (p.pts - self.start).max(0);
         p.dts = (p.dts - self.start).max(0);
         let _ = st.to.get_or_insert_with(|| self.files.open(self)).send(MuxMsg::Video(p));
@@ -429,6 +505,16 @@ impl Part {
 
     fn made(&self) -> bool {
         self.st.lock_ok().end.is_some()
+    }
+
+    /// The encoder is being given `f`. (Not kept any longer than the encoder
+    /// has it: these can be a camera's own buffers.)
+    fn given(&self, f: &VideoFrame, pts: Ns) {
+        let mut st = self.st.lock_ok();
+        st.inside.insert(slot_at(pts, self.picture.fps), f.clone());
+        while st.inside.len() > KEPT {
+            st.inside.pop_first();
+        }
     }
 
     /// No more pictures: where they ended, if there were any.
@@ -482,6 +568,15 @@ pub struct Encoding {
     last_good: Option<VideoFrame>,
     warned_size: bool,
     now: Option<Running>,
+    /// What its last encoder ran on, and whether it stopped after starting
+    /// (rather than not starting).
+    ran_on: Option<&'static str>,
+    broke: bool,
+    /// Another one took over, and it's the processor's: to be said.
+    slower: bool,
+    /// Pictures its last encoder took with it, by number: the next one gets
+    /// them first.
+    again: BTreeMap<i64, VideoFrame>,
     /// Where the pictures in its files end so far.
     end: Ns,
     /// Its files so far.
@@ -512,6 +607,10 @@ impl Encoding {
             last_good: None,
             warned_size: false,
             now: None,
+            ran_on: None,
+            broke: false,
+            slower: false,
+            again: BTreeMap::new(),
             end: 0,
             made: Vec::new(),
             tries: 0,
@@ -544,17 +643,41 @@ impl Encoding {
 
     fn encode(&mut self, f: &VideoFrame, pts: Ns) -> Result<()> {
         if self.now.is_none() {
-            // The pictures the last encoder took with it are made up for with
-            // this one, so its files follow each other without a hole.
-            let from = if pts - self.end <= FILL { self.end.min(pts) } else { pts };
+            // First the pictures the last encoder took with it, so its files
+            // follow each other with none missing. (One that nobody has any
+            // more shows the one before it, or else the next.)
+            let fps = self.picture.fps;
+            let near = |t: &Ns| (0..=FILL).contains(&(pts - t));
+            let from = if pts - self.end <= FILL { self.end.min(pts) } else { self.again.keys().next().map(|k| slot_time(*k, fps)).filter(near).unwrap_or(pts) };
             self.start(f, from)?;
-            let fps = self.picture.fps.max(1) as i128;
-            let slot = |t: Ns| ((t as i128 * fps + NS_PER_SEC as i128 / 2) / NS_PER_SEC as i128) as i64;
-            for k in slot(from)..slot(pts) {
-                self.encode_one(f, k * NS_PER_SEC / fps as i64)?;
+            // (The device came back in another mode meanwhile: not those.)
+            self.again.retain(|_, a| (a.width, a.height) == (f.width, f.height));
+            for k in slot_at(from, fps)..slot_at(pts, fps) {
+                let a = self.again.range(..=k).next_back().or(self.again.first_key_value()).map(|(_, a)| a.clone());
+                self.encode_one(&a.unwrap_or_else(|| f.clone()), slot_time(k, fps))?;
             }
         }
-        self.encode_one(f, pts)
+        self.encode_one(f, pts)?;
+        self.again.clear();
+        Ok(())
+    }
+
+    /// Starts an encoder for a part. After one failed, "auto" gives the same
+    /// one a few tries by itself: the next on the list may be the
+    /// processor's, too slow for the rest of the show. Only then the others
+    /// (first, if it keeps starting and failing).
+    fn start_encoder(&self, part: &Arc<Part>) -> Result<encode::Started> {
+        let p = part.clone();
+        let sink = Arc::new(move |k| p.packet(k));
+        let (Some(was), true) = (self.ran_on, encode::is_auto(&self.settings.backend)) else { return encode::start_video(&self.settings, sink) };
+        let mut list = encode::auto_backends(&self.settings);
+        if self.tries <= SAME_AGAIN && self.tries > 0 {
+            list = vec![was];
+        } else if self.broke {
+            list.retain(|b| *b != was);
+            list.push(was);
+        }
+        encode::start_video_on(&self.settings, &list, sink)
     }
 
     fn start(&mut self, f: &VideoFrame, from: Ns) -> Result<()> {
@@ -563,12 +686,16 @@ impl Encoding {
         let pic = &self.picture;
         let file = if from == 0 && self.made.is_empty() { pic.first.clone() } else { self.files.name(&pic.stem, pic.clock + from) };
         let part = self.part(file.clone(), from, false, (f.width, f.height));
-        let p = part.clone();
-        match encode::create_video_noting(&self.settings, Arc::new(move |k| p.packet(k))) {
-            Ok((enc, note)) => {
+        match self.start_encoder(&part) {
+            Ok((enc, on, note)) => {
                 if let Some(note) = note {
                     self.files.log(LogLevel::Warning, format!("{}: {note}", pic.label));
                 }
+                if let Some(was) = self.ran_on.replace(on).filter(|was| *was != on) {
+                    self.files.log(LogLevel::Warning, format!("{}: made with {} from now on, not {}", pic.label, encode::describe_backend(on), encode::describe_backend(was)));
+                    self.slower |= encode::is_hardware(was);
+                }
+                self.slower &= !encode::is_hardware(on);
                 self.now = Some(Running { enc, part, since: Instant::now(), proxy: None, no_proxy: false });
                 Ok(())
             }
@@ -610,6 +737,7 @@ impl Encoding {
             f.clone()
         };
         let Some(now) = self.now.as_mut() else { return Ok(()) };
+        now.part.given(&f, pts);
         now.enc.encode(&f, pts, false)?;
         self.stats.encoded.fetch_add(1, Ordering::Relaxed);
         // The proxy never stops the real file: a problem just ends it.
@@ -618,7 +746,7 @@ impl Encoding {
             if let Some(now) = self.now.as_mut() {
                 now.no_proxy = true;
                 if let Some((enc, part)) = now.proxy.take() {
-                    let_go(enc);
+                    let_go([enc]);
                     part.finish(Ends::Failed);
                 }
             }
@@ -647,7 +775,15 @@ impl Encoding {
     /// Its encoder failed on the picture at `pts`: the file ends, and when to
     /// try again.
     fn failed(&mut self, e: anyhow::Error, pts: Ns, carry_on: bool) {
+        // Said before anything that may take a while.
+        let label = &self.picture.label;
+        let why = format!("{e:#}");
+        self.stats.failed.store(true, Ordering::Relaxed);
+        if self.outage.is_none() {
+            self.files.log(LogLevel::Error, format!("{label}: {why}"));
+        }
         let mut made = false;
+        self.broke = self.now.is_some();
         if let Some(now) = self.now.take() {
             if now.since.elapsed() >= RECOVERED {
                 (self.tries, self.short, self.said) = (0, 0, false);
@@ -655,13 +791,14 @@ impl Encoding {
             // (Let go of first: it may still hand over what it had. It isn't
             // asked to finish: a broken one can keep us waiting for that,
             // with live pictures coming in.)
-            let_go(now.enc);
-            let mut proxy = false;
-            if let Some((enc, part)) = now.proxy {
-                let_go(enc);
-                proxy = part.finish(Ends::Failed).is_some();
-            }
-            if let Some(end) = now.part.finish(Ends::Failed) {
+            let (small, small_part) = now.proxy.unzip();
+            let_go(std::iter::once(now.enc).chain(small));
+            let proxy = small_part.is_some_and(|p| p.finish(Ends::Failed).is_some());
+            // (What it had, over what the one before it left: those with a
+            // number in both were given to it.)
+            let ended = now.part.finish(Ends::Failed);
+            self.again.append(&mut std::mem::take(&mut now.part.st.lock_ok().inside));
+            if let Some(end) = ended {
                 made = true;
                 self.made.push(now.part.file.clone());
                 self.short += 1;
@@ -669,15 +806,15 @@ impl Encoding {
             } else if !proxy {
                 self.unused(&now.part.file);
             }
+            // (Those in its file, and this one, aren't needed again.)
+            let fps = self.picture.fps;
+            let (from, to) = (slot_at(self.end, fps), slot_at(pts, fps));
+            self.again.retain(|k, _| (from..to).contains(k));
         }
-        self.stats.failed.store(true, Ordering::Relaxed);
-        let label = &self.picture.label;
-        let why = format!("{e:#}");
         if self.outage.is_none() || made {
             self.stops += 1;
         }
         if self.outage.is_none() {
-            self.files.log(LogLevel::Error, format!("{label}: {why}"));
             // (Where its file ends; with none yet, here.)
             let at = if self.made.is_empty() { pts } else { self.end };
             self.first_stop.get_or_insert((self.picture.clock + at, why.clone()));
@@ -692,9 +829,11 @@ impl Encoding {
             self.over = Some(e);
             return;
         }
-        self.next_try = Some(Instant::now() + wait_before(self.tries));
+        // (The others are waiting: it's their turn now, before anything is said.)
+        let others = self.tries == SAME_AGAIN && self.ran_on.is_some() && encode::is_auto(&self.settings.backend) && encode::auto_backends(&self.settings).len() > 1;
+        self.next_try = Some(Instant::now() + if others { Duration::ZERO } else { wait_before(self.tries) });
         self.tries += 1;
-        if self.tries > SAY_AFTER && !std::mem::replace(&mut self.said, true) {
+        if self.tries > SAY_AFTER && !others && !std::mem::replace(&mut self.said, true) {
             self.files.alert(format!("{label} isn't being recorded: its encoder stopped ({why}) and won't start again yet. Cutaway keeps trying."));
         }
     }
@@ -707,10 +846,14 @@ impl Encoding {
         self.stats.failed.store(false, Ordering::Relaxed);
         self.missing += (part.start - out.at).max(0);
         let (label, file) = (&self.picture.label, &part.file);
+        let slower = std::mem::take(&mut self.slower);
         if self.said {
             self.files.log(LogLevel::Info, format!("{label}: recording again, in {file}"));
-        } else {
+        } else if !slower {
             self.files.alert_once(format!("The video encoder stopped ({label}), and recording carried on by itself in a new file: {file}"));
+        }
+        if slower {
+            self.files.alert_slower(format!("{label}: the graphics card's encoder stopped and wouldn't start again, so the processor makes this video now, in a new file: {file}. It may not keep up with several files or 4K. To use the graphics card again, stop the recording and start a new one."));
         }
     }
 
@@ -723,10 +866,10 @@ impl Encoding {
             if let Some((enc, _)) = now.proxy.as_mut() {
                 let _ = crate::util::guard("the proxy encoder", || enc.finish());
             }
-            let_go(now.enc);
             let how = || left.map_or(Ends::Recording, Ends::Left);
-            if let Some((enc, part)) = now.proxy.take() {
-                let_go(enc);
+            let (small, small_part) = now.proxy.take().unzip();
+            let_go(std::iter::once(now.enc).chain(small));
+            if let Some(part) = small_part {
                 part.finish(how());
             }
             if now.part.finish(how()).is_some() {
@@ -734,10 +877,16 @@ impl Encoding {
             }
         }
         let label = &self.picture.label;
-        if let (Some((at, why)), true) = (&self.first_stop, self.made.len() > 1) {
+        let gap = self.missing >= NS_PER_SEC / 2;
+        if let (Some((at, why)), true) = (&self.first_stop, self.made.len() > 1 || gap) {
             let times = if self.stops > 1 { format!("{} times, first ", self.stops) } else { String::new() };
-            let missing = if self.missing >= NS_PER_SEC / 2 { format!(". {:.0} s in between weren't recorded", secs(self.missing).max(1.0)) } else { String::new() };
-            self.files.problem(format!("{label}: its encoder stopped {times}{} into the recording ({why}), so it's in {} files: {}{missing}", clock_time(*at), self.made.len(), self.made.join(", ")));
+            let missing = secs(self.missing).max(1.0);
+            let stopped = format!("{label}: its encoder stopped {times}{} into the recording ({why})", clock_time(*at));
+            self.files.problem(match &self.made[..] {
+                // (It never got going until then.)
+                [one] => format!("{stopped}. The first {missing:.0} s weren't recorded, so its file starts after them: {one}"),
+                made => format!("{stopped}, so it's in {} files: {}{}", made.len(), made.join(", "), if gap { format!(". {missing:.0} s in between weren't recorded") } else { String::new() }),
+            });
         }
         // Still stopped at the end.
         let stopped = self.over.take().or_else(|| self.outage.take().map(|o| anyhow!("{}", o.why)));
@@ -753,12 +902,27 @@ impl Encoding {
     }
 }
 
-/// Lets go of an encoder (one that failed may do so again).
-fn let_go(enc: Box<dyn VideoEncoder>) {
-    let _ = crate::util::guard("the encoder", || {
-        drop(enc);
-        Ok(())
-    });
+/// Lets go of encoders (one that failed may do so again), each on a thread
+/// of its own and for `LET_GO` at most: a driver that hangs would keep this
+/// one, and with it the recording, waiting for ever.
+fn let_go(encoders: impl IntoIterator<Item = Box<dyn VideoEncoder>>) {
+    let (done, all_done) = unbounded::<()>();
+    for enc in encoders {
+        let done = done.clone();
+        let _ = std::thread::Builder::new().name("let go of an encoder".into()).spawn(move || {
+            // (Media Foundation is used from this thread now.)
+            #[cfg(windows)]
+            let _ = crate::platform::win::mf();
+            let _ = crate::util::guard("the encoder", || {
+                drop(enc);
+                Ok(())
+            });
+            drop(done);
+        });
+    }
+    drop(done);
+    // (It ends when they've all let go of their end.)
+    let _ = all_done.recv_timeout(LET_GO);
 }
 
 #[cfg(test)]
@@ -766,8 +930,9 @@ mod tests {
     use super::*;
     use crate::engine::encode::bad_encoder::{self, Bad};
     use crate::engine::encode::create_aac;
+    use crate::engine::decode::{create_video_decoder, DecoderSetup};
     use crate::engine::recorder::{spawn_audio, spawn_video, video_settings, Marker, Retimer};
-    use crate::media::demux::Mp4Reader;
+    use crate::media::demux::{Mp4Reader, TrackKind};
     use crate::media::{clock, AudioBlock, VideoCodec};
     use std::sync::atomic::AtomicI64;
 
@@ -777,10 +942,60 @@ mod tests {
         k * NS_PER_SEC / FPS as i64
     }
 
-    /// A picture that gets lighter as it goes.
+    /// Picture number `k`, which it shows as ten bars, light or dark (its
+    /// binary digits), so what's in a file can be told from its pictures.
     fn picture(k: i64, pts: Ns) -> VideoFrame {
         let (w, h) = (320, 180);
-        VideoFrame::new_nv12(w, h, pts, vec![(16 + k % 200) as u8; (w * h) as usize], vec![128; (w * h / 2) as usize], k as u64)
+        let row: Vec<u8> = (0..w).map(|x| if k >> (x / 32) & 1 == 1 { 200 } else { 40 }).collect();
+        VideoFrame::new_nv12(w, h, pts, row.repeat(h as usize), vec![128; (w * h / 2) as usize], k as u64)
+    }
+
+    /// The numbers of the pictures in a file, in the order they play.
+    fn numbers(p: &Path) -> Vec<i64> {
+        let mut r = Mp4Reader::open(p).unwrap_or_else(|e| panic!("{} won't open: {e:#}", p.display()));
+        let v = r.video().unwrap();
+        let TrackKind::Video(vc) = r.tracks[v].kind.clone() else { panic!() };
+        let mut dec = create_video_decoder(&DecoderSetup { codec: vc.codec, parameter_sets: vc.parameter_sets, width: vc.width, height: vc.height, output: (vc.width, vc.height) }).unwrap();
+        let mut out = Vec::new();
+        for i in 0..r.tracks[v].samples.len() {
+            let (pts, data) = (r.tracks[v].pts(i), r.read(v, i).unwrap());
+            dec.decode(&data, pts, &mut out).unwrap();
+        }
+        dec.flush(&mut out).unwrap();
+        out.sort_by_key(|f| f.pts);
+        let number = |f: &VideoFrame| {
+            let mut n = 0;
+            f.pixels.with_planes(|p| {
+                let row = &p.y[f.height as usize / 2 * p.y_stride..];
+                n = (0..10).filter(|b| row[((b * 2 + 1) * f.width / 20) as usize] > 120).map(|b| 1i64 << b).sum();
+            });
+            n
+        };
+        out.iter().map(number).collect()
+    }
+
+    /// How many pictures this computer's encoder keeps inside it before the
+    /// first comes out (none for the one on Linux, several for Windows' own).
+    fn keeps_back() -> i64 {
+        static KEEPS: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+        *KEEPS.get_or_init(|| {
+            let out = Arc::new(Mutex::new(0));
+            let o = out.clone();
+            let s = VideoSettings { width: 320, height: 180, ..video_settings(VideoCodec::H264, FPS, 900, "auto") };
+            let mut enc = encode::create_video(&s, Arc::new(move |_| *o.lock_ok() += 1)).unwrap();
+            for k in 0..60 {
+                enc.encode(&picture(k, slot(k)), slot(k), false).unwrap();
+            }
+            // (One that hands them over from another thread gets a moment.)
+            std::thread::sleep(Duration::from_millis(200));
+            let n = 60 - *out.lock_ok();
+            n
+        })
+    }
+
+    /// The Program's file that starts with picture `n`.
+    fn from(n: usize) -> String {
+        format!("Program (from {}).mp4", when(slot(n as i64)))
     }
 
     /// A take folder with a backup, on a time of day of 01:00:00.
@@ -855,6 +1070,22 @@ mod tests {
             out
         }
 
+        /// The rule for every file of a picture, whatever its encoders kept
+        /// inside them: each picture from `first` on is there once, in
+        /// order, and each file starts, on the timelines and in its
+        /// timecode, right where the one before ends. How many there are.
+        fn once_each(&self, first: i64) -> i64 {
+            let mut next = first;
+            for f in self.files.export() {
+                assert_eq!((f.start, f.tc_frame), (slot(next), Some(3600 * FPS + next as u32)), "{}", f.path.display());
+                let got = numbers(&f.path);
+                assert_eq!(got, (next..next + got.len() as i64).collect::<Vec<_>>(), "{}", f.path.display());
+                next += got.len() as i64;
+                assert!(f.length.is_none_or(|l| l == slot(next)), "{} ends at {:?}, not {}", f.path.display(), f.length, slot(next));
+            }
+            next - first
+        }
+
         /// What's in the take folder (not the proxies).
         fn on_disk(&self) -> usize {
             std::fs::read_dir(self.dir.join("take")).unwrap().filter(|e| e.as_ref().unwrap().path().is_file()).count()
@@ -921,76 +1152,91 @@ mod tests {
         (cfg, h)
     }
 
-    /// The encoder fails on the 41st picture, taking the three before it
-    /// with it. The file ends cleanly at the 37th, and the rest is in a
-    /// second one that starts right there: no picture is missing between
-    /// them, each has the sound for its own stretch, and the timelines, the
-    /// backup and the notes know of both.
+    /// The encoder fails on the 41st picture, with a few still inside it
+    /// (none, three, or four and handing over on its own thread as a graphics
+    /// card's does; and as many as this computer's keeps). The file ends
+    /// cleanly at the last one that came out, and the rest is in a second one
+    /// that starts right there: every picture is in one of them, once, each
+    /// has the sound for its own stretch, and the timelines, the backup and
+    /// the notes know of both.
     #[test]
     fn a_failed_encoder_carries_on_in_a_new_file() {
-        let rig = Rig::new("carries-on");
-        rig.files.opts.markers.lock_ok().push(Marker { at: slot(75), name: "News".into(), scene: "Wide".into(), clip: false });
-        bad_encoder::set(911, Bad { fails_after: vec![40], takes_with_it: 3, ..Default::default() });
-        let t0 = clock::now() - 20 * NS_PER_SEC;
-        let t1 = Arc::new(AtomicI64::new(t0 + slot(100)));
-        let (cfg, sound) = mix(&rig, t0, &t1, 128, clicks(t0, 4.5, &[1.0, 3.0]));
-        // (Recording until all the pictures are in.)
-        let video_t1 = Arc::new(AtomicI64::new(i64::MAX));
-        let (tx, rx) = unbounded();
-        let stats = Arc::new(VideoStats::default());
-        let job = spawn_video(rig.program(Some(cfg)), rig.files.clone(), rx, video_settings(VideoCodec::H264, FPS, 911, "auto"), Some(Retimer::new(t0, FPS, 0)), t0, video_t1.clone(), stats.clone(), None);
-        for k in 0..100 {
-            tx.send(picture(k, t0 + slot(k))).unwrap();
-        }
-        let begun = Instant::now();
-        while stats.encoded.load(Ordering::Relaxed) < 103 {
-            assert!(begun.elapsed() < Duration::from_secs(60), "{} encoded", stats.encoded.load(Ordering::Relaxed));
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        video_t1.store(t0 + slot(100), Ordering::Relaxed);
-        drop(tx);
-        job.join().unwrap().unwrap();
-        sound.join().unwrap().unwrap();
-        assert!(!stats.failed.load(Ordering::Relaxed), "it's recording again");
-        assert_eq!(bad_encoder::started(911), 2);
+        for (kbps, inside, on_a_thread) in [(911, 3, false), (931, 0, false), (932, 4, false), (933, 4, true)] {
+            let rig = Rig::new(&format!("carries-on-{kbps}"));
+            rig.files.opts.markers.lock_ok().push(Marker { at: slot(75), name: "News".into(), scene: "Wide".into(), clip: false });
+            bad_encoder::set(kbps, Bad { fails_after: vec![40], takes_with_it: inside, on_a_thread, ..Default::default() });
+            let t0 = clock::now() - 20 * NS_PER_SEC;
+            let t1 = Arc::new(AtomicI64::new(t0 + slot(100)));
+            let (cfg, sound) = mix(&rig, t0, &t1, 128, clicks(t0, 4.5, &[0.6, 3.0]));
+            // (Recording until all the pictures are in.)
+            let video_t1 = Arc::new(AtomicI64::new(i64::MAX));
+            let (tx, rx) = unbounded();
+            let stats = Arc::new(VideoStats::default());
+            let job = spawn_video(rig.program(Some(cfg)), rig.files.clone(), rx, video_settings(VideoCodec::H264, FPS, kbps, "auto"), Some(Retimer::new(t0, FPS, 0)), t0, video_t1.clone(), stats.clone(), None);
+            for k in 0..100 {
+                tx.send(picture(k, t0 + slot(k))).unwrap();
+            }
+            let begun = Instant::now();
+            while stats.encoded.load(Ordering::Relaxed) < 100 + inside as u64 || !tx.is_empty() || stats.backlog.load(Ordering::Relaxed) > 0 {
+                assert!(begun.elapsed() < Duration::from_secs(60), "{} encoded", stats.encoded.load(Ordering::Relaxed));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            video_t1.store(t0 + slot(100), Ordering::Relaxed);
+            drop(tx);
+            job.join().unwrap().unwrap();
+            sound.join().unwrap().unwrap();
+            assert!(!stats.failed.load(Ordering::Relaxed), "it's recording again");
+            assert_eq!(bad_encoder::started(kbps), 2);
 
-        let second = "Program (from 00-00-01).mp4";
-        assert_eq!(rig.close(), [("Program.mp4".to_string(), 37), (second.to_string(), 63)]);
-        let x = rig.files.export();
-        assert_eq!(x.iter().map(|f| (name_of(&f.path), f.start, f.length)).collect::<Vec<_>>(), [("Program.mp4".to_string(), 0, Some(slot(37))), (second.to_string(), slot(37), None)]);
-        assert_eq!(x[1].tc_frame, Some(3600 * FPS + 37), "stamped with when it starts");
-        // Said once on screen; the notes say what's where.
-        let said = rig.alerts();
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].contains("recording carried on by itself in a new file: Program (from 00-00-01).mp4"), "{said:?}");
-        let notes = rig.files.take_problems();
-        assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].starts_with("Program: its encoder stopped 00:00:01 into the recording") && notes[0].ends_with("so it's in 2 files: Program.mp4, Program (from 00-00-01).mp4"), "{notes:?}");
-        // Each click is in the file for its moment, where the picture is.
-        for (file, frames, click) in [("Program.mp4", 37, 1.0), (second, 63, 3.0 - 37.0 / 25.0)] {
-            let p = rig.dir.join("take").join(file);
-            let long = crate::media::mp4::duration_secs(&p).unwrap();
-            assert!((long - secs(slot(frames))).abs() < 0.002, "{file}: {long} s for {frames} pictures");
-            let Some(heard) = sound_of(&p) else { continue };
-            assert!((heard.len() as f64 / 48_000.0 - long).abs() < 0.03, "{file}: {} of sound for {long} s of picture", heard.len());
-            let peak = heard.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-            assert!(peak > 0.2, "{file}: no click ({peak})");
-            let loud: Vec<usize> = (0..heard.len()).filter(|&i| heard[i].abs() > peak / 2.0).collect();
-            let at = |i: usize| i as f64 / 48_000.0;
-            assert!((at(loud[0]) - click).abs() < 0.002 && at(*loud.last().unwrap()) - click < 0.005, "{file}: the click at {} to {}, not {click}", at(loud[0]), at(*loud.last().unwrap()));
+            let got = rig.close();
+            let n = got[0].1;
+            assert!((20..=40 - inside).contains(&n), "{got:?}");
+            if cfg!(not(any(target_os = "macos", windows))) {
+                assert_eq!(n, 40 - inside, "up to the last one that came out");
+            }
+            let second = from(n);
+            assert_eq!(got, [("Program.mp4".to_string(), n), (second.clone(), 100 - n)]);
+            assert_eq!(rig.once_each(0), 100);
+            let x = rig.files.export();
+            assert_eq!(x.iter().map(|f| (name_of(&f.path), f.start, f.length)).collect::<Vec<_>>(), [("Program.mp4".to_string(), 0, Some(slot(n as i64))), (second.clone(), slot(n as i64), None)]);
+            // Said once on screen; the notes say what's where.
+            let said = rig.alerts();
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(said[0].contains(&format!("recording carried on by itself in a new file: {second}")), "{said:?}");
+            let notes = rig.files.take_problems();
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].starts_with(&format!("Program: its encoder stopped {} into the recording", clock_time(slot(n as i64)))) && notes[0].ends_with(&format!("so it's in 2 files: Program.mp4, {second}")), "{notes:?}");
+            // Each click is in the file for its moment, where the picture is.
+            for (file, frames, click) in [("Program.mp4", n, 0.6), (&second, 100 - n, 3.0 - n as f64 / 25.0)] {
+                let p = rig.dir.join("take").join(file);
+                let long = crate::media::mp4::duration_secs(&p).unwrap();
+                assert!((long - secs(slot(frames as i64))).abs() < 0.002, "{file}: {long} s for {frames} pictures");
+                let Some(heard) = sound_of(&p) else { continue };
+                assert!((heard.len() as f64 / 48_000.0 - long).abs() < 0.03, "{file}: {} of sound for {long} s of picture", heard.len());
+                let peak = heard.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                assert!(peak > 0.2, "{file}: no click ({peak})");
+                let loud: Vec<usize> = (0..heard.len()).filter(|&i| heard[i].abs() > peak / 2.0).collect();
+                let at = |i: usize| i as f64 / 48_000.0;
+                assert!((at(loud[0]) - click).abs() < 0.002 && at(*loud.last().unwrap()) - click < 0.005, "{file}: the click at {} to {}, not {click}", at(loud[0]), at(*loud.last().unwrap()));
+            }
+            // The time of day in the second file itself.
+            if let Ok(o) = std::process::Command::new("ffprobe").args(["-v", "error", "-show_entries", "stream_tags=timecode", "-of", "csv=p=0"]).arg(rig.dir.join("take").join(&second)).output() {
+                let want = format!("01:00:0{}:{:02}", n / 25, n % 25);
+                assert!(String::from_utf8_lossy(&o.stdout).contains(&want), "{want} in {}", String::from_utf8_lossy(&o.stdout));
+            }
+            // Chapters count from each file's own start.
+            let part = |m: &str, start: Ns| recorder::file_chapters(&rig.files.opts.markers.lock_ok(), start).iter().any(|c| c.0 == slot(75 - n as i64) && c.1 == m);
+            assert!(part("News", slot(n as i64)));
         }
-        // Chapters count from each file's own start.
-        let part = |m: &str, start: Ns| recorder::file_chapters(&rig.files.opts.markers.lock_ok(), start).iter().any(|c| c.0 == slot(38) && c.1 == m);
-        assert!(part("News", slot(37)));
     }
 
     /// An encoder that crashes (rather than say what's wrong) is no
     /// different, and neither is one that fails before its first picture.
     #[test]
     fn a_crash_in_the_encoder_carries_on_too() {
-        for (kbps, after) in [(912, 10u32), (913, 0)] {
-            let rig = Rig::new(&format!("crash-{after}"));
-            bad_encoder::set(kbps, Bad { fails_after: vec![after], panics: true, ..Default::default() });
+        for (kbps, after, inside) in [(912, 10 + keeps_back(), 0), (934, 14 + keeps_back(), 4), (913, 0, 0)] {
+            let rig = Rig::new(&format!("crash-{kbps}"));
+            bad_encoder::set(kbps, Bad { fails_after: vec![after as u32], takes_with_it: inside, panics: true, ..Default::default() });
             let (mut e, stats) = rig.encoding(rig.program(None), kbps);
             for k in 0..50 {
                 e.frame(&picture(k, slot(k)), slot(k), true);
@@ -1001,8 +1247,11 @@ mod tests {
                 assert_eq!(got, [("Program.mp4".to_string(), 50)], "nothing was in it, so its name is used again");
                 assert_eq!(rig.files.export().len(), 1);
             } else {
-                assert_eq!(got, [("Program.mp4".to_string(), 10), ("Program (from 00-00-00).mp4".to_string(), 40)]);
+                let n = got[0].1;
+                assert!((1..=after as usize).contains(&n), "{got:?}");
+                assert_eq!(got, [("Program.mp4".to_string(), n), (from(n), 50 - n)]);
             }
+            assert_eq!(rig.once_each(0), 50);
             assert!(!stats.failed.load(Ordering::Relaxed));
         }
     }
@@ -1011,37 +1260,41 @@ mod tests {
     /// short files, says so once, and each of them plays.
     #[test]
     fn a_broken_encoder_doesnt_fill_the_folder() {
-        let rig = Rig::new("broken");
-        bad_encoder::set(914, Bad { always: Some(3), ..Default::default() });
-        let (mut e, stats) = rig.encoding(rig.program(None), 914);
-        let begun = Instant::now();
-        let mut k = 0;
-        while e.over.is_none() {
-            assert!(begun.elapsed() < Duration::from_secs(60));
-            e.frame(&picture(k, slot(k)), slot(k), true);
-            k += 1;
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        // (And no more once it has given up.)
-        for k in k..k + 200 {
-            e.frame(&picture(k, slot(k)), slot(k), true);
-        }
-        assert!(stats.failed.load(Ordering::Relaxed), "the health panel says so");
-        let err = format!("{:#}", e.finish(None).unwrap_err());
-        assert!(err.contains("its encoder stopped before the end (the driver was reset)"), "{err}");
-        let got = rig.close();
-        assert_eq!(got.len(), MOST_SHORT as usize, "{got:?}");
-        assert!(got.iter().all(|f| f.1 >= 3), "{got:?}");
-        assert_eq!(rig.on_disk(), MOST_SHORT as usize, "nothing else was left there");
-        assert_eq!(got.iter().map(|f| &f.0).collect::<HashSet<_>>().len(), got.len(), "a name each");
-        let said = rig.alerts();
-        assert_eq!(said.iter().filter(|a| a.contains("Program has stopped recording")).count(), 1, "{said:?}");
-        assert!(said.len() <= 3, "{said:?}");
-        // The timelines have each where it was.
-        let x = rig.files.export();
-        assert_eq!(x.len(), got.len());
-        for w in x.windows(2) {
-            assert!(w[0].start < w[1].start && w[0].length.unwrap() <= w[1].start, "{x:?}");
+        for (kbps, inside) in [(914, 0), (935, 4)] {
+            let rig = Rig::new(&format!("broken-{inside}"));
+            // (Three pictures come out of each. One that fails before its
+            // first leaves no file, so it's tried again for as long as it takes.)
+            bad_encoder::set(kbps, Bad { always: Some((3 + inside + keeps_back()) as u32), takes_with_it: inside as usize, ..Default::default() });
+            let (mut e, stats) = rig.encoding(rig.program(None), kbps);
+            let begun = Instant::now();
+            let mut k = 0;
+            while e.over.is_none() {
+                assert!(begun.elapsed() < Duration::from_secs(60));
+                e.frame(&picture(k, slot(k)), slot(k), true);
+                k += 1;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // (And no more once it has given up.)
+            for k in k..k + 200 {
+                e.frame(&picture(k, slot(k)), slot(k), true);
+            }
+            assert!(stats.failed.load(Ordering::Relaxed), "the health panel says so");
+            let err = format!("{:#}", e.finish(None).unwrap_err());
+            assert!(err.contains("its encoder stopped before the end (the driver was reset)"), "{err}");
+            let got = rig.close();
+            assert_eq!(got.len(), MOST_SHORT as usize, "{got:?}");
+            assert!(got.iter().all(|f| f.1 >= 3), "{got:?}");
+            assert_eq!(rig.on_disk(), MOST_SHORT as usize, "nothing else was left there");
+            assert_eq!(got.iter().map(|f| &f.0).collect::<HashSet<_>>().len(), got.len(), "a name each");
+            let said = rig.alerts();
+            assert_eq!(said.iter().filter(|a| a.contains("Program has stopped recording")).count(), 1, "{said:?}");
+            assert!(said.len() <= 3, "{said:?}");
+            // The timelines have each where it was.
+            let x = rig.files.export();
+            assert_eq!(x.len(), got.len());
+            for w in x.windows(2) {
+                assert!(w[0].start < w[1].start && w[0].length.unwrap() <= w[1].start, "{x:?}");
+            }
         }
     }
 
@@ -1050,7 +1303,7 @@ mod tests {
     #[test]
     fn failures_far_apart_each_carry_on() {
         let rig = Rig::new("far-apart");
-        bad_encoder::set(915, Bad { always: Some(5), ..Default::default() });
+        bad_encoder::set(915, Bad { always: Some((7 + keeps_back()) as u32), takes_with_it: 2, ..Default::default() });
         let (mut e, _) = rig.encoding(rig.program(None), 915);
         let Some(long_ago) = Instant::now().checked_sub(RECOVERED) else { return };
         let mut k = 0;
@@ -1063,11 +1316,12 @@ mod tests {
             k += 1;
         }
         assert!(e.finish(None).is_err());
-        let got = rig.close();
+        rig.files.sound.close();
+        let got: Vec<String> = rig.files.take_writers().into_iter().map(|(_, w)| name_of(&w.join().unwrap().unwrap().path)).collect();
         assert_eq!(got.len(), MOST_FILES);
-        // Not one picture missing up to there.
-        assert_eq!(got.iter().map(|f| f.1).sum::<usize>(), k as usize - 1);
-        assert!(got.iter().any(|f| f.0 == "Program (from 00-00-01)_2.mp4"), "two in one second: {got:?}");
+        // Not one picture missing up to the end of the last file.
+        assert!(rig.once_each(0) >= k - 1 - 2 - keeps_back());
+        assert!(got.iter().any(|f| f == "Program (from 00-00-01)_2.mp4"), "two in one second: {got:?}");
     }
 
     /// No encoder will start for a while: no empty files, it's said once
@@ -1075,7 +1329,8 @@ mod tests {
     #[test]
     fn an_encoder_that_wont_start_is_tried_again() {
         let rig = Rig::new("refused");
-        bad_encoder::set(916, Bad { fails_after: vec![10], refuses: 5, ..Default::default() });
+        let first = 10 + keeps_back();
+        bad_encoder::set(916, Bad { fails_after: vec![first as u32], refuses: 5, ..Default::default() });
         let (mut e, stats) = rig.encoding(rig.program(None), 916);
         let begun = Instant::now();
         let mut k = 0;
@@ -1083,9 +1338,9 @@ mod tests {
         while after < 20 {
             assert!(begun.elapsed() < Duration::from_secs(60));
             e.frame(&picture(k, slot(k)), slot(k), true);
-            if k > 10 && e.outage.is_none() {
+            if k > first && e.outage.is_none() {
                 after += 1;
-            } else if k > 10 {
+            } else if k > first {
                 assert!(stats.failed.load(Ordering::Relaxed));
             }
             k += 1;
@@ -1097,9 +1352,13 @@ mod tests {
         e.finish(None).unwrap();
         let got = rig.close();
         assert_eq!((got.len(), rig.on_disk()), (2, 2), "{got:?}");
-        assert_eq!(got[0].1, 10);
+        let n = got[0].1 as i64;
+        assert!((1..=first).contains(&n), "{got:?}");
         let x = rig.files.export();
-        assert_eq!((x[0].length, x[1].start), (Some(slot(10)), slot(k - got[1].1 as i64)), "the gap is a gap");
+        assert_eq!((x[0].length, x[1].start), (Some(slot(n)), slot(k - got[1].1 as i64)), "the gap is a gap");
+        assert_eq!(numbers(&x[0].path), (0..n).collect::<Vec<_>>());
+        // (A picture's number starts again after 1023.)
+        assert_eq!(numbers(&x[1].path), (k - got[1].1 as i64..k).map(|k| k % 1024).collect::<Vec<_>>());
         let said = rig.alerts();
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("Program isn't being recorded: its encoder stopped") && said[0].ends_with("Cutaway keeps trying."), "{said:?}");
@@ -1107,18 +1366,139 @@ mod tests {
         assert!(notes[0].contains("s in between weren't recorded"), "{notes:?}");
     }
 
+    /// On Automatic, the encoder that failed is given a few seconds (a
+    /// graphics driver that was reset is soon back) before another takes
+    /// over: the processor's might not keep up for the rest of the show.
+    #[test]
+    fn the_encoder_that_failed_is_tried_again_before_another() {
+        let rig = Rig::new("same-again");
+        bad_encoder::set(936, Bad { kinds: vec!["nvenc", "mf-sw"], fails_after: vec![(10 + keeps_back()) as u32], refuses: 2, ..Default::default() });
+        let (mut e, _) = rig.encoding(rig.program(None), 936);
+        let begun = Instant::now();
+        let mut k = 0;
+        while bad_encoder::ran(936).len() < 2 || e.outage.is_some() {
+            assert!(begun.elapsed() < Duration::from_secs(60));
+            e.frame(&picture(k % 1000, slot(k)), slot(k), true);
+            k += 1;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        e.finish(None).unwrap();
+        assert_eq!(bad_encoder::ran(936), ["nvenc", "nvenc"]);
+        assert_eq!(rig.close().len(), 2);
+        let said = rig.alerts();
+        assert!(said.len() == 1 && !said[0].contains("processor"), "{said:?}");
+    }
+
+    /// When it stays broken, whether it won't start or starts and fails each
+    /// time, the next one takes over, and it's said on screen when that's
+    /// the processor's.
+    #[test]
+    fn another_encoder_takes_over_when_it_stays_broken() {
+        let keeps = keeps_back() as u32;
+        let wont_start = Bad { fails_after: vec![10 + keeps], refuses: 1_000_000, ..Default::default() };
+        let wont_last = Bad { always: Some(3 + keeps), ..Default::default() };
+        for (kbps, bad, ran) in [(937, wont_start, vec!["nvenc", "mf-sw"]), (938, wont_last, vec!["nvenc", "nvenc", "nvenc", "nvenc", "mf-sw"])] {
+            let rig = Rig::new(&format!("takes-over-{kbps}"));
+            bad_encoder::set(kbps, Bad { kinds: vec!["nvenc", "mf-sw"], ..bad });
+            let (mut e, stats) = rig.encoding(rig.program(None), kbps);
+            let begun = Instant::now();
+            let mut k = 0;
+            while bad_encoder::ran(kbps).last() != Some(&"mf-sw") || e.outage.is_some() {
+                assert!(begun.elapsed() < Duration::from_secs(60), "{:?}", bad_encoder::ran(kbps));
+                e.frame(&picture(k % 1000, slot(k)), slot(k), true);
+                k += 1;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            for k in k..k + 30 {
+                e.frame(&picture(k % 1000, slot(k)), slot(k), true);
+            }
+            assert!(!stats.failed.load(Ordering::Relaxed));
+            e.finish(None).unwrap();
+            assert_eq!(bad_encoder::ran(kbps), ran);
+            assert_eq!(rig.close().len(), ran.len());
+            let said = rig.alerts();
+            assert_eq!(said.iter().filter(|a| a.contains("the processor") && a.contains("Program")).count(), 1, "{said:?}");
+            assert!(!said.iter().any(|a| a.contains("isn't being recorded")), "it is: {said:?}");
+        }
+    }
+
+    /// A broken encoder that never comes back from being let go of (its
+    /// driver hangs) is said first, and the picture carries on without it.
+    #[test]
+    fn an_encoder_that_hangs_as_its_let_go_of_doesnt_stop_the_picture() {
+        let rig = Rig::new("hangs");
+        let (mut e, stats) = rig.encoding(rig.program(None), 939);
+        let (free, held) = unbounded::<()>();
+        let (status, seen) = (rig.status.clone(), Arc::new(Mutex::new(None)));
+        let (st, sn) = (stats.clone(), seen.clone());
+        let hang = Arc::new(move || {
+            // (Only the first: what's known by the time it hangs.)
+            if sn.lock_ok().is_some() {
+                return;
+            }
+            let logged = status.lock_ok().log.iter().any(|l| format!("{l:?}").contains("Program: the driver was reset"));
+            *sn.lock_ok() = Some((st.failed.load(Ordering::Relaxed), logged));
+            let _ = held.recv_timeout(Duration::from_secs(120));
+        });
+        let after = 10 + keeps_back();
+        bad_encoder::set(939, Bad { fails_after: vec![after as u32], takes_with_it: 2, dropped: Some(hang), ..Default::default() });
+        let begun = Instant::now();
+        for k in 0..after + 20 {
+            e.frame(&picture(k, slot(k)), slot(k), true);
+        }
+        e.finish(None).unwrap();
+        assert!(begun.elapsed() < Duration::from_secs(60), "it didn't wait for it: {:?}", begun.elapsed());
+        assert_eq!(*seen.lock_ok(), Some((true, true)), "said, and in the health panel, before it was let go of");
+        assert_eq!(rig.close().len(), 2);
+        assert_eq!(rig.once_each(0), after + 20);
+        drop(free);
+    }
+
+    /// The Program's encoder only starts a few seconds in, so its one file
+    /// starts late: the notes say what's missing.
+    #[test]
+    fn one_file_that_starts_late_is_in_the_notes() {
+        let rig = Rig::new("starts-late");
+        bad_encoder::set(940, Bad { refuses_first: 3, ..Default::default() });
+        let (mut e, _) = rig.encoding(rig.program(None), 940);
+        let begun = Instant::now();
+        let mut k = 0;
+        while e.now.is_none() {
+            assert!(begun.elapsed() < Duration::from_secs(60));
+            e.frame(&picture(k % 1000, slot(k)), slot(k), true);
+            k += 1;
+            if k % 50 == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let start = k - 1;
+        for k in k..k + 20 {
+            e.frame(&picture(k % 1000, slot(k)), slot(k), true);
+        }
+        e.finish(None).unwrap();
+        let file = from(start as usize);
+        assert_eq!(rig.close(), [(file.clone(), 21)]);
+        let notes = rig.files.take_problems();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        let gap = secs(slot(start)).round();
+        assert!(notes[0].starts_with("Program: its encoder stopped 00:00:00 into the recording (no encoder is free)") && notes[0].contains(&format!("{gap:.0} s")) && notes[0].contains(&file), "{notes:?}");
+    }
+
     /// Stop has been pressed: the last pictures don't start another file.
     #[test]
     fn no_new_file_starts_once_stop_is_pressed() {
         let rig = Rig::new("stopping");
-        bad_encoder::set(917, Bad { fails_after: vec![10], ..Default::default() });
+        let after = 10 + keeps_back();
+        bad_encoder::set(917, Bad { fails_after: vec![after as u32], ..Default::default() });
         let (mut e, _) = rig.encoding(rig.program(None), 917);
-        for k in 0..20 {
-            e.frame(&picture(k, slot(k)), slot(k), k < 8);
+        for k in 0..after + 10 {
+            e.frame(&picture(k, slot(k)), slot(k), k < after - 2);
         }
         let err = format!("{:#}", e.finish(None).unwrap_err());
         assert!(err.ends_with("The last file plays up to there"), "{err}");
-        assert_eq!(rig.close(), [("Program.mp4".to_string(), 10)]);
+        let got = rig.close();
+        assert!(got.len() == 1 && got[0].0 == "Program.mp4" && (1..=after).contains(&(got[0].1 as i64)), "{got:?}");
+        assert_eq!(rig.once_each(0), got[0].1 as i64);
         assert!(rig.alerts().is_empty());
     }
 
@@ -1162,9 +1542,12 @@ mod tests {
                 assert!(w.problem.is_none(), "{label}: {:?}", w.problem);
             }
             assert_eq!(bad_encoder::started(kbps), 2);
-            let second = "Program (from 00-00-02).mp4";
-            assert_eq!((pictures(&backup.join("Program.mp4")), pictures(&backup.join(second))), (57, 63));
-            for (file, from, click) in [("Program.mp4", 0, 1.0), (second, 57, 3.5)] {
+            let n = pictures(&backup.join("Program.mp4"));
+            assert!((40..=57).contains(&n), "{n}");
+            let second = &from(n);
+            assert_eq!((pictures(&backup.join("Program.mp4")), pictures(&backup.join(second))), (n, 120 - n));
+            assert_eq!([numbers(&backup.join("Program.mp4")), numbers(&backup.join(second))].concat(), (0..120).collect::<Vec<_>>());
+            for (file, from, click) in [("Program.mp4", 0, 1.0), (second, n as i64, 3.5)] {
                 let Some(heard) = sound_of(&backup.join(file)) else { continue };
                 let loud = heard.iter().position(|v| v.abs() > 0.2).unwrap_or_else(|| panic!("{file}: no click"));
                 assert!((loud as f64 / 48_000.0 - (click - secs(slot(from)))).abs() < 0.003, "{file}: its click is at {loud}");
@@ -1175,7 +1558,7 @@ mod tests {
             assert!(drives.short_backups().is_empty() && drives.unmended().is_empty());
             let ended = drives.ended();
             assert!(ended.len() == 2 && ended.iter().all(|f| f.copy.is_some()), "{ended:?}");
-            assert_eq!(rig.files.export().iter().map(|f| (name_of(&f.path), f.start)).collect::<Vec<_>>(), [("Program.mp4".to_string(), 0), (second.to_string(), slot(57))]);
+            assert_eq!(rig.files.export().iter().map(|f| (name_of(&f.path), f.start)).collect::<Vec<_>>(), [("Program.mp4".to_string(), 0), (second.to_string(), slot(n as i64))]);
             assert!(rig.status.lock_ok().rec_failed.is_none());
         }
     }
@@ -1185,18 +1568,28 @@ mod tests {
     #[test]
     fn proxies_follow_into_the_new_file() {
         let rig = Rig::new("proxies");
-        bad_encoder::set(918, Bad { fails_after: vec![10], ..Default::default() });
-        bad_encoder::set(919, Bad { fails_after: vec![100, 5], ..Default::default() });
+        let keeps = keeps_back();
+        bad_encoder::set(918, Bad { fails_after: vec![(10 + keeps) as u32], ..Default::default() });
+        bad_encoder::set(919, Bad { fails_after: vec![200, (5 + keeps) as u32], ..Default::default() });
         let proxy = ProxyJob { settings: video_settings(VideoCodec::H264, FPS, 919, "auto"), factor: 2 };
         let mut e = Encoding::new(rig.files.clone(), rig.program(None), video_settings(VideoCodec::H264, FPS, 918, "auto"), Some(proxy), Default::default());
-        for k in 0..30 {
+        for k in 0..30 + keeps {
             e.frame(&picture(k, slot(k)), slot(k), true);
         }
         e.finish(None).unwrap();
         let mut got = rig.close();
-        got.sort();
-        let want = [("Program (from 00-00-00).mp4", 20), ("Program.mp4", 10), ("Proxies/Program (from 00-00-00).mp4", 5), ("Proxies/Program.mp4", 10)];
-        assert_eq!(got, want.map(|(n, k)| (n.to_string(), k)));
+        got.sort_by_key(|f| (f.0.starts_with("Proxies/"), f.0.contains("(from")));
+        let n = got[0].1;
+        assert!((1..=10 + keeps as usize).contains(&n), "{got:?}");
+        assert_eq!(got.iter().map(|f| f.0.clone()).collect::<Vec<_>>(), ["Program.mp4".to_string(), from(n), format!("Proxies/Program.mp4"), format!("Proxies/{}", from(n))]);
+        assert_eq!(rig.once_each(0), 30 + keeps);
+        // Each is as far along as the file it stands in for: the first to its
+        // end, the second until its own encoder failed.
+        let small = |f: &str| numbers(&rig.dir.join("take/Proxies").join(f));
+        assert_eq!(small("Program.mp4"), (0..n as i64).collect::<Vec<_>>());
+        let second = small(&from(n));
+        assert!((1..=5 + keeps as usize).contains(&second.len()), "{got:?}");
+        assert_eq!(second, (n as i64..n as i64 + second.len() as i64).collect::<Vec<_>>());
         assert_eq!(rig.files.export().len(), 2, "the timelines use the full-size ones");
     }
 
@@ -1233,18 +1626,19 @@ mod tests {
         assert!(rig.status.lock_ok().log.iter().any(|l| format!("{l:?}").contains("its file starts 00:09:58 into the recording")));
     }
 
-    /// A moment late (they often are) is filled as before, and one that
-    /// never comes makes no file and says so.
+    /// A moment late (they often are) is filled as before. Any later, and
+    /// the file starts with the first picture. One that never comes makes no
+    /// file and says so.
     #[test]
     fn a_camera_a_moment_late_keeps_the_whole_length() {
         let rig = Rig::new("moment");
         let t0 = clock::now() - 10 * NS_PER_SEC;
         let mut jobs = Vec::new();
-        for (stem, frames) in [("ISO_01_Cam", 30), ("ISO_02_Off", 0)] {
+        for (stem, from, frames) in [("ISO_01_Cam", 20, 30), ("ISO_02_Off", 0, 0), ("ISO_03_Slow", 26, 24)] {
             let t1 = Arc::new(AtomicI64::new(t0 + slot(50)));
             let (tx, rx) = unbounded();
             for k in 0..frames {
-                tx.send(picture(k, t0 + slot(20 + k))).unwrap();
+                tx.send(picture(k, t0 + slot(from + k))).unwrap();
             }
             drop(tx);
             jobs.push(spawn_video(rig.record(stem, Some(1), None), rig.files.clone(), rx, video_settings(VideoCodec::H264, FPS, 700, "auto"), Some(Retimer::new(t0, FPS, 0).from_first_picture()), t0, t1, Default::default(), None));
@@ -1252,12 +1646,14 @@ mod tests {
         for j in jobs {
             j.join().unwrap().unwrap();
         }
-        assert_eq!(rig.close(), [("ISO_01_Cam.mp4".to_string(), 50)]);
+        let mut got = rig.close();
+        got.sort();
+        assert_eq!(got, [("ISO_01_Cam.mp4".to_string(), 50), ("ISO_03_Slow (from 00-00-01).mp4".to_string(), 24)]);
         assert_eq!(rig.files.take_problems(), ["ISO_02_Off: no video arrived, so no file was written"]);
-        assert_eq!(rig.on_disk(), 1);
+        assert_eq!(rig.on_disk(), 2);
     }
 
-    /// The sound's encoder fails twice, once with a wait before it's back.
+    /// The sound's encoder fails twice, or once with a wait before it's back.
     /// Nothing is lost and nothing moves: the files have the same sound as
     /// when it never failed.
     #[test]
@@ -1281,21 +1677,28 @@ mod tests {
             assert_eq!(rig.close(), [("Program.mp4".to_string(), 100)]);
             let p = rig.dir.join("take").join("Program.mp4");
             let r = Mp4Reader::open(&p).unwrap();
+            assert!(!rig.files.sound.silent.load(Ordering::Relaxed));
             (r.tracks[r.audio().unwrap()].samples.len(), sound_of(&p), rig.files.take_problems(), rig.alerts())
         };
         let (n, good, notes, _) = made(191, None);
         assert!(notes.is_empty());
-        let (m, got, notes, said) = made(193, Some(Bad { fails_after: vec![100, 50], refuses: 1, ..Default::default() }));
-        assert_eq!(m, n, "the same number of sound frames");
-        assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].starts_with("The mix: its encoder stopped 00:00:01 into the recording") && notes[0].contains("started again, and nothing was lost"), "{notes:?}");
-        assert!(said.is_empty(), "nothing to do about it: {said:?}");
-        let (Some(good), Some(got)) = (good, got) else { return };
-        assert_eq!(got.len(), good.len());
-        // (Both are close to the tone; the same to within an encoder's own error.)
-        let worst = good.iter().zip(&got).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        let loudest = good.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-        assert!(worst < loudest * 0.1, "{worst} apart, of {loudest}");
+        let twice = "2 times, first 00:00:01 into the recording (the driver was reset). It started again each time";
+        let once = "00:00:01 into the recording (the driver was reset). It started again";
+        for (kbps, bad, stopped) in [
+            (193, Bad { fails_after: vec![100, 50], ..Default::default() }, twice),
+            (189, Bad { fails_after: vec![100], refuses: 1, ..Default::default() }, once),
+        ] {
+            let (m, got, notes, said) = made(kbps, Some(bad));
+            assert_eq!(m, n, "the same number of sound frames");
+            assert_eq!(notes, [format!("The mix: its encoder stopped {stopped}, and nothing was lost")]);
+            assert!(said.is_empty(), "nothing to do about it: {said:?}");
+            let (Some(good), Some(got)) = (&good, got) else { continue };
+            assert_eq!(got.len(), good.len());
+            // (Both are close to the tone; the same to within an encoder's own error.)
+            let worst = good.iter().zip(&got).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            let loudest = good.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(worst < loudest * 0.1, "{worst} apart, of {loudest}");
+        }
     }
 
     /// A sound encoder that never comes back is said once on screen, and the
@@ -1328,6 +1731,7 @@ mod tests {
         let err = format!("{:#}", h.join().unwrap().unwrap_err());
         assert!(err.starts_with("the sound stops 00:00:00 into the recording") || err.starts_with("the sound stops 00:00:01 into the recording"), "{err}");
         assert_eq!(rig.alerts().len(), 1, "{:?}", rig.alerts());
+        assert!(rig.files.sound.silent.load(Ordering::Relaxed), "the status light says so for as long as it lasts");
         assert!(rig.alerts()[0].starts_with("The video files are getting no sound"), "{:?}", rig.alerts());
         assert_eq!(rig.close(), [("Program.mp4".to_string(), frames as usize)]);
     }

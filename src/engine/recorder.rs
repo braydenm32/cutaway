@@ -614,6 +614,15 @@ impl Retimer {
         self
     }
 
+    /// For a source that restarted during the recording: until its first
+    /// picture comes, its new file shows the last one it had (`now` on the
+    /// clock `heard` uses), as the time passes.
+    pub fn holding(mut self, picture: VideoFrame, now: Ns) -> Self {
+        self.last = Some(picture);
+        self.heard(now);
+        self
+    }
+
     pub fn slot_time(&self, k: i64) -> Ns {
         k * NS_PER_SEC / self.fps as i64
     }
@@ -817,7 +826,7 @@ pub fn spawn_audio(
             let rate = cfg.rate as i64;
             let fan: Arc<SoundFan> = files.sound.clone();
             let mut cursor = AudioCursor::new(t0, cfg.rate, if mono { 2 } else { cfg.channels as usize });
-            let mut enc = SoundEncoding::new(name, aac, make, status, track.is_none());
+            let mut enc = SoundEncoding::new(name, aac, make, status, track.is_none(), fan.clone());
             let mut n = 0i64;
             let mut send = |frames: Vec<Vec<u8>>| {
                 for f in frames {
@@ -844,7 +853,7 @@ pub fn spawn_audio(
                 None => MuxMsg::AudioEnd(end),
                 Some(k) => MuxMsg::TrackEnd(k, end),
             });
-            if let (Some(p), Ok(())) = (enc.problem, &result) {
+            if let (Some(p), Ok(())) = (enc.note(), &result) {
                 files.problem(p);
             }
             result
@@ -892,12 +901,18 @@ struct SoundEncoding {
     /// All the samples so far.
     given: u64,
     said: bool,
-    problem: Option<String>,
+    /// The first time it stopped (when, and why), how many times it has
+    /// started again since, and how much is silent for it (seconds).
+    problem: Option<(String, String)>,
+    again: u32,
+    lost: f64,
+    /// Whoever says that the files are getting no sound.
+    fan: Arc<SoundFan>,
 }
 
 impl SoundEncoding {
-    fn new(name: String, aac: Box<dyn AudioEncoder>, make: MakeSound, status: Arc<Mutex<Status>>, mix: bool) -> Self {
-        SoundEncoding { name, cfg: aac.config(), aac: Some(aac), make, status, mix, held: VecDeque::new(), back: 0, skip: 0, silent: 0, stopped: None, given: 0, said: false, problem: None }
+    fn new(name: String, aac: Box<dyn AudioEncoder>, make: MakeSound, status: Arc<Mutex<Status>>, mix: bool, fan: Arc<SoundFan>) -> Self {
+        SoundEncoding { name, cfg: aac.config(), aac: Some(aac), make, status, mix, held: VecDeque::new(), back: 0, skip: 0, silent: 0, stopped: None, given: 0, said: false, problem: None, again: 0, lost: 0.0, fan }
     }
 
     /// One frame, in samples of every channel.
@@ -943,13 +958,14 @@ impl SoundEncoding {
         if self.stopped.is_none() {
             self.status.lock_ok().push(LogLevel::Error, format!("{}: {why}", self.name));
             let at = super::fmt_duration(Duration::from_secs(self.given / self.cfg.rate.max(1) as u64));
-            self.problem.get_or_insert_with(|| format!("{}: its encoder stopped {at} into the recording ({why})", self.name));
+            self.problem.get_or_insert_with(|| (at, why.clone()));
         }
         let (since, tries) = self.stopped.as_ref().map_or((self.given, 0), |s| (s.0, s.2));
         self.stopped = Some((since, why.clone(), tries + 1, std::time::Instant::now() + super::parts::wait_before(tries)));
         // (Tried twice, the second time after a second: it isn't just a moment.)
         if tries == 2 && !std::mem::replace(&mut self.said, true) {
             let text = if self.mix {
+                self.fan.silent.store(true, Ordering::Relaxed);
                 format!("The video files are getting no sound: its encoder stopped ({why}) and won't start again yet. Cutaway keeps trying.")
             } else {
                 format!("{} is getting no sound: its encoder stopped ({why}) and won't start again yet. Cutaway keeps trying.", self.name)
@@ -995,8 +1011,9 @@ impl SoundEncoding {
                     let lost = (silent * AAC_FRAME as usize) as f64 / self.cfg.rate.max(1) as f64;
                     let how = if lost > 0.0 { format!("started again after {secs:.0} s; the first {:.0} s of that are silent", lost.max(1.0)) } else { "started again, and nothing was lost".to_string() };
                     self.status.lock_ok().push(LogLevel::Warning, format!("{}: its encoder {how}", self.name));
-                    if let Some(p) = self.problem.as_mut() {
-                        *p += &format!(". It {how}");
+                    (self.again, self.lost) = (self.again + 1, self.lost + lost);
+                    if self.mix {
+                        self.fan.silent.store(false, Ordering::Relaxed);
                     }
                     return self.handed_over(frames);
                 }
@@ -1004,6 +1021,14 @@ impl SoundEncoding {
             }
         }
         Vec::new()
+    }
+
+    /// For the notes, once: when it stopped and started again.
+    fn note(&self) -> Option<String> {
+        let (at, why) = self.problem.as_ref()?;
+        let (times, each) = if self.again > 1 { (format!("{} times, first ", self.again), " each time") } else { (String::new(), "") };
+        let lost = if self.lost > 0.0 { format!("but {:.0} s of the sound is silent", self.lost.max(1.0)) } else { "and nothing was lost".to_string() };
+        Some(format!("{}: its encoder stopped {times}{at} into the recording ({why}). It started again{each}, {lost}", self.name))
     }
 
     /// The last frames, and what went wrong if it was still stopped.
@@ -1374,6 +1399,8 @@ pub struct Take {
     /// Each recorded source's file number (by identity), so a source that
     /// restarts keeps its number; new ones take the next.
     pub iso_numbers: Vec<(u64, usize)>,
+    /// The last picture of each source that restarted during the take.
+    pub last_pictures: std::collections::HashMap<u64, VideoFrame>,
     /// Close-ups saved as crops: each one's identity, its controls (whose
     /// shot is noted as it moves) and the shots so far (from the start of
     /// the take).
@@ -1970,6 +1997,25 @@ mod tests {
         // Finish up to 200 ms: slots 4, 5 repeat (133, 166 ms).
         let out = r.finish(200_000_000);
         assert_eq!(out.iter().map(|o| o.0).collect::<Vec<_>>(), vec![133_333_333, 166_666_666]);
+    }
+
+    /// A camera that restarted: its new file shows the last picture it had
+    /// from the start, as the time passes (not all at once when it's back).
+    #[test]
+    fn a_restarted_camera_holds_its_last_picture() {
+        let mut r = Retimer::new(0, 10, 0).holding(frame(-5 * NS_PER_SEC), 0);
+        let old = |f: &VideoFrame| f.pts == -5 * NS_PER_SEC;
+        assert!(r.fill_gap(NS_PER_SEC / 2).is_empty(), "it may be back at once");
+        let a = r.fill_gap(4 * NS_PER_SEC);
+        assert!(a.len() == 30 && a.iter().all(|(_, f)| old(f)), "{}", a.len());
+        assert_eq!((a[0].0, r.end()), (0, 3 * NS_PER_SEC));
+        // Back, 4.2 s in.
+        let b = r.push(frame(42 * NS_PER_SEC / 10));
+        assert_eq!(b.len(), 13);
+        assert!(b[..12].iter().all(|(_, f)| old(f)) && !old(&b[12].1) && b[12].0 == 42 * NS_PER_SEC / 10);
+        // (Straight back: nothing to fill but the very start.)
+        let mut r = Retimer::new(0, 10, 0).holding(frame(-1), 0);
+        assert_eq!(r.push(frame(NS_PER_SEC / 10)).len(), 2);
     }
 
     #[test]
