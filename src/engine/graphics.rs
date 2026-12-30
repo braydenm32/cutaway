@@ -866,8 +866,16 @@ pub fn render_comment(c: &Comment, style: &crate::config::CommentsConfig, canvas
 /// One title for the people on air: one person as they are; two or three
 /// as "Maya Chen & Sam Lee" (roles the same way, when each has one, or the
 /// one role they share); nobody for none, or more than three (too many
-/// names to read, so it never guesses).
-fn together(people: &[(String, String)]) -> Option<(String, String)> {
+/// names to read, so it never guesses). Someone in two frames counts once.
+fn together(everyone: &[(String, String)]) -> Option<(String, String)> {
+    let mut people: Vec<(String, String)> = Vec::new();
+    for (name, role) in everyone {
+        match people.iter_mut().find(|p| p.0.to_lowercase() == name.to_lowercase()) {
+            Some(p) if p.1.is_empty() => p.1 = role.clone(),
+            Some(_) => {}
+            None => people.push((name.clone(), role.clone())),
+        }
+    }
     fn join(v: &[&str]) -> String {
         match v {
             [] => String::new(),
@@ -923,6 +931,17 @@ mod tests {
         assert_eq!(together(&[p("Maya Chen", "Host"), p("Sam Lee", "")]), Some(p("Maya Chen & Sam Lee", "")));
         assert_eq!(together(&[p("A", ""), p("B", ""), p("C", "")]), Some(p("A, B & C", "")));
         assert_eq!(together(&[p("A", ""), p("B", ""), p("C", ""), p("D", "")]), None);
+    }
+
+    /// Two cameras on one person name them once (audit B10).
+    #[test]
+    fn the_same_person_in_two_frames_is_named_once() {
+        let p = |n: &str, r: &str| (n.to_string(), r.to_string());
+        assert_eq!(together(&[p("Maya", "Host"), p("Maya", "Host")]), Some(p("Maya", "Host")));
+        assert_eq!(together(&[p("Maya Chen", ""), p("maya chen", "Host")]), Some(p("Maya Chen", "Host")), "whichever has the role");
+        assert_eq!(together(&[p("Maya", "Host"), p("Sam", "Guest"), p("Maya", "Host")]), Some(p("Maya & Sam", "Host & Guest")));
+        assert_eq!(together(&[p("A", ""), p("B", ""), p("A", ""), p("C", "")]), Some(p("A, B & C", "")), "three people in four frames");
+    }
 
     /// Cut to while the last person's title is still up: they get their own
     /// full time, not what's left of it (audit B4).
