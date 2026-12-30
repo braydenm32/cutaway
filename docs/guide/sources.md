@@ -149,8 +149,10 @@ that follows the person on the right of the wide camera's picture.*
   - **To give it to someone else** during the show, choose who it follows
     again from **⋯** on its tile, even if it's the same choice: it picks from
     who's there now. That also brings the name back when the tile says **not
-    sure who**. If the picture is on the right person, changing the
-    close-up's name does the same.
+    sure who**. **If somebody else now sits in that seat, change the
+    close-up's name instead:** choosing again gives the old name to whoever it
+    picks. If the picture is on the right person, changing the close-up's name
+    does the same.
   - The close-up uses the wide camera's frame rate and delay, and is
     recorded to its own file.
 - **Blur or replace the background, no green screen:** in a source's

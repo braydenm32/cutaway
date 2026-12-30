@@ -759,6 +759,10 @@ impl Encoding {
     pub fn frame(&mut self, f: &VideoFrame, pts: Ns, carry_on: bool) {
         while self.over.is_none() {
             if self.now.is_none() && (!carry_on && self.outage.is_some() || self.next_try.is_some_and(|t| Instant::now() < t)) {
+                // (Too old for the next file: given back, as they can be a
+                // camera's own buffers.)
+                let fps = self.picture.fps;
+                self.again.retain(|k, _| pts - slot_time(*k, fps) <= FILL);
                 return; // (missing from its files)
             }
             // A crash in the encoder counts as a failure too.
@@ -767,6 +771,8 @@ impl Encoding {
                 Err(e) => self.failed(e, pts, carry_on),
             }
         }
+        // (It has given up: nobody will want them.)
+        self.again.clear();
     }
 
     fn encode(&mut self, f: &VideoFrame, pts: Ns) -> Result<()> {
@@ -1491,6 +1497,45 @@ mod tests {
         assert!(said[0].starts_with("Program isn't being recorded: making its video stopped") && said[0].ends_with("Cutaway keeps trying."), "{said:?}");
         let notes = rig.files.take_problems();
         assert!(notes[0].contains("s in between weren't recorded"), "{notes:?}");
+    }
+
+    /// The pictures a failed encoder had can be a camera's own buffers: they
+    /// aren't kept for longer than the next file could use them, nor once
+    /// it has given up.
+    #[test]
+    fn pictures_arent_kept_while_an_encoder_stays_stopped() {
+        let rig = Rig::new("gives-back");
+        let first = 10 + 4 + keeps_back();
+        bad_encoder::set(956, Bad { fails_after: vec![first as u32], takes_with_it: 4, refuses: u32::MAX, ..Default::default() });
+        let (mut e, _) = rig.encoding(rig.program(None), 956);
+        let mut had = Vec::new();
+        for k in 0..first {
+            let f = picture(k, slot(k));
+            had.push(Arc::downgrade(&f.pixels));
+            e.frame(&f, slot(k), true);
+        }
+        let held = |e: &Encoding| (e.again.len(), had.iter().filter(|p| p.strong_count() > 0).count());
+        for k in first..first + 3 {
+            e.frame(&picture(k, slot(k)), slot(k), true);
+        }
+        assert!(e.now.is_none() && e.again.len() >= 4, "the next file could still have them: {:?}", held(&e));
+        for k in first + 3..first + 2 * FPS as i64 {
+            e.frame(&picture(k, slot(k)), slot(k), true);
+        }
+        assert!(e.now.is_none() && e.over.is_none());
+        assert_eq!(held(&e), (0, 0), "it's still stopped");
+
+        // Given up on, with pictures inside.
+        bad_encoder::set(957, Bad { always: Some((7 + keeps_back()) as u32), takes_with_it: 4, ..Default::default() });
+        let (mut e, _) = rig.encoding(rig.record("Cam", Some(1), None), 957);
+        e.short = MOST_SHORT - 1;
+        let mut k = 0;
+        while e.over.is_none() {
+            assert!(k < 1000);
+            e.frame(&picture(k, slot(k)), slot(k), true);
+            k += 1;
+        }
+        assert!(k > 5 && e.again.is_empty(), "it has given up: {k}");
     }
 
     /// On Automatic, the encoder that failed is given a few seconds (a

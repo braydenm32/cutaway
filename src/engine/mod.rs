@@ -3876,6 +3876,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A close-up saved as a crop, renamed during the recording: it's in the
+    /// edit from then on, under its new name, and its moves are still noted.
+    #[test]
+    fn a_crop_changed_while_recording_stays_in_the_edit() {
+        use crate::config::SourceConfig;
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let dir = std::env::temp_dir().join(format!("cutaway-crop-renamed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.output.folder = dir.clone();
+        let src = |name: &str, device: &str, size: (u32, u32)| SourceConfig { name: name.into(), device: device.into(), width: size.0, height: size.1, fps: 15, save_as_crop: true, ..Default::default() };
+        cfg.sources = vec![src("Wide", "test:smpte", (640, 360)), src("Close", "vptz:Wide", (320, 180))];
+        cfg.assign_uids();
+        let mut e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return;
+            }
+        };
+        if let Err(err) = e.start_recording() {
+            eprintln!("skipping: {err:#}");
+            return;
+        }
+        let uid = e.sources[1].uid as usize;
+        let crops = |e: &Engine| e.take.lock_ok().as_ref().unwrap().files.export().into_iter().filter(|f| f.source == Some(uid)).collect::<Vec<_>>();
+        assert_eq!(crops(&e).len(), 1);
+        std::thread::sleep(Duration::from_millis(1200));
+        let mut new = cfg.clone();
+        new.rename_source(1, "Anna").unwrap();
+        e.apply_lineup(&new);
+        e.update_config(&new).unwrap();
+        let x = crops(&e);
+        assert_eq!(x.iter().map(|f| (f.name.as_str(), f.length.is_some())).collect::<Vec<_>>(), [("Close", true), ("Anna", false)], "{x:?}");
+        assert!(x[1].path == x[0].path && x[1].start >= x[0].length.unwrap(), "{x:?}");
+        std::thread::sleep(Duration::from_millis(1200));
+        e.stop_recording();
+        e.wait_finalized();
+        let report = e.status.lock_ok().last_take.clone().expect("a recording");
+        let take = report.folder.file_name().unwrap().to_string_lossy().to_string();
+        let x = std::fs::read_to_string(report.folder.join(format!("{take}.fcpxml"))).expect("the timeline");
+        assert!(x.contains("name=\"Anna\""), "{x}");
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A replay from one camera shows that camera (not the program), and
     /// every angle at once shows them side by side.
     #[test]

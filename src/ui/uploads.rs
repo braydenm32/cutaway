@@ -220,7 +220,9 @@ fn chapters_of(file: &Path, parts: usize, report: &TakeReport) -> (Vec<(f64, Str
     let from = starts_at(file);
     // (Only one, but it may have started late.)
     if parts < 2 && from == 0.0 {
-        return (report.markers.clone(), whole);
+        // (It may have stopped before the recording did.)
+        let long = crate::media::mp4::duration_secs(file).map_or(whole, |s| s.min(whole));
+        return (report.markers.clone(), long);
     }
     let markers = report.markers.iter().filter(|m| m.0 >= from).map(|m| (m.0 - from, m.1.clone())).collect();
     (markers, crate::media::mp4::duration_secs(file).unwrap_or(whole - from))
@@ -937,6 +939,14 @@ mod tests {
         assert_eq!(jobs.iter().map(said).collect::<Vec<_>>(), [("Show".to_string(), "0:00 Start\n1:40 News\n4:40 Guest".to_string())], "the one that's worth it, as if it were the only one");
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("Program (from 00-00-03).mp4") && problems[0].contains("Program (from 00-00-13).mp4"), "{problems:?}");
+        // One that ended early (a longer recording): no chapters past its end.
+        let mut early = TakeReport { duration: Duration::from_secs(1200), ..report.clone() };
+        early.files.retain(|f| f.0.ends_with("Mix.wav"));
+        early.files.push(video("Program.mp4", 400));
+        early.markers.push((900.0, "Goodbye".into()));
+        let (jobs, problems) = jobs_for(&cfg, &early);
+        assert!(problems.is_empty() && jobs.len() == 1, "{problems:?}");
+        assert_eq!(said(&jobs[0]).1, "0:00 Welcome\n2:00 News\n5:00 Guest");
         // (Nothing but scraps: they're all there is, so they go.)
         report.files.retain(|f| !f.0.ends_with("Program (from 00-00-20).mp4"));
         let (jobs, problems) = jobs_for(&cfg, &report);
