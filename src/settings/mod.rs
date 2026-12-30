@@ -2546,7 +2546,9 @@ fn shown_as_percent<'a, N: egui::emath::Numeric>(value: &'a mut N, range: std::o
     let untouched = show(now * 100.0);
     egui::Slider::new(value, range)
         .custom_formatter(move |v, _| show(v * 100.0))
-        .custom_parser(move |text| if text == untouched { Some(now) } else { typed_percent(text) })
+        // (Given as it will be kept: were it a hair off the kept value, the box
+        // would rewrite its text after every key, and the next key land in that.)
+        .custom_parser(move |text| if text == untouched { Some(now) } else { typed_percent(text).map(|v| N::from_f64(v).to_f64()) })
 }
 
 /// What's typed in a percentage's box, as a share: "40", "40%" and "40% of
@@ -3476,8 +3478,9 @@ mod tests {
         drawn(ctx, 900.0, vec![egui::Event::PointerMoved(at)], &mut body);
         drawn(ctx, 900.0, vec![click(true)], &mut body);
         drawn(ctx, 900.0, vec![click(false)], &mut body);
-        if !text.is_empty() {
-            drawn(ctx, 900.0, vec![egui::Event::Text(text.into())], &mut body);
+        // (One key at a time, as people type.)
+        for c in text.chars() {
+            drawn(ctx, 900.0, vec![egui::Event::Text(c.into())], &mut body);
         }
         drawn(ctx, 900.0, vec![enter(true), enter(false)], &mut body);
     }
@@ -3499,6 +3502,42 @@ mod tests {
             assert_eq!(typed_percent(text), Some(want), "{text}");
         }
         assert_eq!(typed_percent("never"), None);
+    }
+
+    /// Typed a key at a time, a percentage is what was typed. (Kept as 32
+    /// bits, "2" isn't quite 0.02, so the box rewrote itself as "+2" before
+    /// the next key: 15 in Warmth became +51, and 12.5 across became 12.)
+    #[test]
+    fn a_percentage_typed_key_by_key_is_what_was_typed() {
+        fn typed(text: &str, slider: impl for<'a> Fn(&'a mut f32) -> egui::Slider<'a>) -> f32 {
+            let ctx = egui::Context::default();
+            let mut v = 0.11_f32;
+            let r = drawn(&ctx, 900.0, vec![], |ui| ui.add(slider(&mut v)).rect);
+            type_over(&ctx, r.right_center() - vec2(12.0, 0.0), text, |ui| {
+                ui.add(slider(&mut v));
+            });
+            v
+        }
+        let mut bad = Vec::new();
+        for (text, want) in [("15", 0.15), ("20", 0.2), ("12", 0.12), ("+20", 0.2), ("-20", -0.2), ("-7.5", -0.075)] {
+            let v = typed(text, |v| plus_minus(v, -1.0..=1.0));
+            if (v - want).abs() > 1e-6 {
+                bad.push(format!("either side of none, {text}: {v}"));
+            }
+        }
+        for (text, want) in [("12.5", 0.125), ("33.3", 0.333), ("8.5", 0.085), ("62.5", 0.625), ("40", 0.4)] {
+            let v = typed(text, |v| fine_percent(v, 0.0..=1.0));
+            if (v - want).abs() > 1e-6 {
+                bad.push(format!("fine, {text}: {v}"));
+            }
+        }
+        for (text, want) in [("12.5", 0.125), ("3.5", 0.035), ("40%", 0.4)] {
+            let v = typed(text, |v| percent(v, 0.02..=1.0, " of the picture"));
+            if (v - want).abs() > 1e-6 {
+                bad.push(format!("whole, {text}: {v}"));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
     /// Clicking in the box and out again leaves the value alone, though the
