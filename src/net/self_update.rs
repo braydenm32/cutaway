@@ -482,17 +482,29 @@ $Listed = Join-Path (Join-Path $Dir $Keep) 'files.txt'
 $Names = @(Get-ChildItem -LiteralPath $New -Force | ForEach-Object {{ $_.Name }})
 $Ours = @($Names)
 if (Test-Path -LiteralPath $Listed) {{ $Ours += @(Get-Content -LiteralPath $Listed | Where-Object {{ $_ -and $_ -notmatch '[\\/:]' -and $_ -ne '..' -and $_ -ne '.' }}) }}
+# Going back: only what was moved aside is put back, each in place of the new
+# one with its name. Anything that never moved (another program was holding it)
+# is still the old version's, so it's left alone; and one that can't be put
+# back doesn't stop the rest.
+$Moving = $false
 function Restore {{
-  foreach ($x in @(Get-ChildItem -LiteralPath $Dir -Force)) {{ if ($x.Name -ne $Keep -and $Names -contains $x.Name) {{ Again {{ Remove-Item -LiteralPath $x.FullName -Recurse -Force }} }} }}
-  foreach ($x in @(Get-ChildItem -LiteralPath $Old -Force)) {{ Again {{ Move-Item -LiteralPath $x.FullName -Destination $Dir }} }}
+  if (-not $Moving) {{ return }}
+  foreach ($x in @(Get-ChildItem -LiteralPath $Old -Force)) {{
+    try {{
+      $At = Join-Path $Dir $x.Name
+      if (Test-Path -LiteralPath $At) {{ Again {{ Remove-Item -LiteralPath $At -Recurse -Force }} }}
+      Again {{ Move-Item -LiteralPath $x.FullName -Destination $Dir }}
+    }} catch {{ Say "couldn't put $($x.Name) back ($_)" }}
+  }}
 }}
 Say "waiting for Cutaway ($Id) to close"
 try {{ Wait-Process -Id $Id -Timeout 1800 -ErrorAction SilentlyContinue }} catch {{}}
 if (Get-Process -Id $Id -ErrorAction SilentlyContinue) {{ Say "Cutaway didn't close; not updating"; exit 1 }}
 Start-Sleep -Milliseconds 300
 try {{
-  if (Test-Path -LiteralPath $Old) {{ Remove-Item -LiteralPath $Old -Recurse -Force }}
+  if (Test-Path -LiteralPath $Old) {{ Again {{ Remove-Item -LiteralPath $Old -Recurse -Force }} }}
   New-Item -ItemType Directory -Path $Old | Out-Null
+  $Moving = $true
   foreach ($x in @(Get-ChildItem -LiteralPath $Dir -Force)) {{ if ($x.Name -ne $Keep -and $Ours -contains $x.Name) {{ Again {{ Move-Item -LiteralPath $x.FullName -Destination $Old }} }} }}
   foreach ($x in @(Get-ChildItem -LiteralPath $New -Force)) {{ Again {{ Move-Item -LiteralPath $x.FullName -Destination $Dir }} }}
   try {{ Set-Content -LiteralPath $Listed -Value $Names -Encoding UTF8 }} catch {{ Say "couldn't note the new version's files ($_)" }}
@@ -1154,6 +1166,42 @@ mod tests {
                 assert!(dir.join("my-notes.txt").exists());
                 assert!(swap.rolled_back.exists() && opened.exists(), "{log}");
             }
+        }
+    }
+
+    /// Another program holds one of Cutaway's files the whole time: the
+    /// update doesn't go in, and every old file is where it was.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_file_never_costs_the_powershell_helper_the_app() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = temp("ps-held");
+        let dir = d.join("Cutaway");
+        let me = Install { platform: Platform::Windows, item: dir.clone(), work: dir.join(".update") };
+        std::fs::create_dir_all(dir.join("licenses")).unwrap();
+        std::fs::create_dir_all(&me.work).unwrap();
+        let old = ["Cutaway.exe", "README.txt", "licenses\\a.txt", "licenses\\held.txt"];
+        for f in old {
+            std::fs::write(dir.join(f), "old").unwrap();
+        }
+        let staged = Staged { version: "9.9.9".into(), new_item: me.work.join("9.9.9\\new\\Cutaway") };
+        std::fs::create_dir_all(staged.new_item.join("licenses")).unwrap();
+        for f in old {
+            std::fs::write(staged.new_item.join(f), "new").unwrap();
+        }
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("licenses\\held.txt")).unwrap();
+        // (No process has this number, so the helper starts at once.)
+        let mut swap = Swap::new(&me, &staged, 999_999, true);
+        let opened = d.join("opened-old");
+        swap.launch_old = format!("New-Item -ItemType File -Path {} -Force | Out-Null", ps(&opened));
+        let script = d.join("install.ps1");
+        std::fs::write(&script, format!("\u{feff}{}", swap.powershell_script())).unwrap();
+        let status = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script).status().unwrap();
+        drop(held);
+        let log = std::fs::read_to_string(&swap.log).unwrap_or_default();
+        assert!(!status.success() && opened.exists(), "{log}");
+        for f in old {
+            assert_eq!(std::fs::read_to_string(dir.join(f)).unwrap_or_default(), "old", "{f} is back: {log}");
         }
     }
 }
