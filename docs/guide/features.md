@@ -661,9 +661,11 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   device, in sync with the program picture, however long the show. Choose them
   by name if there are mics in the room: if they're then unplugged or switched
   off, the status light says so, and the sound comes back by itself when they
-  do. **System output** follows the computer instead, so unplugging headphones
-  can move the sound to the computer's speakers, where the mics hear it. The
-  status light says when it has moved.
+  do. (Headphones in the computer's own socket can share one name with its
+  speakers. Then Cutaway can't tell when they're unplugged.) **System output**
+  follows the computer instead, so unplugging headphones can move the sound to
+  the computer's speakers, where the mics hear it. The status light says when it
+  has moved.
 - **More outputs and mix-minus:** feed presenters' headphones, or a caller
   on a phone hybrid or video call a mix with their own voice left out, on
   any output channels. They come back by themselves too, and are best chosen

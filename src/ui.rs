@@ -6463,7 +6463,7 @@ impl App {
                             let btn = egui::Button::new(RichText::new(if *on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if talk { TEXT_DIM() } else { TEXT_STRONG() }))
                                 .fill(if lit { GREEN_BRIGHT() } else if talk { RAISED() } else { OFF() })
                                 .min_size(vec2(strip_w.min(56.0), BUTTON_SMALL));
-                            match on_button(ui, btn, *on, recording || live, talk) {
+                            match on_button(ui, btn, *on, recording || live, talk.then(|| talkback_mic(self.cfg.mix.talkback_to_guests))) {
                                 OnPress::Turn(on) => on_changes.push((i, on)),
                                 OnPress::LetGo => hint = Some(format!("Hold {name}'s ON for a second to turn it off while you're recording or live")),
                                 OnPress::Nothing => {}
@@ -6480,7 +6480,7 @@ impl App {
                                     }
                                 }
                                 if talk {
-                                    ui.label(RichText::new("TB").strong().size(TEXT_BODY).color(AMBER())).on_hover_text(TALKBACK_MIC);
+                                    ui.label(RichText::new("TB").strong().size(TEXT_BODY).color(AMBER())).on_hover_text(talkback_mic(self.cfg.mix.talkback_to_guests));
                                 }
                                 let mut tags = String::new();
                                 if ac.processing.enabled {
@@ -8136,12 +8136,12 @@ enum OnPress {
 
 /// A strip's ON button. While recording or live (`busy`), turning a mic off
 /// takes a one-second hold (as on the phone and the Stream Deck); turning one
-/// on stays a click. The talkback mic's is the same, with words of its own.
-fn on_button(ui: &mut egui::Ui, button: egui::Button, on: bool, busy: bool, talk: bool) -> OnPress {
+/// on stays a click. The talkback mic's is the same, with words of its own (`talk`).
+fn on_button(ui: &mut egui::Ui, button: egui::Button, on: bool, busy: bool, talk: Option<&str>) -> OnPress {
     if on && busy {
         let (r, step) = hold::hold_button(ui, button, REC_HOLD_SECS, HOLD_FILL());
-        if talk {
-            r.on_hover_text(format!("{TALKBACK_MIC}. Hold for a second to turn it off"));
+        if let Some(talk) = talk {
+            r.on_hover_text(format!("{talk}. Hold for a second to turn it off"));
         } else {
             r.on_hover_text("Heard in the mixes: hold for a second to turn it off");
         }
@@ -8151,12 +8151,18 @@ fn on_button(ui: &mut egui::Ui, button: egui::Button, on: bool, busy: bool, talk
             _ => OnPress::Nothing,
         };
     }
-    let tip = if talk { TALKBACK_MIC } else if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" };
+    let tip = if let Some(talk) = talk { talk } else if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" };
     if ui.add(button).on_hover_text(tip).clicked() { OnPress::Turn(!on) } else { OnPress::Nothing }
 }
 
-/// What the talkback mic's strip says about it.
-pub(crate) const TALKBACK_MIC: &str = "TB: your talkback mic. It's left out of the recording, the stream and what guests hear, whether it says ON or OFF: only outputs with Talkback ticked hear it, while you hold TALK. If you present with this mic, pick another in Sound › Other › Headphones & talkback";
+/// What the talkback mic's strip says about it. `guests`: "Guests hear it" is ticked.
+pub(crate) fn talkback_mic(guests: bool) -> &'static str {
+    if guests {
+        "TB: your talkback mic. It's left out of the recording and the stream, whether it says ON or OFF. While you hold TALK, remote guests hear it, and so do outputs with Talkback ticked. If you present with this mic, pick another in Sound › Other › Headphones & talkback"
+    } else {
+        "TB: your talkback mic. It's left out of the recording, the stream and what guests hear, whether it says ON or OFF: only outputs with Talkback ticked hear it, while you hold TALK. If you present with this mic, pick another in Sound › Other › Headphones & talkback"
+    }
+}
 
 /// Whether an input heard on one side only is worth asking about: a mic in
 /// the show, not asked about yet. Sound that's stereo by nature (pads, apps,
@@ -9204,9 +9210,6 @@ mod small_tests {
 
     /// What people read says what happened in their words, not the code's
     /// (audit L18): no "engine" or "compositor" in a message, and an
-        // Something not checked yet doesn't hold a show up, nor pass for an OK.
-        assert_eq!(super::precheck_verdict(&[it(Level::Unchecked)], true, true).0, "Ready to record");
-        assert_eq!(super::precheck_verdict(&[it(Level::Unchecked), it(Level::Warn)], true, true).0, "1 warning: you can still start");
     /// encoder that fails is told as what it was making.
     #[test]
     fn messages_dont_use_names_from_inside_the_code() {
@@ -9518,7 +9521,7 @@ mod desk_tests {
             let mut out = ctx.run_ui(input, |ui| {
                 let b = egui::Button::new("ON").min_size(vec2(56.0, 24.0));
                 ui.put(Rect::from_min_size(pos2(5.0, 8.0), vec2(60.0, 26.0)), |ui: &mut egui::Ui| {
-                    did.push(super::on_button(ui, b, on, busy, talk));
+                    did.push(super::on_button(ui, b, on, busy, talk.then_some("TB")));
                     ui.label("")
                 });
             });

@@ -225,6 +225,7 @@ impl SettingsUi {
             return;
         }
         let talk_mic = self.draft.mix.talkback_input.trim().to_string();
+        let guests_hear = self.draft.mix.talkback_to_guests;
         let mut edit = None;
         egui::Grid::new("levels").num_columns(5).spacing(TABLE_GAP).show(ui, |ui| {
             for h in ["Input", "Level", "Fader", "On", ""] {
@@ -251,7 +252,7 @@ impl SettingsUi {
                 let b = egui::Button::new(RichText::new(if on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if talk { TEXT_DIM() } else { TEXT_STRONG() }))
                     .fill(if lit { GREEN_BRIGHT() } else if talk { RAISED() } else { OFF() })
                     .min_size(vec2(48.0, BUTTON_SMALL));
-                let tip = if talk { crate::ui::TALKBACK_MIC } else if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" };
+                let tip = if talk { crate::ui::talkback_mic(guests_hear) } else if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" };
                 ui.horizontal(|ui| {
                     if ui.add(b).on_hover_text(tip).clicked() {
                         a.in_program = !on;
@@ -351,10 +352,11 @@ impl SettingsUi {
                 ui.tick_box(&mut m.talkback_to_guests, "remote guests too");
                 ui.end_row();
             });
+            let hears = if m.talkback_to_guests { "Remote guests hear you, and so do outputs with Talkback ticked" } else { "Only outputs with Talkback ticked hear you" };
             // The key as it's set now (numbers audit #22).
             hint(ui, &match info.talkback_key.as_str() {
-                "" => "To talk, hold TALK in the Sound pads panel on the Show screen, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: it's never in the recording's or the stream's mix. If this mic records its own WAV (or its own track, before the fader), what you say is saved there.".to_string(),
-                k => format!("To talk, hold TALK in the Sound pads panel on the Show screen, or hold {k}, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: it's never in the recording's or the stream's mix. If this mic records its own WAV (or its own track, before the fader), what you say is saved there."),
+                "" => format!("To talk, hold TALK in the Sound pads panel on the Show screen, a Stream Deck Talkback key or TALK on the phone. {hears}: it's never in the recording's or the stream's mix. If this mic records its own WAV (or its own track, before the fader), what you say is saved there."),
+                k => format!("To talk, hold TALK in the Sound pads panel on the Show screen, or hold {k}, a Stream Deck Talkback key or TALK on the phone. {hears}: it's never in the recording's or the stream's mix. If this mic records its own WAV (or its own track, before the fader), what you say is saved there."),
             });
         });
 
@@ -456,7 +458,7 @@ impl SettingsUi {
 }
 
 /// Said under an output that's on System output, where it's chosen.
-const SYSTEM_OUTPUT_NOTE: &str = "This follows the computer: if headphones are unplugged, the sound can move to its speakers, and any mics in the room hear it. With mics on, choose the headphones by name.";
+const SYSTEM_OUTPUT_NOTE: &str = "This follows the computer: if headphones are unplugged, the sound can move to its speakers, and any mics in the room hear it. With mics on, choose the headphones by name. (In a laptop's own socket they can share one name with its speakers: then Cutaway can't tell when they're unplugged.)";
 
 /// The warning for picking `name` as the talkback mic, when it's an input
 /// that's on in the show.
@@ -469,6 +471,29 @@ fn talkback_warning(name: &str, inputs: &[AudioConfig]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Who hears the talkback mic is said as it is: guests too, once "Guests
+    /// hear it" is ticked.
+    #[test]
+    fn talkback_says_who_hears_it() {
+        let ctx = egui::Context::default();
+        let hint = |guests: bool, key: &str| {
+            let mut cfg = crate::config::Config::default();
+            cfg.mix.talkback_to_guests = guests;
+            let mut win = SettingsUi::new(cfg);
+            let mut info = crate::settings::tests::ctx(false);
+            info.talkback_key = key.into();
+            // (Wide enough for it to be one line.)
+            let page = crate::settings::tests::words(&ctx, vec2(9000.0, 3000.0), |ui| win.phones(ui, &info));
+            page.into_iter().map(|(t, _)| t).find(|t| t.starts_with("To talk, hold TALK")).expect("the hint")
+        };
+        for key in ["", "B"] {
+            let (off, on) = (hint(false, key), hint(true, key));
+            assert!(off.contains("Only outputs with Talkback ticked hear you") && !off.contains("guests"), "{off}");
+            assert!(on.contains("Remote guests hear you") && !on.contains("Only outputs"), "{on}");
+        }
+        assert!(crate::ui::talkback_mic(false).contains("what guests hear") && crate::ui::talkback_mic(true).contains("remote guests hear it"));
+    }
 
     /// Choosing System output says, right there, what unplugging can do. A
     /// device chosen by name doesn't get the note.
