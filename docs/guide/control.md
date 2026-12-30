@@ -138,7 +138,8 @@ windows rather than minimised for the quickest response. See [streamdeck/README.
 ![Stream Deck keys](../streamdeck.png)
 
 *Scene and source keys show live pictures (red with a filled dot on air,
-green with a hollow ring in preview); record shows its
+green with a hollow ring in preview; without a live picture, only a red or
+green edge); record shows its
 running time on a dark key with a red dot, an amber edge when something
 needs a look and SAVING 40% while a recording is finished; Go Live (pink) says
 GOING LIVE… while it connects and "LIVE 1 of 2" while a destination isn't
