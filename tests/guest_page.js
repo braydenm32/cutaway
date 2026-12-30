@@ -73,13 +73,14 @@ async function open(file, show, opts = {}) {
   const fetch = (url, o = {}) => new Promise((resolve, reject) => {
     const what = url.split("?")[0].split("/")[3];
     const body = typeof o.body === "string" ? JSON.parse(o.body) : o.body;
-    if (o.method === "POST") b.posts.push({ what, body, at: b.now });
+    if (o.method === "POST") b.posts.push({ what, body, url, at: b.now });
     if (o.signal) o.signal.addEventListener("abort", () => reject(new Error("aborted")));
     const answer = () => {
       if (show.unreachable) return reject(new Error("can't be reached"));
       if (show.silent && show.silent(what)) return; // never answers
       const [status, j] = what === "info" ? [200, { show: "Test", slot: "Guest 1", returnVideo: true, backup: true, iceServers: [] }]
         : what === "offer" ? show.offer(body)
+        : what === "backup" && show.backup ? [show.backup(new URL(url, "http://x").searchParams), {}]
         : what === "state" ? [200, { you: show.you, onAir: false, recording: show.recording, backup: true, take: "t1", elapsedMs: 60000, seen: String(b.now), waitedMs: 1000 }]
         : [200, { quality: "good" }];
       resolve({ ok: status === 200, status, json: async () => j, text: async () => "" });
@@ -103,6 +104,7 @@ async function open(file, show, opts = {}) {
   };
   new Function(...Object.keys(env), html.split("<script>")[1].split("</script>")[0])(...Object.values(env));
   b.els = els;
+  b.fire = (n, e = {}) => (heard[n] || []).forEach((f) => f(e));
   b.press = async (x) => { if (els[x].hidden || els[x].disabled) throw new Error(x + " can't be pressed"); els[x].onclick(); await b.run(0); };
   b.pc = () => b.pcs[b.pcs.length - 1];
   b.live = () => b.tracks.filter((t) => t.readyState === "live").length;
@@ -186,6 +188,36 @@ const tests = {
     nothingSent(b2, "after being turned away");
   },
 
+  async "nor when the Back button brings the page back as it was"() {
+    // Safari can keep a page they've left, and show it again as it stood.
+    for (const minutes of [0, 3, 60]) {
+      const show = aShow(), b = await onTheShow(show);
+      b.fire("pagehide", { persisted: true });
+      show.you = "gone"; // (the page said they'd left)
+      b.asleep(minutes * 60000);
+      b.pc().connectionState = "closed";
+      b.fire("pageshow", { persisted: true });
+      is("camera and microphone off", b.live(), 0);
+      await b.run(500); // (the last piece of what was recorded while they were on)
+      b.posts = [];
+      await b.run(120000);
+      nothingSent(b, minutes + " minutes later");
+      is("it says so", [b.els.title.textContent, b.els.ended.hidden, b.els.rejoin.textContent], ["Thanks for joining!", false, "Join again"]);
+      show.you = "on";
+      await b.press("rejoin");
+      await b.run(60000);
+      nothingSent(b, "after Join again");
+      await b.press("join");
+      await b.run(10000);
+      is("then they're on, and recorded", [b.count("offer"), b.recording()], [1, true]);
+    }
+    // One they hadn't joined from is as it was, and so is one that's opening.
+    const b = await open("guest.html", aShow());
+    b.fire("pageshow", { persisted: false });
+    b.fire("pageshow", { persisted: true });
+    is("not joined yet", [b.els.join.disabled, b.live(), b.els.ended.hidden], [false, 2, true]);
+  },
+
   async "a page that can't get back stops after ten minutes"() {
     const show = aShow(), b = await onTheShow(show);
     show.unreachable = true;
@@ -253,6 +285,61 @@ const tests = {
     await b.press("camoff");
     await b.run(100);
     is("on again", voice(), false);
+  },
+
+  async "a page says who it is when it says how it's doing"() {
+    // (The show takes that only from the page that's on.)
+    for (const [file, joins] of [["guest.html", true], ["phone.html", false]]) {
+      const b = await open(file, aShow());
+      if (joins) await b.press("join");
+      await b.run(5000);
+      const { page } = b.posts.find((p) => p.what === "offer").body;
+      is(file, [/^[a-z0-9]{8}$/.test(page), [...new Set(b.posts.filter((p) => p.what === "stats").map((p) => new URL(p.url, "http://x").searchParams.get("page")))]], [true, [page]]);
+    }
+  },
+
+  async "a backup recording is whole when the show was away for a moment"() {
+    // Settings applied (or another show opened) as the last of it comes in:
+    // their link isn't there for some seconds, then it is. The show takes
+    // the pieces of a part in order, and nothing after one it missed.
+    const show = aShow(), next = {}, had = [];
+    let away = false;
+    show.backup = (q) => {
+      const part = q.get("part"), seq = Number(q.get("seq"));
+      if (away) return 404;
+      if (seq !== (next[part] || 0)) return 409;
+      next[part] = seq + 1;
+      had.push(seq);
+      return 200;
+    };
+    const b = await onTheShow(show);
+    away = true;
+    show.recording = false;
+    await b.run(20000);
+    is("still sending", /^Sending your backup recording/.test(b.els.bkstat.textContent), true);
+    away = false;
+    await b.run(5000);
+    const pieces = new Set(b.posts.filter((p) => p.what === "backup").map((p) => p.url));
+    is("all of it, and it says so", [had.length, b.els.bkstat.textContent], [pieces.size, "✓ Your backup recording is with the show."]);
+    // The recording has gone for good (Cutaway was started again): it says
+    // that some of it is missing, and doesn't go on asking for ever.
+    show.recording = true;
+    await b.run(10000);
+    away = true;
+    show.recording = false;
+    await b.run(3 * 60000);
+    is("it says what's true", [/some of it is missing/.test(b.els.bkstat.textContent), b.els.bkstat.className], [true, "note warn"]);
+    b.posts = [];
+    await b.run(60000);
+    is("and has stopped asking", b.count("backup"), 0);
+    // Once they've left, only the words under the heading are there to say so.
+    await b.press("leave");
+    await b.run(1000);
+    is("after leaving", b.els.subtitle.textContent, "The show didn't get all of your backup recording: some of it is missing. Let the host know. You can close this page.");
+    const c = await onTheShow(aShow());
+    await c.press("leave");
+    await c.run(5000);
+    is("all of it there", c.els.subtitle.textContent, "You can close this page.");
   },
 
   async "with the camera off nothing's said about a slow upload"() {
@@ -325,6 +412,7 @@ const tests = {
       is("sending", [a.count("offer"), a.els.state.textContent], [1, "● Sending"]);
       show.you = why;
       await a.run(3000);
+      is("put off, camera and all", [a.live(), a.els.go.className, a.els.go.hidden, a.els.flip.hidden], [0, "primary", false, true]);
       const b = await open("phone.html", show, { kept });
       await b.run(20000);
       is(why + ", then reloaded", [b.count("offer"), b.live(), b.els.go.className], [0, 0, "primary"]);

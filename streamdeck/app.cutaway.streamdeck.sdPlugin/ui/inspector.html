@@ -84,7 +84,7 @@
   <div data-for="media">
     <div class="row"><label for="player">Player</label><div class="field"><select id="player" data-setting="player" data-list="players"></select></div></div>
     <div class="row"><label for="button">Button</label><div class="field"><select id="button" data-setting="button">
-      <option value="toggle">Play / pause</option><option value="pause">Pause</option><option value="next">Next</option><option value="restart">From the start</option><option value="previous">Previous</option>
+      <option value="toggle">Play / pause</option><option value="next">Next</option><option value="restart">From the start</option><option value="previous">Previous</option>
     </select></div></div>
   </div>
   <div data-for="pad">
@@ -152,7 +152,7 @@
   </div>
   <div data-for="prompter">
     <div class="row"><label for="prbutton">Button</label><div class="field"><select id="prbutton" data-setting="button">
-      <option value="toggle">Roll / pause</option><option value="pause">Pause</option><option value="faster">Faster</option><option value="slower">Slower</option><option value="back">Back a paragraph</option><option value="forward">Forward a paragraph</option><option value="top">Back to the top</option>
+      <option value="toggle">Roll / pause</option><option value="faster">Faster</option><option value="slower">Slower</option><option value="back">Back a paragraph</option><option value="forward">Forward a paragraph</option><option value="top">Back to the top</option>
     </select></div></div>
   </div>
   <div data-for="comment">
@@ -167,6 +167,10 @@
     <div class="hint">Examples: <code>scene:Interview</code>, <code>cut:3</code>, <code>graphic:Logo:on</code>, <code>mute:Guest</code>, <code>gain:Mic:-6</code>, <code>media:Clips:next</code>, <code>marker:Applause</code>, <code>pads:stop</code>, <code>rundown:3</code>. The full list is in Cutaway's manual, under Remote control: Every command.</div>
   </div>
 
+  <div id="old-step">
+    <div class="row"><label for="multi">This step</label><div class="field"><select id="multi"></select></div></div>
+    <div class="hint">This step is from before you could choose what a step does. Choose here, and it does that every time and needs no hold. Until then it works as it always did.</div>
+  </div>
   <div class="hint" id="in-multi">In a Multi Action, choose what this step does from the list beside its title. It does that every time, and needs no hold.</div>
   <div class="hint" id="only-starts">In a Multi Action, a button that both starts and stops only starts.</div>
 
@@ -184,9 +188,10 @@
   <div class="hint">In Cutaway: More › Remote control › Phone remote, turn on Remote control (the phone remote and the Stream Deck both use it). Use 127.0.0.1 on the same computer, or that computer's address from another one.</div>
 
 <script>
-  let ws = null, uuid = null, action = null, settings = {}, global = {}, lists = null;
+  let ws = null, uuid = null, action = null, inMulti = false, settings = {}, global = {}, lists = null;
 
-  const kind = () => (action || "").replace("app.cutaway.streamdeck.", "");
+  // (The keys in the Stream Deck app's list now end in ".v2": see plugin.js.)
+  const kind = () => (action || "").replace("app.cutaway.streamdeck.", "").replace(/\.v2$/, "");
   const send = (obj) => ws && ws.readyState === 1 && ws.send(JSON.stringify(obj));
 
   function fillLists() {
@@ -247,6 +252,37 @@
     fillLists();
   }
 
+  // What a step of a Multi Action can be set to: two ways round, or (one
+  // that starts and stops) only to start.
+  const onOff = ["Turn on", "Turn off"];
+  const steps = {
+    record: ["Start recording", "Stop recording"], live: ["Go live", "End stream"], ftb: ["Fade back up", "Fade to black"],
+    audio: onOff, talkback: onOff, graphic: ["Show", "Hide"], preview: ["Preview on", "Preview off"], auto: onOff, captions: onOff, vcam: onOff,
+    pad: ["Play"], media: ["Play"], timer: ["Start"], prompter: ["Roll"], comment: ["Show the next"], replay: ["Play"],
+  };
+
+  // One from an older plugin is given its choice here: the Stream Deck app
+  // has none for it.
+  function showStep() {
+    const names = steps[kind()] || [], now = (action || "").endsWith(".v2");
+    document.getElementById("in-multi").hidden = !now || names.length !== 2;
+    document.getElementById("only-starts").hidden = !now || names.length !== 1;
+    document.getElementById("old-step").hidden = now || !names.length || !inMulti || (names.length === 1 && (settings.button || "toggle") !== "toggle");
+    const sel = document.getElementById("multi");
+    sel.innerHTML = "";
+    ["Works as it did before", ...names].forEach((name, i) => {
+      const o = document.createElement("option");
+      o.value = i ? String(i - 1) : "";
+      o.textContent = name;
+      sel.appendChild(o);
+    });
+    sel.value = settings.multi || "";
+  }
+  document.getElementById("multi").addEventListener("change", (e) => {
+    settings.multi = e.target.value;
+    send({ event: "setSettings", context: uuid, payload: settings });
+  });
+
   function showSettings() {
     document.querySelectorAll("[data-for]").forEach((el) => (el.hidden = el.dataset.for !== kind()));
     document.querySelectorAll("[data-setting]").forEach((el) => {
@@ -255,8 +291,7 @@
       if (el.type === "checkbox") el.checked = v === undefined ? el.dataset.default === "true" : !!v;
       else if (v !== undefined) el.value = v;
     });
-    document.getElementById("in-multi").hidden = !["record", "live", "ftb", "audio", "talkback", "graphic", "preview", "auto", "captions", "vcam"].includes(kind());
-    document.getElementById("only-starts").hidden = !["pad", "media", "timer", "prompter", "comment", "replay"].includes(kind());
+    showStep();
     fillLists();
   }
 
@@ -280,6 +315,7 @@
     el.addEventListener(el.tagName === "INPUT" && el.type === "text" ? "input" : "change", () => {
       if (el.dataset.list === "guests") chooseGuest(el);
       else settings[el.dataset.setting] = el.type === "checkbox" ? el.checked : el.value;
+      showStep();
       send({ event: "setSettings", context: uuid, payload: settings });
     })
   );
@@ -301,6 +337,7 @@
     const a = JSON.parse(actionInfo || "{}");
     action = a.action;
     settings = (a.payload && a.payload.settings) || {};
+    inMulti = !!(a.payload && a.payload.isInMultiAction);
     showSettings();
     ws = new WebSocket("ws://127.0.0.1:" + port);
     ws.onopen = () => {
@@ -318,6 +355,11 @@
         showSettings();
       } else if (m.event === "sendToPropertyInspector" && m.payload && m.payload.kind === "lists") {
         lists = m.payload;
+        // (Stream Deck 6.5 and 6.6 tell only the plugin.)
+        if (lists.multi && !inMulti) {
+          inMulti = true;
+          showStep();
+        }
         if (!Object.keys(global).length && lists.global) {
           global = lists.global;
           showGlobal();
