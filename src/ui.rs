@@ -2770,6 +2770,16 @@ impl App {
     /// asks first, and so do changes still waiting for Apply (they'd be
     /// lost). Minimised, the window comes back up so it can be answered.
     fn close_guard(&mut self, ctx: &egui::Context) {
+        use crate::platform::quit;
+        // Windows shutting down or signing out waits for this (see
+        // `platform::quit`): save and close now, with nothing to answer.
+        let (rec, live) = self.engine.as_ref().map_or((false, false), |e| (e.is_recording(), e.is_streaming()));
+        quit::SESSION.set_reason(quit::hold_reason(rec, live, self.saving()));
+        if quit::SESSION.is_ending() && !self.quit_ok {
+            self.quit_ok = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         let ask = !self.quit_ok && (self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) || self.busy().is_some() || self.settings.as_ref().is_some_and(|w| w.waiting_for_apply().is_some()));
         crate::platform::quit::set_ask_first(ask);
         let window = ctx.input(|i| i.viewport().close_requested());
@@ -7307,8 +7317,9 @@ impl eframe::App for App {
         if let Some(mut e) = self.engine.take() {
             // As the quit question says: a podcast copy already under way
             // (or about to start) stops. A take stopped by quitting itself
-            // still gets its copy, as before.
-            if !e.is_recording() {
+            // still gets its copy, as before (but Windows shutting down
+            // waits only for the recording).
+            if !e.is_recording() || crate::platform::quit::SESSION.is_ending() {
                 e.stop_podcast();
             }
             e.shutdown();
@@ -7318,6 +7329,12 @@ impl eframe::App for App {
         }
         // Closed as it should: nothing to ask about at the next start.
         crate::crash::closed_cleanly();
+        // Windows shutting down can carry on. (An update isn't started then:
+        // it would be cut off halfway. It's offered again next time.)
+        crate::platform::quit::SESSION.saved();
+        if crate::platform::quit::SESSION.is_ending() {
+            return;
+        }
         // An update that's ready and told to go in: the helper takes over
         // once Cutaway has closed.
         if crate::forget::wanted() {

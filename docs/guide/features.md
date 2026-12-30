@@ -223,7 +223,11 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   stops and isn't saved (Mix.wav is kept). **Restart to update** waits
   for all of these too. Logging out or shutting down the Mac doesn't wait
   for an answer: Cutaway finishes and saves the recording and ends the
-  broadcast, then quits.
+  broadcast, then quits. Shutting down, restarting or signing out of
+  Windows does the same: Windows waits while Cutaway saves (after a few
+  seconds it shows "Saving your recording" on its own screen), then carries
+  on. Don't press **Shut down anyway** there. A podcast copy isn't made then;
+  Mix.wav is kept.
 - **Minimised:** a scheduled start, a macro's waits, saving your changes and
   keeping the computer awake all carry on while the window is minimised.
 - **Desk changes are kept:** fader levels, inputs on or off, the
