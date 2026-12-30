@@ -1634,7 +1634,7 @@ impl SettingsUi {
             let draft_rate = crate::engine::health::estimate_for(cfg);
             let measured = info.disk_rate.filter(|(_, take)| *take == draft_rate).map(|(r, _)| r);
             let rate = measured.unwrap_or(draft_rate);
-            let free = crate::engine::health::disk_space(&cfg.output.folder).map(|(f, _)| f);
+            let free = crate::engine::health::disk_space_lately(&cfg.output.folder).map(|(f, _)| f);
             ui.add_space(4.0);
             hint(ui, &format!(
                 "These settings write about {}/hour ({}){}.",

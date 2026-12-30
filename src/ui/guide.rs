@@ -95,7 +95,7 @@ impl App {
         // Sound on another input while the mic is quiet: maybe the wrong one.
         let elsewhere = (0..self.cfg.audio.len()).find(|&i| Some(i) != mic && loud(i) && !self.cfg.audio[i].is_pads()).map(|i| self.cfg.audio[i].name.clone());
         let folder = self.cfg.output.folder.clone();
-        let free = crate::engine::health::disk_space(&folder).map(|(free, _)| free);
+        let free = crate::engine::health::disk_space_lately(&folder).map(|(free, _)| free);
         let dests = self.cfg.streaming.destinations.iter().filter(|d| d.enabled && !d.key.trim().is_empty()).count();
         if let Some(i) = mic.filter(|&i| loud(i)) {
             self.guide_heard = self.cfg.audio[i].uid;

@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Below this, a take won't start.
 pub const MIN_START_BYTES: u64 = 2_000_000_000;
@@ -150,6 +150,30 @@ pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
     {
         None
     }
+}
+
+/// How long `disk_space_lately` goes on giving the same answer.
+const SPACE_KEPT: Duration = Duration::from_secs(5);
+
+type SpaceKept = Vec<(PathBuf, Instant, Option<(u64, u64)>)>;
+
+/// `disk_space`, asked again only every few seconds: for pages, which are
+/// drawn many times a second (a network drive, or one that's gone to sleep,
+/// is slow to answer, and the whole window waits for it).
+pub fn disk_space_lately(path: &Path) -> Option<(u64, u64)> {
+    static KEPT: std::sync::Mutex<SpaceKept> = std::sync::Mutex::new(Vec::new());
+    kept_space(&mut KEPT.lock_ok(), path, Instant::now, || disk_space(path))
+}
+
+fn kept_space(kept: &mut SpaceKept, path: &Path, now: impl Fn() -> Instant, ask: impl FnOnce() -> Option<(u64, u64)>) -> Option<(u64, u64)> {
+    kept.retain(|(_, at, _)| now().duration_since(*at) < SPACE_KEPT);
+    if let Some((_, _, space)) = kept.iter().find(|(p, _, _)| p == path) {
+        return *space;
+    }
+    let space = ask();
+    // (Counted from the answer: a slow drive isn't asked again at once.)
+    kept.push((path.to_path_buf(), now(), space));
+    space
 }
 
 /// Whether the drive holding `path` is FAT (FAT32 and older), where no
@@ -775,5 +799,27 @@ mod tests {
         assert!(DiskStatus { rate: 412_000_000_000.0 / (20.0 * 60.0), ..d.clone() }.low());
         assert_eq!(DiskStatus { rate: 0.0, ..d }.describe(), "412 GB free");
         assert!(disk_space(Path::new("/tmp/does/not/exist/yet")).is_some_and(|(f, t)| f <= t && t > 0));
+    }
+
+    #[test]
+    fn a_page_asks_a_drive_for_its_space_only_now_and_then() {
+        let start = Instant::now();
+        let asked = std::cell::Cell::new(0);
+        let mut kept = SpaceKept::new();
+        let mut at = |folder: &str, after: f32| {
+            kept_space(&mut kept, Path::new(folder), || start + Duration::from_secs_f32(after), || {
+                asked.set(asked.get() + 1);
+                Some((asked.get(), 100))
+            })
+        };
+        // Frame after frame, one question.
+        assert_eq!((at("/a", 0.0), at("/a", 0.1), at("/a", 4.9)), (Some((1, 100)), Some((1, 100)), Some((1, 100))));
+        // Another folder may be on another drive.
+        assert_eq!((at("/b", 4.9), at("/a", 4.95)), (Some((2, 100)), Some((1, 100))));
+        assert_eq!(at("/a", 5.1), Some((3, 100)), "asked again after a while");
+        // A drive that isn't there is only asked now and then too.
+        let mut gone = SpaceKept::new();
+        assert_eq!(kept_space(&mut gone, Path::new("/x"), || start, || None), None);
+        assert_eq!(kept_space(&mut gone, Path::new("/x"), || start, || panic!("asked again")), None);
     }
 }
