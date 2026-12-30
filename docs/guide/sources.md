@@ -43,7 +43,9 @@ raise it for Wi-Fi or the internet.
    shows its picture and **● Sending** once Cutaway has it.
 3. Hold the phone sideways. It uses the back camera at up to 1080p (switch
    lens or to 720p on the phone), keeps its screen on, and reconnects by
-   itself if the Wi-Fi drops.
+   itself if the Wi-Fi drops. After ten minutes without getting through it
+   turns its camera off and stops trying, so a phone left on after one show
+   never joins the next: press **Start** on it to use it again.
 
 Each code is for one phone at a time. If a second phone scans it, that one
 takes over and the first says so and stops, with a **Use this phone instead**
