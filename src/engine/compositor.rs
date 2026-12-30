@@ -2788,15 +2788,16 @@ mod tests {
         assert!(far(&playing, &draw(&mut c, &l)) <= 2, "from the stinger's picture");
     }
 
-    /// The border is as thick in every layout, whatever its frames' shape,
-    /// and the same part of the picture in 4K as in 1080p.
+    /// The border is as thick and the corners as round in every layout,
+    /// whatever its frames' shape, and the same part of the picture in 4K as
+    /// in 1080p.
     #[test]
     fn borders_are_the_same_in_every_layout() {
         let _gpu = super::test_gpu_turn();
         let names: Vec<String> = ["A", "B", "C", "D"].map(String::from).to_vec();
         let mut scenes = crate::scene::presets(&names);
         scenes.push(crate::scene::grid(4));
-        for (canvas, wide) in [((1280u32, 720u32), 6), ((1920, 1080), 9), ((3840, 2160), 18)] {
+        for (canvas, wide, cut) in [((1280u32, 720u32), 6, 8), ((1920, 1080), 9, 12), ((3840, 2160), 18, 23)] {
             let settings = CompositorSettings { canvas, background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
             let mut c = match Compositor::new(&settings) {
                 Ok(c) => c,
@@ -2809,7 +2810,7 @@ mod tests {
                 c.add_source(64, 36);
                 c.upload(i, &solid(64, 36, (0.0, 0.0, 0.0), 1));
             }
-            c.set_looks(&vec![SourceLook::default(); 4], &FrameStyle { corner_radius: 0.0, border_width: 9.0, shadow: 0.0, ..Default::default() });
+            c.set_looks(&vec![SourceLook::default(); 4], &FrameStyle { corner_radius: 40.0, border_width: 9.0, shadow: 0.0, ..Default::default() });
             let mut seen = 0;
             for scene in &scenes {
                 let states = crate::scene::compose(None, scene, 1.0, canvas, &[16.0 / 9.0; 4]);
@@ -2819,8 +2820,14 @@ mod tests {
                 }
                 let r = c.render(&Layout::One(states), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
                 let (x, y) = ((top.x + top.w / 2) as usize, (top.y.max(0) + top.h / 2) as usize);
-                let thick = r.program.unwrap().pixels.with_planes(|p| (top.y.max(0) as usize..y).filter(|y| p.y[y * p.y_stride + x] > 125).count() as i32);
+                let (left, up) = (top.x.max(0) as usize, top.y.max(0) as usize);
+                let (thick, dark) = r.program.unwrap().pixels.with_planes(|p| {
+                    let lit = |x: usize, y: usize| p.y[y * p.y_stride + x] > 125;
+                    ((up..y).filter(|y| lit(x, *y)).count() as i32, (0..200).take_while(|i| !lit(left + i, up + i)).count() as i32)
+                });
                 assert!((thick - wide).abs() <= 1, "{} at {canvas:?}: {thick} instead of {wide}", scene.name);
+                // How far in from the corner the border starts.
+                assert!((dark - cut).abs() <= 1, "{} at {canvas:?}: cut {dark} instead of {cut}", scene.name);
                 seen += 1;
             }
             assert!(seen >= 4, "{seen} layouts");

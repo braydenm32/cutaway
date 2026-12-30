@@ -52,8 +52,12 @@ impl VideoInput {
     /// from one of them).
     /// `camera_ids`: every source's saved camera ID (a camera another
     /// source owns is never taken by name).
-    pub fn new(index: usize, cfg: SourceConfig, slot: Arc<SourceSlot>, hub: Arc<AudioHub>, peers: Arc<Vec<(String, Arc<SourceSlot>)>>, camera_ids: sources::CameraIds) -> Arc<Self> {
-        let framing = cfg.framed_from().is_some().then(|| super::framing::FramingShared::new(&cfg.framing));
+    /// `known`: the close-up it was, whose people it goes on with.
+    pub fn new(index: usize, cfg: SourceConfig, slot: Arc<SourceSlot>, hub: Arc<AudioHub>, peers: Arc<Vec<(String, Arc<SourceSlot>)>>, camera_ids: sources::CameraIds, known: Option<&super::framing::FramingShared>) -> Arc<Self> {
+        use super::framing::FramingShared;
+        let framing = cfg.framed_from().is_some().then(|| known.map_or_else(|| FramingShared::new(&cfg.framing), |k| FramingShared::carry_on(&cfg.framing, k)));
+        // (Nobody's named until it has found them.)
+        slot.named.store(framing.is_none() || cfg.framing.follow == crate::config::FramingFollow::Everyone, Ordering::Relaxed);
         let ptz = super::ptz::PtzCamera::for_source(&cfg);
         Arc::new(VideoInput {
             index,

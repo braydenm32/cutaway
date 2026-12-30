@@ -172,8 +172,8 @@ tall monitor beside the program; click it to change its settings.
 - **Each scene gets a tall layout:** automatically, a full-screen source
   fills it, picture in picture keeps its inset (at the top right, clear of
   the captions and buttons apps put at the bottom), and side-by-side and
-  grid scenes are stacked top to bottom, edge to edge. If your logo or clock
-  is at the top right, the inset goes to the top left, or below them when
+  grid scenes are stacked top to bottom, edge to edge. While a logo or clock
+  shows at the top right, the inset moves to the top left, or below them when
   both corners are taken. Or choose **Stacked** or **One
   source** for any scene.
 - **Each source gets a framing:** which part of its picture fills a tall

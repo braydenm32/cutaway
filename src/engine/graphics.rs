@@ -291,6 +291,11 @@ struct Follow {
     people: Vec<Person>,
     /// The sources filling the program when last looked (None: not yet).
     lead: Option<Vec<usize>>,
+    /// Those of them whose person can't be told just now.
+    unsure: Vec<usize>,
+    /// Nobody's name has come on by itself for these sources yet: it does
+    /// once each time they come on air, not each time it's sure of them again.
+    fresh: bool,
     /// Who's being named: (name, role), None for nobody.
     on_air: Option<(String, String)>,
     /// When `on_air` was last worked out (guests' names arrive as they join).
@@ -510,17 +515,29 @@ impl Graphics {
         }
     }
 
+    /// `follow_sure`, sure of everybody.
+    #[cfg(test)]
+    pub fn follow(&self, leads: &[usize], t: Ns, guest_name: &dyn Fn(&str) -> Option<String>) {
+        self.follow_sure(leads, &[], t, guest_name);
+    }
+
     /// The program's main sources at `t` (see `Scene::main_sources`):
     /// titles that follow the program change to whoever is in them (both,
     /// when two frames are as big), come on by themselves for someone new,
     /// and go off for nobody. Called every program frame; `guest_name`
-    /// finds the name a guest typed.
-    pub fn follow(&self, leads: &[usize], t: Ns, guest_name: &dyn Fn(&str) -> Option<String>) {
+    /// finds the name a guest typed. `unsure`: the ones whose person may not
+    /// be the one in the picture. With any of those nobody is named: the
+    /// others' names alone would say that that's everybody.
+    pub fn follow_sure(&self, leads: &[usize], unsure: &[usize], t: Ns, guest_name: &dyn Fn(&str) -> Option<String>) {
         let mut f = self.follow.lock_ok();
         let moved = f.lead.as_deref() != Some(leads);
-        if moved || f.checked == 0 || t - f.checked > 1_000_000_000 {
+        if moved || f.unsure != unsure || f.checked == 0 || t - f.checked > 1_000_000_000 {
+            f.fresh |= moved;
             f.lead = Some(leads.to_vec());
+            f.unsure = unsure.to_vec();
             f.checked = t;
+            let has_name = |i: &usize| f.people.get(*i).is_some_and(|p| !p.name.is_empty() || p.guest.is_some());
+            let leads = if unsure.iter().any(has_name) { &[] } else { leads };
             let named: Vec<(String, String)> = leads
                 .iter()
                 .filter_map(|i| f.people.get(*i))
@@ -530,28 +547,34 @@ impl Graphics {
                 })
                 .collect();
             let person = together(&named);
+            let fresh = f.fresh && person.is_some();
+            f.fresh &= !fresh;
             if person != f.on_air {
                 f.on_air = person.clone();
                 let mut items = self.items.lock_ok();
                 for it in items.iter_mut().filter(|i| i.follows()) {
                     let Some((name, role)) = &person else { continue };
+                    let drawn = it.image.is_some() && it.cfg.title == *name && it.cfg.subtitle == *role;
                     it.cfg.title = name.clone();
                     it.cfg.subtitle = role.clone();
-                    match shaping::if_known(|| render_title(&it.cfg, self.canvas)) {
-                        Some(img) => {
-                            it.image = Some(Arc::new(multiply(img)));
-                            it.version = self.next_version();
-                            it.drawing = None;
-                        }
-                        // (Never the last person's name meanwhile.)
-                        None => {
-                            it.image = None;
-                            self.draw_in_background(it);
+                    // (The same name again: it's drawn already.)
+                    if !drawn {
+                        match shaping::if_known(|| render_title(&it.cfg, self.canvas)) {
+                            Some(img) => {
+                                it.image = Some(Arc::new(multiply(img)));
+                                it.version = self.next_version();
+                                it.drawing = None;
+                            }
+                            // (Never the last person's name meanwhile.)
+                            None => {
+                                it.image = None;
+                                self.draw_in_background(it);
+                            }
                         }
                     }
                     // (Up by itself for the last person: the new one gets
                     // their full time too, not what's left of it.)
-                    if it.cfg.auto_secs > 0 && (!it.visible || it.auto_until.is_some()) {
+                    if fresh && it.cfg.auto_secs > 0 && (!it.visible || it.auto_until.is_some()) {
                         let again = it.cfg.again_after_min as i64 * 60_000_000_000;
                         let key = format!("{}\u{1f}{}", it.cfg.name, name.to_lowercase());
                         if f.last_auto.get(&key).is_none_or(|last| t - last >= again) {
@@ -779,14 +802,17 @@ impl Graphics {
         places.filter(|r| r[2] * r[3] < 0.4).collect()
     }
 
-    /// Where the show's logos, clocks and web pages in the top half go, on
-    /// or not (so what keeps clear of them doesn't move each time one comes
-    /// on). Not ones too big to keep clear of.
-    pub fn corner_places(&self) -> Vec<[f32; 4]> {
+    /// Where the logos, clocks and web pages in the top half are that show
+    /// at `t`, each with how far on it is (0 to 1, less while it comes on or
+    /// goes off). Not ones too big to keep clear of.
+    pub fn corner_places(&self, t: Ns) -> Vec<([f32; 4], f32)> {
         let items = self.items.lock_ok();
         let corner = |i: &&Item| matches!(i.cfg.kind, GraphicKind::Image | GraphicKind::Clock | GraphicKind::Web);
-        let places = items.iter().filter(corner).filter_map(|i| Some(place(&i.cfg, i.image.as_ref()?.dimensions(), self.canvas)));
-        places.filter(|r| r[1] + r[3] / 2.0 < 0.5 && r[2] * r[3] < 0.25).collect()
+        // (A web page takes up its place before it has loaded.)
+        let size = |i: &Item| i.image.as_ref().map(|p| p.dimensions()).or((i.cfg.kind == GraphicKind::Web).then_some((i.cfg.page_size[0].max(1), i.cfg.page_size[1].max(1))));
+        let on = |i: &Item| (i.alpha_at(t) / i.cfg.opacity.clamp(0.001, 1.0)).clamp(0.0, 1.0);
+        let places = items.iter().filter(corner).filter(|i| on(i) > 0.001).filter_map(|i| Some((place(&i.cfg, size(i)?, self.canvas), on(i))));
+        places.filter(|(r, _)| r[1] + r[3] / 2.0 < 0.5 && r[2] * r[3] < 0.25).collect()
     }
 
     /// What captions keep clear of at `t`: the graphics that are up, and a
@@ -1522,6 +1548,67 @@ mod tests {
         assert_eq!(title(&g), "Ana Diaz");
         let log = g.on_air(t, t + 30 * s);
         assert_eq!(log[0].showings.len(), 3);
+    }
+
+    /// Maya's and Ben's close-ups side by side. Maya bends down for a while
+    /// and can't be told: nobody's named, and no title comes up unasked, then
+    /// or when she's back.
+    #[test]
+    fn someone_unsure_brings_no_title_up() {
+        let g = Graphics::new(&[Graphic { auto_secs: 6, again_after_min: 0, fade_ms: 0, ..Graphic::names("Names") }], (1280, 720), Timers::new());
+        let one = |n: &str| Person { name: n.into(), ..Default::default() };
+        g.set_people(vec![one("Maya"), one("Ben"), Person::default()]);
+        let nobody = |_: &str| None;
+        let shows = |g: &Graphics| {
+            let items = g.items.lock_ok();
+            items[0].visible.then(|| items[0].cfg.title.clone())
+        };
+        let (s, t) = (1_000_000_000, clock::now());
+        g.follow_sure(&[0, 1], &[0], t, &nobody);
+        assert_eq!(shows(&g), None, "not found yet");
+        g.follow_sure(&[0, 1], &[], t + s, &nobody);
+        assert_eq!(shows(&g).as_deref(), Some("Maya & Ben"), "once it's sure");
+        // While it's up: it goes, rather than say only Ben is there.
+        g.follow_sure(&[0, 1], &[0], t + 2 * s, &nobody);
+        assert_eq!(shows(&g), None);
+        g.follow_sure(&[0, 1], &[], t + 3 * s, &nobody);
+        assert_eq!(shows(&g).as_deref(), Some("Maya & Ben"), "the rest of its time");
+        g.follow_sure(&[0, 1], &[], t + 8 * s, &nobody);
+        assert_eq!(shows(&g), None, "its time is up");
+        for k in 0..5 {
+            g.follow_sure(&[0, 1], &[0], t + (600 + k * 10) * s, &nobody);
+            assert_eq!(shows(&g), None, "no Ben unasked");
+            g.follow_sure(&[0, 1], &[], t + (604 + k * 10) * s, &nobody);
+            assert_eq!(shows(&g), None, "nor both again");
+        }
+        // Taken again: named again. Somebody without a name is no reason not to.
+        g.follow_sure(&[1, 2], &[2], t + 700 * s, &nobody);
+        assert_eq!(shows(&g).as_deref(), Some("Ben"));
+        // Switched on by its button, it's off while it's unsure.
+        g.set_visible(0, true);
+        g.follow_sure(&[0], &[0], t + 720 * s, &nobody);
+        assert_eq!(shows(&g), None);
+        g.follow_sure(&[0], &[], t + 721 * s, &nobody);
+        assert_eq!(shows(&g).as_deref(), Some("Maya"));
+    }
+
+    /// Small pictures of the vertical version keep clear of what shows, not
+    /// of a logo that's never switched on.
+    #[test]
+    fn only_what_shows_takes_up_a_corner() {
+        let clock = Graphic { visible: false, fade_ms: 1000, ..Graphic::clock("Clock", crate::config::ClockKind::Time, "") };
+        let page = Graphic { kind: GraphicKind::Web, visible: true, x: 0.05, y: 0.05, width: 0.2, ..clock.clone() };
+        let g = Graphics::new(&[clock], (1280, 720), Timers::new());
+        assert!(g.corner_places(clock::now()).is_empty(), "off");
+        g.set_visible(0, true);
+        let t = g.items.lock_ok()[0].changed_at;
+        let half = g.corner_places(t + 500_000_000);
+        assert!(half.len() == 1 && (half[0].1 - 0.5).abs() < 0.01, "{half:?}");
+        assert_eq!(g.corner_places(t + 2_000_000_000)[0].1, 1.0);
+        // A page that hasn't loaded yet has its place already.
+        g.items.lock_ok()[0].cfg = page;
+        g.items.lock_ok()[0].image = None;
+        assert_eq!(g.corner_places(t + 2_000_000_000).len(), 1);
     }
 
     #[test]

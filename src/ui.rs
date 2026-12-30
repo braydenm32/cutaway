@@ -100,11 +100,14 @@ fn split_label(has: usize, k: usize) -> String {
 /// The chip on a tile whose close-up follows people, as long as fits in
 /// `room`: the full line, else its first words, else nothing (a small tile
 /// keeps its picture clear rather than a chip that runs off it).
-fn following_chip(problem: bool, people: u64, lost: bool, shot: &str, follow: &str, room: f32, width: impl Fn(&str) -> f32) -> Option<String> {
+fn following_chip(problem: bool, people: u64, lost: bool, ask: bool, shot: &str, follow: &str, room: f32, width: impl Fn(&str) -> f32) -> Option<String> {
     let (full, short) = if problem {
         ("NOT FOLLOWING · whole picture".to_string(), "NOT FOLLOWING")
     } else if people == 0 {
         ("FOLLOWING · looking for people".to_string(), "FOLLOWING")
+    } else if lost && ask {
+        // (Somebody's there, and only the operator knows who.)
+        ("FOLLOWING · not sure who: choose again".to_string(), "NOT SURE WHO")
     } else if lost {
         // (Others are there, but not who it's of.)
         ("FOLLOWING · looking for them".to_string(), "FOLLOWING")
@@ -130,14 +133,16 @@ fn tile_close_up_words() {
     assert_eq!(split_label(2, 3), "Replace the close-ups with 3…");
     // (A width of 6 px a letter.)
     let w = |t: &str| t.chars().count() as f32 * 6.0;
-    assert_eq!(following_chip(false, 1, false, "Close-up", "Person on the left", 400.0, w).as_deref(), Some("FOLLOWING · Close-up · Person on the left"));
-    assert_eq!(following_chip(false, 1, true, "Close-up", "Person on the left", 400.0, w).as_deref(), Some("FOLLOWING · looking for them"));
-    assert_eq!(following_chip(false, 0, false, "Close-up", "Everyone", 400.0, w).as_deref(), Some("FOLLOWING · looking for people"));
-    assert_eq!(following_chip(true, 0, false, "Close-up", "Everyone", 400.0, w).as_deref(), Some("NOT FOLLOWING · whole picture"));
-    assert_eq!(following_chip(false, 1, false, "Close-up", "Person on the left", 120.0, w).as_deref(), Some("FOLLOWING"));
-    assert_eq!(following_chip(true, 0, false, "Close-up", "Everyone", 60.0, w).as_deref(), Some("FOLLOWING").filter(|_| false));
+    assert_eq!(following_chip(false, 1, false, false, "Close-up", "Person on the left", 400.0, w).as_deref(), Some("FOLLOWING · Close-up · Person on the left"));
+    assert_eq!(following_chip(false, 1, true, false, "Close-up", "Person on the left", 400.0, w).as_deref(), Some("FOLLOWING · looking for them"));
+    assert_eq!(following_chip(false, 2, true, true, "Close-up", "Person on the left", 400.0, w).as_deref(), Some("FOLLOWING · not sure who: choose again"));
+    assert_eq!(following_chip(false, 2, true, true, "Close-up", "Person on the left", 160.0, w).as_deref(), Some("NOT SURE WHO"));
+    assert_eq!(following_chip(false, 0, false, false, "Close-up", "Everyone", 400.0, w).as_deref(), Some("FOLLOWING · looking for people"));
+    assert_eq!(following_chip(true, 0, false, false, "Close-up", "Everyone", 400.0, w).as_deref(), Some("NOT FOLLOWING · whole picture"));
+    assert_eq!(following_chip(false, 1, false, false, "Close-up", "Person on the left", 120.0, w).as_deref(), Some("FOLLOWING"));
+    assert_eq!(following_chip(true, 0, false, false, "Close-up", "Everyone", 60.0, w).as_deref(), Some("FOLLOWING").filter(|_| false));
     for (problem, people) in [(false, 0), (false, 2), (true, 0)] {
-        assert!(!following_chip(problem, people, false, "Wide", "Everyone", 400.0, w).unwrap().contains("AUTO"));
+        assert!(!following_chip(problem, people, false, false, "Wide", "Everyone", 400.0, w).unwrap().contains("AUTO"));
     }
 }
 
@@ -5053,7 +5058,7 @@ impl App {
                 let width = |t: &str| painter.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x;
                 // (5 px from each edge of the picture, 5 px inside the chip.)
                 let problem = f.problem.lock_ok().is_some();
-                if let Some(text) = following_chip(problem, people, lost[i], cfg.shot.label(), cfg.follow.label(), tile_w - 20.0, width) {
+                if let Some(text) = following_chip(problem, people, lost[i], f.ask_who.load(std::sync::atomic::Ordering::Relaxed), cfg.shot.label(), cfg.follow.label(), tile_w - 20.0, width) {
                     let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
                     let chip = Rect::from_min_size(pic.left_top() + vec2(5.0, 5.0), galley.size() + vec2(10.0, 4.0));
                     painter.rect_filled(chip, CORNER_SMALL, Color32::from_black_alpha(150));
