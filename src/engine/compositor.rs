@@ -16,8 +16,11 @@ use crate::config::{BackgroundMode, parse_color, FrameStyle, Matte, SourceLook, 
 use crate::media::{Ns, Pixels, VideoFrame};
 use crate::scene::PadState;
 use anyhow::{anyhow, bail, Context, Result};
-use std::collections::HashMap;
+use crate::util::LockExt;
+use crossbeam_channel::{unbounded, Receiver, Sender};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
 /// Uniforms for one draw (see `U` in compositor.wgsl).
@@ -130,6 +133,137 @@ struct BgGpu {
     view: wgpu::TextureView,
     /// Width / height.
     aspect: f32,
+}
+
+/// A picture for behind a source's people (at most 1920 wide).
+fn load_bg(device: &wgpu::Device, queue: &wgpu::Queue, path: &std::path::Path) -> Result<BgGpu> {
+    let mut img = image::open(path).with_context(|| format!("can't open {}", path.display()))?.to_rgba8();
+    if img.width() > 1920 {
+        let h = (img.height() as u64 * 1920 / img.width() as u64).max(1) as u32;
+        img = image::imageops::resize(&img, 1920, h, image::imageops::FilterType::Triangle);
+    }
+    let tex = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("source background"),
+            size: wgpu::Extent3d { width: img.width(), height: img.height(), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        img.as_raw(),
+    );
+    let view = tex.create_view(&Default::default());
+    Ok(BgGpu { path: path.to_path_buf(), _tex: tex, view, aspect: img.width() as f32 / img.height().max(1) as f32 })
+}
+
+/// A .cube LUT, on the GPU.
+fn load_lut(device: &wgpu::Device, queue: &wgpu::Queue, path: &std::path::Path) -> Result<LutGpu> {
+    let lut = crate::media::cube::Lut3d::load(path)?;
+    let n = lut.size;
+    let tex = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("lut"),
+            size: wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        bytemuck::cast_slice(&lut.rgba_f16()),
+    );
+    let view = tex.create_view(&Default::default());
+    Ok(LutGpu { path: path.to_path_buf(), _tex: tex, view, points: n as f32, domain: [lut.domain_min[0], lut.domain_max[0]] })
+}
+
+/// A file a source's look uses: its colour LUT, or the picture behind its people.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum LookFile {
+    Lut,
+    Background,
+}
+
+type LookKey = (LookFile, std::path::PathBuf);
+
+enum LoadedLook {
+    Lut(Arc<LutGpu>),
+    Background(Arc<BgGpu>),
+}
+
+/// Reads look files on a thread of its own: a big picture or a slow drive
+/// would hold up the frames otherwise.
+struct LookLoader {
+    ask: Option<Sender<LookKey>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    loaded: Receiver<(LookKey, Result<LoadedLook>)>,
+    /// Asked for, not here yet.
+    waiting: HashSet<LookKey>,
+    /// Couldn't be used (said once): not tried again until it's chosen again.
+    failed: HashSet<LookKey>,
+}
+
+impl LookLoader {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<LookLoader> {
+        let (ask, asked) = unbounded::<LookKey>();
+        let (tx, loaded) = unbounded();
+        let (device, queue) = (device.clone(), queue.clone());
+        // (It ends with the compositor, when nobody can ask any more.)
+        let thread = std::thread::Builder::new().name("look files".into()).spawn(move || {
+            for key in asked {
+                let r = crate::util::guard("Opening the file", || match key.0 {
+                    LookFile::Lut => load_lut(&device, &queue, &key.1).map(|l| LoadedLook::Lut(Arc::new(l))),
+                    LookFile::Background => load_bg(&device, &queue, &key.1).map(|b| LoadedLook::Background(Arc::new(b))),
+                });
+                if tx.send((key, r)).is_err() {
+                    return;
+                }
+            }
+        })?;
+        Ok(LookLoader { ask: Some(ask), thread: Some(thread), loaded, waiting: HashSet::new(), failed: HashSet::new() })
+    }
+
+    /// Have `key` read, unless it's on its way or can't be used.
+    fn want(&mut self, key: &LookKey) {
+        if !self.failed.contains(key) && self.waiting.insert(key.clone()) {
+            if let Some(ask) = &self.ask {
+                let _ = ask.send(key.clone());
+            }
+        }
+    }
+}
+
+impl Drop for LookLoader {
+    fn drop(&mut self) {
+        self.ask = None;
+        // (Not while it's still reading: a drive that has gone could take minutes.)
+        if let Some(t) = self.thread.take().filter(|_| self.waiting.is_empty()) {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Look files chosen (again) in the settings, for the compositor.
+static CHOSEN: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// A look file was picked: if it couldn't be used before, it's tried again
+/// (it may have been put right since).
+pub fn look_file_chosen(path: &std::path::Path) {
+    CHOSEN.lock_ok().push(path.to_path_buf());
+}
+
+/// The look files `l` uses: its LUT, and the picture behind the people.
+fn look_files(l: &SourceLook) -> [Option<LookKey>; 2] {
+    let some = |p: &Option<std::path::PathBuf>| p.clone().filter(|p| !p.as_os_str().is_empty());
+    let bg = some(&l.background_image).filter(|_| l.remove_background && l.background == BackgroundMode::Replace);
+    [some(&l.lut).map(|p| (LookFile::Lut, p)), bg.map(|p| (LookFile::Background, p))]
 }
 
 /// Which copy of a source's uniforms a draw uses (a source can appear in
@@ -347,6 +481,9 @@ pub struct Compositor {
     trans_pipe: wgpu::RenderPipeline,
     sources: Vec<SourceGpu>,
     looks: Vec<LookGpu>,
+    /// The files each source's look uses, and what reads them.
+    look_files: Vec<[Option<LookKey>; 2]>,
+    loader: LookLoader,
     style: StyleGpu,
     background: [f64; 3],
     bg_image: Option<(wgpu::Texture, wgpu::BindGroup)>,
@@ -621,6 +758,7 @@ impl Compositor {
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&white) },
             ],
         });
+        let loader = LookLoader::new(&device, &queue)?;
         let mut c = Compositor {
             program_out: NvOut::placeholder(&device),
             preview: (Target::new(&device, "preview", 2, 2, rgba, 4), Self::dummy_bind(&device, &queue, &layout, &sampler)),
@@ -642,6 +780,8 @@ impl Compositor {
             trans_pipe,
             sources: Vec::new(),
             looks: Vec::new(),
+            look_files: Vec::new(),
+            loader,
             style: StyleGpu::default(),
             preview_bus: None,
             graphics: HashMap::new(),
@@ -781,55 +921,6 @@ impl Compositor {
         let lut_view = lut.map(|l| &l.view).unwrap_or(&self.no_lut);
         let bg_view = bg.map(|b| &b.view).unwrap_or(&self.white);
         (0..4).map(|_| self.bind_mask(Quad::full(0.0, 1.0, [0.0, 0.0]), &yv, &uvv, mask_view, lut_view, bg_view)).collect()
-    }
-
-    /// Load a picture for behind a source's people (at most 1920 wide).
-    fn load_bg(&self, path: &std::path::Path) -> Result<BgGpu> {
-        let mut img = image::open(path).with_context(|| format!("can't open {}", path.display()))?.to_rgba8();
-        if img.width() > 1920 {
-            let h = (img.height() as u64 * 1920 / img.width() as u64).max(1) as u32;
-            img = image::imageops::resize(&img, 1920, h, image::imageops::FilterType::Triangle);
-        }
-        let tex = self.device.create_texture_with_data(
-            &self.queue,
-            &wgpu::TextureDescriptor {
-                label: Some("source background"),
-                size: wgpu::Extent3d { width: img.width(), height: img.height(), depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            img.as_raw(),
-        );
-        let view = tex.create_view(&Default::default());
-        Ok(BgGpu { path: path.to_path_buf(), _tex: tex, view, aspect: img.width() as f32 / img.height().max(1) as f32 })
-    }
-
-    /// Load a .cube LUT onto the GPU.
-    fn load_lut(&self, path: &std::path::Path) -> Result<LutGpu> {
-        let lut = crate::media::cube::Lut3d::load(path)?;
-        let n = lut.size;
-        let tex = self.device.create_texture_with_data(
-            &self.queue,
-            &wgpu::TextureDescriptor {
-                label: Some("lut"),
-                size: wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D3,
-                format: wgpu::TextureFormat::Rgba16Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            bytemuck::cast_slice(&lut.rgba_f16()),
-        );
-        let view = tex.create_view(&Default::default());
-        Ok(LutGpu { path: path.to_path_buf(), _tex: tex, view, points: n as f32, domain: [lut.domain_min[0], lut.domain_max[0]] })
     }
 
     /// Fade to black: 0 = the program, 1 = black.
@@ -1000,54 +1091,117 @@ impl Compositor {
 
     /// Crop, mirror, colour and key for each source; corners, border and
     /// shadow for frames that don't fill the screen.
-    /// Returns LUTs that couldn't be loaded: (source, why).
-    pub fn set_looks(&mut self, looks: &[SourceLook], style: &FrameStyle) -> Vec<(usize, String)> {
+    /// A LUT or picture it hasn't yet is read in the background: until it's
+    /// here (`take_loaded`), the source keeps the one it had.
+    pub fn set_looks(&mut self, looks: &[SourceLook], style: &FrameStyle) {
         self.looks = looks.iter().map(LookGpu::from).collect();
         self.style = StyleGpu::from(style);
-        let mut problems = Vec::new();
-        for (i, l) in looks.iter().enumerate() {
-            let Some(s) = self.sources.get(i) else { break };
-            let want = l.lut.as_ref().filter(|p| !p.as_os_str().is_empty());
-            let want_bg = l.background_image.as_ref().filter(|p| !p.as_os_str().is_empty() && l.remove_background && l.background == BackgroundMode::Replace);
-            let lut_same = s.lut.as_ref().map(|g| &g.path) == want;
-            let bg_same = s.bg.as_ref().map(|g| &g.path) == want_bg;
-            if lut_same && bg_same {
-                continue;
+        self.look_files = looks.iter().map(look_files).collect();
+        let used = |k: &LookKey| self.look_files.iter().flatten().flatten().any(|u| u == k);
+        self.loader.failed.retain(used);
+        for i in 0..self.sources.len() {
+            self.fit_looks(i);
+        }
+    }
+
+    /// Source `i`'s LUT and background picture as its look has them: taken
+    /// away, shared with a source that has them, or sent for.
+    fn fit_looks(&mut self, i: usize) {
+        let [lut, bg] = self.look_files.get(i).cloned().unwrap_or_default();
+        let s = &self.sources[i];
+        let has_lut = s.lut.as_ref().map(|g| &g.path) == lut.as_ref().map(|k| &k.1);
+        let has_bg = s.bg.as_ref().map(|g| &g.path) == bg.as_ref().map(|k| &k.1);
+        if has_lut && has_bg {
+            return;
+        }
+        let (mut new_lut, mut new_bg) = (s.lut.clone(), s.bg.clone());
+        if !has_lut {
+            match &lut {
+                Some(k) if !self.loader.failed.contains(k) => match self.sources.iter().filter_map(|s| s.lut.as_ref()).find(|g| g.path == k.1) {
+                    Some(g) => new_lut = Some(g.clone()),
+                    None => self.loader.want(k),
+                },
+                _ => new_lut = None,
             }
-            let lut = if lut_same {
-                s.lut.clone()
-            } else {
-                match want {
-                    Some(p) => match self.load_lut(p) {
-                        Ok(g) => Some(Arc::new(g)),
-                        Err(e) => {
-                            problems.push((i, format!("the LUT wasn't used: {e:#}")));
-                            None
+        }
+        if !has_bg {
+            match &bg {
+                Some(k) if !self.loader.failed.contains(k) => match self.sources.iter().filter_map(|s| s.bg.as_ref()).find(|g| g.path == k.1) {
+                    Some(g) => new_bg = Some(g.clone()),
+                    None => self.loader.want(k),
+                },
+                _ => new_bg = None,
+            }
+        }
+        self.put_looks(i, new_lut, new_bg);
+    }
+
+    /// Give source `i` this LUT and background picture.
+    fn put_looks(&mut self, i: usize, lut: Option<Arc<LutGpu>>, bg: Option<Arc<BgGpu>>) {
+        let s = &self.sources[i];
+        let same = |a: Option<*const ()>, b: Option<*const ()>| a == b;
+        let at = |l: &Option<Arc<LutGpu>>| l.as_ref().map(|a| Arc::as_ptr(a) as *const ());
+        let bg_at = |b: &Option<Arc<BgGpu>>| b.as_ref().map(|a| Arc::as_ptr(a) as *const ());
+        if same(at(&s.lut), at(&lut)) && same(bg_at(&s.bg), bg_at(&bg)) {
+            return;
+        }
+        let slots = self.source_slots(&s.y, &s.uv, s.mask.as_ref().map(|m| &m.0), lut.as_deref(), bg.as_deref());
+        let s = &mut self.sources[i];
+        s.slots = slots;
+        s.lut = lut;
+        s.bg = bg;
+    }
+
+    /// LUTs and background pictures that have been read since last time go
+    /// to their sources. Returns the ones that couldn't be: (source, why).
+    pub fn take_loaded(&mut self) -> Vec<(usize, String)> {
+        let mut problems = Vec::new();
+        while let Ok((key, r)) = self.loader.loaded.try_recv() {
+            self.loader.waiting.remove(&key);
+            let kind = key.0 as usize;
+            let mine: Vec<usize> = (0..self.sources.len()).filter(|&i| self.look_files.get(i).is_some_and(|f| f[kind].as_ref() == Some(&key))).collect();
+            match r {
+                Ok(l) => {
+                    for i in mine {
+                        let (lut, bg) = (self.sources[i].lut.clone(), self.sources[i].bg.clone());
+                        match &l {
+                            LoadedLook::Lut(g) => self.put_looks(i, Some(g.clone()), bg),
+                            LoadedLook::Background(g) => self.put_looks(i, lut, Some(g.clone())),
                         }
-                    },
-                    None => None,
+                    }
                 }
-            };
-            let bg = if bg_same {
-                s.bg.clone()
-            } else {
-                match want_bg {
-                    Some(p) => match self.load_bg(p) {
-                        Ok(g) => Some(Arc::new(g)),
-                        Err(e) => {
-                            problems.push((i, format!("the background picture couldn't be used, so the background is blurred instead: {e:#}")));
-                            None
-                        }
-                    },
-                    None => None,
+                Err(e) => {
+                    self.loader.failed.insert(key.clone());
+                    for i in mine {
+                        problems.push((i, match key.0 {
+                            LookFile::Lut => format!("the LUT wasn't used: {e:#}"),
+                            LookFile::Background => format!("the background picture couldn't be used, so the background is blurred instead: {e:#}"),
+                        }));
+                        self.fit_looks(i);
+                    }
                 }
-            };
-            let s = &self.sources[i];
-            let slots = self.source_slots(&s.y, &s.uv, s.mask.as_ref().map(|m| &m.0), lut.as_deref(), bg.as_deref());
-            let s = &mut self.sources[i];
-            s.slots = slots;
-            s.lut = lut;
-            s.bg = bg;
+            }
+        }
+        // (Checked rather than waited for: the settings may be adding to it.)
+        let chosen = CHOSEN.try_lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default();
+        if !chosen.is_empty() {
+            self.loader.failed.retain(|k| !chosen.contains(&k.1));
+            for i in 0..self.sources.len() {
+                self.fit_looks(i);
+            }
+        }
+        problems
+    }
+
+    /// Wait (up to `most`) for the files the looks need: before the first
+    /// picture, when there's nothing on air to hold up. Returns what
+    /// `take_loaded` does.
+    pub fn wait_for_looks(&mut self, most: Duration) -> Vec<(usize, String)> {
+        let until = Instant::now() + most;
+        let mut problems = self.take_loaded();
+        while !self.loader.waiting.is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            problems.extend(self.take_loaded());
         }
         problems
     }
@@ -2156,6 +2310,73 @@ mod tests {
         }
     }
 
+    /// Reading a LUT or a picture doesn't hold up the frames: the source
+    /// keeps the look it had until it's here. One that can't be used is said
+    /// once, and tried again only when it's chosen again.
+    #[cfg(unix)]
+    #[test]
+    fn look_files_are_read_in_the_background() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (320, 180), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        let dir = std::env::temp_dir().join(format!("cutaway-looks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Two LUTs: all red, and all green (from a "drive" that doesn't answer until it's written to).
+        let cube = |rgb: &str| format!("LUT_3D_SIZE 2\n{}", format!("{rgb}\n").repeat(8));
+        let (quick, slow) = (dir.join("quick.cube"), dir.join("slow.cube"));
+        std::fs::write(&quick, cube("1 0 0")).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&slow).status().is_ok_and(|s| s.success()));
+        c.add_source(64, 36);
+        c.upload(0, &solid(64, 36, (0.5, 0.5, 0.5), 1));
+        let full = PadState { x: 0, y: 0, w: 320, h: 180, alpha: 1.0, zorder: 1, crop: PadState::WHOLE };
+        let luma = |c: &mut Compositor| {
+            let r = c.render(&Layout::One(vec![full]), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+            r.program.unwrap().pixels.with_planes(|p| p.y[90 * p.y_stride + 160] as i32)
+        };
+        let of = |p: &std::path::Path| [SourceLook { lut: Some(p.to_path_buf()), ..Default::default() }];
+        let (red, green) = (rgb_to_yuv(1.0, 0.0, 0.0).0 as i32, rgb_to_yuv(0.0, 1.0, 0.0).0 as i32);
+        c.set_looks(&of(&quick), &FrameStyle::default());
+        assert!(c.wait_for_looks(Duration::from_secs(30)).is_empty());
+        assert!((luma(&mut c) - red).abs() <= 3);
+        // The slow one: nothing waits for it, and the old look stays.
+        c.set_looks(&of(&slow), &FrameStyle::default());
+        assert!(c.take_loaded().is_empty() && !c.loader.waiting.is_empty(), "still reading");
+        assert!((luma(&mut c) - red).abs() <= 3, "the look it had, meanwhile");
+        std::fs::write(&slow, cube("0 1 0")).unwrap();
+        assert!(c.wait_for_looks(Duration::from_secs(30)).is_empty());
+        assert!((luma(&mut c) - green).abs() <= 3, "and then the new one");
+        // One that isn't a LUT: said once, however often the look changes.
+        let bad = dir.join("bad.cube");
+        std::fs::write(&bad, "not a LUT").unwrap();
+        c.set_looks(&of(&bad), &FrameStyle::default());
+        assert_eq!(c.wait_for_looks(Duration::from_secs(30)).len(), 1);
+        for k in 0..5 {
+            let mut l = of(&bad);
+            l[0].brightness = k as f32 * 0.01;
+            c.set_looks(&l, &FrameStyle::default());
+            assert!(c.loader.waiting.is_empty(), "not read again");
+        }
+        assert!(c.take_loaded().is_empty());
+        // Put right, and chosen again: used.
+        std::fs::write(&bad, cube("1 0 0")).unwrap();
+        c.set_looks(&of(&bad), &FrameStyle::default());
+        look_file_chosen(&bad);
+        assert!(c.wait_for_looks(Duration::from_secs(30)).is_empty());
+        assert!((luma(&mut c) - red).abs() <= 3);
+        // Another source with the same LUT shares it.
+        c.add_source(64, 36);
+        let l = of(&bad)[0].clone();
+        c.set_looks(&[l.clone(), l], &FrameStyle::default());
+        assert!(c.loader.waiting.is_empty() && c.sources[1].lut.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Sources moved, removed and added while it runs keep their pictures.
     #[test]
     fn keeps_pictures_when_sources_move() {
@@ -2327,7 +2548,8 @@ mod tests {
         let wants = || Wants { program: true, ..Default::default() };
         let render = |c: &mut Compositor| c.render(&Layout::One(states.to_vec()), None, &[], 0, 0, &wants()).unwrap().program.unwrap();
 
-        let problems = c.set_looks(&[SourceLook { lut: Some(path.clone()), ..Default::default() }], &FrameStyle::default());
+        c.set_looks(&[SourceLook { lut: Some(path.clone()), ..Default::default() }], &FrameStyle::default());
+        let problems = c.wait_for_looks(Duration::from_secs(30));
         assert!(problems.is_empty(), "{problems:?}");
         let p = render(&mut c);
         assert!(near(px(&p, 100, 100), rgb_to_yuv(0.0, 1.0, 0.0), 4), "red through the LUT is green: {:?}", px(&p, 100, 100));
@@ -2338,7 +2560,8 @@ mod tests {
         // A broken LUT is reported, and the picture is untouched.
         let bad = path.with_extension("bad.cube");
         std::fs::write(&bad, "LUT_3D_SIZE 4\n0 0 0\n").unwrap();
-        let problems = c.set_looks(&[SourceLook { lut: Some(bad.clone()), ..Default::default() }], &FrameStyle::default());
+        c.set_looks(&[SourceLook { lut: Some(bad.clone()), ..Default::default() }], &FrameStyle::default());
+        let problems = c.wait_for_looks(Duration::from_secs(30));
         assert_eq!(problems.len(), 1);
         let p = render(&mut c);
         assert!(near(px(&p, 100, 100), rgb_to_yuv(1.0, 0.0, 0.0), 4));
@@ -2523,13 +2746,15 @@ mod tests {
         let pic = std::env::temp_dir().join(format!("cutaway-bg-test-{}.png", std::process::id()));
         image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 255, 255])).save(&pic).unwrap();
         looks[1] = SourceLook { remove_background: true, background: BackgroundMode::Replace, background_image: Some(pic.clone()), ..Default::default() };
-        assert!(c.set_looks(&looks, &FrameStyle::default()).is_empty());
+        c.set_looks(&looks, &FrameStyle::default());
+        assert!(c.wait_for_looks(Duration::from_secs(30)).is_empty());
         let r = c.render(&Layout::One(vec![full, full_top]), None, &[], 0, 54, &wants).unwrap();
         assert!(near(rgb(&r, 40, 90), [255, 0, 255]), "background replaced: {:?}", rgb(&r, 40, 90));
         assert!(near(rgb(&r, 280, 90), [0, 255, 0]), "person kept: {:?}", rgb(&r, 280, 90));
         let _ = std::fs::remove_file(&pic);
         looks[1].background_image = Some(std::path::PathBuf::from("/nowhere/at/all.png"));
-        assert_eq!(c.set_looks(&looks, &FrameStyle::default()).len(), 1, "a missing picture is reported");
+        c.set_looks(&looks, &FrameStyle::default());
+        assert_eq!(c.wait_for_looks(Duration::from_secs(30)).len(), 1, "a missing picture is reported");
         let r = c.render(&Layout::One(vec![full, full_top]), None, &[], 0, 55, &wants).unwrap();
         assert!(near(rgb(&r, 40, 90), [0, 255, 0]), "blurred meanwhile: {:?}", rgb(&r, 40, 90));
         c.clear_mask(b);

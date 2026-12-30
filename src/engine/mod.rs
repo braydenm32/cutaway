@@ -2230,9 +2230,7 @@ impl CompositorLoop {
                 let lineup = self.lineup.lock_ok().take();
                 if let Some(l) = lineup {
                     self.comp.set_lineup(&l.from, &l.sizes);
-                    for (i, why) in self.comp.set_looks(&l.looks, &l.style) {
-                        self.status.lock_ok().push(LogLevel::Warning, format!("Source {}: {why}", i + 1));
-                    }
+                    self.comp.set_looks(&l.looks, &l.style);
                     self.switcher.remap_sources(&l.same, l.aspects, l.uids);
                     self.slots = l.slots;
                     self.thumbs = l.thumbs;
@@ -2242,14 +2240,21 @@ impl CompositorLoop {
                     self.masks = l.masks;
                     self.lineup_done.store(l.generation, Ordering::Release);
                 }
-                {
+                let looks = {
                     let l = self.looks.lock_ok();
-                    if l.generation != self.looks_generation {
-                        self.looks_generation = l.generation;
-                        for (i, why) in self.comp.set_looks(&l.looks, &l.style) {
-                            self.status.lock_ok().push(LogLevel::Warning, format!("Source {}: {why}", i + 1));
-                        }
+                    (l.generation != self.looks_generation).then(|| (l.generation, l.looks.clone(), l.style.clone()))
+                };
+                let mut unused = Vec::new();
+                if let Some((generation, looks, style)) = looks {
+                    self.comp.set_looks(&looks, &style);
+                    // (The first picture has its colours already.)
+                    if std::mem::replace(&mut self.looks_generation, generation) == 0 {
+                        unused = self.comp.wait_for_looks(Duration::from_secs(5));
                     }
+                }
+                unused.extend(self.comp.take_loaded());
+                for (i, why) in unused {
+                    self.status.lock_ok().push(LogLevel::Warning, format!("Source {}: {why}", i + 1));
                 }
                 let pw = self.preview_width.load(Ordering::Relaxed);
                 if pw != self.comp.preview_width() {
