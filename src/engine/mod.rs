@@ -1470,7 +1470,7 @@ impl Engine {
             l.style = new.style.clone();
         }
         if old.graphics != new.graphics || old.show_colors != new.show_colors {
-            self.graphics.update(&new.colored_graphics());
+            self.rotations.while_renaming(|| self.graphics.update(&new.colored_graphics()));
         }
         self.graphics.set_people(new.sources.iter().map(graphics::Person::of).collect());
         self.apply_captions(&new.captions);
