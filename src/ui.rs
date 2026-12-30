@@ -3369,9 +3369,9 @@ impl App {
             if let Err(e) = profiles::save(&dir, &self.cfg.ui.profile, &self.cfg) {
                 if unnamed.is_some() {
                     self.cfg.ui.profile.clear();
-                    self.toast(format!("Couldn't save this setup before switching: {e:#}"), true);
-                    return;
                 }
+                self.toast(format!("Couldn't save this setup before switching: {e:#}"), true);
+                return;
             }
         }
         match profiles::load(&dir, name) {
