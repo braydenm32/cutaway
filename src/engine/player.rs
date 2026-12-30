@@ -757,44 +757,55 @@ mod tests {
     fn changing_its_settings_keeps_the_item_playing() {
         let dir = std::env::temp_dir().join(format!("cutaway-player-settings-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let [a, b, c] = ["a.png", "b.png", "c.png"].map(|n| {
+        let [a, b, c] = [("a.png", 0), ("b.png", 120), ("c.png", 240)].map(|(n, grey)| {
             let p = dir.join(n);
-            image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 0, 0, 255])).save(&p).unwrap();
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([grey, grey, grey, 255])).save(&p).unwrap();
             p
         });
         let slot = SourceSlot::new(0, 0, 50_000_000);
+        // (Minutes for a picture, so none has its time while a busy machine
+        // gets round to this.)
         let of = |files: &[&PathBuf], secs: f32| MediaConfig { files: files.iter().map(|p| p.to_path_buf()).collect(), image_seconds: secs, ..Default::default() };
-        let (running, control, _) = start("Media", &of(&[&a, &b], 30.0), (160, 120), slot.clone(), AudioHub::new()).unwrap();
-        let state = |ms: u64| {
-            std::thread::sleep(Duration::from_millis(ms));
-            control.state.lock_ok().clone()
+        let (running, control, _) = start("Media", &of(&[&a, &b], 600.0), (160, 120), slot.clone(), AudioHub::new()).unwrap();
+        // Its state once `done`, with `always` true of it all the while.
+        let once = |what: &str, always: &dyn Fn(&PlayerState) -> bool, done: &dyn Fn(&PlayerState) -> bool| {
+            let until = std::time::Instant::now() + Duration::from_secs(60);
+            loop {
+                let s = control.state.lock_ok().clone();
+                assert!(always(&s) && std::time::Instant::now() < until, "{what}: {s:?}");
+                if done(&s) {
+                    return s;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
         };
         control.send(PlayerCmd::Select(1));
-        let was = state(800);
-        assert!(was.index == 1 && was.position > 0, "{was:?}");
+        let was = once("the second item plays", &|_| true, &|s| s.index == 1 && s.position >= NS_PER_SEC / 2);
         // One added at the end, Loop off: the same item carries on.
-        control.send(PlayerCmd::Playlist(MediaConfig { loop_playlist: false, ..of(&[&a, &b, &c], 20.0) }));
-        let now = state(400);
-        assert!(now.index == 1 && now.items.len() == 3 && now.position > was.position, "{now:?}");
-        assert_eq!(now.duration, 20 * NS_PER_SEC, "the new picture time");
+        control.send(PlayerCmd::Playlist(MediaConfig { loop_playlist: false, ..of(&[&a, &b, &c], 300.0) }));
+        let on = |s: &PlayerState| s.index == 1 && s.position >= was.position;
+        let now = once("the same item carries on", &on, &|s| s.items.len() == 3 && s.position > was.position && s.duration != was.duration);
+        assert!((now.duration - 300 * NS_PER_SEC).abs() < NS_PER_SEC, "the new picture time: {now:?}");
         // The one before it goes: it's the first now, and still carries on.
-        control.send(PlayerCmd::Playlist(of(&[&b, &c], 20.0)));
-        let then = state(400);
-        assert!(then.index == 0 && then.items == ["b.png", "c.png"] && then.position > now.position, "{then:?}");
+        control.send(PlayerCmd::Playlist(of(&[&b, &c], 300.0)));
+        let on = |s: &PlayerState| s.index == usize::from(s.items.len() == 3) && s.position >= now.position;
+        once("it carries on as the first", &on, &|s| s.items == ["b.png", "c.png"] && s.position > now.position);
         // It goes itself: from the first, as ever.
-        control.send(PlayerCmd::Playlist(of(&[&a, &c], 20.0)));
-        let from_start = state(300);
-        assert!(from_start.index == 0 && from_start.position < then.position, "{from_start:?}");
+        let shade = || slot.pick(clock::now() + NS_PER_SEC).map_or(0, |f| f.pixels.with_planes(|p| p.y[p.y_stride * 60 + 80]));
+        assert!((90..150).contains(&shade()), "the second one's picture: {}", shade());
+        let sent = std::time::Instant::now();
+        control.send(PlayerCmd::Playlist(of(&[&a, &c], 300.0)));
+        once("the first item plays", &|s| s.index == 0, &|s| s.items == ["a.png", "c.png"] && s.position < sent.elapsed().as_nanos() as Ns && shade() < 40);
         // A picture on its own stays up; with another added it has its time, then moves on.
         control.send(PlayerCmd::Playlist(of(&[&c], 0.5)));
         control.send(PlayerCmd::Play);
-        assert_eq!(state(1200).items, ["c.png"]);
+        let only = |s: &PlayerState| s.items == ["c.png"];
+        once("it's on its own", &|_| true, &|s| only(s) && shade() > 200);
+        once("it stays up", &only, &|s| s.position >= NS_PER_SEC);
+        let added = std::time::Instant::now();
         control.send(PlayerCmd::Playlist(of(&[&c, &a], 2.0)));
-        assert_eq!(state(400).index, 0, "not at once");
-        let until = std::time::Instant::now() + Duration::from_secs(20);
-        while state(50).index != 1 {
-            assert!(std::time::Instant::now() < until, "but after its time");
-        }
+        once("it moves on", &|_| true, &|s| s.index == 1);
+        assert!(added.elapsed() > Duration::from_millis(1900), "but not at once: after {:?}", added.elapsed());
         drop(running);
         std::fs::remove_dir_all(&dir).ok();
     }

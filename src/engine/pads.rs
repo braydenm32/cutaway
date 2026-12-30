@@ -406,12 +406,16 @@ mod tests {
     /// it's still found when it's ready, on every pad that has it.
     #[test]
     fn a_pad_that_moves_while_loading_still_loads() {
-        let long = wav_of("long", 60);
+        let long = wav_of("long", 1);
         let pad = |name: &str, file: &PathBuf| Pad { name: name.into(), file: file.clone(), ..Default::default() };
         let b = PadBank::new(&[pad("Gone", &"/no/such.wav".into()), pad("Bed", &long)]);
-        assert!(b.state()[1].loading, "(it takes a moment)");
+        assert!(b.wait_loaded(std::time::Duration::from_secs(60)));
+        // (Still loading, however fast this machine is: it's finished below.)
+        b.bank.lock_ok().sounds[1] = Loaded::Loading(long.clone());
         b.set_pads(&[pad("Bed", &long), pad("Bed again", &long)]);
-        assert!(b.wait_loaded(std::time::Duration::from_secs(10)), "{:?}", b.state());
+        assert!(b.state().iter().all(|p| p.loading), "both wait for it: {:?}", b.state());
+        b.load(long.clone());
+        assert!(b.wait_loaded(std::time::Duration::from_secs(60)), "{:?}", b.state());
         let _ = std::fs::remove_file(&long);
         assert_eq!((b.play(0), b.play(1)), (Ok(()), Ok(())));
     }

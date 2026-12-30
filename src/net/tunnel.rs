@@ -95,7 +95,8 @@ fn download_url() -> Result<(String, &'static str)> {
 pub fn download(progress: &dyn Fn(String)) -> Result<PathBuf> {
     let (url, sha256) = download_url()?;
     progress("Downloading Cloudflare's tunnel program (about 20 MB, once)…".into());
-    let agent = crate::util::https_agent(Duration::from_secs(120));
+    // (Ten minutes: on a slow connection it takes more than two.)
+    let agent = crate::util::https_agent(Duration::from_secs(600));
     let mut resp = agent.get(&url).call().map_err(|e| anyhow!("couldn't download cloudflared: {e}"))?;
     // (The agent hands back error pages too: one of those mustn't be saved
     // as the program.)
@@ -163,6 +164,25 @@ fn wait_before(tries: u32) -> Duration {
     })
 }
 
+/// How many tries in a row have failed, after one more that took `ran`. A link
+/// that worked for a while starts counting again: only one failing over and
+/// over waits longer each time. (How long a try took says nothing by itself: a
+/// download cut off after minutes is a failure like any other.)
+fn counted(tries: u32, was_up: bool, ran: Duration) -> u32 {
+    if was_up && ran > Duration::from_secs(60) {
+        1
+    } else {
+        tries + 1
+    }
+}
+
+/// It never gives up while guests are on: the internet can be out for a good
+/// while. But for a Cloudflare program that can't be had or kept here: it's
+/// 20 MB each time.
+fn gives_up(tries: u32, provider: Provider, have_program: bool) -> bool {
+    tries > 20 && provider == Provider::Cloudflare && !have_program
+}
+
 impl Tunnel {
     /// Start a tunnel to `http://127.0.0.1:port` in the background.
     pub fn start(port: u16, provider: Provider, waker: Arc<dyn Fn() + Send + Sync>) -> Tunnel {
@@ -177,25 +197,18 @@ impl Tunnel {
             };
             let mut tries = 0u32;
             while !stop2.load(std::sync::atomic::Ordering::Relaxed) {
-                tries += 1;
                 let started = std::time::Instant::now();
                 let run = match provider {
                     Provider::Cloudflare => run_once(port, &c2, &stop2, &|st| set(st)),
                     Provider::Tailscale => run_funnel(port, &c2, &stop2, &|st| set(st)),
                 };
+                let was_up = matches!(*s2.lock_ok(), TunnelState::Up(_));
                 match run {
                     Ok(()) => {}
                     Err(e) => set(TunnelState::Failed(format!("{e:#}"))),
                 }
-                // A link that worked for a while starts counting again: only
-                // one failing over and over waits longer each time.
-                if started.elapsed() > Duration::from_secs(60) {
-                    tries = 1;
-                }
-                // It never gives up while guests are on: the internet can be
-                // out for a good while. (But for a Cloudflare program that
-                // can't be had or kept here: it's 20 MB each time.)
-                if tries > 20 && provider == Provider::Cloudflare && find().is_none() {
+                tries = counted(tries, was_up, started.elapsed());
+                if gives_up(tries, provider, find().is_some()) {
                     break;
                 }
                 // cloudflared stopped (network change, sleep): try again.
@@ -426,6 +439,18 @@ mod tests {
     #[test]
     fn the_guest_link_keeps_trying() {
         assert_eq!([1, 2, 3, 6, 7, 21, 500].map(|n| wait_before(n).as_secs()), [2, 2, 10, 10, 60, 60, 60]);
+    }
+
+    /// A download that's cut off, however long it took, isn't started again
+    /// for ever; a link that was up for a while is always tried again.
+    #[test]
+    fn a_download_that_never_finishes_isnt_repeated_for_ever() {
+        let after = |n: u32, was_up: bool, secs: u64| (0..n).fold(0, |tries, _| counted(tries, was_up, Duration::from_secs(secs)));
+        assert_eq!(after(21, false, 600), 21);
+        assert!(gives_up(after(21, false, 600), Provider::Cloudflare, false) && !gives_up(after(20, false, 600), Provider::Cloudflare, false));
+        assert!(!gives_up(after(500, false, 600), Provider::Cloudflare, true), "with the program here it's never given up");
+        assert!(!gives_up(after(500, false, 1), Provider::Tailscale, false));
+        assert_eq!((after(9, true, 61), after(9, true, 5)), (1, 9), "up for a while counts afresh, up for a moment doesn't");
     }
 
     #[test]

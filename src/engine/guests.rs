@@ -2247,15 +2247,43 @@ mod tests {
         }
     }
 
-    /// Join as a browser would (a WebRTC client standing in for one) and
-    /// send three seconds of H.264 and, unless it's a phone camera, Opus.
-    /// Returns Cutaway's answer.
-    async fn join_and_send(port: u16, id: &str, sound: bool) -> Result<String> {
-        join_and_send_to(port, id, "offer", sound).await
+    /// Somebody who has joined and is sending, until this is dropped.
+    struct Sending {
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<Result<()>>>,
     }
 
-    /// The same, to the guest's offer or ("screen") screen share.
-    async fn join_and_send_to(port: u16, id: &str, part: &str, sound: bool) -> Result<String> {
+    impl Drop for Sending {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            let _ = self.thread.take().map(|t| t.join());
+        }
+    }
+
+    /// Join as a browser would (a WebRTC client standing in for one), with
+    /// the guest's offer or ("screen") their screen share, and go on sending
+    /// H.264 and, if asked, Opus. Returns Cutaway's answer once connected.
+    /// (It keeps sending while the test looks: on a busy machine the pictures
+    /// take their time, and once they stop the slate is soon back.)
+    fn join_and_send(port: u16, id: &str, part: &str, sound: bool) -> (String, Sending) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (id, part, stop2) = (id.to_string(), part.to_string(), stop.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+            rt.block_on(join_until(port, &id, &part, sound, &stop2, tx))
+        });
+        let mut sending = Sending { stop, thread: Some(thread) };
+        match rx.recv_timeout(Duration::from_secs(90)) {
+            Ok(answer) => (answer, sending),
+            Err(_) => {
+                sending.stop.store(true, Ordering::Relaxed);
+                panic!("never connected: {:?}", sending.thread.take().map(|t| t.join()));
+            }
+        }
+    }
+
+    async fn join_until(port: u16, id: &str, part: &str, sound: bool, stop: &AtomicBool, joined: std::sync::mpsc::Sender<String>) -> Result<()> {
         use crate::media::testsrc::TestPattern;
         let mut me = MediaEngine::default();
         let opus = RTCRtpCodec { mime_type: MIME_TYPE_OPUS.to_owned(), clock_rate: 48_000, channels: 2, sdp_fmtp_line: "minptime=10;useinbandfec=1".into(), rtcp_feedback: vec![] };
@@ -2311,7 +2339,7 @@ mod tests {
         };
         let offer = pc.create_offer(None).await?;
         pc.set_local_description(offer).await?;
-        let _ = tokio::time::timeout(Duration::from_secs(4), grx.recv()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(20), grx.recv()).await;
         let sdp = pc.local_description().await.unwrap().sdp;
         // Join, as the page does.
         let body = serde_json::json!({ "sdp": sdp, "name": "Robo Guest" }).to_string();
@@ -2329,10 +2357,11 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(json).map_err(|e| anyhow!("{e}: {answer}"))?;
         let sdp = v["sdp"].as_str().ok_or_else(|| anyhow!("no answer: {answer}"))?.to_string();
         pc.set_remote_description(RTCSessionDescription::answer(sdp.clone())?).await?;
-        let answer_sdp = sdp;
-        tokio::time::timeout(Duration::from_secs(10), crx.recv()).await.map_err(|_| anyhow!("never connected"))?;
+        tokio::time::timeout(Duration::from_secs(60), crx.recv()).await.map_err(|_| anyhow!("never connected"))?;
+        let _ = joined.send(sdp);
 
-        // Three seconds of picture (and sound).
+        // Picture (and sound), with a whole picture every second, as a
+        // browser sends when one was lost.
         let vpt = vs.get_parameters().await?.rtp_parameters.codecs[0].payload_type;
         let vssrc = *vtrack.ssrcs().await.first().unwrap();
         let mut asend = None;
@@ -2346,10 +2375,10 @@ mod tests {
         }))?;
         let mut tp = TestPattern::new("colors", 320, 180);
         let mut opus_enc = super::super::opus::Encoder::new(64_000)?;
-        for i in 0..90i64 {
+        for i in (0..i64::MAX).take_while(|_| !stop.load(Ordering::Relaxed)) {
             let pts = i * NS_PER_SEC / 30;
             let img = tp.render(pts, 30);
-            enc.encode(&VideoFrame::new_nv12(320, 180, pts, img.y, img.uv, i as u64), pts, i == 0)?;
+            enc.encode(&VideoFrame::new_nv12(320, 180, pts, img.y, img.uv, i as u64), pts, i % 30 == 0)?;
             while let Ok(p) = prx.try_recv() {
                 let sample = Sample { data: bytes::Bytes::from(annexb(&p)), duration: Duration::from_millis(33), ..Sample::new(Instant::now()) };
                 vtrack.sample_writer(vssrc, vpt).write_sample(&sample).await?;
@@ -2370,9 +2399,26 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(33)).await;
         }
-        tokio::time::sleep(Duration::from_millis(800)).await;
         let _ = pc.close().await;
-        Ok(answer_sdp)
+        Ok(())
+    }
+
+    /// Wait for the sender's pictures: 40 more once the test pattern is on
+    /// screen, and the test pattern still. (The slate has hardly any levels.)
+    fn pictures_arrive(slot: &SourceSlot, w: u32, h: u32) {
+        let until = Instant::now() + Duration::from_secs(60);
+        let mut first = None;
+        loop {
+            let levels = not_the_slate(slot, w, h);
+            let from = *first.get_or_insert_with(|| slot.frames());
+            if levels < 4 {
+                first = None;
+            } else if slot.frames() - from > 40 {
+                return;
+            }
+            assert!(Instant::now() < until, "the pictures never came ({levels} levels, {} pictures)", slot.frames() - from);
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     fn not_the_slate(slot: &SourceSlot, w: u32, h: u32) -> usize {
@@ -2411,21 +2457,19 @@ mod tests {
         assert!(get(port, "/g/nosuchguest/info").starts_with("HTTP/1.1 404"));
         assert!(get(port, "/").starts_with("HTTP/1.1 404"), "only guest pages are served");
 
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-        let frames_before = slot.frames();
-        let answer = rt.block_on(join_and_send(port, id, true)).unwrap();
+        let (answer, sending) = join_and_send(port, id, "offer", true);
         assert!(answer.contains("a=sendrecv"), "they hear the show");
-        let g = h.guests().into_iter().find(|g| g.id == id);
-        // The picture: far more frames than the slate's few, and not the slate.
-        let frames = slot.frames() - frames_before;
-        assert!(frames > 40, "only {frames} pictures arrived");
-        let distinct = not_the_slate(&slot, 320, 180);
-        assert!(distinct >= 4, "the test pattern, not the slate ({distinct} levels)");
+        pictures_arrive(&slot, 320, 180);
         // The voice, in the mixer's input.
-        let blocks: Vec<AudioBlock> = arx.try_iter().collect();
-        let loud = blocks.iter().filter(|b| (b.samples.iter().map(|v| v * v).sum::<f32>() / b.samples.len().max(1) as f32).sqrt() > 0.15).count();
-        assert!(loud > 50, "{} audio blocks, {loud} with the tone", blocks.len());
-        println!("guest: {g:?}; {frames} pictures; {} audio blocks", blocks.len());
+        let (mut blocks, mut loud) = (0, 0);
+        while loud <= 50 {
+            let b = arx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| panic!("the voice stopped: {blocks} audio blocks, {loud} with the tone"));
+            blocks += 1;
+            loud += usize::from((b.samples.iter().map(|v| v * v).sum::<f32>() / b.samples.len().max(1) as f32).sqrt() > 0.15);
+            assert!(blocks < 10_000, "{blocks} audio blocks, {loud} with the tone");
+        }
+        println!("guest: {:?}; {blocks} audio blocks", h.guests().into_iter().find(|g| g.id == id));
+        drop(sending);
         cfg.guests.enabled = false;
         h.apply(&cfg, Arc::new(|| {}));
         drop(running);
@@ -2449,13 +2493,9 @@ mod tests {
         assert!(info.contains("\"camera\":true") && info.contains("\"backup\":false") && info.contains("\"returnVideo\":false"), "{info}");
         assert!(get(port, &format!("/g/{id}/state")).contains("\"backup\":false"), "phones don't record backups");
 
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-        let before = slot.frames();
-        let answer = rt.block_on(join_and_send(port, id, false)).unwrap();
+        let (answer, sending) = join_and_send(port, id, "offer", false);
         assert!(answer.contains("a=recvonly") && !answer.contains("a=sendrecv") && !answer.contains("m=audio"), "nothing goes back to a phone: {answer}");
-        let frames = slot.frames() - before;
-        assert!(frames > 40, "only {frames} pictures arrived");
-        assert!(not_the_slate(&slot, 320, 180) >= 4, "the phone's picture");
+        pictures_arrive(&slot, 320, 180);
         let g = h.guests().into_iter().find(|g| g.id == id).unwrap();
         assert!(g.camera);
         // Settings applied with its spot still there: still on.
@@ -2466,6 +2506,7 @@ mod tests {
         cfg.sources.clear();
         h.apply(&cfg, Arc::new(|| {}));
         assert!(h.guests().into_iter().find(|g| g.id == id).is_some_and(|g| !g.connected && !g.connecting));
+        drop(sending);
         cfg.guests.enabled = false;
         h.apply(&cfg, Arc::new(|| {}));
         drop(running);
@@ -2488,12 +2529,9 @@ mod tests {
         let running_screen = start_source(&scr, screen_slot.clone(), AudioHub::new()).unwrap();
         assert!(get(port, &format!("/g/{id}/info")).contains("\"screen\":true"), "the page offers to share");
 
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-        let before = (cam_slot.frames(), screen_slot.frames());
-        let answer = rt.block_on(join_and_send_to(port, id, "screen", false)).unwrap();
+        let (answer, sending) = join_and_send(port, id, "screen", false);
         assert!(!answer.contains("a=sendrecv") && !answer.contains("m=audio"), "nothing goes back on the screen's connection: {answer}");
-        assert!(screen_slot.frames() - before.1 > 40, "the screen arrived");
-        assert!(not_the_slate(&screen_slot, 320, 180) >= 4, "the screen's picture");
+        pictures_arrive(&screen_slot, 320, 180);
         let g = h.guests().into_iter().find(|g| g.id == screen_key(id)).unwrap();
         assert!(g.screen && !g.camera);
         // Their browser says how the connection is doing; the window shows it.
@@ -2506,6 +2544,7 @@ mod tests {
         // Stopping the share closes only that connection.
         post(port, &format!("/g/{id}/screen-stop"), b"");
         assert!(h.guests().into_iter().find(|g| g.id == screen_key(id)).is_some_and(|g| !g.connected && !g.connecting));
+        drop(sending);
         cfg.guests.enabled = false;
         h.apply(&cfg, Arc::new(|| {}));
         drop(running_screen);

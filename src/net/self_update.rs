@@ -453,7 +453,7 @@ exit 0
 
     /// Windows' helper (PowerShell). Cutaway's own files in its folder (the
     /// new version's names, and the ones the last update listed) are moved
-    /// aside, and the new files moved in. Nothing else in the folder is
+    /// aside, one at a time, and the new ones moved in. Nothing else in the folder is
     /// touched, so a Cutaway.exe left loose in Downloads can't take the rest
     /// of Downloads with it.
     pub fn powershell_script(&self) -> String {
@@ -471,7 +471,8 @@ $Started = {started}
 $Back = {back}
 $Log = {log}
 $Relaunch = ${relaunch}
-function Say($m) {{ Add-Content -LiteralPath $Log -Value ("{{0}} {{1}}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) }}
+# (A log that can't be written, on a full drive say, never stops the rest.)
+function Say($m) {{ try {{ Add-Content -LiteralPath $Log -Value ("{{0}} {{1}}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) }} catch {{}} }}
 function Again([scriptblock]$b) {{
   for ($i = 0; ; $i++) {{ try {{ & $b; return }} catch {{ if ($i -ge 20) {{ throw }}; Start-Sleep -Milliseconds 500 }} }}
 }}
@@ -481,18 +482,36 @@ function Again([scriptblock]$b) {{
 $Listed = Join-Path (Join-Path $Dir $Keep) 'files.txt'
 $Names = @(Get-ChildItem -LiteralPath $New -Force | ForEach-Object {{ $_.Name }})
 $Ours = @($Names)
-if (Test-Path -LiteralPath $Listed) {{ $Ours += @(Get-Content -LiteralPath $Listed | Where-Object {{ $_ -and $_ -notmatch '[\\/:]' -and $_ -ne '..' -and $_ -ne '.' }}) }}
+if (Test-Path -LiteralPath $Listed) {{ try {{ $Ours += @(Get-Content -LiteralPath $Listed | Where-Object {{ $_ -and $_ -notmatch '[\\/:]' -and $_ -ne '..' -and $_ -ne '.' }}) }} catch {{ Say "couldn't read the last update's list ($_)" }} }}
+# Things change places one at a time, the old one out and its new one straight
+# in, with Cutaway.exe last: if the computer shuts down half way, there's
+# still a Cutaway to open.
+$Exe = 'Cutaway.exe'
+$InOrder = @($Names | Where-Object {{ $_ -ne $Exe }}) + @($Names | Where-Object {{ $_ -eq $Exe }})
+function Swap([string]$n) {{
+  $At = Join-Path $Dir $n
+  $Was = Test-Path -LiteralPath $At
+  if ($Was) {{ Move-Item -LiteralPath $At -Destination $Old }}
+  try {{ Move-Item -LiteralPath (Join-Path $New $n) -Destination $Dir }} catch {{
+    # (Not left empty while it's tried again.)
+    if ($Was) {{ Move-Item -LiteralPath (Join-Path $Old $n) -Destination $Dir }}
+    throw
+  }}
+}}
 # Going back: only what was moved aside is put back, each in place of the new
-# one with its name. Anything that never moved (another program was holding it)
-# is still the old version's, so it's left alone; and one that can't be put
-# back doesn't stop the rest.
+# one with its name, which goes beside where it came from. (It's moved, never
+# deleted: a folder with a file in use would be left half empty, and a program
+# that's still open can't be deleted but can be moved.) Anything that never
+# moved (another program was holding it) is still the old version's, so it's
+# left alone; and one that can't be put back doesn't stop the rest.
 $Moving = $false
+$Aside = Split-Path -Parent $New
 function Restore {{
   if (-not $Moving) {{ return }}
-  foreach ($x in @(Get-ChildItem -LiteralPath $Old -Force)) {{
+  foreach ($x in @(Get-ChildItem -LiteralPath $Old -Force | Sort-Object {{ $_.Name -ne $Exe }})) {{
     try {{
       $At = Join-Path $Dir $x.Name
-      if (Test-Path -LiteralPath $At) {{ Again {{ Remove-Item -LiteralPath $At -Recurse -Force }} }}
+      if (Test-Path -LiteralPath $At) {{ Again {{ Move-Item -LiteralPath $At -Destination $Aside }} }}
       Again {{ Move-Item -LiteralPath $x.FullName -Destination $Dir }}
     }} catch {{ Say "couldn't put $($x.Name) back ($_)" }}
   }}
@@ -505,8 +524,9 @@ try {{
   if (Test-Path -LiteralPath $Old) {{ Again {{ Remove-Item -LiteralPath $Old -Recurse -Force }} }}
   New-Item -ItemType Directory -Path $Old | Out-Null
   $Moving = $true
-  foreach ($x in @(Get-ChildItem -LiteralPath $Dir -Force)) {{ if ($x.Name -ne $Keep -and $Ours -contains $x.Name) {{ Again {{ Move-Item -LiteralPath $x.FullName -Destination $Old }} }} }}
-  foreach ($x in @(Get-ChildItem -LiteralPath $New -Force)) {{ Again {{ Move-Item -LiteralPath $x.FullName -Destination $Dir }} }}
+  foreach ($n in $InOrder) {{ Again {{ Swap $n }} }}
+  # (Then what the last version had and this one doesn't.)
+  foreach ($x in @(Get-ChildItem -LiteralPath $Dir -Force)) {{ if ($x.Name -ne $Keep -and $Ours -contains $x.Name -and $Names -notcontains $x.Name) {{ Again {{ Move-Item -LiteralPath $x.FullName -Destination $Old }} }} }}
   try {{ Set-Content -LiteralPath $Listed -Value $Names -Encoding UTF8 }} catch {{ Say "couldn't note the new version's files ($_)" }}
 }} catch {{
   Say "couldn't put the new version in place ($_); putting the old one back"
@@ -516,14 +536,15 @@ try {{
 }}
 Say "the new version is in place"
 if (-not $Relaunch) {{ exit 0 }}
-$p = {launch}
+$p = $null
+try {{ $p = {launch} }} catch {{ Say "couldn't open the new version ($_)" }}
 for ($n = 0; $n -lt 240 -and -not (Test-Path -LiteralPath $Started); $n++) {{
-  if ($p.HasExited) {{
+  if ($null -eq $p -or $p.HasExited) {{
     Start-Sleep -Seconds 1
     if (Test-Path -LiteralPath $Started) {{ break }}
     Say "the new version closed before it had started properly; going back"
     try {{ Restore }} catch {{ Say "couldn't put everything back ($_)" }}
-    New-Item -ItemType File -Path $Back -Force | Out-Null
+    try {{ New-Item -ItemType File -Path $Back -Force | Out-Null }} catch {{}}
     {launch_old}
     exit 1
   }}
@@ -1117,91 +1138,239 @@ mod tests {
         assert_eq!(ps(Path::new("a\u{2018}b\u{201A}c\u{201B}d")), "'a\u{2018}\u{2018}b\u{201A}\u{201A}c\u{201B}\u{201B}d'");
     }
 
-    /// Windows' helper, run for real with PowerShell (on Windows).
+    /// PowerShell, to run Windows' helper for real: always on Windows, and
+    /// elsewhere if CUTAWAY_TEST_PWSH says where PowerShell 7 is (as root:
+    /// `hold` needs it). None: nothing to run it with here.
+    fn powershell(script: &Path) -> Option<Command> {
+        let mut c = if cfg!(windows) { Command::new("powershell.exe") } else { Command::new(std::env::var_os("CUTAWAY_TEST_PWSH")?) };
+        c.args(["-NoProfile", "-NonInteractive"]).env("POWERSHELL_TELEMETRY_OPTOUT", "1");
+        if cfg!(windows) {
+            c.args(["-ExecutionPolicy", "Bypass"]);
+        }
+        c.arg("-File").arg(script);
+        Some(c)
+    }
+
+    /// Something in a folder in use by another program until this is dropped:
+    /// it can't be moved or deleted.
+    struct Held {
+        #[cfg(windows)]
+        _file: std::fs::File,
+        #[cfg(not(windows))]
+        item: PathBuf,
+    }
+
     #[cfg(windows)]
-    #[test]
-    fn the_powershell_helper_swaps_and_goes_back() {
-        for starts in [true, false] {
-            let d = temp(if starts { "ps-ok" } else { "ps-back" });
-            let dir = d.join("Cutaway");
-            let me = Install { platform: Platform::Windows, item: dir.clone(), work: dir.join(".update") };
-            std::fs::create_dir_all(dir.join("licenses")).unwrap();
-            std::fs::write(dir.join("Cutaway.exe"), "old").unwrap();
-            std::fs::write(dir.join("old-only.dll"), "old").unwrap();
-            std::fs::write(dir.join("my-notes.txt"), "mine").unwrap();
-            std::fs::create_dir_all(dir.join(".update")).unwrap();
-            std::fs::write(dir.join(".update").join("files.txt"), "Cutaway.exe\r\nold-only.dll\r\nlicenses\r\n..\r\n").unwrap();
-            let staged = Staged { version: "9.9.9".into(), new_item: me.work.join("9.9.9\\new\\Cutaway") };
-            std::fs::create_dir_all(staged.new_item.join("licenses")).unwrap();
-            std::fs::write(staged.new_item.join("Cutaway.exe"), "new").unwrap();
-            std::fs::create_dir_all(&me.work).unwrap();
-            let mut cutaway = Command::new("cmd").args(["/c", "ping -n 2 127.0.0.1 > nul"]).spawn().unwrap();
-            let pid = cutaway.id();
-            let reaper = std::thread::spawn(move || cutaway.wait());
-            let mut swap = Swap::new(&me, &staged, pid, true);
-            let opened = d.join("opened-old");
-            let marker = |p: &Path| format!("Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','type nul > \"{}\"' -WindowStyle Hidden -PassThru", p.display());
-            swap.launch = if starts { marker(&swap.started) } else { "Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','exit 1' -WindowStyle Hidden -PassThru".into() };
-            swap.launch_old = format!("New-Item -ItemType File -Path {} -Force | Out-Null", ps(&opened));
-            let script = d.join("install.ps1");
-            std::fs::write(&script, format!("\u{feff}{}", swap.powershell_script())).unwrap();
-            let status = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script).status().unwrap();
-            let _ = reaper.join();
-            let log = std::fs::read_to_string(&swap.log).unwrap_or_default();
-            let exe = std::fs::read_to_string(dir.join("Cutaway.exe")).unwrap_or_default();
-            if starts {
-                assert!(status.success(), "{log}");
-                assert_eq!(exe, "new", "{log}");
-                assert!(!dir.join("old-only.dll").exists(), "the old version's files are set aside");
-                assert!(swap.previous.join("old-only.dll").exists() && swap.previous.join("Cutaway.exe").exists());
-                assert!(dir.join(".update").exists(), "the update folder stays where it was");
-                assert_eq!(std::fs::read_to_string(dir.join("my-notes.txt")).unwrap_or_default(), "mine", "files that aren't Cutaway's are left alone");
-                assert!(!swap.previous.join("my-notes.txt").exists());
-                let listed = std::fs::read_to_string(dir.join(".update").join("files.txt")).unwrap_or_default();
-                assert!(listed.contains("Cutaway.exe") && !listed.contains("old-only.dll"), "the new version's files are noted: {listed}");
-            } else {
-                assert!(!status.success());
-                assert_eq!(exe, "old", "back to the old version: {log}");
-                assert!(dir.join("old-only.dll").exists() && dir.join("licenses").exists());
-                assert!(dir.join("my-notes.txt").exists());
-                assert!(swap.rolled_back.exists() && opened.exists(), "{log}");
-            }
+    fn hold(item: &Path) -> Held {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = if item.is_dir() { item.join("b.txt") } else { item.to_path_buf() };
+        Held { _file: std::fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap() }
+    }
+
+    #[cfg(not(windows))]
+    fn hold(item: &Path) -> Held {
+        assert!(Command::new("chattr").arg("+i").arg(item).status().unwrap().success());
+        Held { item: item.to_path_buf() }
+    }
+
+    #[cfg(not(windows))]
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let _ = Command::new("chattr").arg("-i").arg(&self.item).status();
         }
     }
 
-    /// Another program holds one of Cutaway's files the whole time: the
-    /// update doesn't go in, and every old file is where it was.
-    #[cfg(windows)]
+    /// A Cutaway folder for Windows (its name with a space, an apostrophe and
+    /// letters that aren't English) with a new version waiting to go in.
+    struct WinApp {
+        d: PathBuf,
+        dir: PathBuf,
+        me: Install,
+        swap: Swap,
+        opened: PathBuf,
+    }
+
+    /// What both versions have; the old one also has `old-only.dll`, and the
+    /// new one `new-only.dll`.
+    const BOTH: [&str; 6] = ["Cutaway.exe", "README.md", "onnxruntime.dll", "licenses/a.txt", "licenses/b.txt", "licenses/c.txt"];
+
+    impl WinApp {
+        fn new(name: &str) -> WinApp {
+            let d = temp(name);
+            let dir = d.join("Bea O'Neill\u{2019}s caf\u{e9} \u{30ab}\u{30e1}\u{30e9}").join("Cutaway");
+            let me = Install { platform: Platform::Windows, item: dir.clone(), work: dir.join(".update") };
+            let staged = Staged { version: "9.9.9".into(), new_item: me.work.join("9.9.9").join("new").join("Cutaway") };
+            for (at, which) in [(&dir, "old"), (&staged.new_item, "new")] {
+                std::fs::create_dir_all(at.join("licenses")).unwrap();
+                for f in BOTH {
+                    std::fs::write(at.join(f), which).unwrap();
+                }
+                std::fs::write(at.join(format!("{which}-only.dll")), which).unwrap();
+            }
+            std::fs::write(dir.join("my-notes.txt"), "mine").unwrap();
+            std::fs::write(me.work.join("files.txt"), "Cutaway.exe\r\nREADME.md\r\nonnxruntime.dll\r\nold-only.dll\r\nlicenses\r\n..\r\n").unwrap();
+            std::fs::write(me.record(), serde_json::to_vec(&Record { from: "0.7.1".into(), to: "9.9.9".into(), relaunch: true }).unwrap()).unwrap();
+            // (No process has this number, so the helper starts at once.)
+            let mut swap = Swap::new(&me, &staged, 999_999, true);
+            let opened = d.join("opened-old");
+            swap.launch_old = format!("New-Item -ItemType File -Path {} -Force | Out-Null", ps(&opened));
+            WinApp { d, dir, me, swap, opened }
+        }
+
+        /// "Opening" the new version: it starts properly, or closes at once
+        /// (after `first`, some script).
+        fn opens(&mut self, starts: bool, first: &str) {
+            let ends = if cfg!(windows) { "Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','exit 1' -WindowStyle Hidden -PassThru" } else { "Start-Process -FilePath 'false' -PassThru" };
+            let started = if starts { format!("New-Item -ItemType File -Path {} | Out-Null; ", ps(&self.swap.started)) } else { String::new() };
+            self.swap.launch = format!("& {{ {first} {started}{ends} }}");
+        }
+
+        /// The helper's script, with `before` put in front.
+        fn script(&self, before: &str) -> PathBuf {
+            let script = self.me.work.join("install.ps1");
+            std::fs::write(&script, format!("\u{feff}{before}{}", self.swap.powershell_script())).unwrap();
+            script
+        }
+
+        fn at(&self, f: &str) -> String {
+            std::fs::read_to_string(self.dir.join(f)).unwrap_or_else(|_| "missing".into())
+        }
+
+        fn log(&self) -> String {
+            std::fs::read_to_string(&self.swap.log).unwrap_or_default()
+        }
+    }
+
+    impl Drop for WinApp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.d);
+        }
+    }
+
+    /// Windows' helper, run for real: it waits for Cutaway to close, swaps
+    /// its files, and goes back if the new version doesn't start.
+    #[test]
+    fn the_powershell_helper_swaps_and_goes_back() {
+        for starts in [true, false] {
+            let mut a = WinApp::new(if starts { "ps-ok" } else { "ps-back" });
+            a.opens(starts, "");
+            let mut cutaway = if cfg!(windows) { Command::new("cmd").args(["/c", "ping -n 2 127.0.0.1 > nul"]).spawn() } else { Command::new("sleep").arg("1").spawn() }.unwrap();
+            a.swap.pid = cutaway.id();
+            let reaper = std::thread::spawn(move || cutaway.wait());
+            let Some(mut run) = powershell(&a.script("")) else { return eprintln!("skipping: no PowerShell here") };
+            let status = run.status().unwrap();
+            let _ = reaper.join();
+            let log = a.log();
+            if starts {
+                assert!(status.success(), "{log}");
+                assert!(BOTH.iter().all(|f| a.at(f) == "new") && a.at("new-only.dll") == "new", "{log}");
+                assert!(a.at("old-only.dll") == "missing", "the old version's files are set aside");
+                assert!(a.swap.previous.join("old-only.dll").exists() && a.swap.previous.join("Cutaway.exe").exists());
+                assert!(!a.swap.previous.join("my-notes.txt").exists());
+                let listed = std::fs::read_to_string(a.me.work.join("files.txt")).unwrap_or_default();
+                assert!(listed.contains("Cutaway.exe") && !listed.contains("old-only.dll"), "the new version's files are noted: {listed}");
+                assert_eq!(after_start(&a.me, "9.9.9"), Some(Outcome::Updated { from: "0.7.1".into() }));
+            } else {
+                assert!(!status.success());
+                assert!(BOTH.iter().all(|f| a.at(f) == "old") && a.at("old-only.dll") == "old", "back to the old version: {log}");
+                assert!(a.swap.rolled_back.exists() && a.opened.exists(), "{log}");
+                assert_eq!(after_start(&a.me, "0.7.1"), Some(Outcome::RolledBack { to: "9.9.9".into() }));
+            }
+            assert_eq!(a.at("my-notes.txt"), "mine", "files that aren't Cutaway's are left alone");
+        }
+    }
+
+    /// Another program holds one of Cutaway's files the whole time, whichever
+    /// one it is, and the log can't be written either: the update doesn't go
+    /// in, and every old file is where it was. (`old-only.dll` goes last, so
+    /// everything else has to come back.)
     #[test]
     fn a_held_file_never_costs_the_powershell_helper_the_app() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let d = temp("ps-held");
-        let dir = d.join("Cutaway");
-        let me = Install { platform: Platform::Windows, item: dir.clone(), work: dir.join(".update") };
-        std::fs::create_dir_all(dir.join("licenses")).unwrap();
-        std::fs::create_dir_all(&me.work).unwrap();
-        let old = ["Cutaway.exe", "README.txt", "licenses\\a.txt", "licenses\\held.txt"];
-        for f in old {
-            std::fs::write(dir.join(f), "old").unwrap();
+        let one = |item: &str, new: bool| {
+            let a = WinApp::new(&format!("ps-held-{}{}", if new { "new-" } else { "" }, item.replace('.', "-")));
+            // (A folder where the log goes: nothing can be written to it.)
+            std::fs::create_dir(&a.swap.log).unwrap();
+            let held = hold(&if new { &a.swap.new_item } else { &a.dir }.join(item));
+            let Some(mut run) = powershell(&a.script("")) else { return eprintln!("skipping: no PowerShell here") };
+            let status = run.status().unwrap();
+            let left: Vec<&str> = BOTH.iter().chain(&["old-only.dll"]).copied().filter(|f| a.at(f) == "missing").collect();
+            drop(held);
+            assert!(!status.success() && a.opened.exists(), "{item}: the old version opens again");
+            assert!(left.is_empty(), "{item} held (new: {new}): {left:?} gone");
+            for f in BOTH.iter().chain(&["old-only.dll"]) {
+                assert_eq!(a.at(f), "old", "{item} held (new: {new}): {f} is back");
+            }
+        };
+        // (All at once: each takes the ten seconds the helper goes on trying.)
+        std::thread::scope(|s| {
+            for item in ["licenses", "README.md", "onnxruntime.dll", "Cutaway.exe", "old-only.dll"] {
+                s.spawn(move || one(item, false));
+            }
+            for item in ["licenses", "Cutaway.exe"] {
+                s.spawn(move || one(item, true));
+            }
+        });
+    }
+
+    /// The new version closes at once, and a file in one of its folders is
+    /// still in use: the folder is never left half empty, and the rest goes
+    /// back, with the old copy of that folder kept.
+    #[test]
+    fn going_back_never_leaves_half_a_folder() {
+        let mut a = WinApp::new("ps-back-held");
+        let file = a.dir.join("licenses").join("b.txt");
+        let take = if cfg!(windows) { format!("$global:Held = [IO.File]::Open({}, 'Open', 'Read', 'None');", ps(&file)) } else { format!("chattr +i {};", ps(&file)) };
+        a.opens(false, &take);
+        let Some(mut run) = powershell(&a.script("")) else { return eprintln!("skipping: no PowerShell here") };
+        assert!(!run.status().unwrap().success());
+        if !cfg!(windows) {
+            let _ = Command::new("chattr").args(["-R", "-i"]).arg(&a.d).status();
         }
-        let staged = Staged { version: "9.9.9".into(), new_item: me.work.join("9.9.9\\new\\Cutaway") };
-        std::fs::create_dir_all(staged.new_item.join("licenses")).unwrap();
-        for f in old {
-            std::fs::write(staged.new_item.join(f), "new").unwrap();
+        let log = a.log();
+        for f in ["Cutaway.exe", "README.md", "onnxruntime.dll", "old-only.dll"] {
+            assert_eq!(a.at(f), "old", "{f} is back: {log}");
         }
-        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("licenses\\held.txt")).unwrap();
-        // (No process has this number, so the helper starts at once.)
-        let mut swap = Swap::new(&me, &staged, 999_999, true);
-        let opened = d.join("opened-old");
-        swap.launch_old = format!("New-Item -ItemType File -Path {} -Force | Out-Null", ps(&opened));
-        let script = d.join("install.ps1");
-        std::fs::write(&script, format!("\u{feff}{}", swap.powershell_script())).unwrap();
-        let status = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script).status().unwrap();
-        drop(held);
-        let log = std::fs::read_to_string(&swap.log).unwrap_or_default();
-        assert!(!status.success() && opened.exists(), "{log}");
-        for f in old {
-            assert_eq!(std::fs::read_to_string(dir.join(f)).unwrap_or_default(), "old", "{f} is back: {log}");
+        assert!(["b", "c"].iter().all(|f| a.at(&format!("licenses/{f}.txt")) == a.at("licenses/a.txt")) && a.at("licenses/a.txt") != "missing", "all of one version: {log}");
+        if a.at("licenses/a.txt") == "new" {
+            assert!(a.swap.previous.join("licenses").join("a.txt").exists(), "its old copy is kept: {log}");
         }
+        assert!(a.opened.exists());
+    }
+
+    /// The helper stopped at any point (the computer shuts down just after
+    /// Cutaway closes): there's still a Cutaway.exe, but for the moment between
+    /// its own two moves, at most one other thing is missing, and the next
+    /// update goes in.
+    #[test]
+    fn stopped_half_way_theres_still_a_cutaway() {
+        if powershell(Path::new("")).is_none() {
+            return eprintln!("skipping: no PowerShell here");
+        }
+        // The helper's own moves, up to one of them.
+        let until = |left: u32| format!("$global:Left = {left}\nfunction Move-Item {{ if ($global:Left-- -le 0) {{ Stop-Process -Id $PID -Force; Start-Sleep 60 }}; Microsoft.PowerShell.Management\\Move-Item @args }}\n");
+        let one = |moves: u32| {
+            let mut a = WinApp::new(&format!("ps-stopped-{moves}"));
+            a.opens(true, "");
+            let done = powershell(&a.script(&until(moves))).unwrap().status().unwrap().success();
+            let (exe, log) = (a.at("Cutaway.exe"), a.log());
+            // Four things there were before (two moves each, Cutaway.exe the
+            // last of them), a new one, and one that isn't in the new version.
+            assert_eq!(done, moves >= 10, "{moves}: {log}");
+            assert_eq!(exe, match moves { 0..=7 => "old", 8 => "missing", _ => "new" }, "{moves}: {log}");
+            let gone: Vec<&str> = ["licenses", "README.md", "onnxruntime.dll", "Cutaway.exe"].into_iter().filter(|f| !a.dir.join(f).exists()).collect();
+            assert!(gone.len() <= 1 && gone.iter().all(|f| a.swap.previous.join(f).exists()), "{moves}: {gone:?} gone: {log}");
+            // The next update finds things as this one left them.
+            std::fs::create_dir_all(a.swap.new_item.join("licenses")).unwrap();
+            BOTH.iter().for_each(|f| std::fs::write(a.swap.new_item.join(f), "newer").unwrap());
+            let _ = std::fs::remove_file(&a.swap.started);
+            assert!(powershell(&a.script("")).unwrap().status().unwrap().success(), "{moves}: {}", a.log());
+            assert!(BOTH.iter().all(|f| a.at(f) == "newer"), "{moves}: {}", a.log());
+        };
+        std::thread::scope(|s| {
+            for start in 0..3 {
+                let one = &one;
+                s.spawn(move || (start..12).step_by(3).for_each(one));
+            }
+        });
     }
 }

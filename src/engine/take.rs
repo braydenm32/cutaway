@@ -983,7 +983,9 @@ fn make_podcast(cfg: &crate::config::Config, folder: &std::path::Path, backup: O
         Ok(r) => {
             st.push(
                 LogLevel::Info,
-                format!("Podcast saved: {file} ({}, {}; the mix was {:.1} LUFS, levelled {:+.1} dB)", human_size(r.size), fmt_duration(Duration::from_secs_f64(r.seconds)), r.measured_lufs, r.gain_db),
+                // (Measured as it's saved: in mono that's about 3 less than the
+                // meter said while recording.)
+                format!("Podcast saved: {file} ({}, {}; the mix was {:.1} LUFS{}, levelled {:+.1} dB)", human_size(r.size), fmt_duration(Duration::from_secs_f64(r.seconds)), r.measured_lufs, if p.mono { " in mono" } else { "" }, r.gain_db),
             );
             if let Some(e) = r.backup_problem {
                 let e = format!("The podcast's backup copy is incomplete: {e}");

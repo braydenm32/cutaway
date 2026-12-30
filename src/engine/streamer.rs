@@ -763,7 +763,7 @@ struct Tries {
     failed: u32,
     /// How many of those were a refused key or a bad address.
     refused: u32,
-    /// It has been live, so its key and address are right.
+    /// It has been live, so its key and address were right.
     been_live: bool,
 }
 
@@ -774,8 +774,9 @@ impl Tries {
         let (mut msg, mut hopeless) = explain_failure(raw, service);
         // The key worked earlier in this stream: the service is still letting
         // go of the old connection, or the internet dropped again just then.
+        // Or it was ended there, or the key changed: only the user knows.
         if hopeless && self.been_live {
-            msg = explain_failure("connection lost", service).0;
+            msg = format!("{} hasn't taken the stream back yet. If you ended it there, or changed its settings there, stop streaming and go live again.", service.label());
             hopeless = false;
         }
         self.refused += u32::from(hopeless);
@@ -1046,6 +1047,9 @@ mod tests {
             let (text, again) = t.failure(raw, Service::Twitch, 0);
             assert!(again, "still trying after: {raw}");
             assert!(!text.contains("key"), "{text}");
+            // (A refusal isn't the internet's fault, so it doesn't say so.)
+            assert_eq!(text.contains("internet"), raw == offline, "{text}");
+            assert_eq!(text.contains("If you ended it there"), raw != offline, "{text}");
         }
         assert!(!Tries { been_live: true, failed: 5, ..Default::default() }.failure(hung_up, Service::Twitch, 5).1, "Give up after still counts");
 

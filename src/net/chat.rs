@@ -397,21 +397,21 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(250));
             }
             // Then nothing, with the connection left open.
-            std::thread::sleep(Duration::from_secs(5));
+            std::thread::sleep(Duration::from_secs(20));
         });
+        let t = Instant::now();
         let s = TcpStream::connect(addr).unwrap();
         s.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(5));
+            std::thread::sleep(Duration::from_secs(20));
             stop2.store(true, Ordering::Relaxed);
         });
         let waker: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-        let t = Instant::now();
-        let r = read_twitch(s, "show", &Default::default(), &stop, &AtomicU64::new(1), &waker, &|_| {}, Duration::from_secs(1));
+        let r = read_twitch(s, "show", &Default::default(), &stop, &AtomicU64::new(1), &waker, &|_| {}, Duration::from_secs(2));
         assert!(r.is_err(), "the silence ends it");
-        assert!(t.elapsed() > Duration::from_secs(2), "not while Twitch still checks in: {:?}", t.elapsed());
+        assert!(t.elapsed() > Duration::from_secs(3), "not while Twitch still checks in: {:?}", t.elapsed());
         drop(server);
     }
 
