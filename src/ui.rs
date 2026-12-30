@@ -1529,6 +1529,7 @@ impl App {
             self.follow_deleted_scenes(&before);
         }
         if let Some(e) = &self.engine {
+            e.switcher.follow_bank(&self.scenes);
             e.set_scenes(&self.scenes);
         }
         self.selected_layer = None;
@@ -7571,6 +7572,11 @@ impl App {
             if let (Some((live, preview)), false) = (shown, restart) {
                 self.leave_emptied_scenes(&live, preview.as_ref());
             }
+        }
+        // The scenes on air and in preview have the names their cues and sound
+        // go by now, too.
+        if let Some(e) = &self.engine {
+            e.switcher.follow_bank(&self.scenes);
         }
         ctx.set_zoom_factor(self.cfg.ui.scale.clamp(0.5, 3.0));
         if restart {
