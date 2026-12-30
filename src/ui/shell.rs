@@ -1266,12 +1266,11 @@ impl App {
                     }
                 });
                 ui.separator();
+                // Each tab scrolls when the window is too short for it, so the
+                // checks stay in it (190: the tabs above and the checks below).
+                let room = (ui.ctx().content_rect().bottom() - rect.bottom() - 190.0).max(120.0);
                 match self.shell.status_tab {
                     StatusTab::Now => {
-                        // The problems scroll with the rest when the window
-                        // is too short for them, so the checks stay in it
-                        // (190: the tabs above and the checks below).
-                        let room = (ui.ctx().content_rect().bottom() - rect.bottom() - 190.0).max(120.0);
                         let font = egui::TextStyle::Body.resolve(ui.style());
                         let listed: f32 = problems.iter().map(|p| ui.painter().layout(format!("⚠ {p}"), font.clone(), AMBER(), ui.available_width()).size().y + ui.spacing().item_spacing.y).sum();
                         egui::ScrollArea::vertical().id_salt("status_now").max_height((300.0 + listed).min(room)).show(ui, |ui| {
@@ -1285,7 +1284,7 @@ impl App {
                             self.health_body(ui);
                         });
                     }
-                    StatusTab::Log => self.log_panel(ui),
+                    StatusTab::Log => self.log_panel(ui, room - 30.0),
                 }
                 // Checks: the two things to run before a show, each one click away.
                 ui.separator();
@@ -1407,6 +1406,7 @@ impl App {
         // (Rows as tall as a button from the start, as in Settings: words
         // before a button sat higher than it.)
         ui.spacing_mut().interact_size.y = crate::settings::button_height(ui.ctx(), ui.style());
+        crate::settings::note_page_width(ui);
         let (a, t, s) = self.place();
         let tab = &AREAS[a].tabs[t];
         let here = target_at(a, t, s);
@@ -1416,7 +1416,7 @@ impl App {
         distinct.dedup();
         if distinct.len() > 1 {
             let mut go = None;
-            ui.horizontal(|ui| {
+            crate::settings::row(ui, |ui| {
                 for (i, sect) in tab.sections.iter().enumerate() {
                     if ui.add(egui::Button::selectable(i == s, RichText::new(sect.label).size(TEXT_BODY)).min_size(vec2(0.0, 26.0))).clicked() && i != s {
                         go = Some(i);
@@ -1548,7 +1548,7 @@ impl App {
             DisplayOutput::Multiview => Some("the multiview"),
             DisplayOutput::Prompter => Some("the teleprompter"),
         };
-        ui.horizontal(|ui| {
+        crate::settings::row(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
             ui.painter().circle_filled(rect.center(), 4.5, if shown.is_some() { GREEN() } else { TEXT_DIM() });
             match shown {
@@ -1628,7 +1628,7 @@ impl App {
             self.shell.takes_looked = Some(Instant::now());
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_max_width(900.0);
+            ui.set_max_width(ui.available_width().min(900.0));
             self.takes_list(ui);
         });
         ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -1669,13 +1669,13 @@ impl App {
     /// More › App › Help: the first-show guide, and every key as it's set now.
     fn help_page(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        crate::settings::row(ui, |ui| {
             if ui.button("Open the first-show guide").clicked() {
                 self.open_guide();
             }
             ui.label(RichText::new("A few steps from your cameras to a first recording.").color(TEXT_DIM()));
         });
-        ui.horizontal(|ui| {
+        crate::settings::row(ui, |ui| {
             if ui.button("Open the manual").clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(crate::net::update::manual_url("")));
             }
@@ -1705,7 +1705,7 @@ impl App {
             egui::Grid::new("help_keys").num_columns(2).spacing([16.0, 6.0]).min_row_height(20.0).striped(true).show(ui, |ui| {
                 let row = |ui: &mut egui::Ui, key: String, what: &str| {
                     ui.label(RichText::new(if key.is_empty() { "—".into() } else { key }).monospace().color(TEXT_STRONG()));
-                    ui.label(what);
+                    crate::settings::cell_words(ui, what);
                     ui.end_row();
                 };
                 for b in Builtin::ALL {

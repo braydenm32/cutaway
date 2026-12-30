@@ -124,6 +124,11 @@ pub(super) fn draw_tile_wait(painter: &egui::Painter, pic: Rect, wait: TileWait,
         _ => ("NO SIGNAL", AMBER_BRIGHT()),
     };
     let mid = pic.center();
+    // (A tile too narrow even for small words has only the shade: its tip says it.)
+    if painter.layout_no_wrap(title.to_string(), FontId::proportional(9.0), color).size().x > pic.width() - 2.0 {
+        painter.text(mid, Align2::CENTER_CENTER, if wait == TileWait::NoSignal { "⚠" } else { "…" }, FontId::proportional(TEXT_STATE), color);
+        return;
+    }
     // (Smaller on a tile that's narrower than the words.)
     let fitted = |size: f32, sides: f32| {
         let w = painter.layout_no_wrap(title.to_string(), FontId::proportional(size), color).size().x;

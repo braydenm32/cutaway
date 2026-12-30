@@ -681,6 +681,9 @@ impl SettingsUi {
         let typing = ui.ctx().egui_wants_keyboard_input() && self.live_differs();
         let changed = self.page_changed();
         let key = &info.undo_key;
+        let narrow = ui.available_width() < 760.0;
+        // (With changes waiting there's no room beside the buttons there.)
+        let below = narrow && !held.is_empty();
         ui.horizontal(|ui| {
             let undo = ui.add_enabled(info.undo.is_some(), egui::Button::new("↶ Undo")).on_hover_text(match &info.undo {
                 Some(l) if key.is_empty() => format!("Undo: {l}"),
@@ -697,7 +700,8 @@ impl SettingsUi {
             if redo.clicked() {
                 action = Some(SettingsAction::Redo);
             }
-            let back = ui.add_enabled(changed, egui::Button::new("Undo changes on this page"));
+            // (Shorter where the page is narrow: a small window at a big interface size.)
+            let back = ui.add_enabled(changed, egui::Button::new(if narrow { "Undo page" } else { "Undo changes on this page" }));
             let tip = if key.is_empty() { "Put this page back as it was when you opened it (↶ Undo brings the changes back)".to_string() } else { format!("Put this page back as it was when you opened it ({key} or ↶ Undo brings the changes back)") };
             if back.on_hover_text(tip).on_disabled_hover_text("Nothing changed on this page since you opened it").clicked() {
                 self.undo_page();
@@ -717,35 +721,8 @@ impl SettingsUi {
                 width(apply) + width("Undo these") + 8.0
             };
             let room = ui.available_width() - buttons;
-            if let Err(e) = &valid {
-                let what = format!("⚠ {}", e.message);
-                let text = egui::WidgetText::from(RichText::new(&what).color(AMBER())).into_galley(ui, Some(egui::TextWrapMode::Truncate), room.max(40.0), egui::TextStyle::Body);
-                let tip = if text.elided { format!("{what}\nClick to go there") } else { "Click to go there".into() };
-                let r = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
-                if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
-                    use crate::config::ProblemAt;
-                    action = Some(SettingsAction::Go(match e.at {
-                        ProblemAt::Source(i) => {
-                            self.sel_source = i;
-                            "sources/cameras/list"
-                        }
-                        ProblemAt::Audio(i) => {
-                            self.sel_audio = i;
-                            "sound/inputs/inputs"
-                        }
-                        ProblemAt::Program => "scenes/program/picture",
-                        ProblemAt::Recording => "record/recording/quality",
-                        ProblemAt::Streaming => "record/streaming/where",
-                        ProblemAt::Control => "more/control/remote",
-                    }));
-                }
-            } else if let Some((m, err)) = &self.message {
-                // Why the last change didn't save, or what a button did ("Exported to…").
-                short_label(ui, RichText::new(m).color(if *err { ERROR() } else { TEXT_DIM() }), room);
-            } else if typing {
-                short_label(ui, RichText::new("Saves when you press Enter or click elsewhere").color(TEXT_DIM()), room);
-            } else if held.is_empty() {
-                ui.label(RichText::new("✓ Changes save as you make them").color(TEXT_DIM()));
+            if !below {
+                action = self.bar_words(ui, &valid, typing, held.is_empty(), room).or(action.take());
             }
             if !held.is_empty() {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -761,12 +738,57 @@ impl SettingsUi {
                     }
                     let what = format!("Waiting: {}", held.join(" · "));
                     // (Beside a long message there may be no room left for it.)
-                    if ui.available_width() > 60.0 {
+                    if !below && ui.available_width() > 60.0 {
                         ui.add(egui::Label::new(RichText::new(what.clone()).color(AMBER())).truncate()).on_hover_text(what);
                     }
                 });
             }
         });
+        if below {
+            let room = ui.available_width();
+            if valid.is_err() || self.message.is_some() || typing {
+                action = self.bar_words(ui, &valid, typing, false, room).or(action.take());
+            } else {
+                short_label(ui, RichText::new(format!("Waiting: {}", held.join(" · "))).color(AMBER()), room);
+            }
+        }
+        action
+    }
+
+    /// What the bar says: a problem, what the last button did, or how saving
+    /// is going (nothing, with changes waiting).
+    fn bar_words(&mut self, ui: &mut egui::Ui, valid: &Result<(), crate::config::Problem>, typing: bool, none_held: bool, room: f32) -> Option<SettingsAction> {
+        let mut action = None;
+        if let Err(e) = valid {
+            let what = format!("⚠ {}", e.message);
+            let text = egui::WidgetText::from(RichText::new(&what).color(AMBER())).into_galley(ui, Some(egui::TextWrapMode::Truncate), room.max(24.0), egui::TextStyle::Body);
+            let tip = if text.elided { format!("{what}\nClick to go there") } else { "Click to go there".into() };
+            let r = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                use crate::config::ProblemAt;
+                action = Some(SettingsAction::Go(match e.at {
+                    ProblemAt::Source(i) => {
+                        self.sel_source = i;
+                        "sources/cameras/list"
+                    }
+                    ProblemAt::Audio(i) => {
+                        self.sel_audio = i;
+                        "sound/inputs/inputs"
+                    }
+                    ProblemAt::Program => "scenes/program/picture",
+                    ProblemAt::Recording => "record/recording/quality",
+                    ProblemAt::Streaming => "record/streaming/where",
+                    ProblemAt::Control => "more/control/remote",
+                }));
+            }
+        } else if let Some((m, err)) = &self.message {
+            // Why the last change didn't save, or what a button did ("Exported to…").
+            short_label(ui, RichText::new(m).color(if *err { ERROR() } else { TEXT_DIM() }), room);
+        } else if typing {
+            short_label(ui, RichText::new("Saves when you press Enter or click elsewhere").color(TEXT_DIM()), room);
+        } else if none_held {
+            short_label(ui, RichText::new("✓ Changes save as you make them").color(TEXT_DIM()), room);
+        }
         action
     }
 }
@@ -811,7 +833,7 @@ mod tests {
     fn the_bottom_bar_keeps_its_buttons_clear() {
         let long = "Phone camera added. Phones join through the guest link, so Guests is now switched on (Sources › Guests).";
         for case in ["a problem", "a message", "nothing"] {
-            for width in [908.0, 1188.0, 1388.0] {
+            for width in [575.0, 751.0, 908.0, 1188.0, 1388.0] {
                 let ctx = egui::Context::default();
                 let mut win = SettingsUi::new(two()).open_at(Section::Sources);
                 win.draft.sources[1].device = if case == "a problem" { "vptz:".into() } else { "test:bars".into() };
@@ -828,7 +850,7 @@ mod tests {
                 let undo = at("Undo these");
                 assert!(at("Apply").right() <= width, "{case} at {width}");
                 for (t, r) in &found {
-                    assert!(t.starts_with("Undo these") || t.starts_with("Apply") || r.right() < undo.left(), "{case} at {width}: {t:?} runs into the buttons");
+                    assert!(t.starts_with("Undo these") || t.starts_with("Apply") || r.top() > undo.bottom() || r.right() < undo.left(), "{case} at {width}: {t:?} runs into the buttons");
                 }
             }
         }

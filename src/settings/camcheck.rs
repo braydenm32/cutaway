@@ -324,7 +324,7 @@ impl SettingsUi {
             egui::Grid::new("camcheck_setup").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Match the others to");
                 let shown = self.name_of(c.reference);
-                egui::ComboBox::from_id_salt("camcheck_ref").selected_text(shown).width(200.0).show_ui(ui, |ui| {
+                dropdown(ui, "camcheck_ref", &shown, 200.0, 320.0, |ui| {
                     for &u in &c.cams {
                         ui.selectable_value(&mut c.reference, u, self.name_of(u));
                     }
@@ -420,7 +420,7 @@ impl SettingsUi {
                 let (r, _) = draw_picture(ui, pic, 560.0, Sense::hover());
                 if let Some(p) = seen.filter(|_| page_stage) {
                     let b = Rect::from_min_max(r.lerp_inside(vec2(p.rect[0], p.rect[1])), r.lerp_inside(vec2(p.rect[2], p.rect[3])));
-                    ui.painter().rect_stroke(b, CORNER_SMALL, Stroke::new(2.5, GREEN()), StrokeKind::Outside);
+                    ui.painter().rect_stroke(b, CORNER_SMALL, Stroke::new(2.5, GREEN_BRIGHT()), StrokeKind::Outside);
                 }
             }
             None => placeholder(ui, "No picture from it right now."),

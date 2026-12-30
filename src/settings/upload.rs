@@ -70,7 +70,7 @@ impl SettingsUi {
                 ui.end_row();
                 let app = has_app(u);
                 label(ui, "Google account");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     if signing_in {
                         ui.add(egui::Spinner::new().size(20.0));
                         ui.label(RichText::new("Finish signing in in your browser…").color(TEXT_DIM()));
@@ -164,7 +164,7 @@ impl SettingsUi {
             ui.end_row();
             if u.youtube {
                 label(ui, "Who can watch");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     for p in YoutubePrivacy::ALL {
                         ui.round_value(&mut u.youtube_privacy, p, p.label());
                     }

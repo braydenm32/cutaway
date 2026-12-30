@@ -15,7 +15,7 @@ pub(super) fn commands_editor(ui: &mut egui::Ui, id: &str, cues: &mut Vec<String
     let mut row_edit = None;
     let n = cues.len();
     for (i, c) in cues.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             ui.add(egui::TextEdit::singleline(c).desired_width(200.0).font(egui::TextStyle::Monospace));
             // (The buttons before what it does, so a long description can't
             // push them out of the window.)
@@ -33,7 +33,7 @@ pub(super) fn commands_editor(ui: &mut egui::Ui, id: &str, cues: &mut Vec<String
         apply_row_edit(cues, i, e);
     }
     let add = if scenes { "＋ Add a step…" } else { "＋ Add a cue…" };
-    egui::ComboBox::from_id_salt(("add_cue", id)).selected_text(add).width(240.0).height(360.0).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(("add_cue", id)).selected_text(add).width(fit(ui, 240.0)).height(360.0).show_ui(ui, |ui| {
         let skip = |c: &str| !scenes && (["scene:", "cut:", "preview:", "source:", "rundown:"].iter().any(|p| c.starts_with(p)) || c == "take" || c == "cut");
         for (secs, l) in [("0.5", "Wait half a second"), ("1", "Wait 1 second"), ("2", "Wait 2 seconds"), ("5", "Wait 5 seconds")] {
             if ui.selectable_label(false, l).on_hover_text(format!("wait:{secs}")).clicked() {
@@ -68,12 +68,12 @@ impl SettingsUi {
             self.sel_segment = n.saturating_sub(1);
         }
         let total = crate::control::rundown::planned_total(&self.draft.rundown.segments);
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(LIST_W);
+        list_and_settings(ui, |ui| {
+            page_list(ui, |ui| {
+                ui.set_width(list_width());
                 for i in 0..n {
                     let s = &self.draft.rundown.segments[i];
-                    let b = egui::Button::selectable(self.sel_segment == i, RichText::new(format!("{}. {}\n{}", i + 1, s.name, fmt_len(s.seconds))).size(TEXT_STATE)).min_size(vec2(LIST_W, 40.0));
+                    let b = egui::Button::selectable(self.sel_segment == i, RichText::new(format!("{}. {}\n{}", i + 1, s.name, fmt_len(s.seconds))).size(TEXT_STATE)).min_size(vec2(list_width(), 40.0));
                     if ui.add(b).clicked() {
                         self.sel_segment = i;
                     }
@@ -111,7 +111,7 @@ impl SettingsUi {
                     ui.add_sized(box_size(ui, 260.0), egui::TextEdit::singleline(&mut s.name));
                     ui.end_row();
                     label(ui, "Length");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         let mut m = s.seconds / 60;
                         let mut sec = s.seconds % 60;
                         let a = ui.add(egui::DragValue::new(&mut m).range(0..=600).suffix(" min"));

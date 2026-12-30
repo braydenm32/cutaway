@@ -265,7 +265,7 @@ impl SettingsUi {
         }
         match view {
             SourcesView::Cameras => {
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     if ui.button("Rescan devices").clicked() {
                         devices::refresh_catalog();
                     }
@@ -297,14 +297,14 @@ impl SettingsUi {
                 self.sel_source = first;
             }
         }
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(220.0);
+        list_and_settings(ui, |ui| {
+            page_list(ui, |ui| {
+                ui.set_width(list_width());
                 for &i in &shown {
                     let s = &self.draft.sources[i];
                     let text = format!("{}  {}", i + 1, s.name);
                     let sub = short_device(&s.device);
-                    let b = egui::Button::selectable(self.sel_source == i, RichText::new(format!("{text}\n{sub}")).size(TEXT_STATE)).min_size(vec2(220.0, 40.0));
+                    let b = egui::Button::selectable(self.sel_source == i, RichText::new(format!("{text}\n{sub}")).size(TEXT_STATE)).min_size(vec2(list_width(), 40.0));
                     if ui.add(b).clicked() {
                         self.sel_source = i;
                         self.sel_picked = true;
@@ -707,7 +707,7 @@ impl SettingsUi {
         egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
             on_card(ui);
             ui.set_width(ui.available_width().min(760.0));
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.label(RichText::new("Two or three people in one camera? Give each a close-up of their own").strong());
                 if help_hidden && ui.add(egui::Button::new(RichText::new("Which one?").size(TEXT_SMALL).color(ACCENT())).frame(false)).on_hover_text("The kinds of close-up and PTZ camera, and when to use each").clicked() {
                     show_help = true;
@@ -830,7 +830,7 @@ impl SettingsUi {
                         }
                     };
                     if one_line {
-                        ui.horizontal(|ui| rows(ui));
+                        row(ui, |ui| rows(ui));
                     } else {
                         ui.vertical(|ui| rows(ui));
                     }
@@ -848,7 +848,7 @@ impl SettingsUi {
             label(ui, "Type");
             let mut chosen = None;
             let shown = if kind.is_network_feed() { "Network feed (SRT or RTMP)" } else { kind.label() };
-            egui::ComboBox::from_id_salt("source_kind").selected_text(shown).width(300.0).height(520.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("source_kind").selected_text(shown).width(fit(ui, 300.0)).height(520.0).show_ui(ui, |ui| {
                 for (g, (group, kinds)) in SourceKind::MENU.iter().enumerate() {
                     if g > 0 {
                         ui.add_space(4.0);
@@ -873,7 +873,7 @@ impl SettingsUi {
             ui.end_row();
             if kind.is_network_feed() {
                 label(ui, "Feed");
-                egui::ComboBox::from_id_salt("feed_kind").selected_text(kind.label()).width(300.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("feed_kind").selected_text(kind.label()).width(fit(ui, 300.0)).show_ui(ui, |ui| {
                     for k in SourceKind::NETWORK {
                         if ui.selectable_label(k == kind, k.label()).clicked() && k != kind {
                             chosen = Some(k);
@@ -1012,7 +1012,7 @@ impl SettingsUi {
                 }
                 SourceKind::Ndi => {
                     label(ui, "NDI source");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         let mut name = src.device.trim().strip_prefix("ndi:").unwrap_or("").to_string();
                         let picked = if name.is_empty() { "choose…".to_string() } else { name.clone() };
                         dropdown(ui, "ndi_source", &picked, 260.0, 360.0, |ui| {
@@ -1132,7 +1132,7 @@ impl SettingsUi {
                 label(ui, "Record");
                 let wide = src.virtual_ptz_of().unwrap_or("").to_string();
                 let wide_recorded = recorded_wides.iter().any(|w| w.trim().eq_ignore_ascii_case(wide.trim()));
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     tick(ui, &mut src.record);
                     if src.record && !wide.is_empty() {
                         let own = "as its own video file".to_string();
@@ -1183,7 +1183,7 @@ impl SettingsUi {
                 if running {
                     // Next, restart and the rest, as the tile and the `media` command do.
                     use crate::control::MediaCmd as M;
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         ui.label(RichText::new("Now").color(TEXT_DIM()));
                         for (text, tip, cmd) in [("⏮", "Previous", M::Previous), ("⏯", "Play or pause", M::Toggle), ("⏭", "Next", M::Next), ("⇤", "From the beginning", M::Restart)] {
                             if ui.add(egui::Button::new(text).min_size(vec2(36.0, BUTTON))).on_hover_text(tip).clicked() {
@@ -1228,7 +1228,7 @@ impl SettingsUi {
                 if kind == SourceKind::Phone {
                     match &link {
                         Some(link) => {
-                            ui.horizontal(|ui| {
+                            row(ui, |ui| {
                                 qr_code(ui, link, 150.0);
                                 ui.vertical(|ui| {
                                     ui.label(RichText::new("Scan with the phone's camera app").strong());
@@ -1257,7 +1257,7 @@ impl SettingsUi {
                     hint(ui, &format!("{whose}'s screen: they share it (the whole screen, a window or a tab) with the Share screen button on their page, and it arrives here. Turn it off in Remote guests."));
                 } else {
                     if let Some(link) = &link {
-                        ui.horizontal(|ui| {
+                        row(ui, |ui| {
                             ui.add(egui::Label::new(RichText::new(link).monospace().size(TEXT_BODY)).truncate());
                             if ui.small_button("Copy link").clicked() {
                                 ui.ctx().copy_text(link.clone());
@@ -1447,7 +1447,7 @@ fn ptz_editor(ui: &mut egui::Ui, p: &mut crate::config::PtzConfig, is_virtual: b
     egui::Grid::new("ptz").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
         if !is_virtual {
             label(ui, "Controlled by");
-            egui::ComboBox::from_id_salt("ptz_control").selected_text(p.control.label()).width(380.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("ptz_control").selected_text(p.control.label()).width(fit(ui, 380.0)).show_ui(ui, |ui| {
                 for c in PtzControl::ALL {
                     if c == PtzControl::Ndi && !is_ndi {
                         continue;
@@ -1458,7 +1458,7 @@ fn ptz_editor(ui: &mut egui::Ui, p: &mut crate::config::PtzConfig, is_virtual: b
             ui.end_row();
             if matches!(p.control, PtzControl::ViscaIp | PtzControl::ViscaTcp | PtzControl::ViscaUdp) {
                 label(ui, "Camera's address");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     ui.add(egui::TextEdit::singleline(&mut p.address).desired_width(200.0).hint_text(format!("192.168.1.50 (port {})", p.control.default_port())));
                     ui.label("camera");
                     ui.add(egui::DragValue::new(&mut p.camera).range(1..=7)).on_hover_text("VISCA camera number: 1 unless it's daisy-chained");
@@ -1471,7 +1471,7 @@ fn ptz_editor(ui: &mut egui::Ui, p: &mut crate::config::PtzConfig, is_virtual: b
             ui.add(percent(&mut p.speed, 0.1..=1.0, ""));
             ui.end_row();
             label(ui, "Mounted upside down");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.tick_box(&mut p.invert_pan, "flip left/right");
                 ui.tick_box(&mut p.invert_tilt, "flip up/down");
             });
@@ -1487,7 +1487,7 @@ fn ptz_editor(ui: &mut egui::Ui, p: &mut crate::config::PtzConfig, is_virtual: b
     let mut remove = None;
     let numbers: Vec<u32> = (0..p.presets.len()).map(|i| p.preset_number(i)).collect();
     for (i, pr) in p.presets.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             ui.label(RichText::new(format!("{}.", numbers[i])).color(TEXT_DIM()));
             ui.add_sized(box_size(ui, 180.0), egui::TextEdit::singleline(&mut pr.name));
             if is_virtual {
@@ -1522,14 +1522,14 @@ fn ptz_editor(ui: &mut egui::Ui, p: &mut crate::config::PtzConfig, is_virtual: b
 /// Who an auto-framed source follows, and how tight (grid rows).
 fn framing_editor(ui: &mut egui::Ui, f: &mut FramingConfig) {
     label(ui, "Follow");
-    egui::ComboBox::from_id_salt("frame_follow").selected_text(f.follow.label()).width(240.0).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt("frame_follow").selected_text(f.follow.label()).width(fit(ui, 240.0)).show_ui(ui, |ui| {
         for v in FramingFollow::ALL {
             ui.selectable_value(&mut f.follow, v, v.label());
         }
     });
     ui.end_row();
     label(ui, "Shot");
-    ui.horizontal(|ui| {
+    row(ui, |ui| {
         for v in FramingShot::ALL {
             ui.selectable_value(&mut f.shot, v, v.label());
         }
@@ -1588,7 +1588,7 @@ fn media_editor(ui: &mut egui::Ui, m: &mut MediaConfig, uid: u64) {
     if let Some(dir) = super::picks::take_one(&format!("media-folder-{uid}")) {
         m.files.extend(crate::engine::player::playable_in(&dir));
     }
-    ui.horizontal(|ui| {
+    row(ui, |ui| {
         if ui.button("Add files…").clicked() {
             super::picks::start(ui.ctx(), &format!("media-files-{uid}"), super::picks::What::Files, Some(("Videos and images", &["mp4", "mov", "m4v", "png", "jpg", "jpeg"])));
         }
@@ -1623,7 +1623,7 @@ fn camera_notes_editor(ui: &mut egui::Ui, n: &mut crate::config::CameraNotes, de
     let mut model = n.model_for(device);
     egui::Grid::new("camera_notes").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
         label(ui, "Kind of camera");
-        egui::ComboBox::from_id_salt("camera_model").selected_text(model.label()).width(300.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("camera_model").selected_text(model.label()).width(fit(ui, 300.0)).show_ui(ui, |ui| {
             for m in CameraModel::ALL {
                 ui.selectable_value(&mut model, m, m.label());
             }
@@ -1718,13 +1718,13 @@ fn look_summary(l: &SourceLook) -> String {
 fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut Option<(std::path::PathBuf, Result<String, String>)>) {
     egui::Grid::new("look").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
         label(ui, "Crop left / right");
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             ui.add(egui::Slider::new(&mut l.crop_left, 0.0..=45.0).suffix("%").step_by(0.5));
             ui.add(egui::Slider::new(&mut l.crop_right, 0.0..=45.0).suffix("%").step_by(0.5));
         });
         ui.end_row();
         label(ui, "Crop top / bottom");
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             ui.add(egui::Slider::new(&mut l.crop_top, 0.0..=45.0).suffix("%").step_by(0.5));
             ui.add(egui::Slider::new(&mut l.crop_bottom, 0.0..=45.0).suffix("%").step_by(0.5));
         });
@@ -1751,7 +1751,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
         ui.end_row();
         label(ui, "Colour look file");
         ui.vertical(|ui| {
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 let shown = l.lut.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "none".into());
                 file_text(ui, shown);
                 if ui.button("Choose…").on_hover_text("A .cube file, e.g. your camera's log-to-Rec.709 LUT").clicked() {
@@ -1786,15 +1786,15 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
         });
         ui.end_row();
         label(ui, "Background");
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             ui.tick_box(&mut l.remove_background, "change what's behind the people (no green screen)");
         });
         ui.end_row();
         if l.remove_background {
             label(ui, "Behind the people");
             ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("bg_mode").selected_text(l.background.label()).width(200.0).show_ui(ui, |ui| {
+                row(ui, |ui| {
+                    egui::ComboBox::from_id_salt("bg_mode").selected_text(l.background.label()).width(fit(ui, 200.0)).show_ui(ui, |ui| {
                         for m in crate::config::BackgroundMode::ALL {
                             ui.selectable_value(&mut l.background, m, m.label());
                         }
@@ -1810,7 +1810,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
                         ui.add(percent(&mut l.background_blur, 0.0..=1.0, "").text("blur"));
                     }
                     crate::config::BackgroundMode::Replace => {
-                        ui.horizontal(|ui| {
+                        row(ui, |ui| {
                             let shown = l.background_image.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "no picture yet (blurred meanwhile)".into());
                             file_text(ui, shown);
                             if let Some(f) = super::picks::take_one(&format!("source-background-{uid}")) {
@@ -1855,7 +1855,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
         ui.end_row();
         if l.chroma_key {
             label(ui, "Screen colour");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 let mut rgb = crate::config::parse_color(&l.key_color).map(|c| [(c >> 16) as u8, (c >> 8) as u8, c as u8]).unwrap_or([0, 208, 64]);
                 if ui.color_edit_button_srgb(&mut rgb).changed() {
                     l.key_color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
@@ -1879,7 +1879,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
             ui.end_row();
         }
     });
-    ui.horizontal(|ui| {
+    row(ui, |ui| {
         if ui.button("Reset picture adjustments").clicked() {
             *l = SourceLook::default();
         }

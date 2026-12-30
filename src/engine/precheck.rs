@@ -44,6 +44,13 @@ fn item(level: Level, what: impl Into<String>, detail: impl Into<String>) -> Che
     CheckItem { level, what: what.into(), detail: detail.into() }
 }
 
+/// Whether an input is quiet until something plays: the sound pads, and
+/// another app's sound (music). Its silence is nothing to look into before a
+/// show, as a mic's is.
+fn waits_to_play(cfg: &crate::config::AudioConfig) -> bool {
+    cfg.is_pads() || cfg.device.trim().starts_with("app:")
+}
+
 /// The talkback mic's line: it isn't in the show, whatever its ON says.
 /// `others`: another mic is on. `silent`: no sound from it now. `saved`:
 /// where its voice is still recorded, if anywhere.
@@ -103,7 +110,7 @@ impl Engine {
         let levels = self.input_levels();
         let talk_mic = self.mix.talkback_input();
         // (Whether anyone else could be heard.)
-        let others = self.audio.iter().enumerate().any(|(i, a)| Some(i) != talk_mic && a.shared.is_on() && !a.input.cfg.is_pads() && !a.input.cfg.device.trim().starts_with("app:"));
+        let others = self.audio.iter().enumerate().any(|(i, a)| Some(i) != talk_mic && a.shared.is_on() && !waits_to_play(&a.input.cfg));
         for (i, a) in self.audio.iter().enumerate() {
             let what = format!("Audio: {}", a.name);
             if self.input_offline(i) {
@@ -117,6 +124,8 @@ impl Engine {
             }
             if !a.shared.is_on() {
                 out.push(item(Level::Warn, what, "turned off in the mix"));
+            } else if peak < -60.0 && waits_to_play(&a.input.cfg) {
+                out.push(item(Level::Ok, what, format!("{} · ready, nothing playing now", a.description())));
             } else if peak < -60.0 && !a.input.from_source() {
                 out.push(item(Level::Warn, what, "silent right now (muted at the source, or nobody talking?)"));
             } else {
@@ -447,6 +456,17 @@ mod tests {
         assert!(only(false, &out).contains("only on this mic's own track in the Program file"));
         out.input_tracks_post_fader = true;
         assert!(only(false, &out).contains("or the stream (pick"), "as heard in the mix: that track is silent");
+    }
+
+    /// Sound pads (and music from another app) are silent until they're
+    /// played: no warning. A mic that's silent still gets one.
+    #[test]
+    fn only_a_mic_is_asked_why_its_silent() {
+        let input = |device: &str| crate::config::AudioConfig { device: device.into(), ..Default::default() };
+        assert!(waits_to_play(&input("pads")) && waits_to_play(&input("app:Spotify")));
+        for mic in ["default", "", "Scarlett 18i20 USB Audio Interface", "test", "source:Guest"] {
+            assert!(!waits_to_play(&input(mic)), "{mic}");
+        }
     }
 
     #[test]

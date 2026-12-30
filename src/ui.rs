@@ -3787,23 +3787,23 @@ impl App {
         let dir = crate::config::profiles_dir(&path);
         let current = self.cfg.ui.profile.clone();
         let name = if current.is_empty() { "No show".to_string() } else { current.clone() };
-        // As much of the name as fits, then ▾ (a space that doesn't break
-        // keeps it on the same line); all of it on hover.
-        let font = FontId::proportional(TEXT_SMALL);
-        let wide = ui.painter().layout_no_wrap(format!("{name}\u{a0}▾"), font.clone(), Color32::WHITE).size().x;
-        if wide > width - ui.spacing().button_padding.x * 2.0 {
-            // (Slimmer sides leave a cut name a few more letters.)
-            ui.spacing_mut().button_padding.x = 4.0;
-        }
-        let room = width - ui.spacing().button_padding.x * 2.0;
-        let fits = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x <= room;
-        let mut short = format!("{name}\u{a0}▾");
-        let mut keep = name.chars().count();
-        while !fits(&short) && keep > 1 {
-            keep -= 1;
-            short = format!("{}…\u{a0}▾", name.chars().take(keep).collect::<String>().trim_end());
-        }
-        let r = ui.menu_button(RichText::new(short).size(TEXT_SMALL).color(TEXT_DIM()), |ui| {
+        // The name on up to three rows (two in a low window), then ▾. A
+        // long word makes it smaller, then goes over two rows; only what still
+        // doesn't fit is cut, and all of it is in the hover.
+        let pad = vec2(3.0, 5.0);
+        let most = if ui.ctx().content_rect().height() >= 560.0 { 3 } else { 2 };
+        let size = |t: &str, font: &FontId| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size();
+        let at = |scale: f32, split: bool| {
+            let font = FontId::proportional(TEXT_SMALL * scale);
+            let (rows, cut) = name_rows(&name, most, split, |t| size(t, &font).x <= width - pad.x * 2.0);
+            (font, rows, cut)
+        };
+        let (font, rows, _) = [(1.0, false), (0.92, false), (0.84, false)].into_iter().map(|(k, split)| at(k, split)).find(|f| !f.2).unwrap_or_else(|| at(0.84, true));
+        let wide = |t: &str| size(t, &font);
+        let row_h = wide("▾").y;
+        let size = vec2(rows.iter().map(|t| wide(t).x).fold(0.0, f32::max) + pad.x * 2.0, rows.len() as f32 * row_h + pad.y * 2.0);
+        ui.spacing_mut().button_padding = vec2(0.0, 0.0);
+        let (r, _) = egui::containers::menu::MenuButton::from_button(egui::Button::new("").min_size(size)).ui(ui, |ui| {
             ui.label(RichText::new(format!("Show: {name}")).strong());
             ui.separator();
             let list = profiles::list(&dir);
@@ -3822,7 +3822,11 @@ impl App {
                 ui.close();
             }
         });
-        r.response.on_hover_text(format!("{name}: switch shows, or save this one as a show"));
+        for (k, row) in rows.iter().enumerate() {
+            ui.painter().text(pos2(r.rect.center().x, r.rect.center().y + (k as f32 - (rows.len() as f32 - 1.0) / 2.0) * row_h), Align2::CENTER_CENTER, row, font.clone(), TEXT_DIM());
+        }
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Show: {name}")));
+        r.on_hover_text(format!("{name}: switch shows, or save this one as a show"));
     }
 
     /// The name this setup is saved under before switching shows, when it
@@ -4448,7 +4452,8 @@ impl App {
         for (i, l) in scene.layers.iter().enumerate() {
             let r = to_screen(l);
             let selected = self.selected_layer == Some(i);
-            let color = if selected { AMBER() } else { ACCENT() };
+            // (On the picture: the same in every look.)
+            let color = if selected { AMBER_BRIGHT() } else { DARK.accent };
             painter.rect_stroke(r, 0.0, Stroke::new(if selected { 2.5 } else { 1.5 }, color), StrokeKind::Inside);
             // What's written on a frame stays on it, and off the frames in
             // front of it: the name is cut with …, and a small frame leaves
@@ -5155,7 +5160,8 @@ impl App {
             // player's buttons): the dot is on the picture then, top right,
             // and what's written there stops short of it.
             let bar_room = right - bar.left() - if player_state.is_some() { 3.0 * 24.0 } else { 0.0 };
-            let dot_on_picture = (on_air || in_preview) && bar_room < 80.0 && wait == waiting::TileWait::Fine;
+            // (A bar too short even for the dot beside its "…" has it there always.)
+            let dot_on_picture = (on_air || in_preview) && bar_room < if wait == waiting::TileWait::Fine { 80.0 } else { 20.0 };
             let label_room = tile_w - if dot_on_picture && !links.contains_key(name) { 42.0 } else { 20.0 };
             // Media player transport.
             if let Some(st) = &player_state {
@@ -5165,7 +5171,10 @@ impl App {
                     painter.rect_filled(track, 0.0, Color32::from_black_alpha(160));
                     painter.rect_filled(Rect::from_min_size(track.min, vec2(tile_w * k, 4.0)), 0.0, ACCENT());
                 }
-                for (glyph, cmd, tip) in [("⏭", PlayerCmd::Next, "Next"), (if st.playing { "⏸" } else { "▶" }, PlayerCmd::TogglePause, "Play / pause"), ("⇤", PlayerCmd::Restart, "From the start")] {
+                // (As many as a small tile has room for, play and pause first;
+                // right-click has the rest.)
+                let fit = ((right - bar.left()) / 24.0).max(0.0) as usize;
+                for (glyph, cmd, tip) in [("⏭", PlayerCmd::Next, "Next"), (if st.playing { "⏸" } else { "▶" }, PlayerCmd::TogglePause, "Play / pause"), ("⇤", PlayerCmd::Restart, "From the start")].into_iter().filter(|(_, c, _)| match c { PlayerCmd::TogglePause => fit > 0, PlayerCmd::Next => fit > 1, _ => fit > 2 }) {
                     let br = Rect::from_min_size(pos2(right - 22.0, bar.top() + 1.0), vec2(22.0, label_h - 2.0));
                     let rr = ui.interact(br, ui.scope_id().with(("media", i, tip)), Sense::click());
                     painter.rect_filled(br, CORNER_SMALL, if rr.hovered() { LINE() } else { Color32::TRANSPARENT });
@@ -5699,7 +5708,7 @@ impl App {
         };
         painter.rect_filled(rect, CORNER, fill);
         if is_preview {
-            painter.rect_stroke(rect, CORNER, Stroke::new(2.0, GREEN()), StrokeKind::Inside);
+            painter.rect_stroke(rect, CORNER, Stroke::new(2.0, GREEN_BRIGHT()), StrokeKind::Inside);
         }
         let on_fill = is_live || is_preview;
         let name_color = if on_fill { Color32::WHITE } else { TEXT_STRONG() };
@@ -5772,7 +5781,8 @@ impl App {
                 right -= 18.0;
             }
             if sound {
-                painter.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, "♪", FontId::proportional(TEXT_BODY), name_color.gamma_multiply(180.0 / 255.0));
+                let y = rect.center().y + if corner_dot && missing.is_none() { 5.0 } else { 0.0 };
+                painter.text(pos2(right, y), Align2::RIGHT_CENTER, "♪", FontId::proportional(TEXT_BODY), name_color.gamma_multiply(180.0 / 255.0));
                 right -= 14.0;
             }
             name_right = right - 2.0;
@@ -6509,12 +6519,16 @@ impl App {
         // sideways only when they can't get any slimmer.
         let gap = ui.spacing().item_spacing.x;
         let mixes_w = STRIP_LINE + if streams { 2.0 } else { 1.0 } * (MIX_STRIP + gap);
-        let (strip_w, strip_gap) = strip_fit(ui.available_width() - mixes_w - gap, strips.len(), gap);
-        let mut strips_area = egui::ScrollArea::horizontal().id_salt("strips").max_width((ui.available_width() - mixes_w - gap).max(STRIP_MIN)).auto_shrink([true, true]);
+        let (strip_w, strip_gap, strips_shown) = strip_fit(ui.available_width() - mixes_w - gap, strips.len(), gap);
+        // (As wide as the strips that fit, so none is ever cut.)
+        let strips_w = strips_shown as f32 * (strip_w + strip_gap) - strip_gap;
+        let mut strips_area = egui::ScrollArea::horizontal().id_salt("strips").max_width(strips_w).auto_shrink([true, true]);
         if let Some(x) = self.column.strips_to.take() {
             strips_area = strips_area.horizontal_scroll_offset(x);
         }
         let strips_at = ui.horizontal_top(|ui| {
+          // (None is cut at the edge, so none fades there: "+2 ›" says there are more.)
+          ui.spacing_mut().scroll.fade.strength = 0.0;
           let shown = strips_area.show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = strip_gap;
@@ -6528,7 +6542,7 @@ impl App {
                         let hold = self.peak_hold_for(&key, &m.peak_db);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
-                            draw_meter(ui, vec2(32.0 - (STRIP - strip_w), meter_h), &m.peak_db, &m.rms_db, &hold, offline.get(i).copied().unwrap_or(false), !*on);
+                            draw_meter(ui, vec2((32.0 - (STRIP - strip_w)).max(16.0), meter_h), &m.peak_db, &m.rms_db, &hold, offline.get(i).copied().unwrap_or(false), !*on);
                             // Compressor gain reduction.
                             if let Some(ac) = self.cfg.audio.get(i) {
                                 if ac.processing.enabled && ac.processing.compressor {
@@ -6655,6 +6669,16 @@ impl App {
         }).inner;
         let inputs: Vec<(&str, bool)> = strips.iter().map(|s| (s.0.as_str(), s.2)).collect();
         self.strips_out_of_sight(ui, heading, strips_at.0, strips_at.1, strip_w + strip_gap, &inputs);
+        // Scrolled by hand to part way through a strip: on to the nearest
+        // whole one, once the hand is off.
+        let still = ui.input(|i| !i.is_scrolling() && !i.pointer.any_down() && i.time_since_last_scroll() > 0.15);
+        let whole = (strips_at.1 / (strip_w + strip_gap)).round() * (strip_w + strip_gap);
+        if self.column.strips_to.is_none() && (strips_at.1 - whole).abs() > 0.5 {
+            if still {
+                self.column.strips_to = Some(whole);
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        }
         if set_up_phones {
             self.go("sound/phones/phones");
         }
@@ -6715,7 +6739,8 @@ impl App {
         entry.db.clone()
     }
 
-    fn log_panel(&mut self, ui: &mut egui::Ui) {
+    /// `room`: how tall its list can be, with the checks under it still in the window.
+    fn log_panel(&mut self, ui: &mut egui::Ui, room: f32) {
         let Some(engine) = &self.engine else { return };
         let (log, logged): (Vec<_>, u64) = {
             let st = engine.status.lock_ok();
@@ -6729,7 +6754,7 @@ impl App {
                 ui.ctx().copy_text(text.join("\n"));
             }
         });
-        egui::ScrollArea::vertical().id_salt("status_log").stick_to_bottom(true).max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("status_log").stick_to_bottom(true).max_height(room.min(360.0)).auto_shrink([false, true]).show(ui, |ui| {
             for l in log.iter().filter(|l| !self.log_warnings_only || l.level != LogLevel::Info) {
                 let color = match l.level {
                     LogLevel::Info => TEXT_DIM(),
@@ -6868,6 +6893,8 @@ impl App {
     }
 
     fn precheck_dialog(&mut self, ctx: &egui::Context) {
+        /// What the check has round its list: its heading, verdict, buttons and margins.
+        const PRECHECK_REST: f32 = 170.0;
         let Some(pc) = self.precheck.as_mut() else { return };
         if let Some(rx) = &pc.rx {
             loop {
@@ -6923,7 +6950,14 @@ impl App {
             let (verdict, vcolor) = precheck_verdict(&items, done, then.is_some());
             ui.label(RichText::new(verdict).strong().color(vcolor));
             ui.add_space(4.0);
-            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+            // (Shorter in a low window, so the buttons under it stay in reach.)
+            let most = (ui.ctx().content_rect().height() - PRECHECK_REST).clamp(80.0, 420.0);
+            // (Its bar is there whenever there's more: the last lines matter as much.)
+            ui.spacing_mut().scroll = crate::settings::always_shown_bar();
+            // A long name goes on to another line, and leaves what was found
+            // room to be read.
+            let name = |ui: &egui::Ui, text: RichText| egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), 230.0, egui::TextStyle::Body);
+            egui::ScrollArea::vertical().max_height(most).show(ui, |ui| {
                 egui::Grid::new("checks").num_columns(3).spacing([10.0, 6.0]).show(ui, |ui| {
                     for it in &items {
                         let (sym, color) = match it.level {
@@ -6933,12 +6967,14 @@ impl App {
                             Level::Fail => ("✖", ERROR()),
                         };
                         ui.label(RichText::new(sym).color(color).strong());
-                        ui.label(RichText::new(&it.what).strong());
+                        let what = name(ui, RichText::new(&it.what).strong());
+                        ui.label(what);
                         ui.add(egui::Label::new(RichText::new(&it.detail).color(if it.level <= Level::Ok { TEXT_DIM() } else { color })).wrap());
                         ui.end_row();
                     }
                     for (what, how) in still_checking(&items, waiting) {
                         ui.spinner();
+                        let what = name(ui, RichText::new(what));
                         ui.label(what);
                         ui.label(RichText::new(how).color(TEXT_DIM()));
                         ui.end_row();
@@ -8756,32 +8792,110 @@ fn label_chip(painter: &egui::Painter, left_center: egui::Pos2, text: &str) -> R
 /// gets before the inputs scroll sideways instead (its ON button and fader
 /// still easy to hit), a mix's strip, and the line between the two.
 const STRIP: f32 = 68.0;
-const STRIP_MIN: f32 = 52.0;
+const STRIP_MIN: f32 = 48.0;
 const MIX_STRIP: f32 = 70.0;
 const STRIP_LINE: f32 = 9.0;
 
-/// How wide each of `n` input strips is, and the gap between them, to fit
-/// in `room`: their usual size when that fits, slimmer and closer when it
-/// doesn't, and never slimmer than `STRIP_MIN` (then they scroll).
-fn strip_fit(room: f32, n: usize, gap: f32) -> (f32, f32) {
-    let n = n.max(1) as f32;
-    if n * STRIP + (n - 1.0) * gap <= room {
-        return (STRIP, gap);
+/// The open show's name on at most `most` rows, broken between words, with
+/// the menu's ▾ after it: `fits` says if a row does. With `split`, a word
+/// too long for a row goes over two. What doesn't fit then is cut with "…",
+/// and true comes back with it.
+fn name_rows(name: &str, most: usize, split: bool, fits: impl Fn(&str) -> bool) -> (Vec<String>, bool) {
+    const MENU: &str = "\u{a0}▾";
+    let mut words: Vec<String> = name.split_whitespace().map(str::to_string).collect();
+    let mut rows = Vec::new();
+    let mut from = 0;
+    loop {
+        let (mut row, mut to) = (String::new(), from);
+        while to < words.len() {
+            let next = if row.is_empty() { words[to].to_string() } else { format!("{row} {}", words[to]) };
+            if !fits(&format!("{next}{}", if to + 1 == words.len() { MENU } else { "" })) {
+                break;
+            }
+            (row, to) = (next, to + 1);
+        }
+        if to == words.len() {
+            rows.push(format!("{row}{MENU}"));
+            return (rows, false);
+        }
+        if split && to == from && rows.len() + 1 < most {
+            let long: Vec<char> = words[from].chars().collect();
+            let part = |keep: usize| format!("{}-", long[..keep].iter().collect::<String>());
+            if let Some(keep) = (2..long.len().saturating_sub(1)).rev().find(|k| fits(&part(*k))) {
+                rows.push(part(keep));
+                words[from] = long[keep..].iter().collect();
+                continue;
+            }
+        }
+        if to == from || rows.len() + 1 >= most {
+            let rest: Vec<char> = words[from..].join(" ").chars().collect();
+            let cut = |keep: usize| format!("{}…{MENU}", rest[..keep].iter().collect::<String>().trim_end());
+            let keep = (1..rest.len()).rev().find(|k| fits(&cut(*k))).unwrap_or(1);
+            rows.push(cut(keep));
+            return (rows, true);
+        }
+        rows.push(row);
+        from = to;
     }
-    let tight = gap.min(4.0);
-    (((room - (n - 1.0) * tight) / n).floor().clamp(STRIP_MIN, STRIP), tight)
 }
 
-/// Five mics and REC MIX fit the column at its usual width; six scroll.
+/// A show's name goes on more rows before any of it is cut.
+#[cfg(test)]
+#[test]
+fn a_shows_name_takes_another_row_before_its_cut() {
+    let rows = |name: &str, most: usize, room: usize| name_rows(name, most, false, |t| t.chars().count() <= room).0;
+    assert_eq!(rows("Morning", 3, 11), ["Morning\u{a0}▾"]);
+    assert_eq!(rows("The Morning Table", 3, 11), ["The Morning", "Table\u{a0}▾"]);
+    assert_eq!(rows("The Morning Table", 3, 9), ["The", "Morning", "Table\u{a0}▾"], "the narrow rail");
+    assert_eq!(rows("The Morning Table", 2, 9), ["The", "Mornin…\u{a0}▾"]);
+    assert_eq!(rows("Gardens and Pots of the Whole Wide World", 3, 11), ["Gardens and", "Pots of the", "Whole Wi…\u{a0}▾"]);
+    assert_eq!(rows("Internationalisation", 3, 11), ["Internat…\u{a0}▾"]);
+    assert_eq!(rows("", 3, 11), ["\u{a0}▾"]);
+    let split = |name: &str, room: usize| name_rows(name, 3, true, |t| t.chars().count() <= room);
+    assert_eq!(split("Wednesday show", 7), (vec!["Wednes-".to_string(), "day".into(), "show\u{a0}▾".into()], false), "a word too long for the rail");
+    assert!(name_rows("Wednesday show", 3, false, |t| t.chars().count() <= 7).1, "it's cut without");
+}
+
+/// How wide each of `n` input strips is, the gap between them, and how many
+/// show at once, to fit in `room`: their usual size when that fits, slimmer
+/// and closer when it doesn't, and never slimmer than `STRIP_MIN`. Then only
+/// as many as fit show, each of them whole, and the rest scroll into view.
+fn strip_fit(room: f32, n: usize, gap: f32) -> (f32, f32, usize) {
+    let n = n.max(1);
+    let width = |k: usize, gap: f32| (room - (k as f32 - 1.0) * gap) / k as f32;
+    if width(n, gap) >= STRIP {
+        return (STRIP, gap, n);
+    }
+    let tight = gap.min(4.0);
+    let shown = (((room + tight) / (STRIP_MIN + tight) + 0.001) as usize).clamp(1, n);
+    (width(shown, tight).floor().clamp(STRIP_MIN, STRIP), tight, shown)
+}
+
+/// Five mics and REC MIX fit the column at its usual width; six scroll. At
+/// any width of the column, with one mix or two, no strip is cut.
 #[cfg(test)]
 #[test]
 fn mic_strips_slim_to_fit() {
     // The column's usual 400 px, less its margins, the line and REC MIX.
     let room = COLUMN_WIDTH - 24.0 - (STRIP_LINE + MIX_STRIP + 8.0) - 8.0;
-    assert_eq!(strip_fit(room, 3, 8.0), (STRIP, 8.0));
-    let (w, gap) = strip_fit(room, 5, 8.0);
-    assert!(w >= STRIP_MIN && w < STRIP && 5.0 * w + 4.0 * gap <= room, "{w} {gap}");
-    assert_eq!(strip_fit(room, 9, 8.0).0, STRIP_MIN);
+    assert_eq!(strip_fit(room, 3, 8.0), (STRIP, 8.0, 3));
+    let (w, gap, shown) = strip_fit(room, 5, 8.0);
+    assert!(shown == 5 && w < STRIP && 5.0 * w + 4.0 * gap <= room, "{w} {gap}");
+    assert_eq!(strip_fit(room, 6, 8.0).2, 5);
+    // (A column of 470 with STREAM beside REC MIX: the fifth's ON was cut.)
+    assert_eq!(strip_fit(470.0 - 24.0 - (STRIP_LINE + 2.0 * (MIX_STRIP + 8.0)) - 8.0, 5, 8.0).2, 5);
+    for column in 280..=900 {
+        for mixes in [1.0, 2.0] {
+            let room = column as f32 - 24.0 - (STRIP_LINE + mixes * (MIX_STRIP + 8.0)) - 8.0;
+            for n in 1..=16 {
+                let (w, gap, shown) = strip_fit(room, n, 8.0);
+                assert!((STRIP_MIN..=STRIP).contains(&w) && (1..=n).contains(&shown), "{column} {n}: {w} {shown}");
+                assert!(shown as f32 * (w + gap) - gap <= room, "cut: {column} wide, {n} inputs, {mixes} mixes: {shown} of {w}");
+                // Another would fit: only if they're all there.
+                assert!(shown == n || (shown + 1) as f32 * (STRIP_MIN + gap) - gap > room, "{column} {n}: room for more than {shown}");
+            }
+        }
+    }
 }
 
 fn draw_meter(ui: &mut egui::Ui, size: egui::Vec2, peak: &[f32], rms: &[f32], hold: &[f32], offline: bool, muted: bool) {
@@ -8825,7 +8939,9 @@ fn draw_meter(ui: &mut egui::Ui, size: egui::Vec2, peak: &[f32], rms: &[f32], ho
         painter.line_segment([pos2(rect.left(), y), pos2(rect.left() + 3.0, y)], Stroke::new(1.0, LINE()));
     }
     if offline {
-        painter.text(rect.center(), Align2::CENTER_CENTER, "OFF", FontId::proportional(TEXT_BODY), AMBER_BRIGHT());
+        // (Smaller on a narrow strip's meter, so it's never cut.)
+        let size = (rect.width() * 0.44).clamp(7.0, TEXT_BODY);
+        painter.text(rect.center(), Align2::CENTER_CENTER, "OFF", FontId::proportional(size), AMBER_BRIGHT());
     }
 }
 
@@ -9241,6 +9357,9 @@ fn style(ctx: &egui::Context) {
     style.spacing.button_padding = vec2(10.0, 5.0);
     // (Settings' own lists go by the window's height: settings/mod.rs, page_style.)
     style.spacing.combo_height = 320.0;
+    // A slider's track is thinner than its knob is round: they're the same
+    // grey, so it's the shape that shows where the knob is.
+    style.spacing.slider_rail_height = 4.0;
     // Cutaway wears the look that's chosen whatever the computer's own
     // appearance (Match my computer picks between two of them): left to
     // egui, windows and pop-ups would turn white under light text.

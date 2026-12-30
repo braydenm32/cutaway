@@ -125,7 +125,7 @@ impl SettingsUi {
                 ui.add(egui::DragValue::new(&mut r.port).range(1024..=65535));
                 ui.end_row();
                 label(ui, "PIN");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     ui.add(egui::TextEdit::singleline(&mut r.pin).desired_width(120.0).hint_text("made for you"));
                     if ui.small_button("New PIN").clicked() {
                         r.pin = crate::config::new_pin();
@@ -147,7 +147,7 @@ impl SettingsUi {
             }
             let ip = crate::engine::netsrc::local_ip().unwrap_or_else(|| "this-computer".into());
             let url = format!("http://{ip}:{}", r.port);
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.label("Open");
                 ui.label(RichText::new(&url).monospace().color(ACCENT()));
                 ui.label("on a phone or tablet on the same Wi-Fi.");
@@ -211,7 +211,7 @@ impl SettingsUi {
         let mut note = self.plugin_note.clone();
         control_part(ui, "streamdeck", only, "Stream Deck", if remote_on { "" } else { "needs the remote" }, false, |ui| {
             hint(ui, "The Cutaway plugin's keys show live pictures of scenes and sources (drawn by Cutaway, /api/key), light up red and green, and run anything.");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 let plugin = crate::util::bundled("Cutaway.streamDeckPlugin", "streamdeck");
                 if ui.add_enabled(plugin.is_some(), egui::Button::new("Install the Stream Deck plugin…")).clicked() {
                     if let Some(p) = &plugin {
@@ -262,7 +262,7 @@ impl SettingsUi {
                 }
                 ui.end_row();
                 label(ui, "Send state to");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     ui.add(egui::TextEdit::singleline(&mut o.feedback_host).desired_width(160.0).hint_text("address (optional)"));
                     ui.label("port");
                     ui.add(egui::DragValue::new(&mut o.feedback_port).range(1..=65535));
@@ -311,7 +311,7 @@ impl SettingsUi {
                 ui.end_row();
                 label(ui, "Controller");
                 let ports = midi::port_names();
-                egui::ComboBox::from_id_salt("midi_dev").selected_text(if m.device.is_empty() { "all connected" } else { &m.device }).width(260.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("midi_dev").selected_text(if m.device.is_empty() { "all connected" } else { &m.device }).width(fit(ui, 260.0)).show_ui(ui, |ui| {
                     ui.selectable_value(&mut m.device, String::new(), "all connected");
                     for p in ports {
                         ui.selectable_value(&mut m.device, p.clone(), p);
@@ -337,7 +337,7 @@ impl SettingsUi {
                     self.learning = None;
                 }
             }
-            egui::Grid::new("mappings").num_columns(4).spacing(TABLE_GAP).show(ui, |ui| {
+            wide_table(ui, "mappings", |ui| egui::Grid::new("mappings").num_columns(4).spacing(TABLE_GAP).show(ui, |ui| {
                 for (i, map) in m.mappings.iter_mut().enumerate() {
                     ui.add(egui::TextEdit::singleline(&mut map.message).desired_width(110.0).hint_text("note 36"));
                     let learning = self.learning == Some(i);
@@ -352,7 +352,7 @@ impl SettingsUi {
                     ui.end_row();
                     shortcuts::command_box(ui, row, 2, &mut map.action, &commands, &faders, &mut self.typing_command, 240.0);
                 }
-            });
+            }));
             if let Some(i) = remove {
                 m.mappings.remove(i);
                 self.typing_command = None;
@@ -441,7 +441,7 @@ impl SettingsUi {
                 }
             }
         });
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.profile_name).hint_text("show name").desired_width(200.0));
             let name = self.profile_name.trim().to_string();
             // Saving over a show that's already there asks first.

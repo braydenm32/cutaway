@@ -13,7 +13,7 @@ impl SettingsUi {
         for &i in &phones {
             let s = &mut self.draft.sources[i];
             let id = s.phone_id().unwrap_or("").to_string();
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.add_sized(box_size(ui, 150.0), egui::TextEdit::singleline(&mut s.name));
                 let (text, color) = match info.guest_status.iter().find(|x| x.id == id) {
                     Some(st) if st.dropped => ("reconnecting…".to_string(), AMBER()),
@@ -31,7 +31,7 @@ impl SettingsUi {
             match info.guest_base.as_ref().filter(|_| applied) {
                 Some(base) => {
                     let link = format!("{base}/g/{id}");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         qr_code(ui, &link, 132.0);
                         ui.vertical(|ui| {
                             ui.add(egui::Label::new(RichText::new(&link).monospace().size(TEXT_BODY)).truncate());
@@ -123,7 +123,7 @@ impl SettingsUi {
         // (link id, guest's name, share their screen)
         let mut screen: Option<(String, String, bool)> = None;
         let screens: Vec<String> = self.draft.sources.iter().filter_map(|s| s.guest_screen_id().map(str::to_string)).collect();
-        egui::Grid::new("guest_spots").num_columns(5).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
+        wide_table(ui, "guest_spots", |ui| egui::Grid::new("guest_spots").num_columns(5).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
             for &i in &guests {
                 let s = &mut self.draft.sources[i];
                 let id = s.guest_id().unwrap_or("").to_string();
@@ -170,7 +170,7 @@ impl SettingsUi {
                 }
                 ui.end_row();
             }
-        });
+        }));
         if let Some((id, name, on)) = screen {
             if on {
                 let taken: Vec<String> = self.draft.sources.iter().map(|s| s.name.clone()).collect();
