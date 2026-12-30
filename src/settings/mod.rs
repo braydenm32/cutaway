@@ -1322,11 +1322,11 @@ impl SettingsUi {
                 for i in 0..n {
                     let a = &self.draft.audio[i];
                     let level = input_level(&self.original, &info.input_meters, a.uid);
-                    let b = egui::Button::selectable(
-                        self.sel_audio == i,
-                        RichText::new(format!("{}\n{} · {} ch", a.name, short_audio_device(&a.device), a.channels)).size(TEXT_STATE),
-                    )
-                    .min_size(vec2(220.0, 52.0));
+                    // (A long name takes more lines: the row grows with it, so
+                    // the level under it stays clear of the words.)
+                    let text = row_text(ui, RichText::new(format!("{}\n{} · {} ch", a.name, short_audio_device(&a.device), a.channels)).size(TEXT_STATE), 220.0);
+                    let h = (text.size().y + 19.0).max(52.0);
+                    let b = egui::Button::selectable(self.sel_audio == i, text).min_size(vec2(220.0, h));
                     let r = ui.add(b);
                     // A live level along the bottom of the row.
                     let strip = egui::Rect::from_min_max(egui::pos2(r.rect.left() + 8.0, r.rect.bottom() - 9.0), egui::pos2(r.rect.right() - 8.0, r.rect.bottom() - 5.0));
@@ -1873,17 +1873,18 @@ impl SettingsUi {
                 ui.set_width(220.0);
                 for i in 0..n {
                     let d = &mut self.draft.streaming.destinations[i];
-                    ui.horizontal(|ui| {
+                    let warn = if d.problem().is_some() { "  ⚠" } else { "" };
+                    let text = row_text(ui, RichText::new(format!("{}{warn}\n{}", d.name, d.service.label())).size(TEXT_STATE), 186.0);
+                    let h = (text.size().y + ui.spacing().button_padding.y * 2.0).max(40.0);
+                    ui.allocate_ui_with_layout(vec2(220.0, h), Layout::left_to_right(Align::Center), |ui| {
                         ui.checkbox(&mut d.enabled, "").on_hover_text("Go live here: include this destination when you go live. Untick it to keep it set up but skip it.");
-                        let warn = if d.problem().is_some() { "  ⚠" } else { "" };
-                        let b = egui::Button::selectable(
-                            self.sel_dest == i,
-                            RichText::new(format!("{}{warn}\n{}", d.name, d.service.label())).size(TEXT_STATE),
-                        )
-                        .min_size(vec2(186.0, 40.0));
-                        if ui.add(b).clicked() {
-                            self.sel_dest = i;
-                        }
+                        // (In a column, so the words start at the left as in every list.)
+                        ui.vertical(|ui| {
+                            ui.set_width(186.0);
+                            if ui.add(egui::Button::selectable(self.sel_dest == i, text).min_size(vec2(186.0, h))).clicked() {
+                                self.sel_dest = i;
+                            }
+                        });
                     });
                 }
                 ui.add_space(6.0);
@@ -2370,6 +2371,12 @@ pub(super) fn on_card(ui: &mut egui::Ui) {
     let v = &mut ui.visuals_mut().widgets.inactive;
     v.weak_bg_fill = LINE;
     v.bg_fill = LINE;
+}
+
+/// What a list's row says, laid out `width` wide (with a button's
+/// margins), so the row can be made to fit it.
+pub(super) fn row_text(ui: &egui::Ui, text: RichText, width: f32) -> Arc<egui::Galley> {
+    egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), width - ui.spacing().button_padding.x * 2.0, egui::TextStyle::Button)
 }
 
 /// A part of a page that folds away, with how it's set when folded.
