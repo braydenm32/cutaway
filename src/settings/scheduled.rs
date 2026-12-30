@@ -92,7 +92,7 @@ impl SettingsUi {
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut s.start).desired_width(160.0).hint_text("2026-10-30 19:30"));
                         if s.start.trim().is_empty() && ui.small_button("Tomorrow at this time").clicked() {
-                            s.start = (chrono::Local::now() + chrono::Duration::days(1)).format("%Y-%m-%d %H:00").to_string();
+                            s.start = (chrono::Local::now() + chrono::Duration::days(1)).format("%Y-%m-%d %H:%M").to_string();
                         }
                     });
                     match s.start_time() {
