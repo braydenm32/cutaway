@@ -69,7 +69,9 @@
   in another app such as Zoom), with a **Try again** button, or they can
   press **Join with voice only**. Their spot then shows their name in place of
   a picture, in scenes and in their own recorded file. If they find a camera
-  later, they pick it under **Camera & mic**.
+  later, they pick it under **Camera & mic**. Someone who presses **Camera
+  off** while they're on shows as their name in the same way, until they turn
+  it back on.
 - **Nothing before Join:** opening the page, or pressing **Join again**, only
   shows guests their own camera. Nothing of them is recorded or sent to the
   show until they press **Join**.

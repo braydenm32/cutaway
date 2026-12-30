@@ -483,7 +483,7 @@ async function call(again) {
       if (s === 'disconnected') dropped(4000);
       if (s === 'failed' || s === 'closed') dropped(0);
     };
-    const body = await offer(next, '/offer', { again, voice: !have.cam });
+    const body = await offer(next, '/offer', { again, voice: !have.cam || camOff });
     if (me !== on || tooLong()) {
       // They left (or the computer slept) while the show was answering: this
       // one goes too.
@@ -773,7 +773,8 @@ async function sendStats(conn, part) {
       if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s;
     });
     const st = { limited: out ? (out.qualityLimitationReason || 'none') : 'none', camera: part ? false : !!(have.cam && !camOff) };
-    if (!part) st.voice = !have.cam;
+    // (With the camera off too, the show puts their name up.)
+    if (!part) st.voice = !have.cam || camOff;
     if (out && out.framesPerSecond != null) st.fps = out.framesPerSecond;
     if (pair && pair.currentRoundTripTime != null) st.rtt = pair.currentRoundTripTime * 1000;
     else if (remote && remote.roundTripTime != null) st.rtt = remote.roundTripTime * 1000;

@@ -103,7 +103,8 @@ pub struct GuestInfo {
     /// They were on and their connection dropped: their page is trying to
     /// get back (`connecting` is true too).
     pub dropped: bool,
-    /// On without a camera: they're heard, and their tile shows their name.
+    /// On without a camera (none, or it's off): they're heard, and their
+    /// tile shows their name.
     pub voice: bool,
     /// The name the guest typed.
     pub guest_name: String,
@@ -306,7 +307,7 @@ struct Conn {
     /// The page it was made by, as that page calls itself (empty: a page
     /// from before Cutaway asked).
     page: String,
-    /// They have no camera on.
+    /// They have no camera on (none at all, or they've turned it off).
     voice: bool,
     /// Since when they've been trying to get back.
     lost: Option<Instant>,
@@ -804,9 +805,16 @@ impl GuestHub {
         let next = LinkState::update(c.link.as_ref(), judge(report), report.camera_on, now);
         let voice = voice.unwrap_or(c.voice);
         let changed = c.link.as_ref().map(|l| l.shown) != Some(next.shown) || c.voice != voice;
+        let off = voice && !c.voice;
         c.voice = voice;
         let out = next.current(now);
         c.link = Some(next);
+        if off {
+            // (So their pictures aren't called late the moment it's back on.)
+            if let Some(s) = inner.slots.get(id) {
+                *s.last_video.lock_ok() = None;
+            }
+        }
         drop(inner);
         if changed {
             self.wake();
@@ -1487,6 +1495,13 @@ impl GuestHub {
         self.with_slot(id, |s| (s.feeder.clone(), s.last_video.clone()))
     }
 
+    /// Whether someone is on without their camera, by what their page last
+    /// said. (Not once it's been quiet a while: then the pictures that come
+    /// are shown, whatever they are.)
+    fn without_camera(&self, id: &str) -> bool {
+        self.inner.lock_ok().conns.get(id).is_some_and(|c| c.voice && c.link.as_ref().is_none_or(|l| l.at.elapsed() < LINK_STALE))
+    }
+
     /// Which of the engine's inputs are the guest's own voice (to leave
     /// out of what they hear).
     fn feed_minus(&self, id: &str) -> Option<u64> {
@@ -1747,6 +1762,7 @@ async fn receive_video(hub: Arc<GuestHub>, id: String, track: Arc<dyn TrackRemot
     let mut builder = SampleBuilder::new(512, depacketizer, 90_000).with_max_time_delay(Duration::from_millis(500));
     let mut clock = RtpClock::new(90_000);
     let mut got_key = false;
+    let mut skipped = false;
     let mut last_pli: Option<Instant> = None;
     while let Some(ev) = track.poll().await {
         let TrackRemoteEvent::OnRtpPacket(packet) = ev else { continue };
@@ -1764,6 +1780,17 @@ async fn receive_video(hub: Arc<GuestHub>, id: String, track: Arc<dyn TrackRemot
             let pts = clock.host(sample.packet_timestamp);
             let nals = h264::split_avcc(&sample.data);
             let key = nals.iter().any(|n| h264::h264_nal_type(n) == 5);
+            // (With their camera off a browser goes on sending, in black:
+            // their name is up instead. After that, a whole picture first.)
+            if hub.without_camera(&id) {
+                skipped = true;
+                continue;
+            }
+            if skipped && !key {
+                got_key = false;
+                continue;
+            }
+            skipped = false;
             let ps: Vec<Vec<u8>> = nals.iter().filter(|n| matches!(h264::h264_nal_type(n), 7 | 8)).map(|n| n.to_vec()).collect();
             let data = h264::to_avcc(nals.iter().copied().filter(|n| h264::h264_nal_type(n) != h264::NAL_AUD));
             got_key |= key;
@@ -2055,10 +2082,13 @@ pub fn start_source(cfg: &SourceConfig, slot: Arc<SourceSlot>, audio: Arc<AudioH
     let (c2, s2, id2) = (cfg.clone(), stop.clone(), id.clone());
     let thread = std::thread::Builder::new().name(format!("guest {}", cfg.name)).spawn(move || {
         let mut shown: Option<((String, String), VideoFrame)> = None;
+        let mut named: Option<Instant> = None;
         while !s2.load(Ordering::Relaxed) {
             let h = hub();
             h.give_up_on(&id2, KEEP_PLACE);
-            let fresh = last_video.lock_ok().is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+            // (Their camera's off: their name goes up at once, whatever pictures
+            // are still on their way through.)
+            let fresh = last_video.lock_ok().is_some_and(|t| t.elapsed() < Duration::from_secs(2)) && !h.without_camera(&id2);
             let mut next = None;
             if !fresh {
                 let state = h.guests().into_iter().find(|g| g.id == id2);
@@ -2078,8 +2108,11 @@ pub fn start_source(cfg: &SourceConfig, slot: Arc<SourceSlot>, audio: Arc<AudioH
                         }
                     }
                     Some(g) if g.connected && camera => "Connected — waiting for the picture".to_string(),
-                    Some(g) if g.connected && g.voice => {
+                    Some(g) if g.connected && (g.voice || named.is_some_and(|t| t.elapsed() < NAME_STAYS)) => {
                         voice = true;
+                        if g.voice {
+                            named = Some(Instant::now());
+                        }
                         if !g.guest_name.is_empty() {
                             title = g.guest_name;
                         }
@@ -3006,9 +3039,55 @@ mod tests {
         let g = h.guests().into_iter().find(|g| g.id == id).unwrap();
         assert!(g.voice && g.connected);
         assert_eq!(g.link.map(|l| l.0), Some(LinkQuality::Good), "no picture isn't a poor connection");
-        // A camera after all: back to waiting for its pictures.
+        // A camera after all: back to its pictures.
         post(port, &format!("/g/{id}/stats"), br#"{"camera":true,"voice":false}"#);
         assert!(h.guests().into_iter().find(|g| g.id == id).is_some_and(|g| !g.voice));
+        cfg.guests.enabled = false;
+        h.apply(&cfg, Arc::new(|| {}));
+        drop(running);
+    }
+
+    /// A guest who turns their camera off is a picture of their name too
+    /// (their browser goes on sending, in black), and their camera is back
+    /// when they turn it on.
+    #[test]
+    fn a_guest_with_their_camera_off_is_their_name_until_its_back_on() {
+        let _turn = turn();
+        let port = crate::util::free_tcp_port();
+        let id = "cameraoff";
+        let slot = SourceSlot::new(0, 0, 0);
+        let src = SourceConfig { name: "Guest O".into(), device: format!("guest:{id}"), width: 320, height: 180, fps: 30, ..Default::default() };
+        let running = start_source(&src, slot.clone(), AudioHub::new()).unwrap();
+        let mut cfg = guests_on(port, false);
+        let h = hub();
+        let (_, sending) = join_and_send(port, id, "offer", false);
+        pictures_arrive(&slot, 320, 180);
+        // Their name: 40 pictures of it one after the other, though the
+        // camera's keep coming.
+        let until = Instant::now() + Duration::from_secs(60);
+        let mut first = None;
+        loop {
+            post(port, &format!("/g/{id}/stats"), br#"{"camera":false,"voice":true}"#);
+            let from = *first.get_or_insert_with(|| slot.frames());
+            if not_the_slate(&slot, 320, 180) >= 4 {
+                first = None;
+            } else if slot.frames() - from > 40 {
+                break;
+            }
+            assert!(Instant::now() < until, "their name never came up");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(h.guests().into_iter().find(|g| g.id == id).is_some_and(|g| g.voice && g.connected));
+        post(port, &format!("/g/{id}/stats"), br#"{"camera":true,"voice":false}"#);
+        pictures_arrive(&slot, 320, 180);
+        // (A page that's gone quiet with the camera off: what comes is shown.)
+        post(port, &format!("/g/{id}/stats"), br#"{"camera":false,"voice":true}"#);
+        assert!(h.without_camera(id));
+        if let Some(l) = h.inner.lock_ok().conns.get_mut(id).unwrap().link.as_mut() {
+            l.at -= LINK_STALE;
+        }
+        assert!(!h.without_camera(id));
+        drop(sending);
         cfg.guests.enabled = false;
         h.apply(&cfg, Arc::new(|| {}));
         drop(running);

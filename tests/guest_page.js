@@ -240,6 +240,21 @@ const tests = {
     is("and back after a drop then", [b.count("offer"), b.els.badge.textContent], [3, "ON THE SHOW"]);
   },
 
+  async "with the camera off the show is told to use their name"() {
+    const show = aShow(), b = await onTheShow(show);
+    const voice = () => b.posts.filter((p) => p.what === "stats").pop().body.voice;
+    is("camera on", voice(), false);
+    await b.press("camoff");
+    await b.run(100);
+    is("camera off", voice(), true);
+    b.pc().becomes("failed");
+    await b.run(3000);
+    is("still, when it reconnects", b.posts.filter((p) => p.what === "offer").pop().body.voice, true);
+    await b.press("camoff");
+    await b.run(100);
+    is("on again", voice(), false);
+  },
+
   async "a link without https says so"() {
     for (const page of ["guest.html", "phone.html"]) {
       const b = await open(page, aShow(), { http: true });
