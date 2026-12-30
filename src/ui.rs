@@ -5071,8 +5071,8 @@ impl App {
     /// step. With Preview on the first scene goes in preview to edit next;
     /// with it off, the first scene is taken if this one was on air.
     /// A quick tunnel that restarts (after a Wi-Fi blip or sleep) gets a new
-    /// address, so links already sent stop working: say so, and say when it
-    /// gives up. Checked once a second.
+    /// address, so links already sent stop working: say so, and say when
+    /// guests can't get in. Checked once a second.
     fn watch_guest_link(&mut self) {
         use crate::net::tunnel::TunnelState;
         if !self.cfg.guests.enabled || self.guest_link.0.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
