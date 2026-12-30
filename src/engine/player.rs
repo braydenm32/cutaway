@@ -11,6 +11,7 @@ use crate::media::demux::{Mp4Reader, TrackKind};
 use crate::media::{clock, AudioBlock, Ns, VideoFrame, NS_PER_SEC};
 use anyhow::{bail, Context, Result};
 use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,6 +41,8 @@ pub struct PlayerState {
     pub duration: Ns,
     pub ended: bool,
     pub error: Option<String>,
+    /// Files that couldn't be played, for the Log (taken by the engine).
+    pub unplayable: Vec<String>,
 }
 
 pub struct PlayerControl {
@@ -128,6 +131,8 @@ struct Player {
     last: Option<VideoFrame>,
     /// `last` is what the source showed last (holding it is a repeat).
     held: bool,
+    /// Files the Log has been told can't be played.
+    told: HashSet<PathBuf>,
 }
 
 impl Player {
@@ -232,7 +237,14 @@ impl Player {
                     }
                     Err(e) => {
                         let msg = format!("{e:#}");
-                        self.set_state(|s| s.error = Some(msg));
+                        // (Said once for each file, not every time round.)
+                        let new = self.told.insert(path);
+                        self.set_state(|s| {
+                            if new {
+                                s.unplayable.push(msg.clone());
+                            }
+                            s.error = Some(msg);
+                        });
                         // Move on after a moment rather than stopping the show.
                         match self.wait(Duration::from_secs(2)) {
                             Some(o) => o,
@@ -505,7 +517,7 @@ pub fn start(name: &str, cfg: &MediaConfig, size: (u32, u32), slot: Arc<SourceSl
     let (tx, rx) = unbounded();
     let control = Arc::new(PlayerControl { tx, state: Mutex::new(PlayerState::default()) });
     let stop = Arc::new(AtomicBool::new(false));
-    let p = Player { name: name.to_string(), slot, hub, size, cfg: cfg.clone(), rx, control: control.clone(), stop: stop.clone(), playing: cfg.autoplay, last: None, held: false };
+    let p = Player { name: name.to_string(), slot, hub, size, cfg: cfg.clone(), rx, control: control.clone(), stop: stop.clone(), playing: cfg.autoplay, last: None, held: false, told: HashSet::new() };
     let thread = std::thread::Builder::new().name(format!("player {name}")).spawn(move || p.run())?;
     let n = cfg.files.len();
     Ok((Box::new(PlayerRunning { stop, thread: Some(thread) }), control, format!("media player ({n} item{})", if n == 1 { "" } else { "s" })))

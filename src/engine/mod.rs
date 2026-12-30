@@ -867,6 +867,19 @@ impl Engine {
                         };
                         r.tick(&rots, &g, live, recording, Instant::now());
                     })
+                }, {
+                    let (lineup, st) = (lineup.clone(), status.clone());
+                    Box::new(move || {
+                        // Media files a player skipped.
+                        let video = lineup.lock_ok().video.clone();
+                        for v in video {
+                            let Some(p) = v.player.lock_ok().clone() else { continue };
+                            let skipped = std::mem::take(&mut p.state.lock_ok().unplayable);
+                            for why in skipped {
+                                st.lock_ok().push(LogLevel::Warning, format!("{}: skipped a file it couldn't play ({why})", v.name()));
+                            }
+                        }
+                    })
                 }],
             };
             threads.push(std::thread::Builder::new().name("watchdog".into()).spawn(move || w.run())?);
@@ -2833,6 +2846,22 @@ mod tests {
         let two = bank.iter().find(|s| s.name == "Bars").map(|s| crate::scene::Scene { layers: vec![s.layers[0], crate::scene::Layer::at(1, 0.5, 0.5, 0.5, 0.5)], ..s.clone() }).unwrap();
         assert!(crate::scene::after_emptied(&two, &bank[1], &bank).is_none());
         assert!(crate::scene::after_emptied(&bank[0], &bank[0], &bank).is_none());
+        e.shutdown();
+    }
+
+    /// A media file that can't be played is named in the Log, once, however
+    /// often the playlist comes round to it.
+    #[test]
+    fn a_media_file_that_cant_be_played_is_in_the_log_once() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let mut media = small("Player", "media");
+        media.media.files = vec![std::path::PathBuf::from("/nowhere/intro.mp4")];
+        let Some((_, mut e, _rx)) = small_engine(vec![media]) else { return };
+        std::thread::sleep(Duration::from_millis(5500));
+        let said: Vec<String> = e.status.lock_ok().log.iter().filter(|l| l.text.contains("intro.mp4")).map(|l| l.text.clone()).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("Player: "), "{said:?}");
         e.shutdown();
     }
 
