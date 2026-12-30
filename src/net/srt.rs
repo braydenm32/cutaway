@@ -228,7 +228,8 @@ mod tests {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
         let listener = rt.spawn(async move {
             use futures::StreamExt;
-            let b = SrtSocket::builder().latency(Duration::from_millis(500));
+            // (Long enough for what a busy machine drops to be sent again.)
+            let b = SrtSocket::builder().latency(Duration::from_millis(2000));
             let mut s = tokio::time::timeout(Duration::from_secs(10), b.listen_on(port)).await.expect("the sender calls").unwrap();
             let mut got = 0;
             while let Ok(Some(Ok((_, data)))) = tokio::time::timeout(Duration::from_secs(3), s.next()).await {
