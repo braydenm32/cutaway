@@ -184,7 +184,8 @@ impl SettingsUi {
                 hint(ui, "When you go live, YouTube starts this event. Cutaway ends it when you stop, so a dropped connection doesn't. Twitch, Facebook and the others go live at the same moment; their titles are set on their own sites.");
             }
             for e in open_events.all().iter().filter(|e| e.trouble) {
-                ui.label(RichText::new(format!("⚠ Still open on YouTube, last time Cutaway looked: {}. End it in YouTube Studio.", e.name())).color(AMBER()));
+                let on = if e.away(&self.draft.upload) { format!(" (on {})", e.account.trim()) } else { String::new() };
+                ui.label(RichText::new(format!("⚠ May still be open on YouTube: {}{on}. When its show is over, end it in YouTube Studio.", e.name())).color(AMBER()));
             }
         });
 
@@ -203,13 +204,22 @@ impl SettingsUi {
                 thumbnail: s.thumbnail.clone(),
                 stream_key: yt_key,
                 existing: (!s.youtube_id.is_empty()).then(|| s.youtube_id.clone()),
-                // (The one that's live now is ended when it stops.)
-                open: open_events.all().into_iter().filter(|e| e.id != s.youtube_id && (e.stopped || !live)).collect(),
+                // (Another account's can't be on the same stream key.)
+                open: open_events.all().into_iter().filter(|e| e.id != s.youtube_id && !e.away(&self.draft.upload)).collect(),
             };
+            let away = self.event_away();
+            let account = self.draft.upload.account.trim().to_string();
             let (title, start) = (plan.title.clone(), s.start.trim().to_string());
             let mut auth = self.youtube_auth();
             self.jobs.borrow_mut().schedule = Some(ScheduleJob::run(ui.ctx(), JobDone::Scheduled, move || {
+                if let Some(id) = plan.existing.clone().filter(|_| away) {
+                    return Ok(Scheduled { id, missing: true, ..Default::default() });
+                }
                 let s = youtube_live::schedule(&mut auth, &plan)?;
+                if !s.over && !s.missing {
+                    // (On this computer's list: another show could start it.)
+                    open_events.made(&s.id, &title, &account);
+                }
                 s.ended.iter().chain(s.over.then_some(&s.id)).for_each(|id| open_events.over(id));
                 Ok(Scheduled { title, start, ..s })
             }));
@@ -218,19 +228,30 @@ impl SettingsUi {
             self.message = Some(JobDone::LeftBehind(Ok(false)).put_in(&mut self.draft));
         } else if next_one {
             // Not known to be over: it's made sure of first. (Both would use
-            // the same stream key, and the next show would be on its page too.)
+            // the same stream key, and the next show would be on its page too.
+            // On another account they don't, and YouTube isn't asked: it's
+            // remembered for that account.)
             let id = self.draft.schedule.youtube_id.clone();
             let mut auth = self.youtube_auth();
             let open = self.jobs.borrow().open.clone();
+            let away = self.event_away();
             self.jobs.borrow_mut().schedule = Some(ScheduleJob::run(ui.ctx(), JobDone::LeftBehind, move || {
-                let missing = youtube_live::leave_behind(&mut auth, &id)?;
-                open.over(&id);
+                let missing = away || youtube_live::leave_behind(&mut auth, &id)?;
+                if !missing {
+                    open.over(&id);
+                }
                 Ok(missing)
             }));
         }
         if self.jobs.borrow().scheduling() || self.jobs.borrow().signing_in() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
         }
+    }
+
+    /// The show's event is on another account than the one signed in to now.
+    /// Nothing is done to it then.
+    fn event_away(&self) -> bool {
+        self.jobs.borrow().open.get(&self.draft.schedule.youtube_id).is_some_and(|e| e.away(&self.draft.upload))
     }
 
     fn youtube_auth(&self) -> Auth {
@@ -283,7 +304,11 @@ impl SettingsUi {
             let id = self.draft.schedule.youtube_id.clone();
             let mut auth = self.youtube_auth();
             let open = self.jobs.borrow().open.clone();
+            let away = self.event_away();
             self.jobs.borrow_mut().schedule = Some(ScheduleJob::run(ctx, JobDone::Cancelled, move || {
+                if away {
+                    anyhow::bail!("it's on another Google account than the one Cutaway is signed in to. Sign in to that one in Record & stream › Upload first");
+                }
                 youtube_live::cancel(&mut auth, &id)?;
                 open.over(&id);
                 Ok(())
@@ -328,7 +353,11 @@ impl JobDone {
                 if let Some(n) = s.note {
                     said.push_str(&format!(" ({n})"));
                 }
-                (format!("{said}."), false)
+                if s.along.is_empty() {
+                    return (format!("{said}."), false);
+                }
+                let (them, they) = if s.along.len() == 1 { ("it", "It uses") } else { ("them", "They use") };
+                (format!("{said}. But YouTube will also start {} when you go live, and Cutaway won't end {them}. {they} the same stream key. Before the show, take one of the events off YouTube, or give one show a stream key of its own (the guide says how, under Scheduling a stream).", s.along.join(" and ")), true)
             }
             JobDone::Scheduled(Err(e)) => (format!("Not scheduled: {e}"), true),
             JobDone::Cancelled(Ok(())) => {
@@ -419,11 +448,12 @@ mod tests {
     }
 
     /// An event that isn't known to be over is never just forgotten: it's
-    /// ended first, or it stays and the page says why.
+    /// known to be over, or it stays and the page says why. The button never
+    /// ends it.
     #[test]
     fn the_next_show_never_forgets_an_event_that_may_be_live() {
-        use crate::net::youtube_live::tests::{ends, fake_event};
-        for (life, calls, left) in [("live", 1, true), ("complete", 0, true), ("gone", 0, true), ("ready", 0, false), ("busy", 0, false), ("no", 0, false)] {
+        use crate::net::youtube_live::tests::{changes, fake_event};
+        for (life, left, kept) in [("live", false, true), ("complete", true, false), ("gone", true, true), ("ready", false, true), ("busy", false, true), ("no", false, true)] {
             let (port, log, _) = fake_event(serde_json::json!({"items": []}), &[life]);
             let ctx = egui::Context::default();
             let mut cfg = scheduled_show("2020-01-01 19:30");
@@ -431,10 +461,10 @@ mod tests {
             let mut win = SettingsUi::new(cfg.clone()).open_at(Section::Streaming);
             at(&win, port);
             let open = win.jobs.borrow().open.clone();
-            open.stopped("ev1", "Show 12");
+            open.stopped("ev1", "Show 12", "");
             page(&ctx, &mut win, Some("Schedule the next one"));
             answered(&ctx, &mut win);
-            assert_eq!((ends(&log), win.draft.schedule.youtube_id.is_empty(), open.all().is_empty()), (calls, left, left), "{life}");
+            assert_eq!((changes(&log).len(), win.draft.schedule.youtube_id.is_empty(), open.all().len()), (0, left, kept as usize), "{life}");
             let (said, problem) = win.message.clone().unwrap();
             assert_eq!((said.contains("Ready for the next one"), problem), (left, !left), "{life}: {said}");
         }
@@ -494,6 +524,57 @@ mod tests {
         assert!(win.message.clone().unwrap().0.contains("can't find this event"));
         assert_eq!(win.draft.schedule, cfg.schedule);
         assert!(words.iter().any(|w| w == "Schedule the next one"), "{words:?}");
+    }
+
+    /// Two shows on one stream key: said in red when the second is scheduled,
+    /// and by name. Both are on this computer's list from then on.
+    #[test]
+    fn scheduling_a_second_event_on_the_key_is_warned_about() {
+        use crate::net::youtube_live::tests::{channel, fake_channel};
+        let (port, _, _) = fake_channel(serde_json::json!({"items": [{"id": "st-mine", "cdn": {"ingestionInfo": {"ingestionAddress": "rtmp://a", "streamName": "k"}}}]}), &["ready"], channel(&["inactive"], &[("sun", "ready")]));
+        for other in [false, true] {
+            let ctx = egui::Context::default();
+            let mut cfg = scheduled_show("2099-01-01 19:30");
+            cfg.schedule.forget_event();
+            cfg.streaming.destinations[0].key = "k".into();
+            cfg.schedule.go_live = true;
+            let mut win = SettingsUi::new(cfg).open_at(Section::Streaming);
+            at(&win, port);
+            let open = win.jobs.borrow().open.clone();
+            if other {
+                open.made("sun", "Sunday", "");
+            }
+            page(&ctx, &mut win, Some("Schedule on YouTube"));
+            answered(&ctx, &mut win);
+            let (said, problem) = win.message.clone().unwrap();
+            assert!(said.starts_with("Scheduled on YouTube."), "{said}");
+            assert_eq!((problem, said.contains("\"Sunday\"")), (other, other), "{said}");
+            assert!(open.get("ev1").is_some_and(|e| e.watched && e.title == "Show 12"));
+        }
+    }
+
+    /// Signed in to another account than the event's: YouTube isn't asked to
+    /// change, end or delete it, and it's remembered for its own account.
+    #[test]
+    fn another_accounts_event_is_never_touched() {
+        use crate::net::youtube_live::tests::fake_event;
+        for (start, click) in [("2099-01-01 19:30", "Update on YouTube"), ("2020-01-01 19:30", "Schedule the next one"), ("2099-01-01 19:30", "Take it off YouTube…")] {
+            let (port, log, _) = fake_event(serde_json::json!({"items": []}), &["live"]);
+            let ctx = egui::Context::default();
+            let mut cfg = scheduled_show(start);
+            cfg.upload.account = "me@example.com".into();
+            let mut win = SettingsUi::new(cfg).open_at(Section::Streaming);
+            at(&win, port);
+            let open = win.jobs.borrow().open.clone();
+            open.live("event1", "Show 12", "club@example.com");
+            page(&ctx, &mut win, Some(click));
+            if win.confirm_event_delete {
+                page(&ctx, &mut win, Some("Delete from YouTube"));
+            }
+            answered(&ctx, &mut win);
+            assert!(log.lock_ok().is_empty(), "{click}: {:?}", log.lock_ok());
+            assert!(win.message.is_some() && open.get("event1").is_some(), "{click}");
+        }
     }
 
     /// Whatever happens to the job there's an answer, so nothing waits for it

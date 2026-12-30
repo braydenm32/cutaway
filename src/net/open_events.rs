@@ -1,7 +1,8 @@
 //! The YouTube events that may still be open: this computer's own list, kept
-//! beside the settings. An event goes on it when its show goes live, and
-//! comes off once it's known to be over, so closing Cutaway offline, a
-//! crash or opening another show never loses one that's still on air.
+//! beside the settings. An event goes on it when it's made (another show on
+//! the same stream key can start it) or its show goes live, and comes off
+//! once it's known to be over, so closing Cutaway offline, a crash or opening
+//! another show never loses one that's still on air.
 
 use crate::util::LockExt;
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,16 @@ pub struct OpenEvent {
     pub trouble: bool,
     /// Said so again at a start of Cutaway: once is enough.
     pub said_at_start: bool,
+    /// Only looked at and said, never ended: its show hasn't been live from
+    /// here, or it's on air from another computer.
+    pub watched: bool,
+    /// The Google account it's on (its name, nothing secret): with another
+    /// signed in it's kept, and left alone.
+    pub account: String,
+    /// Said at a start that it's on another account.
+    pub said_away: bool,
+    /// When it was made or last live (seconds since 1970).
+    pub since: i64,
 }
 
 impl OpenEvent {
@@ -30,6 +41,19 @@ impl OpenEvent {
             "" => "your last YouTube event".into(),
             t => format!("the YouTube event \"{}\"", crate::util::truncate_str(t, 60)),
         }
+    }
+
+    /// It's on another Google account than the one signed in to now.
+    pub fn away(&self, u: &crate::config::UploadConfig) -> bool {
+        let (its, now) = (self.account.trim(), u.account.trim());
+        u.signed_in() && !its.is_empty() && !now.is_empty() && !its.eq_ignore_ascii_case(now)
+    }
+
+    /// YouTube doesn't know it (for this sign-in: one Google account can have
+    /// several channels). Whether it's been long enough to let it go.
+    pub fn given_up(&self) -> bool {
+        let days = if self.watched { 90 } else { 7 };
+        chrono::Utc::now().timestamp() - self.since > days * 24 * 3600
     }
 }
 
@@ -84,19 +108,58 @@ impl OpenEvents {
         }
     }
 
-    /// Live now (again, maybe).
-    pub fn live(&self, id: &str, title: &str) {
+    pub fn get(&self, id: &str) -> Option<OpenEvent> {
+        self.list.lock_ok().iter().find(|e| e.id == id).cloned()
+    }
+
+    /// Made on YouTube (or changed there): it isn't live yet, but a show on
+    /// the same stream key would start it.
+    pub fn made(&self, id: &str, title: &str, account: &str) {
+        self.change(|l| match l.iter_mut().find(|e| e.id == id) {
+            Some(e) => e.title = title.into(),
+            None => l.push(OpenEvent { id: id.into(), title: title.into(), watched: true, account: account.into(), since: chrono::Utc::now().timestamp(), ..Default::default() }),
+        });
+    }
+
+    /// Live now (again, maybe). It stays on the account it was made on.
+    pub fn live(&self, id: &str, title: &str, account: &str) {
         self.change(|l| {
-            l.retain(|e| e.id != id);
-            l.push(OpenEvent { id: id.into(), title: title.into(), ..Default::default() });
+            let was = l.iter().position(|e| e.id == id).map(|i| l.remove(i).account).filter(|a| !a.is_empty());
+            l.push(OpenEvent { id: id.into(), title: title.into(), account: was.unwrap_or(account.into()), since: chrono::Utc::now().timestamp(), ..Default::default() });
         });
     }
 
     /// Its show has stopped: it's to be ended.
-    pub fn stopped(&self, id: &str, title: &str) {
+    pub fn stopped(&self, id: &str, title: &str, account: &str) {
         self.change(|l| match l.iter_mut().find(|e| e.id == id) {
-            Some(e) => e.stopped = true,
-            None => l.push(OpenEvent { id: id.into(), title: title.into(), stopped: true, ..Default::default() }),
+            Some(e) => (e.stopped, e.watched) = (true, false),
+            None => l.push(OpenEvent { id: id.into(), title: title.into(), stopped: true, account: account.into(), since: chrono::Utc::now().timestamp(), ..Default::default() }),
+        });
+    }
+
+    /// Only to be looked at from now on, never ended.
+    pub fn watch(&self, id: &str) {
+        self.change(|l| {
+            if let Some(e) = l.iter_mut().find(|e| e.id == id) {
+                (e.watched, e.stopped) = (true, false);
+            }
+        });
+    }
+
+    /// As it was before (going live again came to nothing).
+    pub fn put_back(&self, was: OpenEvent) {
+        self.change(|l| {
+            l.retain(|e| e.id != was.id);
+            l.push(was);
+        });
+    }
+
+    /// Said at a start that it's on another account.
+    pub fn told_away(&self, id: &str) {
+        self.change(|l| {
+            if let Some(e) = l.iter_mut().find(|e| e.id == id) {
+                (e.trouble, e.said_away) = (true, true);
+            }
         });
     }
 
@@ -110,7 +173,7 @@ impl OpenEvents {
         });
     }
 
-    /// It's known to be over (or never started, or is gone).
+    /// It's known to be over (or deleted).
     pub fn over(&self, id: &str) {
         self.change(|l| l.retain(|e| e.id != id));
     }
@@ -129,21 +192,44 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = file(&dir.join("config.toml"));
         let l = OpenEvents::load(file.clone());
-        l.live("ev1", "Show 12");
-        l.live("ev2", "Show 13");
-        l.stopped("ev1", "");
+        l.made("ev1", "Show 12", "club@example.com");
+        assert!(OpenEvents::load(file.clone()).get("ev1").is_some_and(|e| e.watched && !e.stopped && e.since > 0));
+        // (Signed in to another account by now: it stays on its own.)
+        l.live("ev1", "Show 12", "me@example.com");
+        l.live("ev2", "Show 13", "me@example.com");
+        l.stopped("ev1", "", "");
         l.told("ev1", false);
         l.over("ev2");
         let again = OpenEvents::load(file.clone());
-        assert_eq!(again.all(), [OpenEvent { id: "ev1".into(), title: "Show 12".into(), stopped: true, trouble: true, said_at_start: false }]);
+        let expected = OpenEvent { id: "ev1".into(), title: "Show 12".into(), stopped: true, trouble: true, account: "club@example.com".into(), since: again.all()[0].since, ..Default::default() };
+        assert_eq!(again.all(), [expected.clone()]);
         // Live again: as new.
-        again.live("ev1", "Show 12");
-        assert_eq!(OpenEvents::load(file.clone()).all(), [OpenEvent { id: "ev1".into(), title: "Show 12".into(), ..Default::default() }]);
+        again.live("ev1", "Show 12", "");
+        let e = OpenEvents::load(file.clone()).get("ev1").unwrap();
+        assert!(!e.stopped && !e.trouble && !e.watched);
+        // And that came to nothing: as before.
+        again.put_back(expected.clone());
+        assert_eq!(OpenEvents::load(file.clone()).all(), [expected]);
         again.over("ev1");
         assert!(!file.exists());
         // A damaged file loses the list, never the start.
         std::fs::write(&file, "{").unwrap();
         assert!(OpenEvents::load(file).all().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Another account is another account, however it's written; signed out,
+    /// or not knowing, isn't.
+    #[test]
+    fn an_event_belongs_to_its_account() {
+        let e = OpenEvent { account: "Club@example.com".into(), ..Default::default() };
+        let u = |account: &str, token: &str| crate::config::UploadConfig { client_id: "c".into(), client_secret: "s".into(), refresh_token: token.into(), account: account.into(), ..Default::default() };
+        assert!(e.away(&u("me@example.com", "t")));
+        assert!(!e.away(&u("club@example.com ", "t")) && !e.away(&u("me@example.com", "")) && !e.away(&u("", "t")));
+        assert!(!OpenEvent::default().away(&u("me@example.com", "t")));
+        // Not found: kept for a while, not for ever.
+        let days = |n: i64| chrono::Utc::now().timestamp() - n * 24 * 3600;
+        assert!(!OpenEvent { since: days(6), ..Default::default() }.given_up() && OpenEvent { since: days(8), ..Default::default() }.given_up());
+        assert!(!OpenEvent { since: days(60), watched: true, ..Default::default() }.given_up());
     }
 }

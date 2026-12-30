@@ -1968,15 +1968,19 @@ impl Engine {
         (self.waker)();
         let (status, waker) = (self.status.clone(), self.waker.clone());
         let (event, cfg) = (self.youtube_event.clone(), self.config());
+        // (Windows shutting down isn't someone stopping the show.)
+        let asked = !crate::platform::quit::SESSION.is_ending();
         let handle = std::thread::spawn(move || {
             let since = status.lock_ok().stream.live_clock_from();
             session.stop();
             // (While it still says it's stopping, so nothing goes live between.)
             let been_on_youtube = status.lock_ok().stream.been_on_youtube;
-            if been_on_youtube {
+            if !asked {
+                event.cut_short(been_on_youtube);
+            } else if been_on_youtube {
                 event.stopped(&cfg, &waker);
             } else {
-                event.never_arrived();
+                event.never_arrived(&cfg, &waker);
             }
             let mut st = status.lock_ok();
             let length = since.map(|s| fmt_duration(s.elapsed())).unwrap_or_else(|| "it never connected".into());
@@ -2995,7 +2999,9 @@ mod tests {
         };
         let yt = event(nobody(), OpenEvents::default(), Patience { first: Duration::ZERO, again: vec![Duration::from_secs(600)], ..Default::default() });
         e.youtube_event = yt.clone();
-        yt.stopped(&show(crate::config::Service::Youtube), &e.waker);
+        let live = show(crate::config::Service::Youtube);
+        yt.going_live(&live, &e.waker);
+        yt.stopped(&live, &e.waker);
         e.shutdown();
         assert!(yt.busy(), "it goes on trying");
         yt.closing();

@@ -604,7 +604,9 @@ fn headless(cfg: &Config, seconds: f64, switch_every: Option<f64>, stream: bool,
     }
     // (And the scheduled YouTube event is ended, if it had one.)
     engine.youtube_event.closing();
-    engine.youtube_event.wait_ended(Duration::from_secs(20));
+    if !engine.youtube_event.wait_ended(Duration::from_secs(20)) {
+        println!("  The YouTube event may still be open: look in YouTube Studio.");
+    }
     for text in engine.youtube_event.take_news().into_iter().filter_map(|n| n.say.map(|(text, _)| text).or(n.log)) {
         println!("  {text}");
     }
