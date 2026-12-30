@@ -3261,14 +3261,21 @@ impl App {
         let dir = crate::config::profiles_dir(&path);
         let current = self.cfg.ui.profile.clone();
         let name = if current.is_empty() { "No show".to_string() } else { current.clone() };
-        // As much of the name as fits, then ▾; all of it on hover.
+        // As much of the name as fits, then ▾ (a space that doesn't break
+        // keeps it on the same line); all of it on hover.
         let font = FontId::proportional(TEXT_SMALL);
-        let fits = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x <= width - 8.0;
-        let mut short = format!("{name} ▾");
+        let wide = ui.painter().layout_no_wrap(format!("{name}\u{a0}▾"), font.clone(), Color32::WHITE).size().x;
+        if wide > width - ui.spacing().button_padding.x * 2.0 {
+            // (Slimmer sides leave a cut name a few more letters.)
+            ui.spacing_mut().button_padding.x = 4.0;
+        }
+        let room = width - ui.spacing().button_padding.x * 2.0;
+        let fits = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x <= room;
+        let mut short = format!("{name}\u{a0}▾");
         let mut keep = name.chars().count();
         while !fits(&short) && keep > 1 {
             keep -= 1;
-            short = format!("{}… ▾", name.chars().take(keep).collect::<String>().trim_end());
+            short = format!("{}…\u{a0}▾", name.chars().take(keep).collect::<String>().trim_end());
         }
         let r = ui.menu_button(RichText::new(short).size(TEXT_SMALL).color(TEXT_DIM()), |ui| {
             ui.label(RichText::new(format!("Show: {name}")).strong());
