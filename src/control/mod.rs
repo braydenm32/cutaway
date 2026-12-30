@@ -678,6 +678,43 @@ pub fn follow_sources(cfg: &mut Config, old: &Config) {
     }
 }
 
+/// An Undo or Redo step put settings back into `cfg` (it was `now`; `after`:
+/// the settings just after the step was made). What the step itself puts back
+/// says the names that go with it, so it's left alone: following it again
+/// could give it to another input that had the name in between. Only what
+/// stays as it is `now`, because it was picked on the desk since, goes on
+/// picking the same input or source (`follow_inputs`, `follow_sources`).
+pub fn follow_since(cfg: &mut Config, now: &Config, after: &Config) {
+    let mut followed = cfg.clone();
+    followed.follow_inputs(now);
+    follow_sources(&mut followed, now);
+    // (The scenes are all as they are now: `Snapshot` keeps those apart.)
+    cfg.scenes = std::mem::take(&mut followed.scenes);
+    let names = |c: &Config| {
+        let mut all = std::collections::HashMap::new();
+        each_name(&mut Config { scenes: Vec::new(), ..c.clone() }, &mut |at, n| {
+            all.insert(at, n.clone());
+        });
+        all
+    };
+    let (now, after, followed) = (names(now), names(after), names(&followed));
+    each_name(cfg, &mut |at, n| {
+        if now.get(&at) == Some(&*n) && after.get(&at) != Some(&*n) {
+            if let Some(f) = followed.get(&at) {
+                *n = f.clone();
+            }
+        }
+    });
+}
+
+/// Everything that picks an input or a source by its name, but for the
+/// scenes' sound: `f` gets where it is, and the name (or the whole command).
+fn each_name(cfg: &mut Config, f: &mut dyn FnMut(String, &mut String)) {
+    cfg.input_picks().into_iter().for_each(|(at, n)| f(at, n));
+    commands(cfg).into_iter().for_each(|(at, c)| f(at, c));
+    f("replay".into(), &mut cfg.replay.angle);
+}
+
 /// Scenes were moved, renamed or deleted (`before` → `after`, by name):
 /// what the show keeps that picks a scene goes on picking the same one.
 /// Commands saved in macros, MIDI mappings, your own keys and cues that

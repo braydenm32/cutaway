@@ -458,16 +458,36 @@ impl Switcher {
     /// transition, in preview and the last scene take the new names. Only
     /// the names change, never the picture.
     pub fn rename_scenes(&self, new_name: &dyn Fn(&str) -> Option<String>) {
-        let mut st = self.state.lock_ok();
-        let st = &mut *st;
-        let mut rename = |s: &mut Scene| {
+        self.each_scene(&mut |s| {
             if let Some(n) = new_name(&s.name) {
                 s.name = n;
             }
-        };
-        [Some(&mut st.current), st.preview.as_mut(), st.previous.as_mut()].into_iter().flatten().for_each(&mut rename);
+        });
+    }
+
+    /// Inputs were renamed (old name, new name): the scenes here go on
+    /// turning the same ones on and off. (Or the next Take would miss that
+    /// mic, and a change in Edit layout save its old name again.)
+    pub fn rename_inputs(&self, renamed: &[(String, String)]) {
+        self.each_scene(&mut |s| {
+            for n in s.audio_on.iter_mut().chain(&mut s.audio_off) {
+                if let Some((_, new)) = renamed.iter().find(|(old, _)| old.trim().eq_ignore_ascii_case(n.trim())) {
+                    *n = new.clone();
+                }
+            }
+        });
+    }
+
+    /// Every scene kept here: what's live, mid transition, in preview and
+    /// the last scene.
+    fn each_scene(&self, f: &mut dyn FnMut(&mut Scene)) {
+        let mut st = self.state.lock_ok();
+        let st = &mut *st;
+        for s in [Some(&mut st.current), st.preview.as_mut(), st.previous.as_mut()].into_iter().flatten() {
+            f(s);
+        }
         if let Some(a) = &mut st.active {
-            a.each_scene(&mut rename);
+            a.each_scene(f);
         }
     }
 
@@ -587,6 +607,25 @@ mod tests {
         // Between two that hide them, or two that don't, nothing moves.
         assert_eq!(shown(Some(&hidden), &hidden, 0.5), 0.0);
         assert_eq!(shown(Some(&plain), &plain, 0.5), 1.0);
+    }
+
+    /// An input renamed: the scenes on air, on their way, in preview and last
+    /// on air turn it on by its new name, two that swap names included.
+    #[test]
+    fn a_renamed_input_is_followed_on_air_and_in_preview() {
+        let scene = |name: &str| Scene { name: name.into(), audio_on: vec![" mic 5".into()], audio_off: vec!["Host".into(), "Room".into()], ..Default::default() };
+        let s = Switcher::new((1920, 1080), vec![1.78; 2], scene("First"));
+        s.take(scene("Second"), TransitionMode::Cut, 0);
+        s.take(scene("Third"), TransitionMode::Mix, 60_000);
+        s.set_preview(Some(scene("Next")));
+        s.rename_inputs(&[("Mic 5".into(), "Host".into()), ("Host".into(), "Mic 5".into())]);
+        let mut st = s.state.lock_ok();
+        let mut all = vec![st.current.clone(), st.preview.clone().unwrap(), st.previous.clone().unwrap()];
+        st.active.as_mut().unwrap().each_scene(&mut |s| all.push(s.clone()));
+        assert!(all.len() >= 5 && all.iter().any(|s| s.name == "Third"));
+        for s in all {
+            assert_eq!((s.audio_on, s.audio_off), (vec!["Host".to_string()], vec!["Mic 5".to_string(), "Room".into()]), "{}", s.name);
+        }
     }
 
     #[test]

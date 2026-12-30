@@ -2847,6 +2847,30 @@ impl Config {
         Ok(())
     }
 
+    /// Inputs renamed since `old`, told by their identity: (old name, new name).
+    pub fn renamed_inputs(&self, old: &Config) -> Vec<(String, String)> {
+        let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        old.audio
+            .iter()
+            .filter_map(|o| self.audio.iter().find(|a| a.uid == o.uid && a.uid != 0 && !same(&a.name, &o.name)).map(|a| (o.name.clone(), a.name.clone())))
+            .collect()
+    }
+
+    /// Everything but the scenes' sound that picks an input by its name, each
+    /// with where it is.
+    pub fn input_picks(&mut self) -> Vec<(String, &mut String)> {
+        let mut out = vec![
+            ("talkback".to_string(), &mut self.mix.talkback_input),
+            ("headphones".into(), &mut self.mix.monitor_source),
+            ("captions".into(), &mut self.captions.source),
+        ];
+        for (i, o) in self.mix.outputs.iter_mut().enumerate() {
+            out.extend(o.minus.iter_mut().enumerate().map(|(j, n)| (format!("output {i} without {j}"), n)));
+        }
+        out.extend(self.auto_switch.rules.iter_mut().enumerate().map(|(i, r)| (format!("rule {i}"), &mut r.input)));
+        out
+    }
+
     /// Inputs renamed since `old` (told by their identity): what picks one by
     /// name goes on picking the same one. That's the talkback mic (or it
     /// would go into the recording), what outputs leave out, automatic
@@ -2855,11 +2879,7 @@ impl Config {
         let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
         let names: Vec<String> = self.audio.iter().map(|a| a.name.clone()).collect();
         // (All worked out from the old names, so two can swap.)
-        let renamed: Vec<(String, String)> = old
-            .audio
-            .iter()
-            .filter_map(|o| self.audio.iter().find(|a| a.uid == o.uid && a.uid != 0 && !same(&a.name, &o.name)).map(|a| (o.name.clone(), a.name.clone())))
-            .collect();
+        let renamed = self.renamed_inputs(old);
         if renamed.is_empty() {
             return;
         }

@@ -7177,8 +7177,13 @@ impl App {
         if new.scenes.is_empty() {
             new.scenes = self.cfg.scenes.clone();
         }
-        new.follow_inputs(&self.cfg);
-        control::follow_sources(&mut new, &self.cfg);
+        // (A show's or an undone step's settings already say the names that go
+        // with them: following again could give a pick to another input.)
+        if !own_scenes {
+            new.follow_inputs(&self.cfg);
+            control::follow_sources(&mut new, &self.cfg);
+        }
+        let inputs_renamed = new.renamed_inputs(&self.cfg);
         // (The blank ones stay blank, rather than going with those that lose
         // their last picture. A show's own scenes all stay.)
         let blank: Vec<String> = new.scenes.iter().filter(|s| own_scenes || s.layers.is_empty()).map(|s| s.name.clone()).collect();
@@ -7234,6 +7239,9 @@ impl App {
         let renamed = control::scene_renames(&old_names, &self.scene_names());
         if let (Some(e), false) = (&self.engine, renamed.is_empty()) {
             e.switcher.rename_scenes(&|n| renamed.iter().find(|(a, _)| a == n).map(|(_, b)| b.clone()));
+        }
+        if let (Some(e), false) = (&self.engine, inputs_renamed.is_empty()) {
+            e.switcher.rename_inputs(&inputs_renamed);
         }
         follow_rename(&mut self.edited_scene, &renamed);
         // A scene deleted in Scenes › Scenes that's in preview or on air
