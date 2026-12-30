@@ -122,25 +122,29 @@ TALK, Undo, the graphics) always show the key as it's set now.
 | Facebook | `rtmps://live-api-s.facebook.com:443/rtmp` (RTMPS only) |
 | Kick | copy the Stream URL from your Kick dashboard |
 | Custom | any `rtmp://` / `rtmps://` server: Restream, vMix, OBS, a media server |
-| SRT | `srt://host:port`; the optional key is sent as the SRT stream ID |
+| SRT | `srt://host:port` (an IPv6 address goes in brackets: `srt://[2001:db8::1]:9000`). The optional stream ID goes in its own box, exactly as the receiver has it, whatever characters are in it |
 
 - **Stream format:** streams are always H.264 + AAC with a keyframe every 2
   seconds and a steady bitrate, which is what these services expect.
 - **A slow connection** drops its own frames and picks up again at the next
   keyframe; it never holds up the other destinations or the recording. With
   **adaptive bitrate** (Record & stream › Streaming, on by default) the bitrate also
-  eases off while a connection struggles, and the Stream panel says so.
+  eases off while a connection struggles, SRT ones included, and the Stream
+  panel says so.
 - **Vertical destinations:** set a destination to send **the vertical
   version (9:16)** and it gets that instead of the program (see
   [The vertical version](show-tools.md#the-vertical-version)).
 - **The stream mix** can differ from the recording mix (**Heard in** on each
   input in Sound › Inputs), and stream levelling keeps it at a steady
   loudness (Sound › Mixer).
-- **Stream keys** (and other passwords and tokens) are kept in the Keychain
+- **Stream keys** (and other passwords and tokens, such as an SRT input's
+  passphrase or an RTMP input's stream key) are kept in the Keychain
   on a Mac, or Credential Manager on Windows, not in the settings file. The
   file only holds a placeholder like `@keychain:3f9a01c2b7de`. A Mac may ask
   once, after an update, to let Cutaway use them: choose **Always Allow**.
   **Export settings** leaves them out, so an exported file is safe to share.
+  After importing one, an input that had a passphrase or stream key stays
+  closed until you type it in again, so it never lets just anyone in.
 
 ### Scheduling a stream
 
@@ -157,14 +161,24 @@ takes you to it.
 - **Who can watch:** public, unlisted or private.
 - **Schedule on YouTube** makes the event, so its page (with a countdown and
   a reminder button) is there to share before you go live. **Copy link**
-  copies it. Change anything and press **Update on YouTube**; **Take it off
-  YouTube** deletes the event. Cutaway also points your YouTube destination's
+  copies it. Change anything and press **Update on YouTube**. Cutaway also points your YouTube destination's
   stream key at the event, so going live lands on that page.
 - **Go live by itself:** tick **At the start time** and Cutaway presses
   Go live for you when it's time, as long as it's open (up to 10 minutes
   late, if the computer was asleep). The top bar counts down the last hour.
-  YouTube starts the event when your stream arrives, and ends it when you
-  stop.
+- **During the show:** YouTube starts the event when your stream arrives.
+  If your internet drops, the event stays open and carries on when
+  Cutaway reconnects.
+- **At the end:** when you stop the stream, Cutaway ends the event on
+  YouTube a few seconds later. If it can't (you're offline, or signed out of
+  Google) it says so and keeps trying while it's open. **If Cutaway or the
+  computer crashes while you're live, the event stays open on YouTube:** go
+  live again to carry on with it, or end it yourself in YouTube Studio.
+- **Your next show:** once the event is over, press **Schedule the next one**.
+  The finished event and its video stay on YouTube, and Cutaway makes a
+  new event for the new date.
+- **Take it off YouTube…** deletes the event, and its video if it has been
+  live. It asks first, because it can't be undone.
 - **The first time**, follow the link under those settings to the
   [YouTube and Google sign-in](after-the-show.md#youtube-and-google-sign-in)
   card on **Record & stream › Other ▾ › Upload**, and press **Sign in to allow

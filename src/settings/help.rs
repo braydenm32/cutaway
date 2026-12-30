@@ -482,9 +482,9 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Streaming, "Name") => "What this destination is called in Cutaway.",
         (Streaming, "Service") => "Where it streams to. Picking a service fills in its server; Custom takes any RTMP or RTMPS address; SRT sends to an SRT receiver.",
         (Streaming, "Server") => "The server address from the service (usually filled in already).",
-        (Streaming, "Address") => "The SRT receiver's address: srt://host:port.",
+        (Streaming, "Address") => "The SRT receiver's address: srt://host:port. An IPv6 address goes in brackets, as in srt://[2001:db8::1]:9000.",
         (Streaming, "Stream key") => "The secret key from the service's live dashboard. Anyone with it can stream to your channel. Cutaway keeps it in the Keychain (Mac) or Credential Manager (Windows), not in the settings file.",
-        (Streaming, "Stream ID (optional)") => "An SRT stream ID, if the receiver asks for one.",
+        (Streaming, "Stream ID (optional)") => "An SRT stream ID, if the receiver asks for one. Type it exactly as the receiver has it.",
         (Streaming, "Sends") => "The program, or the 9:16 vertical version for YouTube Shorts and TikTok (turn it on in Vertical version).",
         (Streaming, "Size") => "The size sent to every destination. Smaller than the program saves upload: 1920×1080 is typical, 1280×720 on a slow connection.",
         (Streaming, "Frame rate") => "Frames per second sent. 30 is typical; 60 for fast motion, if your upload allows. A stream is never faster than the program: set higher, it's sent at the program's rate (the Quality line says what's really sent).",
@@ -495,7 +495,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Streaming, "Give up after") => "How many reconnection attempts before giving up on a destination (0: keep trying). A stream key refused before the destination has been live always stops after three tries.",
         (Streaming, "When going live") => "Starts recording too whenever you go live, so a stream that drops still leaves a full copy here. It's ticked when you add your first destination; untick it if you don't want that.",
         (Streaming, "Ask before") => "Asks you to confirm before a live stream ends, so a stray click or key can't end the show. A recording is always protected: hold the REC pill (top right) for a second to stop it, and its key (Cmd/Ctrl+R) asks first. Taps that can't be taken back, such as fade to black and turning a mic off while live, take a one-second hold on the Show screen, the phone and the Stream Deck.",
-        (Streaming, "Slow connection") => "Lowers the video bitrate while the connection can't keep up, and brings it back after (adaptive bitrate): fewer freezes for viewers.",
+        (Streaming, "Slow connection") => "Lowers the video bitrate while the connection can't keep up, and brings it back after (adaptive bitrate): fewer freezes for viewers. It works for every kind of destination, SRT too.",
 
         // ---- Vertical version
         (Vertical, "Make it") => "Makes a 9:16 version of the show alongside the program, from the same sources, shown beside the program monitor. For Shorts, Reels and TikTok.",

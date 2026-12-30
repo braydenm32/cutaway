@@ -40,6 +40,7 @@ use eframe::egui::{self, vec2, Align, Color32, Layout, RichText};
 pub use graphics::GraphicsView;
 pub use mixing::MixView;
 pub use switching::SwitchView;
+pub use upload::GoogleJobs;
 pub use sources::SourcesView;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -383,10 +384,11 @@ pub struct SettingsUi {
     sel_source: usize,
     sel_audio: usize,
     sel_dest: usize,
-    /// Signing in to Google (Record & stream › Upload).
-    google: Option<upload::GoogleSignIn>,
-    /// Scheduling on YouTube, while it's under way.
-    schedule_job: Option<scheduled::ScheduleJob>,
+    /// Signing in to Google (Record & stream › Upload) and scheduling on
+    /// YouTube, while they're under way.
+    jobs: std::rc::Rc<std::cell::RefCell<upload::GoogleJobs>>,
+    /// Scheduled stream › Take it off YouTube: asking first.
+    confirm_event_delete: bool,
     show_keys: HashSet<usize>,
     encoders: Arc<Mutex<Option<EncoderLists>>>,
     confirm_discard: bool,
@@ -546,8 +548,8 @@ impl SettingsUi {
             sel_source: 0,
             sel_audio: 0,
             sel_dest: 0,
-            google: None,
-            schedule_job: None,
+            jobs: Default::default(),
+            confirm_event_delete: false,
             show_keys: HashSet::new(),
             encoders: Arc::new(Mutex::new(None)),
             confirm_discard: false,
@@ -913,7 +915,7 @@ impl SettingsUi {
 
     /// Waiting for an answer or a key: the show's keys stay off meanwhile.
     pub fn busy(&self) -> bool {
-        self.key_capture.is_some() || self.confirm_discard || self.confirm_forget || self.confirm_replace.is_some() || self.confirm_remove.is_some()
+        self.key_capture.is_some() || self.confirm_discard || self.confirm_forget || self.confirm_event_delete || self.confirm_replace.is_some() || self.confirm_remove.is_some()
     }
 
     /// Open one of the page's folded parts (by the id it's drawn with).
@@ -970,6 +972,7 @@ impl SettingsUi {
         if let Some(a) = self.confirm_remove_window(ctx) {
             action = Some(a);
         }
+        self.confirm_event_delete_window(ctx);
         if close && !self.confirm_discard && self.confirm_replace.is_none() && self.confirm_remove.is_none() {
             if self.dirty() {
                 self.confirm_discard = true;

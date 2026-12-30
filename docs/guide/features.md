@@ -610,10 +610,12 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   destination. A destination that drops reconnects on its own; the others and
   your recordings carry on untouched.
 - **Adaptive bitrate:** when a connection can't keep up, the stream's
-  bitrate eases off until it can, and comes back once it's clear.
+  bitrate eases off until it can, and comes back once it's clear (SRT
+  streams too).
 - **Scheduled streams:** set the next show up ahead (title, description,
   picture, start time) as a YouTube event you can share before you go live,
-  and Cutaway can go live by itself at the start time. See
+  and Cutaway can go live by itself at the start time. A dropped connection
+  doesn't end the event: Cutaway ends it when you stop. See
   [Scheduling a stream](running-a-show.md#scheduling-a-stream).
 - **One YouTube and Google sign-in:** uploads, scheduled streams and YouTube
   chat are all set up in one card, at the top of **Record & stream › Other ▾ ›
@@ -697,7 +699,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   records, and whether it turns on the phone remote, guests or OSC from
   other devices. Stream destinations come in switched off, and no keys or
   passwords come with the file, so a settings file someone sends you can't
-  quietly stream your show somewhere else.
+  quietly stream your show somewhere else. Network inputs that had a
+  passphrase or stream key stay closed until you type it in again.
 - **Your data:** stream keys and passwords live in the Keychain (Mac) or
   Credential Manager (Windows), not the settings file, and nothing about you
   or your shows is sent anywhere you didn't set up. **More › App ›
