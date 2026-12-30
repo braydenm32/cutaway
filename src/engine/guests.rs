@@ -478,8 +478,9 @@ fn turn_url(s: &str) -> Option<String> {
         Some((a, rest)) if ["turn", "turns", "stun", "stuns"].iter().any(|x| a.eq_ignore_ascii_case(x)) => (a.to_ascii_lowercase(), rest),
         _ => ("turn".to_string(), s),
     };
-    let (place, query) = rest.split_once('?').map_or((rest, None), |(a, b)| (a, Some(b)));
-    if query.is_some_and(|q| !scheme.starts_with("turn") || !matches!(q, "transport=udp" | "transport=tcp")) {
+    // (Capitals mean the same here; small letters are what every browser takes.)
+    let (place, query) = rest.split_once('?').map_or((rest, None), |(a, b)| (a, Some(b.to_ascii_lowercase())));
+    if query.as_deref().is_some_and(|q| !scheme.starts_with("turn") || !matches!(q, "transport=udp" | "transport=tcp")) {
         return None;
     }
     // host, host:port, [IPv6] or [IPv6]:port
@@ -491,7 +492,7 @@ fn turn_url(s: &str) -> Option<String> {
         }
     };
     let port = port.is_none_or(|p| p.chars().all(|c| c.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0));
-    (host && port).then(|| format!("{scheme}:{rest}"))
+    (host && port).then(|| format!("{scheme}:{place}{}", query.map(|q| format!("?{q}")).unwrap_or_default()))
 }
 
 /// Whether a TURN server's login is filled in (with a shared secret,
@@ -2135,6 +2136,7 @@ mod tests {
         assert_eq!(one("turn.example.com:3478").as_deref(), Some("turn:turn.example.com:3478"));
         assert_eq!(one(" turn.example.com ").as_deref(), Some("turn:turn.example.com"));
         assert_eq!(one("203.0.113.7:3478?transport=tcp").as_deref(), Some("turn:203.0.113.7:3478?transport=tcp"));
+        assert_eq!(one("TURN:turn.example.com:3478?transport=TCP").as_deref(), Some("turn:turn.example.com:3478?transport=tcp"));
         for as_it_is in ["turn:turn.example.com:3478", "turns:turn.example.com:5349?transport=tcp", "stun:stun.example.com", "turn:[2001:db8::1]:3478"] {
             assert_eq!(one(as_it_is).as_deref(), Some(as_it_is));
         }
