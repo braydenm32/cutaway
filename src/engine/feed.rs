@@ -119,8 +119,10 @@ impl Drop for Pacer {
 /// How far back the drift of a sender's clock is judged over (in seconds).
 const DRIFT_SECS: i64 = 15;
 /// The most a stream is moved in a second to follow its sender's clock: far
-/// more than any clock is out by, and far less than anyone hears or sees.
-const DRIFT_STEP: Ns = 1_000_000;
+/// more than any clock is out by, and far less than anyone hears or sees. (It
+/// also puts back the delay a slow network left, and is the most `sound_at`
+/// can follow.)
+const DRIFT_STEP: Ns = 2_000_000;
 /// Sound for longer ago than this has missed the mixer.
 const TOO_LATE: Ns = super::audio::MIX_LATENCY - 10_000_000;
 /// All of it arriving that late for this long: the stream starts again.
@@ -158,6 +160,11 @@ impl Drift {
 
     fn now(&self) -> Option<Ns> {
         self.best.iter().map(|b| b.1).max()
+    }
+
+    /// How much time in hand is usual (so far, if it hasn't been judged yet).
+    fn normal(&self) -> Option<Ns> {
+        self.usual.or(self.now())
     }
 
     /// Whether anything has arrived in the last couple of seconds.
@@ -256,7 +263,14 @@ impl Feeder {
             if spare > -TOO_LATE {
                 self.late_since = None;
             } else if now - *self.late_since.get_or_insert(now) > LATE_FOR {
-                return self.anchor(now, t);
+                eprintln!("{}: its sound was arriving too late, so it started again a little later", self.name);
+                // What's usual is kept: once the network is quick again, the
+                // stream has more in hand than that, and is eased back to
+                // where it was.
+                let (sound, picture) = (self.sound_drift.normal(), self.picture_drift.normal());
+                let at = self.anchor(now, t);
+                (self.sound_drift.usual, self.picture_drift.usual) = (sound, picture);
+                return at;
             }
         }
         if sound { &mut self.sound_drift } else { &mut self.picture_drift }.arrived(now, spare);
@@ -501,6 +515,25 @@ mod tests {
         let (_, after) = hear(80, 0, 40, |n| if (1250..1265).contains(&n) { 250_000_000 } else { 0 });
         // (Stream time against host time is where it was.)
         assert!((before.offset.unwrap() - after.offset.unwrap()).abs() < 5_000_000, "{:?} {:?}", before.offset, after.offset);
+    }
+
+    /// A few seconds of slow network (audit A4): the stream starts again
+    /// later, and comes back to where it was once the network has recovered,
+    /// so its picture doesn't trail a local mixer's sound for the whole show.
+    #[test]
+    fn a_slow_spell_leaves_no_delay_behind() {
+        let (_, before) = hear(300, 0, 20, |_| 0);
+        let away = |f: &Feeder| (f.offset.unwrap() - before.offset.unwrap()).abs() / 1_000_000;
+        // (The last: before it has been running long enough to know what's usual.)
+        for (from, to) in [(25, 27), (25, 30), (5, 10)] {
+            let slow = move |n: i64| if (from * 50..to * 50).contains(&n) { 600_000_000 } else { 0 };
+            let (_, during) = hear(300, 0, to, slow);
+            assert!(away(&during) > 500, "{from} to {to} s: it starts again later: {} ms", away(&during));
+            let (heard, after) = hear(300, 0, 420, slow);
+            assert!(away(&after) <= 5, "{from} to {to} s: {} ms later than it was", away(&after));
+            let spell = (from / 10) as usize..=(to / 10) as usize;
+            assert!(heard[1..41].iter().enumerate().all(|(i, h)| spell.contains(&(i + 1)) || *h >= 998), "{from} to {to} s: all its sound on the way back: {heard:?}");
+        }
     }
 
     #[test]
