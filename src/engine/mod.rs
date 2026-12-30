@@ -2919,6 +2919,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1200));
             let seen: Vec<f64> = rx.try_iter().map(|f| mean_luma(&f)).collect();
             assert!(!seen.is_empty() && seen.iter().all(|l| *l > 40.0), "{what}: its last picture stays up until it's back: {on_air} then {seen:?}");
+            // (The kept picture alone would pass that: the camera itself
+            // sends again, and that's what is on air.)
+            let until = Instant::now() + Duration::from_secs(9);
+            while e.sources[0].slot.frames() == 0 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(e.sources[0].slot.frames() > 0, "{what}: the camera never came back");
+            let _ = rx.try_iter().count();
+            let next = rx.recv_timeout(Duration::from_secs(9)).expect("program frames");
+            assert!(mean_luma(&next) > 40.0, "{what}: its own picture again: {}", mean_luma(&next));
         }
         if e.start_recording().is_ok() {
             let before = e.sources[0].input.clone();
