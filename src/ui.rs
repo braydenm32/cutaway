@@ -7598,8 +7598,9 @@ impl App {
             return Err("Stop recording and streaming first: the program's settings changed (its size, frame rate or background, or how sharp the monitors are)".into());
         }
         // Scenes (the user's own, kept if the settings had none) follow the
-        // sources that moved or went.
-        if new.scenes.is_empty() {
+        // sources that moved or went. (Another show without any, or a reset,
+        // has none: they'd be this one's.)
+        if new.scenes.is_empty() && !own_scenes {
             new.scenes = self.cfg.scenes.clone();
         }
         // (A show's or an undone step's settings already say the names that go
