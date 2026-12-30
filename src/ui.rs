@@ -337,7 +337,7 @@ pub fn run(cfg: Config, save_path: Option<PathBuf>, self_test: bool, made_pin: b
                 let pin = format!("The remote now needs a PIN: {} (More › Remote control › Phone remote)", app.cfg.remote.pin);
                 // Up for half a minute rather than the usual few seconds:
                 // phones and the Stream Deck stop working until it's typed in.
-                app.toasts.push(Toast { text: pin, until: Some(Instant::now() + Duration::from_secs(30)), error: false });
+                app.toasts.push(Toast { text: pin, until: Some(Instant::now() + Duration::from_secs(30)), error: false, kept: true });
             }
             if self_test {
                 app.self_test = Some((Instant::now(), 0));
@@ -1238,8 +1238,7 @@ impl App {
 
     fn toast(&mut self, text: String, error: bool) {
         // One passing message at a time; errors pile up (for a while).
-        self.toasts.retain(|t| t.error);
-        self.toasts.retain(|t| t.text != text);
+        self.toasts.retain(|t| t.stays_for(&text));
         if error {
             // Errors go in the log too, to look back at (and for problem reports).
             if let Some(e) = &self.engine {
@@ -1258,7 +1257,7 @@ impl App {
         // pictures for the rest of the show (they're in the Log, and the
         // status light keeps them).
         let until = Some(Instant::now() + Duration::from_secs(if error { 30 } else { 6 }));
-        self.toasts.push(Toast { text, until, error });
+        self.toasts.push(Toast { text, until, error, kept: false });
     }
 
     fn toasts(&mut self, ctx: &egui::Context) {
@@ -7197,6 +7196,18 @@ struct Toast {
     /// When it goes; None stays until clicked.
     until: Option<Instant>,
     error: bool,
+    /// Stays its whole time, as an error does, whatever's said meanwhile.
+    kept: bool,
+}
+
+impl Toast {
+    /// Whether it stays up when `text` is said: one passing message at a
+    /// time, and never the same words twice.
+    fn stays_for(&self, text: &str) -> bool {
+        (self.error || self.kept) && self.text != text
+    }
+}
+
 }
 
 /// What the quit confirmation says, for what's running.
@@ -7940,6 +7951,16 @@ mod desk_tests {
         assert_eq!(check_afresh(Some(Some(Then::Record)), Then::Record), Ok(false), "already on its way");
         assert!(check_afresh(Some(Some(Then::Live)), Then::Record).unwrap_err().contains("going live"));
         assert!(check_afresh(Some(Some(Then::Record)), Then::Live).unwrap_err().contains("recording"));
+    }
+
+    #[test]
+    fn a_message_meant_to_stay_outlasts_passing_ones() {
+        use super::Toast;
+        let toast = |text: &str, error, kept| Toast { text: text.into(), until: None, error, kept };
+        assert!(toast("The remote now needs a PIN: 1234", false, true).stays_for("Undone: Move Cam 1"));
+        assert!(toast("Cam 1 dropped", true, false).stays_for("Undone: Move Cam 1"));
+        assert!(!toast("Maya joined", false, false).stays_for("Undone: Move Cam 1"));
+        assert!(!toast("Cam 1 dropped", true, false).stays_for("Cam 1 dropped"), "never the same words twice");
     }
 
     #[test]
