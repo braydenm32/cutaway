@@ -266,3 +266,13 @@ pub fn open_app_audio(name: &str, sink: AudioSink) -> Result<AudioStarted> {
     }
     Ok(AudioStarted { running: Box::new(AppRunning { stop, thread: Some(thread) }), description: format!("sound from {name}"), rate: 48_000, channels: 2 })
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn asking_to_listen_to_an_app_doesnt_crash() {
+        super::com();
+        // Whether Windows allows it here doesn't matter: getting past it does.
+        let _ = super::loopback_client(std::process::id());
+    }
+}
