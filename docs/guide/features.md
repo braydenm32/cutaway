@@ -711,7 +711,9 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   a problem report for you to attach. It never sends anything itself. See
   [Getting help](first-hour.md#getting-help).
 - **Pre-show check:** one button checks every source for a picture, every
-  input for sound, the disk, and that every stream server answers. It also
+  input for sound, the disk, and that every stream server answers. It lists
+  a graphic whose picture is missing, a web page that isn't loading and
+  captions that aren't working. It also
   starts every encoder the show needs at the same time (program, each
   recorded source, the stream), so a graphics card that runs out of encoders
   shows up here, not as an empty file after the show. It warns when only the

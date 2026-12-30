@@ -1091,6 +1091,18 @@ impl Engine {
         }
     }
 
+    /// Why live captions that are switched on aren't working, if they aren't.
+    pub fn captions_problem(&self) -> Option<String> {
+        let cfg = self.config().captions.clone();
+        if !cfg.enabled {
+            return None;
+        }
+        match self.captions() {
+            Some(c) => c.problem(),
+            None => Some(crate::platform::speech::problem(&cfg.language, cfg.model).unwrap_or_else(|| "not running".into())),
+        }
+    }
+
     pub fn captions(&self) -> Option<Arc<captions::Captions>> {
         self.captions.lock_ok().as_ref().map(|c| c.1.clone())
     }

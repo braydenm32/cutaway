@@ -80,7 +80,7 @@ pub(super) struct Entry {
 /// What the pre-show check is and what its tick does: the help beside the
 /// tick, under the status light (top right). Not on a page, so not in the table below; ⌘K
 /// search finds the check by its name (ui/search.rs).
-pub(super) const PRE_SHOW_CHECK: &str = "Off unless you turn it on. When it's on, before you record or go live, Cutaway runs the pre-show check first: that every source has a picture, the inputs have sound, the disk has room, the encoders start together and the stream servers answer. Anything wrong is listed, and you can still go ahead. Separately, while you record, Cutaway warns you if the recording has no sound for 45 seconds.";
+pub(super) const PRE_SHOW_CHECK: &str = "Off unless you turn it on. When it's on, before you record or go live, Cutaway runs the pre-show check first: that every source has a picture, the inputs have sound, the disk has room, the encoders start together, the stream servers answer, and the graphics, web pages and captions are working. Anything wrong is listed, and you can still go ahead. Separately, while you record, Cutaway warns you if the recording has no sound for 45 seconds.";
 
 /// Every (page, name) in `for_page`, read from this file's own table, so the list can't fall out of step with it.
 pub(super) fn entries() -> &'static [Entry] {
