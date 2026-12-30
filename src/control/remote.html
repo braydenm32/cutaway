@@ -186,7 +186,7 @@
 
   #pin { position:fixed; inset:0; background:var(--bg); display:none; align-items:center; justify-content:center; flex-direction:column; gap:12px; padding:24px; text-align:center; z-index:30; }
   #pin input { font-size:28px; text-align:center; width:180px; padding:10px; border-radius:12px; border:1px solid var(--line); background:var(--raised); color:var(--text); letter-spacing:8px; }
-  .tally { position:fixed; inset:0; display:none; align-items:center; justify-content:center; flex-direction:column; font-size:9vw; font-weight:800; z-index:20; color:var(--onfill); }
+  .tally { position:fixed; inset:0; display:none; align-items:center; justify-content:center; flex-direction:column; font-size:9vw; font-weight:800; text-align:center; overflow-wrap:anywhere; padding:0 16px; z-index:20; color:var(--onfill); }
 
   /* A short screen (a phone on its side, a small phone): smaller bars and
      picture, so the scenes still fit. Everything stays on screen. */
@@ -276,7 +276,7 @@
   <div id="mediawrap"><h2>Media</h2><div id="media"></div></div>
   <div id="ptzwrap"><h2>Close-ups &amp; PTZ</h2><div id="ptz"></div></div>
   <div id="prompterwrap"><h2>Teleprompter</h2>
-    <div class="row" id="prompter"><button id="pr_top">⏮</button><button id="pr_back">◀</button><button class="toggle" id="pr_play">▶ Roll</button><button id="pr_fwd">▶▶</button><button id="pr_slow">−</button><span class="muted" id="pr_wpm" style="align-self:center"></span><button id="pr_fast">＋</button></div>
+    <div class="row" id="prompter"><button id="pr_top">⏮</button><button id="pr_back">◀</button><button class="toggle" id="pr_play">▶ Roll</button><button id="pr_fwd">▶▶</button><div class="row" style="flex:1 1 auto;flex-wrap:nowrap"><button id="pr_slow">−</button><span class="muted" id="pr_wpm" style="align-self:center;white-space:nowrap"></span><button id="pr_fast">＋</button></div></div>
     <a id="prompterlink" style="display:inline-block;padding:12px 0">Open the prompter on this device</a></div>
   <div id="vcamwrap" hidden><h2>Virtual camera</h2>
     <div class="row"><button class="toggle" id="vcam">Virtual camera</button></div>
