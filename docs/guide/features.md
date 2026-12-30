@@ -22,12 +22,16 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   inputs while recording or live: only what changed opens or closes, and the
   rest never blinks. Removing one while recording or streaming asks first; its
   own file in that recording ends there (timelines know). One added mid-recording, or
-  one that restarts (a camera plugged back in, renamed or set to another
+  one that restarts (a camera plugged back in or set to another
   size), is in the program at once and gets a file of its own straight away,
   named for when it starts (`ISO_04_Cam_2 (from 00-20-14).mp4`) and placed
   right there in the timelines and the Resolve project. (Those files have no
   sound of their own; the mix is in the program and Mix.wav.) Only the
   program's size and frame rate still need recording and streaming stopped.
+  A new name (in **Sources › People & names**, between recordings) doesn't
+  restart a camera, a screen or a close-up at all: it keeps running, and
+  close-ups cut from it stay where they are aimed. A player, a network or
+  NDI source, a guest or a phone still restarts for a moment.
 - **Network sources.** Take a feed from another computer, a phone app or an
   encoder over the network:
   - **RTMP in:** Cutaway runs its own RTMP server (`rtmp-in:1935/key`); point
@@ -45,7 +49,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   hear the show without their own voice (mix-minus, plus talkback) and can
   watch the program. A guest can share their screen too (the whole screen,
   one window or a browser tab), arriving as a source of its own while their
-  camera stays on. Signal bars warn you when a guest's connection is
+  camera stays on. Their page shows a red **ON AIR** light while they're in
+  the program, and you can write them a note that pops up on it ("On in 2
+  minutes"). Signal bars warn you when a guest's connection is
   struggling, before their picture freezes. Cutaway reaches them through a
   free Cloudflare tunnel, so there's no router setup, or through Tailscale
   Funnel for links that stay the same from one show to the next (see
@@ -340,17 +346,26 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   list in Scenes › Scenes, and at the end of **＋ New scene** in Edit layout)
   adds a scene for each layout your show has none for, at the
   end, and leaves your other scenes as they are.
-- **Fine moves and swapping sources.** In Edit layout, the arrow keys move
-  the picked frame a pixel at a time (Shift: ten), or its picture inside it
-  with **✥ Move picture** on or Option/Alt held. Right-click a frame (or
-  **Swap for ▾**) to show another source in the same place and size, such as
+- **Lining frames up.** In Edit layout, a frame snaps to the edges and centres
+  of the picture and of the other frames as you move or resize it, with a line
+  showing what it's lined up with (only on your monitor; hold ⌘, or Ctrl on
+  Windows, to not snap). Or type its exact place and size in pixels: **X**,
+  **Y**, **W** and **H**.
+- **Fine moves and swapping sources.** In Edit layout, Tab picks the next
+  frame, the arrow keys move the picked one a pixel at a time (Shift: ten),
+  ⌘ + arrows (Ctrl on Windows) make it bigger or smaller, and with **✥ Move
+  picture** on or Option/Alt held the arrows move its picture inside it. Drag
+  a source from the multiview onto a frame, right-click it, or use **Swap for
+  ▾**, to show another source in the same place and size, such as
   Cam 3 left where Cam 2 left was; one already in the scene trades places.
 - **Fill, crop and zoom per scene.** Each frame in a scene can show the whole
   picture (fit) or fill the frame, cropped to its shape, so a camera in a tall
   half-screen box has no black bars. Zoom in (scroll over the frame, up to
   4×) and move the picture inside its frame (**✥ Move picture**, or
   Option/Alt-drag, or the arrow keys), so the same
-  camera can be a close-up in one scene and wide in another. Mixes glide the
+  camera can be a close-up in one scene and wide in another. Or have it framed
+  the same everywhere: **Use this framing in every scene** (right-click the
+  frame) copies its zoom and framing to the other scenes that show it. Mixes glide the
   crop along with the frame.
 - **Transitions:** Cut, Mix (shared frames glide to their new places while
   others fade), Wipe, Push and Dip to a colour, with a direction and length.

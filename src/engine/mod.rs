@@ -810,16 +810,24 @@ impl Engine {
         }
 
         // ---- remote guests hear the mix and see the program --------------------------
+        let shared_cfg = Arc::new(Mutex::new(cfg.clone()));
+        let guest_cfg = shared_cfg.clone();
         guests::hub().attach_engine(guests::EngineLink {
             mix_taps: mix_taps.clone(),
             video_taps: video_taps.clone(),
             inputs: cfg.audio.iter().enumerate().map(|(i, a)| (a.device.clone(), i)).collect(),
             status: status.clone(),
             waker: waker.clone(),
+            on_air: {
+                let (sw, c) = (switcher.clone(), guest_cfg);
+                Arc::new(move || {
+                    let on = sw.on_air_now();
+                    guests::spots_on_air(&on, &c.lock_ok().sources)
+                })
+            },
         });
 
         // ---- watchdog: reconnects devices, keeps health figures current -----------
-        let shared_cfg = Arc::new(Mutex::new(cfg.clone()));
         let rotations = Arc::new(rotation::Rotations::new());
         let take_monitor = Arc::new(Mutex::new(None));
         let lineup: SharedLineup = Arc::new(Mutex::new(Lineup { generation: 1, video: sources.iter().map(|s| s.input.clone()).collect(), audio: audio.iter().map(|a| a.input.clone()).collect() }));
@@ -1419,7 +1427,10 @@ impl Engine {
             .iter()
             .map(|sc| {
                 let j = self.sources.iter().position(|h| h.uid == sc.uid)?;
-                old.sources.get(j).filter(|o| source_key(o) == source_key(sc)).map(|_| j)
+                // (A camera, screen or close-up that's only been renamed
+                // carries on too, between recordings: during one, its file
+                // is under the old name, so it starts again as before.)
+                old.sources.get(j).filter(|o| source_key(o) == source_key(sc) || (!recording && sources::carries_on(o, sc, &old.sources, &new.sources))).map(|_| j)
             })
             .collect();
         // A close-up or virtual camera follows its wide source when that's remade.
@@ -1461,6 +1472,19 @@ impl Engine {
                 Some((j, mut h)) => {
                     h.record = sc.records_own_file(&new.sources);
                     h.crop_of = sc.recorded_as_crop_of(&new.sources).map(|w| w.uid);
+                    if h.name != sc.name {
+                        // Renamed as it runs: what's known about it by name follows.
+                        let mut st = self.status.lock_ok();
+                        if st.offline.remove(&h.name) {
+                            st.offline.insert(sc.name.clone());
+                        }
+                        if let Some(why) = st.why_offline.remove(&h.name) {
+                            st.why_offline.insert(sc.name.clone(), why);
+                        }
+                        drop(st);
+                        h.input.set_name(&sc.name);
+                        h.name = sc.name.clone();
+                    }
                     sources.push(h);
                     masks.push(old_masks[j].take().unwrap_or_else(cutout::MaskSlot::new));
                     cutouts.push(old_cutouts[j].take().unwrap_or_default());
@@ -1698,7 +1722,10 @@ impl Engine {
             // (so `update_config` then applies what changed live: looks,
             // framing, levels, processing...), the new ones as they are.
             let mut c = self.cfg.lock_ok();
-            c.sources = new.sources.iter().enumerate().map(|(i, sc)| keep[i].and_then(|j| old.sources.get(j).cloned()).unwrap_or_else(|| sc.clone())).collect();
+            // (One that was renamed as it runs has its new name, and a
+            // close-up its wide source's new name, already.)
+            let kept = |j: usize, sc: &crate::config::SourceConfig| old.sources.get(j).cloned().map(|o| crate::config::SourceConfig { name: sc.name.clone(), device: sc.device.clone(), ..o });
+            c.sources = new.sources.iter().enumerate().map(|(i, sc)| keep[i].and_then(|j| kept(j, sc)).unwrap_or_else(|| sc.clone())).collect();
             c.audio = new.audio.iter().enumerate().map(|(i, ac)| akeep[i].and_then(|j| old.audio.get(j).cloned()).unwrap_or_else(|| ac.clone())).collect();
             c.scenes = new.scenes.clone();
         }
@@ -2674,6 +2701,83 @@ mod tests {
         assert!(dark > 0.6 && dark < bars - 1.5, "Dark {dark:.2} s, Bars {bars:.2} s");
         let flat = seconds(&flat_file);
         assert!(flat > 1.0 && flat < bars - 0.5, "Flat {flat:.2} s, Bars {bars:.2} s");
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A camera that's only renamed (between recordings) keeps running, and
+    /// so does a close-up cut from it: the same pictures carry on, under the
+    /// new name everywhere. During a recording it starts again, as before.
+    #[test]
+    fn a_renamed_camera_keeps_running() {
+        let dir = std::env::temp_dir().join(format!("cutaway-rename-{}", std::process::id()));
+        let mut cfg = Config::default();
+        cfg.output.folder = dir.clone();
+        let src = |name: &str, device: &str| crate::config::SourceConfig { name: name.into(), device: device.into(), width: 320, height: 180, fps: 15, ..Default::default() };
+        cfg.sources = vec![src("Wide", "test:smpte"), src("Wide left", "vptz:Wide"), src("Other", "test:snow")];
+        cfg.assign_uids();
+        let mut e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return;
+            }
+        };
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(e.sources[0].input.alive() && e.sources[1].input.alive(), "both running");
+        let before: Vec<(Arc<SourceSlot>, Arc<inputs::VideoInput>)> = e.sources.iter().map(|s| (s.slot.clone(), s.input.clone())).collect();
+        // Known by name: offline, say.
+        e.status.lock_ok().offline.insert("Wide".into());
+
+        let mut new = cfg.clone();
+        new.rename_source(0, "Stage").unwrap();
+        assert!(cfg.lineup_changed(&new), "a rename still goes through the line-up");
+        let notes = e.apply_lineup(&new);
+        e.update_config(&new).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(e.sources.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Stage", "Wide left", "Other"]);
+        for (i, (slot, input)) in before.iter().enumerate() {
+            assert!(Arc::ptr_eq(slot, &e.sources[i].slot) && Arc::ptr_eq(input, &e.sources[i].input), "source {i} carries on");
+        }
+        assert_eq!(e.sources[0].input.name(), "Stage");
+        assert_eq!(e.config().sources[1].device, "vptz:Stage");
+        {
+            let st = e.status.lock_ok();
+            assert!(st.offline.contains("Stage") && !st.offline.contains("Wide"), "{:?}", st.offline);
+        }
+        e.status.lock_ok().offline.clear();
+        // Both still deliver pictures, and the close-up can still reopen
+        // (it finds its wide source as it knew it).
+        let frames = (e.sources[0].slot.frames(), e.sources[1].slot.frames());
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(e.sources[0].slot.frames() > frames.0 && e.sources[1].slot.frames() > frames.1, "pictures keep coming");
+        e.sources[1].input.open(&[]).expect("the close-up reopens");
+
+        // A change that does reopen it (another picture) still does, with
+        // the close-up following.
+        let mut other = new.clone();
+        other.sources[0].device = "test:ball".into();
+        e.apply_lineup(&other);
+        e.update_config(&other).unwrap();
+        assert!(!Arc::ptr_eq(&before[0].1, &e.sources[0].input) && !Arc::ptr_eq(&before[1].1, &e.sources[1].input), "reopened");
+        assert!(Arc::ptr_eq(&before[2].1, &e.sources[2].input), "the third is untouched");
+
+        // During a recording a rename starts the camera again, as it always has.
+        if let Err(err) = e.start_recording() {
+            eprintln!("skipping the recording part: {err:#}");
+            e.shutdown();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let third = e.sources[2].input.clone();
+        let mut again = other.clone();
+        again.rename_source(2, "Else").unwrap();
+        let notes = e.apply_lineup(&again);
+        e.update_config(&again).unwrap();
+        assert!(!Arc::ptr_eq(&third, &e.sources[2].input), "restarted while recording");
+        assert!(notes.iter().any(|n| n.starts_with("Other: changed")), "{notes:?}");
+        e.stop_recording();
+        e.wait_finalized();
         e.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }

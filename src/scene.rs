@@ -46,6 +46,10 @@ fn is_centre(f: &[f32; 2]) -> bool {
 
 /// The most a frame can be zoomed into.
 pub const MAX_ZOOM: f32 = 4.0;
+/// The smallest and biggest a frame can be made in Edit layout (parts of
+/// the canvas).
+pub const MIN_FRAME: f32 = 0.05;
+pub const MAX_FRAME: f32 = 1.5;
 
 impl Layer {
     /// Move the frame by `dx`, `dy` (parts of the canvas), as precisely as
@@ -53,6 +57,18 @@ impl Layer {
     pub fn nudge(&mut self, dx: f32, dy: f32) {
         self.x = (self.x + dx).clamp(-self.w + 0.02, 0.98);
         self.y = (self.y + dy).clamp(-self.h + 0.02, 0.98);
+    }
+
+    /// Make the frame bigger by `dw`, `dh` (parts of the canvas; less than 0:
+    /// smaller), as precisely as asked. Its top left corner stays, and part
+    /// of the frame still shows.
+    pub fn resize(&mut self, dw: f32, dh: f32) {
+        if dw != 0.0 {
+            self.w = (self.w + dw).clamp(MIN_FRAME, MAX_FRAME).max(0.02 - self.x);
+        }
+        if dh != 0.0 {
+            self.h = (self.h + dh).clamp(MIN_FRAME, MAX_FRAME).max(0.02 - self.y);
+        }
     }
 
     /// Move the picture inside its frame by `dx`, `dy` canvas pixels: the
@@ -701,6 +717,21 @@ mod tests {
         assert_eq!((l.x, l.y), (0.98, 0.98));
         l.nudge(-5.0, -5.0);
         assert!((l.x + 0.23).abs() < 1e-6);
+    }
+
+    #[test]
+    fn keys_size_a_frame_to_the_pixel_from_its_top_left() {
+        let mut l = Layer::at(0, 0.5, 0.5, 0.25, 0.25);
+        l.resize(1.0 / 1920.0, -10.0 / 1080.0);
+        assert!((l.w * 1920.0 - 481.0).abs() < 1e-3 && (l.h * 1080.0 - 260.0).abs() < 1e-3);
+        assert_eq!((l.x, l.y), (0.5, 0.5));
+        l.resize(5.0, -5.0);
+        assert_eq!((l.w, l.h), (MAX_FRAME, MIN_FRAME));
+        // Hanging off the left, it stays in view.
+        let mut l = Layer::at(0, -0.2, 0.0, 0.3, 0.3);
+        l.resize(-1.0, 0.0);
+        assert!((l.x + l.w - 0.02).abs() < 1e-6);
+        assert_eq!(l.h, 0.3);
     }
 
     #[test]
