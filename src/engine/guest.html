@@ -794,7 +794,7 @@ async function sendStats(conn, part) {
       }
     }
     if (out) linkPrev.set(conn, { at: now, bytes: out.bytesSent, packets: out.packetsSent, lost: remote ? remote.packetsLost : null, nacks: out.nackCount });
-    const r = await fetch(base + '/stats' + (part ? '?part=' + part : ''), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(st) });
+    const r = await fetch(base + '/stats' + mine(null) + (part ? '&part=' + part : ''), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(st) });
     if (r.ok && !part && joined) showLink(await r.json());
   } catch (e) {}
 }

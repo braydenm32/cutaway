@@ -2060,7 +2060,10 @@ fn handle(mut conn: TcpStream, hub: &Arc<GuestHub>) -> std::io::Result<()> {
             }
             body.truncate(length);
             let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-            match hub.link_report(&key, &LinkReport::from_json(&v), v["voice"].as_bool()) {
+            // (Only from the page that's on: with the link alone, anyone could
+            // put a name up in place of the guest's picture.)
+            let own = hub.inner.lock_ok().conns.get(&key).is_some_and(|c| c.page.is_empty() || c.page == page);
+            match own.then(|| hub.link_report(&key, &LinkReport::from_json(&v), v["voice"].as_bool())).flatten() {
                 Some((q, note)) => respond(&mut conn, "200 OK", "application/json", serde_json::json!({ "quality": q.word(), "note": note }).to_string().as_bytes()),
                 None => respond(&mut conn, "404 Not Found", "application/json", br#"{"quality":"unknown"}"#),
             }
@@ -3101,6 +3104,45 @@ mod tests {
         // A camera after all: back to its pictures.
         post(port, &format!("/g/{id}/stats"), br#"{"camera":true,"voice":false}"#);
         assert!(h.guests().into_iter().find(|g| g.id == id).is_some_and(|g| !g.voice));
+        cfg.guests.enabled = false;
+        h.apply(&cfg, Arc::new(|| {}));
+        drop(running);
+    }
+
+    /// The link alone (forwarded, or used by someone who was disconnected)
+    /// doesn't say how a guest is doing: only the guest's own page does. Anyone
+    /// could put a name up in place of their picture, on air, with no trace.
+    #[test]
+    fn only_the_page_thats_on_says_how_a_guest_is_doing() {
+        let _turn = turn();
+        let port = crate::util::free_tcp_port();
+        let src = |name: &str, device: &str| SourceConfig { name: name.into(), device: device.into(), width: 320, height: 180, fps: 30, ..Default::default() };
+        let running: Vec<_> = [src("Guest N", "guest:nametest"), src("Guest N's screen", "guest-screen:nametest"), src("Phone N", "phone:nametestp")].iter().map(|s| start_source(s, SourceSlot::new(0, 0, 0), AudioHub::new()).unwrap()).collect();
+        let mut cfg = guests_on(port, false);
+        let h = hub();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let offer = an_offer(&rt);
+        let stats = |id: &str, q: &str, body: &str| post(port, &format!("/g/{id}/stats{q}"), body.as_bytes()).split_whitespace().nth(1).unwrap().to_string();
+        let me = || h.guests().into_iter().find(|g| g.id == "nametest").unwrap();
+        let conn = ask_to_join(port, "nametest", &offer, "maya", false).unwrap();
+        h.connection_changed("nametest", conn, RTCPeerConnectionState::Connected);
+        for q in ["", "?page=", "?page=other", &format!("?page=other&conn={conn}"), &format!("?conn={conn}")] {
+            assert_eq!(stats("nametest", q, r#"{"voice":true,"camera":false}"#), "404", "{q}");
+            assert_eq!(stats("nametest", q, r#"{"camera":true,"limited":"bandwidth"}"#), "404", "{q}");
+            assert!(!me().voice && !h.without_camera("nametest") && me().link.is_none(), "{q}");
+        }
+        assert_eq!(stats("nametest", "?page=maya", r#"{"voice":true,"camera":false}"#), "200");
+        assert!(me().voice && h.without_camera("nametest"));
+        for q in ["", "?page=other"] {
+            assert_eq!(stats("nametest", q, r#"{"voice":false,"camera":true}"#), "404", "nor puts it back up");
+        }
+        assert!(me().voice);
+        // Their screen, and a phone, say it the same way.
+        let part = post(port, "/g/nametest/screen", serde_json::json!({ "sdp": offer, "page": "maya" }).to_string().as_bytes());
+        assert!(part.contains("200 OK"), "{part}");
+        assert_eq!((stats("nametest", "?page=maya&part=screen", "{}").as_str(), stats("nametest", "?part=screen", "{}").as_str()), ("200", "404"));
+        ask_to_join(port, "nametestp", &offer, "phone", false).unwrap();
+        assert_eq!((stats("nametestp", "?page=phone", "{}").as_str(), stats("nametestp", "", "{}").as_str()), ("200", "404"));
         cfg.guests.enabled = false;
         h.apply(&cfg, Arc::new(|| {}));
         drop(running);

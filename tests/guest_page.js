@@ -73,7 +73,7 @@ async function open(file, show, opts = {}) {
   const fetch = (url, o = {}) => new Promise((resolve, reject) => {
     const what = url.split("?")[0].split("/")[3];
     const body = typeof o.body === "string" ? JSON.parse(o.body) : o.body;
-    if (o.method === "POST") b.posts.push({ what, body, at: b.now });
+    if (o.method === "POST") b.posts.push({ what, body, url, at: b.now });
     if (o.signal) o.signal.addEventListener("abort", () => reject(new Error("aborted")));
     const answer = () => {
       if (show.unreachable) return reject(new Error("can't be reached"));
@@ -284,6 +284,19 @@ const tests = {
     await b.press("camoff");
     await b.run(100);
     is("on again", voice(), false);
+  },
+
+  async "a page says who it is when it says how it's doing"() {
+    // (The show takes that only from the page that's on.)
+    for (const [file, joins] of [["guest.html", true], ["phone.html", false]]) {
+      const b = await open(file, aShow());
+      if (joins) await b.press("join");
+      await b.run(5000);
+      const { page } = b.posts.find((p) => p.what === "offer").body;
+      is(file, [/^[a-z0-9]{8}$/.test(page), [...new Set(b.posts.filter((p) => p.what === "stats").map((p) => new URL(p.url, "http://x").searchParams.get("page")))]], [true, [page]]);
+    }
+  },
+
   },
 
   async "with the camera off nothing's said about a slow upload"() {
