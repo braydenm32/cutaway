@@ -9,7 +9,7 @@ use crate::config::SourceConfig;
 use crate::media::tsdemux::{is_keyframe, parameter_sets, TsDemuxer, TsUnit};
 use crate::media::{h264, VideoCodec};
 use crate::net::rtmp_server::{self, Incoming};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use futures::StreamExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -149,18 +149,22 @@ fn feed_ts(feeder: &mut Feeder, units: Vec<TsUnit>, params: &mut Option<Vec<Vec<
     }
 }
 
-/// Where to call. (The library can't read an IPv6 address written as text,
-/// with or without its brackets, but takes one ready made.)
-fn address(u: &crate::net::srt::SrtUrl) -> Result<srt_tokio::options::SocketAddress> {
-    if let Ok(ip) = u.host.parse::<std::net::IpAddr>() {
-        return Ok(std::net::SocketAddr::new(ip, u.port).into());
-    }
-    format!("{}:{}", u.host, u.port).as_str().try_into().map_err(|e| anyhow!("{e}"))
+/// Where to call. (Looked up here: the library can't read an IPv6 address
+/// written as text, with or without its brackets, and given a name that has
+/// both kinds it can take the wrong one. It takes one ready made.)
+async fn address(u: &crate::net::srt::SrtUrl) -> Result<std::net::SocketAddr> {
+    let found = tokio::net::lookup_host((u.host.as_str(), u.port)).await.with_context(|| format!("can't find {}", u.host))?;
+    either(found).ok_or_else(|| anyhow!("can't find {}", u.host))
+}
+
+/// The one to use of a name's addresses: IPv4 if it has both kinds.
+fn either(found: impl Iterator<Item = std::net::SocketAddr>) -> Option<std::net::SocketAddr> {
+    found.min_by_key(|a| a.is_ipv6())
 }
 
 /// Call an SRT listener.
 async fn call(builder: srt_tokio::SrtSocketBuilder, u: &crate::net::srt::SrtUrl) -> Result<srt_tokio::SrtSocket> {
-    crate::net::srt::with_passphrase(builder, u.passphrase.as_deref())?.call(address(u)?, u.stream_id.as_deref()).await.map_err(|e| {
+    crate::net::srt::with_passphrase(builder, u.passphrase.as_deref())?.call(address(u).await?, u.stream_id.as_deref()).await.map_err(|e| {
         let why = e.to_string();
         if why.trim().is_empty() {
             crate::net::srt::wordless_failure(e.kind(), u)
@@ -349,12 +353,24 @@ mod tests {
     /// IPv6 one is handed over ready made.
     #[test]
     fn calls_ipv6_addresses() {
-        let to = |url: &str| address(&crate::net::srt::parse_url(url).unwrap()).unwrap();
-        let six = to("srt://[fe80::1]:9000?streamid=cam");
-        assert_eq!((six.host.clone(), six.port), (srt_tokio::options::SocketHost::Ipv6("fe80::1".parse().unwrap()), 9000));
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let to = |url: &str| rt.block_on(address(&crate::net::srt::parse_url(url).unwrap()));
+        let six = to("srt://[fe80::1]:9000?streamid=cam").unwrap();
+        assert_eq!(six.to_string(), "[fe80::1]:9000");
         assert!(srt_tokio::options::CallerOptions::with(six, None, Default::default()).is_ok(), "the library takes it");
-        assert_eq!(to("srt://10.0.0.4:9000").host, srt_tokio::options::SocketHost::Ipv4("10.0.0.4".parse().unwrap()));
-        assert_eq!(to("srt://camera.local:9000").host, srt_tokio::options::SocketHost::Domain("camera.local".into()));
+        assert_eq!(to("srt://10.0.0.4:9000").unwrap().to_string(), "10.0.0.4:9000");
+        assert!(to("srt://localhost:9000").unwrap().ip().is_loopback(), "a name is looked up");
+    }
+
+    /// A name with both kinds of address, whichever comes first: the kind
+    /// that works everywhere.
+    #[test]
+    fn a_name_with_both_kinds_of_address_uses_the_ipv4_one() {
+        let (four, six) = ("10.0.0.4:9000".parse().unwrap(), "[fd00::4]:9000".parse().unwrap());
+        assert_eq!(either([six, four].into_iter()), Some(four));
+        assert_eq!(either([four, six].into_iter()), Some(four));
+        assert_eq!(either([six].into_iter()), Some(six));
+        assert_eq!(either([].into_iter()), None);
     }
 
     /// An input whose password isn't here starts at once, says what it needs,
