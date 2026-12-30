@@ -885,7 +885,9 @@ $('rejoin').onclick = async () => {
   $('subtitle').textContent = 'Check your camera and microphone, then join.';
   await load();
 };
-window.addEventListener('pagehide', () => { if (pc) navigator.sendBeacon(leaveUrl()); });
+// (The screen by its own number: if they've joined on another device since,
+// leaving hangs up nothing, but this page's share must still go.)
+window.addEventListener('pagehide', () => { if (spc) navigator.sendBeacon(base + '/screen-stop' + mine(screenNo)); if (pc) navigator.sendBeacon(leaveUrl()); });
 load();
 </script>
 </body>
