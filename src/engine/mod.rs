@@ -2041,6 +2041,17 @@ impl Engine {
         }
     }
 
+    /// Hear one of an input's channels on both sides, without reopening it
+    /// (its WAV carries on, with every channel as before).
+    pub fn centre_input(&self, input: usize, channel: u32) {
+        if let Some(a) = self.audio.get(input) {
+            a.shared.set_centre(channel);
+        }
+        if let Some(a) = self.cfg.lock_ok().audio.get_mut(input) {
+            (a.program_left, a.program_right) = (channel, channel);
+        }
+    }
+
     pub fn set_gain(&self, input: usize, db: f64) {
         if let Some(a) = self.audio.get(input) {
             a.shared.set_gain_db(db);

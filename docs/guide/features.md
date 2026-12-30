@@ -601,6 +601,9 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   play while held, each with its level and fade. A pad plays the first 10
   minutes of its file. They play through their
   own input strip, so they're recorded and can duck.
+- **One-ear mics noticed:** one mic in a two-input interface is heard only in
+  the left ear. After about half a minute of talking Cutaway points it out and
+  offers to put it in the middle, once for each input.
 - **Syrinscape:** start your Syrinscape Online moods and sounds from
   Cutaway's sound panel, scenes, the rundown, the Stream Deck and MIDI, or
   with ▶ beside each button in **Sound › Other ▾ › Syrinscape**, which also

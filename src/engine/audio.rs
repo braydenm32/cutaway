@@ -296,6 +296,41 @@ pub struct InputShared {
     automix: AtomicBool,
     /// How far the automatic mixer has it down right now (dB, for the UI).
     automix_db: AtomicU32,
+    /// The one channel heard on both sides (1-based; 0: its own two).
+    centre: AtomicU32,
+    /// The channel that's been the only one with sound, and for how long.
+    one_side: Mutex<OneSide>,
+}
+
+/// Notices sound on only one of the two channels an input puts left and
+/// right (one mic plugged into a two-input interface: heard in one ear).
+#[derive(Default)]
+struct OneSide {
+    channel: u32,
+    secs: f32,
+}
+
+/// Louder than this (dB) is someone talking, and the other side this much
+/// quieter has nothing plugged in (a second mic would pick up more).
+const TALKING_DB: f32 = -40.0;
+const NOTHING_THERE_DB: f32 = 30.0;
+/// This much talking on one side only, and never any on the other.
+const ONE_SIDE_SECS: f32 = 30.0;
+
+impl OneSide {
+    /// `secs` more, with these levels (dB) on channels `left` and `right`.
+    fn step(&mut self, left: (u32, f32), right: (u32, f32), secs: f32) {
+        let (loud, quiet) = if left.1 >= right.1 { (left, right) } else { (right, left) };
+        if loud.1 < TALKING_DB {
+            return;
+        }
+        if loud.1 - quiet.1 < NOTHING_THERE_DB || self.channel != loud.0 {
+            *self = OneSide { channel: loud.0, secs: 0.0 };
+        }
+        if loud.1 - quiet.1 >= NOTHING_THERE_DB {
+            self.secs += secs;
+        }
+    }
 }
 
 impl InputShared {
@@ -317,6 +352,8 @@ impl InputShared {
             duck: AtomicBool::new(cfg.duck),
             automix: AtomicBool::new(cfg.automix),
             automix_db: AtomicU32::new(0f32.to_bits()),
+            centre: AtomicU32::new(0),
+            one_side: Default::default(),
         });
         s.set_gain_db(cfg.gain_db);
         s
@@ -371,6 +408,36 @@ impl InputShared {
         if *cur != *p {
             *cur = p.clone();
             self.processing_version.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    /// Hear one channel (1-based) on both sides, from now on.
+    pub fn set_centre(&self, channel: u32) {
+        self.centre.store(channel, Ordering::Relaxed);
+        *self.one_side.lock_ok() = Default::default();
+    }
+    /// The channels heard left and right, given those it was set up with.
+    fn sides(&self, left: u32, right: u32) -> (u32, u32) {
+        match self.centre.load(Ordering::Relaxed) {
+            0 => (left, right),
+            c => (c, c),
+        }
+    }
+    /// The channel (1-based) that's had all the sound for a good while,
+    /// while the other side had none.
+    pub fn one_sided(&self) -> Option<u32> {
+        let o = self.one_side.lock_ok();
+        (o.secs >= ONE_SIDE_SECS).then_some(o.channel)
+    }
+    /// Looks at the two channels it puts left and right (after
+    /// `update_levels`).
+    fn note_sides(&self, b: &AudioBlock, left: u32, right: u32) {
+        if left == right {
+            return;
+        }
+        let levels = self.levels_db();
+        let at = |c: u32| levels.get(c.max(1) as usize - 1).copied();
+        if let (Some(l), Some(r)) = (at(left), at(right)) {
+            self.one_side.lock_ok().step((left, l), (right, r), b.frames() as f32 / b.rate.max(1) as f32);
         }
     }
     pub fn resyncs(&self) -> u64 {
@@ -843,8 +910,12 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                     if strip.aligner.as_ref().is_none_or(|a| a.in_rate != b.rate) {
                         strip.aligner = Some(Aligner::new(b.rate));
                     }
-                    strip.aligner.as_mut().unwrap().push(b.pts, &select_stereo(&b, inp.left, inp.right));
+                    let (left, right) = inp.shared.sides(inp.left, inp.right);
+                    strip.aligner.as_mut().unwrap().push(b.pts, &select_stereo(&b, left, right));
                     inp.shared.update_levels(&b);
+                    if !inp.gaps_expected {
+                        inp.shared.note_sides(&b, left, right);
+                    }
                     fresh.push(b);
                 }
                 if !fresh.is_empty() {
@@ -1583,6 +1654,39 @@ mod tests {
         assert!(step < 0.002, "the biggest step between two samples: {step}");
         let end = *ride.last().unwrap();
         assert!((end - at(-60.0)).abs() < 1e-4, "and ends where the fader is: {end}");
+    }
+
+    /// One mic in a two-input interface: noticed after enough talking, and
+    /// heard on both sides once it's put in the middle. Two mics, a one-mic
+    /// input and a quiet room aren't.
+    #[test]
+    fn a_mic_on_one_side_only_is_noticed() {
+        let block = |l: f32, r: f32| AudioBlock { pts: 0, rate: MIX_RATE, channels: 2, samples: [l, r].repeat(BLOCK) };
+        let heard = |secs: usize, l: f32, r: f32| {
+            let s = InputShared::new(&input(false));
+            for _ in 0..secs * 100 {
+                let b = block(l, r);
+                s.update_levels(&b);
+                s.note_sides(&b, 1, 2);
+            }
+            s
+        };
+        assert_eq!(heard(31, 0.1, 0.0001).one_sided(), Some(1));
+        assert_eq!(heard(31, 0.0, 0.1).one_sided(), Some(2));
+        assert_eq!(heard(20, 0.1, 0.0).one_sided(), None, "not long enough");
+        assert_eq!(heard(60, 0.1, 0.02).one_sided(), None, "the other mic hears them too");
+        assert_eq!(heard(60, 0.001, 0.0).one_sided(), None, "nobody talking");
+        // The other side has something after all: start again.
+        let s = heard(29, 0.1, 0.0);
+        let b = block(0.1, 0.1);
+        s.update_levels(&b);
+        s.note_sides(&b, 1, 2);
+        assert_eq!(s.one_sided(), None);
+        // In the middle: that channel on both sides, and no more to say.
+        let s = heard(31, 0.0, 0.1);
+        s.set_centre(2);
+        assert_eq!((s.sides(1, 2), s.one_sided()), ((2, 2), None));
+        assert_eq!(select_stereo(&block(0.0, 0.1), 2, 2)[..4], [0.1; 4]);
     }
 
     /// A level that isn't a number plays as 0 dB rather than silencing the
