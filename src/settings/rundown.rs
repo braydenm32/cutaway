@@ -87,7 +87,7 @@ impl SettingsUi {
                             edit,
                             true,
                             |list| Some(Segment { name: unique(list.iter().map(|s| s.name.clone()).collect(), if list.is_empty() { "Intro" } else { "Segment" }), ..Default::default() }),
-                            |s, list| Segment { name: unique(list.iter().map(|s| s.name.clone()).collect(), &format!("{} copy", s.name)), ..s.clone() },
+                            |s, list| Segment { name: unique(list.iter().map(|s| s.name.clone()).collect(), &format!("{} copy", s.name)), uid: 0, ..s.clone() },
                         );
                     }
                 });

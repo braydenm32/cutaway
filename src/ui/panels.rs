@@ -155,7 +155,10 @@ impl App {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(RichText::new(left).monospace().size(TEXT_TITLE).strong().color(if over { ERROR() } else { TEXT_STRONG() }));
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(format!("{}/{}", i + 1, st.count)).color(TEXT_DIM()).monospace());
+                                // (Taken out of the list while it runs: it has no number.)
+                                if !st.removed {
+                                    ui.label(RichText::new(format!("{}/{}", i + 1, st.count)).color(TEXT_DIM()).monospace());
+                                }
                                 ui.add(egui::Label::new(RichText::new(&st.name).strong().size(TEXT_HEADING).color(TEXT_STRONG())).truncate());
                             });
                         });
@@ -183,7 +186,7 @@ impl App {
                             });
                         });
                     });
-                    if let Some(notes) = segs.get(i).map(|s| s.notes.trim().to_string()).filter(|n| !n.is_empty()) {
+                    if let Some(notes) = Some(st.notes.trim().to_string()).filter(|n| !n.is_empty()) {
                         ui.add(egui::Label::new(RichText::new(notes).color(legacy(Color32::from_gray(200), TEXT_STRONG())).size(TEXT_BODY)).wrap());
                     }
                     ui.ctx().request_repaint_after(Duration::from_millis(250));
@@ -212,7 +215,7 @@ impl App {
                 ui.menu_button("Go to ▾", |ui| {
                     for (i, s) in segs.iter().enumerate() {
                         let text = format!("{}. {}", i + 1, s.name);
-                        if ui.selectable_label(st.index == Some(i), text).clicked() {
+                        if ui.selectable_label(st.index == Some(i) && !st.removed, text).clicked() {
                             cmd = Some(RundownCmd::Go(crate::control::Target::Index(i)));
                             ui.close();
                         }

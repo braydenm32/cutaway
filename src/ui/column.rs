@@ -355,10 +355,12 @@ impl App {
     /// area is open (the rundown is edited on More › Show tools).
     pub(super) fn sync_segment_clock(&mut self) {
         let Some(e) = &self.engine else { return };
-        let Some(i) = self.rundown.status(&self.cfg.rundown.segments).index else { return };
-        let Some(seg) = self.cfg.rundown.segments.get(i) else { return };
-        if e.graphics.timers.segment().is_some_and(|s| s.name != seg.name || s.planned.as_secs() != seg.seconds as u64) {
-            e.graphics.timers.replan_segment(&seg.name, seg.seconds);
+        let st = self.rundown.status(&self.cfg.rundown.segments);
+        if st.index.is_none() {
+            return;
+        }
+        if e.graphics.timers.segment().is_some_and(|s| s.name != st.name || s.planned.as_secs() != st.planned as u64) {
+            e.graphics.timers.replan_segment(&st.name, st.planned as u32);
         }
     }
 

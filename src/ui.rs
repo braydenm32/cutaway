@@ -2478,7 +2478,7 @@ impl App {
                 let st = self.rundown.status(&self.cfg.rundown.segments);
                 let (left, over) = if st.index.is_some() { panels::left_text(st.elapsed, st.planned) } else { (String::new(), false) };
                 show::RundownState {
-                    number: st.index.map(|i| i + 1).unwrap_or(0),
+                    number: st.index.map(|i| (i + 1).min(st.count)).unwrap_or(0),
                     count: st.count,
                     name: st.name.clone(),
                     next: st.next.clone(),
@@ -7316,6 +7316,19 @@ impl App {
         if own_scenes && new.ui.column_width != self.cfg.ui.column_width {
             // Another show's right-hand column: at the width it's kept with.
             self.column.resets += 1;
+        }
+        // The segment running stays "now" wherever it is in the list; another
+        // show's list isn't this one's.
+        let (segs_were, segs) = (&self.cfg.rundown.segments, &new.rundown.segments);
+        if own_scenes && self.rundown.is_another(segs_were, segs) {
+            if self.rundown.running() {
+                self.rundown.go(None);
+                if let Some(e) = &self.engine {
+                    e.graphics.timers.set_segment(None);
+                }
+            }
+        } else {
+            self.rundown.follow(segs_were, segs);
         }
         self.cfg = new;
         self.scenes = if self.cfg.scenes.is_empty() { self.cfg.effective_scenes() } else { self.cfg.scenes.clone() };

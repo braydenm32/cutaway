@@ -1295,7 +1295,7 @@ pub fn audio_key(a: &AudioConfig) -> AudioConfig {
     }
 }
 
-/// A new identity for a source or input.
+/// A new identity for a source, an input or a rundown segment.
 pub fn next_uid() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -2588,11 +2588,15 @@ pub struct Segment {
     pub cues: Vec<String>,
     /// Notes for the producer (talking points, who's on).
     pub notes: String,
+    /// Which segment this is while Cutaway runs (never saved), as a source's
+    /// `uid`: "now" stays on it however the list is edited.
+    #[serde(skip)]
+    pub uid: u64,
 }
 
 impl Default for Segment {
     fn default() -> Self {
-        Segment { name: "Segment".into(), seconds: 300, scene: String::new(), cues: Vec::new(), notes: String::new() }
+        Segment { name: "Segment".into(), seconds: 300, scene: String::new(), cues: Vec::new(), notes: String::new(), uid: 0 }
     }
 }
 
@@ -2800,8 +2804,8 @@ impl Config {
         video(self) != video(other) || audio(self) != audio(other)
     }
 
-    /// Give every source and input an identity (new ones, and copies that
-    /// share one).
+    /// Give every source, input and rundown segment an identity (new ones,
+    /// and copies that share one).
     pub fn assign_uids(&mut self) {
         let mut seen = HashSet::new();
         for s in &mut self.sources {
@@ -2815,6 +2819,13 @@ impl Config {
             if a.uid == 0 || !seen.insert(a.uid) {
                 a.uid = next_uid();
                 seen.insert(a.uid);
+            }
+        }
+        let mut seen = HashSet::new();
+        for s in &mut self.rundown.segments {
+            if s.uid == 0 || !seen.insert(s.uid) {
+                s.uid = next_uid();
+                seen.insert(s.uid);
             }
         }
     }
@@ -3263,8 +3274,8 @@ impl Config {
     /// transition, the clock, a title on the desk) stays as it is now,
     /// unless it was changed in `edited` too, where `edited` wins.
     ///
-    /// Compared field by field. Sources and inputs are matched by their
-    /// identity (`uid`); other lists item by item while none was added or
+    /// Compared field by field. Sources, inputs and rundown segments are
+    /// matched by their identity (`uid`); other lists item by item while none was added or
     /// taken away on either side, or else taken whole from `edited`.
     pub fn with_edits(&self, base: &Config, edited: &Config) -> Config {
         if base == edited {
@@ -3275,10 +3286,14 @@ impl Config {
         }
         let value = |c: &Config| {
             let mut v = serde_json::to_value(c).unwrap_or(serde_json::Value::Null);
-            // A source's and an input's identity isn't saved, so put it in
-            // for matching and take it back out after.
-            for (list, uids) in [("sources", c.sources.iter().map(|s| s.uid).collect::<Vec<_>>()), ("audio", c.audio.iter().map(|a| a.uid).collect())] {
-                if let Some(items) = v.get_mut(list).and_then(|l| l.as_array_mut()) {
+            // Their identity isn't saved, so put it in for matching and take
+            // it back out after.
+            for (list, uids) in [
+                ("/sources", c.sources.iter().map(|s| s.uid).collect::<Vec<_>>()),
+                ("/audio", c.audio.iter().map(|a| a.uid).collect()),
+                ("/rundown/segments", c.rundown.segments.iter().map(|s| s.uid).collect()),
+            ] {
+                if let Some(items) = v.pointer_mut(list).and_then(|l| l.as_array_mut()) {
                     for (item, uid) in items.iter_mut().zip(uids) {
                         if let Some(o) = item.as_object_mut() {
                             o.insert(UID_KEY.into(), uid.into());
@@ -3298,12 +3313,15 @@ impl Config {
             // but never lose the edit: applying it whole is what Apply always did.
             return edited.clone();
         };
-        let uid_of = |list: &str, i: usize| merged.get(list).and_then(|l| l.get(i)).and_then(|s| s.get(UID_KEY)).and_then(|u| u.as_u64()).unwrap_or(0);
+        let uid_of = |list: &str, i: usize| merged.pointer(list).and_then(|l| l.get(i)).and_then(|s| s.get(UID_KEY)).and_then(|u| u.as_u64()).unwrap_or(0);
         for (i, s) in out.sources.iter_mut().enumerate() {
-            s.uid = uid_of("sources", i);
+            s.uid = uid_of("/sources", i);
         }
         for (i, a) in out.audio.iter_mut().enumerate() {
-            a.uid = uid_of("audio", i);
+            a.uid = uid_of("/audio", i);
+        }
+        for (i, s) in out.rundown.segments.iter_mut().enumerate() {
+            s.uid = uid_of("/rundown/segments", i);
         }
         // (Going back to another show's settings, as Undo does: its own.)
         out.held_secrets = if edited.held_secrets == base.held_secrets { self.held_secrets.clone() } else { edited.held_secrets.clone() };
@@ -3311,7 +3329,7 @@ impl Config {
     }
 }
 
-/// Where `Config::with_edits` keeps a source's or input's identity while it compares.
+/// Where `Config::with_edits` keeps an item's identity (`uid`) while it compares.
 const UID_KEY: &str = "\u{0}uid";
 
 /// Three-way merge of one value: `base` is the copy edited into `edited`,
@@ -4511,6 +4529,33 @@ mod tests {
         let mut expected = edited.clone();
         expected.ui.clock_12h = moved.ui.clock_12h;
         assert_eq!(moved.with_edits(&live, &edited), expected);
+    }
+
+    /// A segment of the rundown keeps its identity through an edit made while
+    /// something else changed, wherever it's moved to; a new one gets its own.
+    #[test]
+    fn rundown_segments_keep_their_identity_through_edits() {
+        let mut live = show_for_edits();
+        live.rundown.segments = ["Intro", "Ad break", "Ad break"].iter().map(|n| Segment { name: n.to_string(), ..Default::default() }).collect();
+        live.assign_uids();
+        let ids = |c: &Config| c.rundown.segments.iter().map(|s| s.uid).collect::<Vec<_>>();
+        let was = ids(&live);
+        assert!(was.iter().all(|u| *u != 0) && was[1] != was[2]);
+        let mut edited = live.clone();
+        edited.rundown.segments.swap(1, 2);
+        edited.rundown.segments[0].name = "Welcome".into();
+        edited.rundown.segments.push(Segment::default());
+        // (Something else changed meanwhile, so it's merged field by field.)
+        let mut now = live.clone();
+        now.transition.preview_mode = !now.transition.preview_mode;
+        let mut out = now.with_edits(&live, &edited);
+        assert_eq!(ids(&out), [was[0], was[2], was[1], 0]);
+        assert_eq!(out.rundown.segments[0].name, "Welcome");
+        out.assign_uids();
+        assert_eq!(ids(&out)[..3], [was[0], was[2], was[1]]);
+        assert!(ids(&out)[3] != 0);
+        // Never saved.
+        assert!(!live.save_text().unwrap().contains("uid"));
     }
 
     /// Settings Apply keeps what was changed on the desk while Settings was

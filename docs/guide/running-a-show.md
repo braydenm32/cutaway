@@ -26,7 +26,7 @@
 | Teleprompter page keys | On the prompter page on a computer: Space rolls or pauses, ← → jump a paragraph, ↑ ↓ change the speed, Home goes to the top (the bar under the script says so) |
 | Sound pads 1–12 | F1–F12, or the pad buttons in the **SOUND PADS** panel (hold for "while held" pads). On a MacBook the F-keys change brightness and volume unless you hold **Fn** with them, or turn on "Use F1, F2, etc. keys as standard function keys" in System Settings › Keyboard › Keyboard Shortcuts › Function Keys; the Shortcuts page and the cheat sheet say so on a Mac |
 | Talkback | Hold `B`, or hold **TALK** in the **SOUND PADS** panel |
-| Next rundown segment | `N` (Shift+N goes back), or **Next ▶** in the rundown panel |
+| Next rundown segment | `N` (Shift+N goes back), or **Next ▶** in the rundown panel. You can edit the rundown while it runs: the segment you're in stays the one you're in, and one you remove while it's running carries on until you go to the next |
 | Timers | **▶ / ⏸** and **⇤** beside a countdown or stopwatch's graphic button: start, pause, back to the start (right-click it for Stop and reset too) |
 | Graphics 1–10 | Alt/Option + number (0 for the tenth), or the graphic buttons; ✎ edits a title's text live |
 | Media player | ⏭ ⏯ ⇤ (next, play or pause, from the start) on its tile; **⋯** (or right-click) for the playlist |
