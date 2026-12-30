@@ -32,6 +32,8 @@ mod leaving;
 mod starting;
 #[cfg(test)]
 mod showtests;
+#[cfg(test)]
+mod keytests;
 mod undo;
 mod takes;
 mod uploads;
@@ -1538,6 +1540,15 @@ impl App {
     }
 
     fn undo(&mut self, ctx: &egui::Context) {
+        // What's still in a box (or was changed with the keyboard still on
+        // it) isn't saved yet: it's the step to undo.
+        for a in std::mem::take(&mut self.deferred_settings) {
+            self.settings_action(a, ctx);
+        }
+        if let Some(a) = self.settings.as_mut().and_then(|w| w.take_live()) {
+            self.settings_action(a, ctx);
+        }
+        self.history.settle(&self.cfg);
         let saved_as = match self.leave_by_step(false, ctx) {
             Ok(n) => n,
             Err(e) => {
@@ -2824,18 +2835,42 @@ impl App {
 
     // ---- keys ------------------------------------------------------------------------
 
+    /// Held keys and buttons nobody would see let go: every window minimised
+    /// or hidden (`ui`, and so `handle_keys`, doesn't run then), or the page
+    /// with the button on it gone.
+    fn let_go_unseen(&mut self, ctx: &egui::Context) {
+        if !self.held_keys.is_empty() && ctx.input(|i| i.raw.viewports.values().all(|v| v.visible() == Some(false))) {
+            for (_, a) in std::mem::take(&mut self.held_keys) {
+                self.act(a);
+            }
+        }
+        if !self.on_show() {
+            if std::mem::take(&mut self.talk_held) {
+                self.act(Action::Talkback(Toggle::Off));
+            }
+            if self.ptz_drive.take().is_some() | self.ptz_zoom.take().is_some() {
+                self.act(Action::Ptz(control::Target::Index(self.ptz_cam), control::PtzCmd::Stop));
+            }
+            if let Some(i) = self.pad_held.take() {
+                self.act(Action::Pad(control::Target::Index(i), control::PadCmd::Release));
+            }
+        }
+    }
+
     fn handle_keys(&mut self, ctx: &egui::Context) {
         // Let go of held shortcuts (talkback, sound pads), even if a window
         // opened while the key was down.
         // (Keys typed on the second screen count as typed here: it opens
         // with the keyboard, and keeps only F, Esc and Cmd/Ctrl+W.)
-        let mut from_output = std::mem::take(&mut self.output_keys);
+        let from_output = std::mem::take(&mut self.output_keys);
         let mut ups: Vec<Key> = ctx.input(|i| i.events.iter().chain(&from_output).filter_map(|e| if let egui::Event::Key { key, physical_key, pressed: false, .. } = e { Some(shortcuts::held_place(*key, *physical_key)) } else { None }).collect());
         // The window losing focus (another app, ⌘Tab) never sends the key's
         // release: let go of everything held then.
         if ctx.input(|i| i.events.iter().chain(&from_output).any(|e| matches!(e, egui::Event::WindowFocused(false)))) {
             ups.extend(self.held_keys.iter().map(|(k, _)| *k));
         }
+        // (One pressed and let go, or the focus lost, since the last frame: see below.)
+        let since: Vec<egui::Event> = ctx.input(|i| i.events.iter().chain(&from_output).filter(|e| matches!(e, egui::Event::Key { .. } | egui::Event::WindowFocused(false))).cloned().collect());
         for k in ups {
             let (go, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_keys).into_iter().partition(|(h, _)| *h == k);
             self.held_keys = keep;
@@ -2855,9 +2890,45 @@ impl App {
         // (Tab onto a button isn't typing: the show keys carry on. A menu
         // that's open has them all.)
         let focus = deskkeys::focus(ctx, &mut self.focus_seen);
-        if matches!(focus, deskkeys::Focus::Typing | deskkeys::Focus::Menu) || self.search_open() || self.settings.as_ref().is_some_and(|s| s.busy()) || self.title_edit.is_some() || self.marker_name.is_some() || self.confirm.is_some() || self.precheck.is_some() || self.sync.is_some() || self.leaving.is_some() {
+        let desk_busy = matches!(focus, deskkeys::Focus::Typing | deskkeys::Focus::Menu) || self.asking();
+        if self.leaving.is_some() || (desk_busy && from_output.is_empty()) {
             return;
         }
+        // Keys typed on the second screen are for the show, whatever's open
+        // at the desk, where the operator may not even see it: only the
+        // desk's own keys are left for that.
+        let desks_own = desk_busy.then(|| ctx.input_mut(|i| std::mem::take(&mut i.events)));
+        let (asking, on_output) = (self.asking(), !from_output.is_empty());
+        self.show_keys(ctx, focus, from_output);
+        if let Some(events) = desks_own {
+            ctx.input_mut(|i| i.events = events);
+        }
+        // One of them opened a question or a box at the desk (Record's "Stop
+        // recording?", a marker's name): what's typed next is for that.
+        if on_output && !asking && self.asking() {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        }
+        // A key that went down and up again before this frame, or went down
+        // just before the window lost the keyboard, isn't held any more.
+        let gone = |k: Key| {
+            let is = |e: &egui::Event, down: bool| matches!(e, egui::Event::Key { key, physical_key, pressed, .. } if *pressed == down && shortcuts::held_place(*key, *physical_key) == k);
+            since.iter().rposition(|e| is(e, true)).is_some_and(|at| since[at..].iter().any(|e| is(e, false) || matches!(e, egui::Event::WindowFocused(false))))
+        };
+        let (go, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_keys).into_iter().partition(|(k, _)| gone(*k));
+        self.held_keys = keep;
+        for (_, a) in go {
+            self.act(a);
+        }
+    }
+
+    /// Whether a question, a box or the search is open at the desk.
+    fn asking(&self) -> bool {
+        self.search_open() || self.settings.as_ref().is_some_and(|s| s.busy()) || self.title_edit.is_some() || self.marker_name.is_some() || self.confirm.is_some() || self.precheck.is_some() || self.sync.is_some()
+    }
+
+    /// The keys that are the show's: those pressed at the desk, and
+    /// `from_output`, those typed on the second screen.
+    fn show_keys(&mut self, ctx: &egui::Context, focus: deskkeys::Focus, mut from_output: Vec<egui::Event>) {
         // Edit layout: Tab picks the next frame, the arrow keys move and size
         // the one that's picked, and Backspace or Delete takes it out.
         let on_control = focus == deskkeys::Focus::Control;
@@ -2901,6 +2972,19 @@ impl App {
                     continue;
                 }
             }
+            // (From the second screen, with a question already up at the desk:
+            // pressing Record or Live again isn't the answer to it.)
+            let question = self.confirm.is_some() || self.precheck.is_some();
+            let waits = match &binding {
+                Some(Binding::Builtin(Builtin::Record)) => question,
+                Some(Binding::Builtin(Builtin::Search)) => self.asking() && !self.search_open(),
+                Some(Binding::Command(c)) => question && matches!(Action::parse(c), Ok(Action::Record(_) | Action::Live(_))),
+                _ => false,
+            };
+            if waits {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+                continue;
+            }
             match binding {
                 // Only undo and redo repeat while the key is held.
                 Some(Binding::Builtin(b)) if !repeat || matches!(b, Builtin::Undo | Builtin::Redo) => self.run_builtin(ctx, b, shortcuts::held_place(combo.key, physical)),
@@ -2930,7 +3014,7 @@ impl App {
     /// before, without the mouse. (Not while typing in a box or with a menu
     /// open: there Tab does what it always does.)
     fn edit_tab(&mut self, ctx: &egui::Context, from_output: &mut Vec<egui::Event>) {
-        if !self.edit_mode || !self.on_show() || egui::Popup::is_any_open(ctx) {
+        if !self.edit_mode || !self.on_show() || (egui::Popup::is_any_open(ctx) && from_output.is_empty()) {
             return;
         }
         let Some(scene) = self.edit_target().filter(|s| !s.layers.is_empty()) else { return };
@@ -8007,6 +8091,7 @@ impl eframe::App for App {
         if let Some(e) = &self.engine {
             e.captions_when_ready();
         }
+        self.let_go_unseen(ctx);
         self.handle_requests();
         self.poll_status();
         self.google_answers(ctx);
@@ -8067,6 +8152,7 @@ impl eframe::App for App {
         self.pass.set(ctx.cumulative_pass_nr());
         if let Some(w) = &self.settings {
             w.begin_pass(ctx.cumulative_pass_nr());
+            w.menu_open.set(egui::Popup::is_any_open(&ctx));
         }
         // (The question before quitting, keeping awake, the engine's start,
         // autosave, macro waits and the scheduled start run in `logic`, so

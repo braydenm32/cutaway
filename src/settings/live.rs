@@ -465,6 +465,19 @@ impl SettingsUi {
         self.original = now.clone();
     }
 
+    /// Something typed on the page, and still in its box.
+    #[cfg(test)]
+    pub fn type_in(&mut self, change: impl FnOnce(&mut Config)) {
+        self.forget_derived();
+        change(&mut self.draft);
+    }
+
+    /// "press a key…" pressed on Shortcuts.
+    #[cfg(test)]
+    pub fn wait_for_a_key(&mut self) {
+        self.key_capture = Some(shortcuts::KeyCapture::Builtin(crate::control::shortcuts::Builtin::Marker));
+    }
+
     /// This frame's change to apply, if it's time (see the module's notes).
     pub(super) fn live_step(&mut self, ctx: &egui::Context) -> Option<SettingsAction> {
         // (A clock just added takes the show's 12/24-hour format, as the app
@@ -496,6 +509,8 @@ impl SettingsUi {
 
     /// Leaving: what's waiting to be applied, whatever has the keyboard.
     pub fn take_live(&mut self) -> Option<SettingsAction> {
+        // (Leaving stops waiting for a key.)
+        self.key_capture = None;
         // (A scene's new name still in its box counts.)
         self.commit_scene_rename();
         self.draft.sync_clock_format();
@@ -537,6 +552,10 @@ impl SettingsUi {
                 self.failed = Some(Box::new(sent.clone()));
                 // (The draft keeps the change, so it shows as not saved.)
                 self.original = now.clone();
+                // (What's refused goes back, or it would hold up every later change.)
+                self.draft.output.codec = now.output.codec;
+                self.draft.output.encoder = now.output.encoder.clone();
+                self.draft.streaming.encoder = now.streaming.encoder.clone();
             }
         }
     }
@@ -952,6 +971,26 @@ mod tests {
         win.draft.sources[0].role = "Hostess".into();
         assert!(win.take_live().is_some());
         assert!(!win.unapplied(), "counted as applied once handed over");
+    }
+
+    /// A codec or encoder that's refused (while recording, or one that isn't
+    /// on this computer) goes back, and later changes save.
+    #[test]
+    fn a_refused_codec_doesnt_hold_up_later_changes() {
+        let applied = two();
+        let mut win = SettingsUi::new(applied.clone()).open_at(Section::Recording);
+        let ctx = egui::Context::default();
+        win.draft.output.codec = crate::config::Codec::H265;
+        win.draft.output.encoder = "nvenc".into();
+        win.draft.streaming.encoder = "nvenc".into();
+        let Some(SettingsAction::Live { cfg, .. }) = win.live_step(&ctx) else { panic!("not sent") };
+        win.applied_live(Err("stop recording first".into()), &cfg, &applied);
+        assert!(win.draft == applied, "back as it was");
+        assert!(win.live_step(&ctx).is_none() && !win.unapplied(), "nothing left waiting");
+        assert!(win.message.as_ref().is_some_and(|(_, err)| *err), "it says why");
+        win.draft.sources[0].role = "Host".into();
+        let Some(SettingsAction::Live { cfg, .. }) = win.live_step(&ctx) else { panic!("the next one isn't sent") };
+        assert_eq!((cfg.sources[0].role.as_str(), cfg.output.codec), ("Host", applied.output.codec));
     }
 
     /// The source picked last time comes back by name (forensics settings
