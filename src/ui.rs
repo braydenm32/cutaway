@@ -5240,10 +5240,16 @@ impl App {
                 ui.horizontal(|ui| {
                     let problem = d.problem();
                     dot(ui, if problem.is_some() { AMBER() } else { LINE() });
-                    let r = ui.label(RichText::new(&d.name).size(TEXT_BODY));
-                    ui.label(RichText::new(if problem.is_some() { "needs setup" } else { "ready" }).size(TEXT_BODY).color(TEXT_DIM()));
-                    if let Some(p) = problem {
-                        r.on_hover_text(p);
+                    let state = if problem.is_some() { "needs setup" } else { "ready" };
+                    let font = FontId::proportional(TEXT_BODY);
+                    let room = ui.available_width() - ui.spacing().item_spacing.x - ui.painter().layout_no_wrap(state.into(), font.clone(), TEXT_DIM()).size().x;
+                    let name = crate::settings::shorten(ui, &d.name, font, room);
+                    let r = ui.label(RichText::new(&name).size(TEXT_BODY));
+                    ui.label(RichText::new(state).size(TEXT_BODY).color(TEXT_DIM()));
+                    // (All of a name that's cut, then what's missing.)
+                    let tip: Vec<String> = (name != d.name).then(|| d.name.clone()).into_iter().chain(problem).collect();
+                    if !tip.is_empty() {
+                        r.on_hover_text(tip.join("\n"));
                     }
                 });
             }
@@ -5267,10 +5273,13 @@ impl App {
                 DestState::Failed => ERROR(),
                 DestState::Off => LINE(),
             };
+            // (All of a name that's cut goes first in the row's tip.)
+            let mut whole = String::new();
             let resp = ui
                 .horizontal(|ui| {
                     dot(ui, color);
-                    ui.label(RichText::new(&d.name).size(TEXT_BODY).strong());
+                    // How it's doing first, from the right: the name gets
+                    // what's left.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if d.state == DestState::Live {
                             ui.label(RichText::new(format!("{:.1} Mbps", d.kbps / 1000.0)).size(TEXT_BODY).monospace());
@@ -5278,6 +5287,13 @@ impl App {
                             let text = streamer::describe_dest(d);
                             ui.label(RichText::new(text).size(TEXT_BODY).color(color));
                         }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let name = crate::settings::shorten(ui, &d.name, FontId::proportional(TEXT_BODY), ui.available_width());
+                            if name != d.name {
+                                whole = format!("{}\n", d.name);
+                            }
+                            ui.label(RichText::new(name).size(TEXT_BODY).strong());
+                        });
                     });
                 })
                 .response;
@@ -5293,9 +5309,9 @@ impl App {
                 if d.state == DestState::Failed && m.contains("Record & stream › Streaming") && ui.small_button("Open streaming settings").clicked() {
                     open_settings = true;
                 }
-                resp.on_hover_text(format!("{} — {m}", d.service.label()));
+                resp.on_hover_text(format!("{whole}{} — {m}", d.service.label()));
             } else {
-                resp.on_hover_text(d.service.label());
+                resp.on_hover_text(format!("{whole}{}", d.service.label()));
             }
         }
         if open_settings {
