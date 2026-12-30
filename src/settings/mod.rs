@@ -1593,6 +1593,11 @@ impl SettingsUi {
                 }
             });
             ui.end_row();
+            if let Some(p) = crate::engine::take::folder_problem(&o.folder) {
+                ui.label("");
+                ui.add(egui::Label::new(RichText::new(format!("⚠ Recording won't start: {p}.")).color(AMBER)).wrap());
+                ui.end_row();
+            }
             label(ui, "Recording name");
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut o.take_prefix).desired_width(160.0));

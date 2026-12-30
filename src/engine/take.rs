@@ -47,6 +47,19 @@ fn free_name(stem: &str, ext: &str, taken: impl Fn(&str) -> bool) -> String {
     name
 }
 
+/// Why nothing can be recorded to this folder, whatever the drive: none is
+/// set, or only part of a path is (it would land wherever Cutaway happened
+/// to be started from).
+pub fn folder_problem(folder: &std::path::Path) -> Option<&'static str> {
+    if folder.to_string_lossy().trim().is_empty() {
+        Some("no folder is set for recordings")
+    } else if !folder.is_absolute() {
+        Some("the folder for recordings isn't a full path")
+    } else {
+        None
+    }
+}
+
 pub fn space_problem(d: &DiskStatus) -> Option<String> {
     let left = d.seconds_left();
     if d.free < health::MIN_START_BYTES || left.is_some_and(|s| s < health::MIN_START_SECONDS) {
@@ -86,6 +99,9 @@ impl Engine {
         }
         let cfg = self.config();
         let out = &cfg.output;
+        if let Some(problem) = folder_problem(&out.folder) {
+            bail!("{problem}. Choose the folder in Record & stream › Quality and files");
+        }
         std::fs::create_dir_all(&out.folder).with_context(|| format!("can't create the recording folder {}", out.folder.display()))?;
         if let Some(problem) = self.disk_status().as_ref().and_then(space_problem) {
             bail!("{problem}");
@@ -1429,6 +1445,15 @@ mod tests {
         let taken = ["ISO_02_Host (from 00-20-14).mp4", "ISO_02_Host (from 00-20-14)_2.mp4"];
         assert_eq!(free_name(stem, "mp4", |f| taken[..1].contains(&f)), taken[1]);
         assert_eq!(free_name(stem, "mp4", |f| taken.contains(&f)), "ISO_02_Host (from 00-20-14)_3.mp4");
+    }
+
+    #[test]
+    fn an_empty_or_partial_recording_folder_is_refused() {
+        let at = |f: &str| folder_problem(std::path::Path::new(f));
+        assert!(at("").unwrap().contains("no folder is set") && at("  ").is_some());
+        assert!(at("Recordings").unwrap().contains("isn't a full path"));
+        assert!(at("~/Movies").is_some());
+        assert_eq!(folder_problem(&std::env::temp_dir()), None);
     }
 
     #[test]
