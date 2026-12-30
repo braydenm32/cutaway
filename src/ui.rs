@@ -7074,10 +7074,7 @@ impl App {
                         painter.rect_stroke(rr, 0.0, Stroke::new(3.0, color), StrokeKind::Outside);
                         // (A hollow dot for next and a filled one for on air, as on the desk.)
                         let label = if i == 1 && recording { format!("{name}  ·  REC") } else { name };
-                        let r = painter.text(rr.left_bottom() + vec2(24.0, -8.0), Align2::LEFT_BOTTOM, label, FontId::proportional(TEXT_HEADING), Color32::WHITE);
-                        if i == 1 || preview_name.is_some() {
-                            tally_dot(&painter, pos2(rr.left() + 14.0, r.center().y), i == 1, Color32::WHITE);
-                        }
+                        name_on_picture(ui, &painter, rr, &label, TEXT_HEADING, (i == 1 || preview_name.is_some()).then_some(i == 1));
                     }
                     let n = tiles.len().max(1);
                     let cols = (n as f32).sqrt().ceil().max(n.min(4) as f32) as usize;
@@ -7095,11 +7092,7 @@ impl App {
                         // (Black with grey lines in every look, like any multiview.)
                         let color = if *on_air { ON_AIR() } else if *pv { GREEN_BRIGHT() } else { Color32::from_gray(70) };
                         painter.rect_stroke(rr, 0.0, Stroke::new(if *on_air || *pv { 3.0 } else { 1.0 }, color), StrokeKind::Outside);
-                        let lit = *on_air || *pv;
-                        let r = painter.text(rr.left_bottom() + vec2(if lit { 20.0 } else { 6.0 }, -6.0), Align2::LEFT_BOTTOM, format!("{} {}", i + 1, name), FontId::proportional(TEXT_STATE), Color32::WHITE);
-                        if lit {
-                            tally_dot(&painter, pos2(rr.left() + 11.0, r.center().y), *on_air, Color32::WHITE);
-                        }
+                        name_on_picture(ui, &painter, rr, &format!("{} {}", i + 1, name), TEXT_STATE, (*on_air || *pv).then_some(*on_air));
                     }
                 }
                 if let Some((segment, rec, twelve)) = &clocks {
@@ -8243,6 +8236,23 @@ fn tally_dot(painter: &egui::Painter, center: egui::Pos2, on_air: bool, color: C
     } else {
         painter.circle_stroke(center, 3.25, Stroke::new(1.5, color));
     }
+}
+
+/// A name in the bottom left corner of a picture on the second screen, white
+/// on a dark chip so it reads over a white picture too, with the tally dot
+/// (true: on air, false: next) in front of it.
+fn name_on_picture(ui: &egui::Ui, painter: &egui::Painter, pic: Rect, name: &str, size: f32, tally: Option<bool>) {
+    let font = FontId::proportional(size);
+    let dot = if tally.is_some() { 14.0 } else { 0.0 };
+    let name = crate::settings::shorten(ui, name, font.clone(), (pic.width() - 20.0 - dot).max(20.0));
+    let galley = painter.layout_no_wrap(name, font, Color32::WHITE);
+    let size = galley.size() + vec2(10.0 + dot, 4.0);
+    let chip = Rect::from_min_size(pic.left_bottom() + vec2(5.0, -5.0 - size.y), size);
+    painter.rect_filled(chip, CORNER_SMALL, Color32::from_black_alpha(150));
+    if let Some(on_air) = tally {
+        tally_dot(painter, pos2(chip.left() + 10.0, chip.center().y), on_air, Color32::WHITE);
+    }
+    painter.galley(chip.min + vec2(5.0 + dot, 2.0), galley, Color32::WHITE);
 }
 
 /// Text drawn a second time half a pixel over, for a bold look (the
