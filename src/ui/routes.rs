@@ -161,6 +161,7 @@ pub const ROUTES: &[Route] = &[
     m("panel.rundown", "Rundown", &[Mouse]),
     m("menu.rundown.goto", "Go to a segment", &[Mouse]),
     m("panel.guests", "Guests", &[Mouse]),
+    m("panel.guests.note", "Write a guest a note", &[Mouse]),
     m("win.guest_qr", "Guest link QR code", &[Mouse]),
     m("panel.sound", "Sound pads", &[Mouse]),
     m("panel.sound.talk", "Talkback", &[Mouse]),

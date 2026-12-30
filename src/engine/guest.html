@@ -18,7 +18,14 @@
   #self { position:absolute; right:12px; bottom:12px; width:24%; aspect-ratio:16/9; border-radius:8px; border:2px solid #fff6; object-fit:cover; background:#111; transform:scaleX(-1); }
   #self.big { position:static; width:100%; border:none; border-radius:0; }
   .badge { position:absolute; left:12px; top:12px; padding:4px 10px; border-radius:6px; font-size:13px; font-weight:700; background:#000a; }
-  .badge.live { background:var(--red); }
+  .badge.on { background:#1f5c3a; }
+  .badge.air { background:var(--red); font-size:20px; padding:6px 16px; letter-spacing:.04em; }
+  .stage.air::after { content:''; position:absolute; inset:0; border:6px solid var(--red); border-radius:12px; pointer-events:none; }
+  .stage.air #self:not(.big) { border:5px solid var(--red); }
+  #notepop { position:fixed; left:50%; top:24%; transform:translateX(-50%); width:min(880px,calc(100% - 32px)); z-index:10; pointer-events:none; padding:16px 24px 20px; border-radius:14px; background:#fff; color:#0e1014; text-align:center; box-shadow:0 8px 40px #000c; }
+  #notepop small { display:block; font-size:14px; color:#59606c; margin-bottom:4px; }
+  #notetext { font-size:clamp(22px,4.2vw,40px); line-height:1.25; font-weight:700; overflow-wrap:anywhere; }
+  #lastnote { color:var(--text); overflow-wrap:anywhere; }
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:14px; }
   label { color:var(--dim); font-size:14px; display:block; margin:12px 0 4px; }
   input, select { width:100%; font:inherit; color:var(--text); background:var(--raised); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
@@ -56,7 +63,7 @@
   </section>
 
   <section id="onair" hidden>
-    <div class="stage"><video id="program" autoplay playsinline></video><video id="self" autoplay playsinline muted></video><div class="badge" id="badge">Connecting…</div></div>
+    <div class="stage" id="stage"><video id="program" autoplay playsinline></video><video id="self" autoplay playsinline muted></video><div class="badge" id="badge">Connecting…</div></div>
     <div class="meter"><i id="level2"></i></div>
     <div class="row">
       <button id="mute">Mute</button>
@@ -65,10 +72,13 @@
       <button id="leave">Leave</button>
       <span id="status2" class="note"></span>
     </div>
+    <div id="lastnote" class="note" hidden></div>
+    <div id="airstat" class="note warn" hidden></div>
     <div id="linkstat" class="note warn" hidden></div>
     <div id="sharestat" class="note" hidden></div>
     <div id="bkstat" class="note" hidden></div>
     <audio id="ret" autoplay></audio>
+    <div id="notepop" role="status" hidden><small>From the show</small><div id="notetext"></div></div>
   </section>
 </main>
 <script>
@@ -208,9 +218,9 @@ async function join() {
   };
   pc.onconnectionstatechange = () => {
     const s = pc.connectionState;
-    if (s === 'connected') { $('badge').textContent = 'ON THE SHOW'; $('badge').className = 'badge live'; say('', false, 'status2'); }
+    if (s === 'connected') { joined = true; word = 'ON THE SHOW'; showAir(); say('', false, 'status2'); }
     if (s === 'disconnected') say('Connection trouble… trying to recover.', true, 'status2');
-    if (s === 'failed') { $('badge').textContent = 'Disconnected'; $('badge').className = 'badge'; say('The connection failed. Reload the page to rejoin.', true, 'status2'); }
+    if (s === 'failed') { joined = false; word = 'Disconnected'; showAir(); say('The connection failed. Reload the page to rejoin.', true, 'status2'); }
   };
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
@@ -233,7 +243,7 @@ async function join() {
   $('setup').hidden = true; $('onair').hidden = false;
   $('self').classList.toggle('big', !info.returnVideo);
   if (!info.returnVideo) $('program').hidden = true;
-  if (info.backup) { pollState(); poller = setInterval(pollState, 1500); }
+  followShow();
   linkTimer = setInterval(() => { sendStats(pc, ''); if (spc) sendStats(spc, 'screen'); }, 2000);
   // Sharing needs a computer: phones and tablets can't.
   $('share').hidden = !info.screen || !(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
@@ -319,11 +329,70 @@ function shareSay(t, warn) {
 }
 $('share').onclick = share;
 
+// ---- on air, and notes from the show ------------------------------------------------
+// The page keeps asking the show how things are; each question is answered as
+// soon as something changes (or after a while, and then it's asked again).
+let joined = false, word = 'Connecting…', onAir = false, seen = '', noteSeen = 0, noteTimer = null;
+
+function showAir() {
+  const red = joined && onAir;
+  $('badge').textContent = red ? 'ON AIR' : word;
+  $('badge').className = 'badge' + (red ? ' air' : joined ? ' on' : '');
+  $('stage').classList.toggle('air', red);
+}
+
+// A note pops up large for a while, then stays as a line below. (No sound:
+// their microphone would pick it up.) Always put in as plain text.
+function showNote(n) {
+  if (!n || n.n === noteSeen) return;
+  noteSeen = n.n;
+  const at = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  $('notetext').textContent = n.text;
+  $('notepop').hidden = false;
+  $('lastnote').hidden = true;
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => {
+    $('notepop').hidden = true;
+    $('lastnote').textContent = 'Last note, ' + at + ': ' + n.text;
+    $('lastnote').hidden = false;
+  }, 12000);
+}
+
+async function followShow() {
+  let answered = performance.now();
+  while (pc && !left) {
+    const stop = new AbortController(), late = setTimeout(() => stop.abort(), 15000);
+    let rest = 1500;
+    try {
+      const t0 = performance.now();
+      const r = await fetch(base + '/state?seen=' + seen, { cache: 'no-store', signal: stop.signal });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const s = await r.json();
+      const t1 = performance.now();
+      if (left) break;
+      answered = t1;
+      // (Straight away again, unless the show answered at once with nothing new.)
+      if (s.seen !== seen || s.waitedMs > 1000) rest = 0;
+      seen = s.seen;
+      onAir = s.onAir;
+      showAir();
+      showNote(s.note);
+      if (info.backup) followRecording(s, (t0 + s.waitedMs + t1) / 2);
+    } catch (e) {}
+    clearTimeout(late);
+    // A light that's out of touch mustn't pass for "not on air".
+    const lost = joined && performance.now() - answered > 5000;
+    $('airstat').textContent = lost ? 'This page has lost touch with the show\'s ON AIR light. Until it\'s back, act as if you\'re on air.' : '';
+    $('airstat').hidden = !lost;
+    if (rest) await sleep(rest);
+  }
+}
+
 // ---- backup recording ----------------------------------------------------------
 // While the show records, this browser records you too (as your camera and
 // microphone capture you, before the internet gets at it) and uploads it to
 // the show in pieces as it goes.
-let bk = null, poller = null, sending = false, sent = 0, left = false;
+let bk = null, sending = false, sent = 0, left = false;
 const queue = [];
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -384,18 +453,11 @@ function recType() {
   return types.find(t => { try { return MediaRecorder.isTypeSupported(t); } catch (e) { return false; } }) || '';
 }
 
-async function pollState() {
-  if (!pc || left) return;
-  try {
-    const t0 = performance.now();
-    const r = await fetch(base + '/state', { cache: 'no-store' });
-    if (!r.ok) return;
-    const s = await r.json();
-    const mid = (t0 + performance.now()) / 2;
-    if (s.recording && bk && bk.take !== s.take) finishBackup();
-    if (s.recording && !bk) startBackup(s.take, s.elapsedMs, mid);
-    if (!s.recording && bk) finishBackup();
-  } catch (e) {}
+// (`at`: when the show answered, on this page's clock.)
+function followRecording(s, at) {
+  if (s.recording && bk && bk.take !== s.take) finishBackup();
+  if (s.recording && !bk) startBackup(s.take, s.elapsedMs, at);
+  if (!s.recording && bk) finishBackup();
 }
 
 function startBackup(take, elapsedMs, at) {
@@ -467,7 +529,7 @@ $('camoff').onclick = () => {
 $('leave').onclick = () => {
   fetch(base + '/leave', { method: 'POST' }).catch(() => {});
   left = true;
-  clearInterval(poller);
+  clearTimeout(noteTimer);
   clearInterval(linkTimer);
   finishBackup();
   stopShare();

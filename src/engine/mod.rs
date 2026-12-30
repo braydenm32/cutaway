@@ -809,16 +809,24 @@ impl Engine {
         }
 
         // ---- remote guests hear the mix and see the program --------------------------
+        let shared_cfg = Arc::new(Mutex::new(cfg.clone()));
+        let guest_cfg = shared_cfg.clone();
         guests::hub().attach_engine(guests::EngineLink {
             mix_taps: mix_taps.clone(),
             video_taps: video_taps.clone(),
             inputs: cfg.audio.iter().enumerate().map(|(i, a)| (a.device.clone(), i)).collect(),
             status: status.clone(),
             waker: waker.clone(),
+            on_air: {
+                let (sw, c) = (switcher.clone(), guest_cfg);
+                Arc::new(move || {
+                    let on = sw.on_air_now();
+                    guests::spots_on_air(&on, &c.lock_ok().sources)
+                })
+            },
         });
 
         // ---- watchdog: reconnects devices, keeps health figures current -----------
-        let shared_cfg = Arc::new(Mutex::new(cfg.clone()));
         let rotations = Arc::new(rotation::Rotations::new());
         let take_monitor = Arc::new(Mutex::new(None));
         let lineup: SharedLineup = Arc::new(Mutex::new(Lineup { generation: 1, video: sources.iter().map(|s| s.input.clone()).collect(), audio: audio.iter().map(|a| a.input.clone()).collect() }));

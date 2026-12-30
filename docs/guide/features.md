@@ -45,7 +45,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   hear the show without their own voice (mix-minus, plus talkback) and can
   watch the program. A guest can share their screen too (the whole screen,
   one window or a browser tab), arriving as a source of its own while their
-  camera stays on. Signal bars warn you when a guest's connection is
+  camera stays on. Their page shows a red **ON AIR** light while they're in
+  the program, and you can write them a note that pops up on it ("On in 2
+  minutes"). Signal bars warn you when a guest's connection is
   struggling, before their picture freezes. Cutaway reaches them through a
   free Cloudflare tunnel, so there's no router setup, or through Tailscale
   Funnel for links that stay the same from one show to the next (see

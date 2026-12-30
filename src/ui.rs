@@ -532,6 +532,8 @@ pub struct App {
     replay_slow: bool,
     /// A phone camera's QR code on show: its link id.
     qr_for: Option<String>,
+    /// The box open to write a guest a note, if one is.
+    guest_note: Option<panels::NoteBox>,
     /// A newer Cutaway, once GitHub has said so (More › App › Updates & about).
     update: Arc<std::sync::Mutex<Option<crate::net::update::Release>>>,
     /// The logo at the top of the rail; clicking it opens About.
@@ -658,6 +660,7 @@ impl App {
             scheduled_done: None,
             replay_slow: false,
             qr_for: None,
+            guest_note: None,
             update: Arc::new(std::sync::Mutex::new(None)),
             logo: logo_texture(&cc.egui_ctx),
             settle_at: None,
