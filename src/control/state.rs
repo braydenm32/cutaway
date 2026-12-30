@@ -160,7 +160,7 @@ pub struct PrecheckState {
     pub verdict: String,
     /// The worst result so far: "ok", "warn" or "fail".
     pub level: String,
-    /// Stream servers still being asked.
+    /// Answers still to come (the encoders, each stream server).
     pub waiting: usize,
     /// What needs a look (results that aren't fine).
     pub items: Vec<CheckLine>,

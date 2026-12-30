@@ -605,7 +605,7 @@ function renderTop(s) {
     const what = pc.then === 'record' ? 'Pre-show check: before recording' : pc.then === 'live' ? 'Pre-show check: before going live' : 'Pre-show check';
     const lines = pc.items.map(i => (i.level === 'fail' ? '✖ ' : '⚠ ') + i.what + ': ' + i.detail);
     const done = pc.waiting === 0;
-    const next = !done ? 'Checking' + (pc.waiting ? ' (contacting ' + pc.waiting + ' stream server' + (pc.waiting > 1 ? 's' : '') + ')' : '') + '…'
+    const next = !done ? 'Checking (' + pc.waiting + ' to go)…'
       : pc.then ? 'Start or cancel here, or on the computer.' : 'Open on the computer.';
     const key = [what, pc.verdict, next, pc.level].concat(lines).join('\n');
     if (box._key !== key) {

@@ -5964,7 +5964,7 @@ impl App {
         // Opening every encoder at once takes a moment: off the UI thread.
         let plan = e.encoder_plan();
         if plan.is_none() {
-            items.push(CheckItem { level: Level::Ok, what: "Encoders".into(), detail: format!("{} · in use now", e.encoder_description()) });
+            items.push(CheckItem { level: Level::Ok, what: precheck::ENCODERS.into(), detail: format!("{} · in use now", e.encoder_description()) });
         }
         let waiting = dests.len() + plan.is_some() as usize;
         let rx = (waiting > 0).then(|| precheck::check_in_background(plan, dests));
@@ -6040,10 +6040,10 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(&it.detail).color(if it.level == Level::Ok { TEXT_DIM() } else { color })).wrap());
                         ui.end_row();
                     }
-                    if waiting > 0 {
+                    for (what, how) in still_checking(&items, waiting) {
                         ui.spinner();
-                        ui.label("Stream servers");
-                        ui.label(RichText::new(format!("contacting {waiting}…")).color(TEXT_DIM()));
+                        ui.label(what);
+                        ui.label(RichText::new(how).color(TEXT_DIM()));
                         ui.end_row();
                     }
                 });
@@ -7776,6 +7776,19 @@ mod small_tests {
         assert_eq!(super::precheck_verdict(&[it(Level::Ok), it(Level::Warn)], true, false).0, "1 warning: worth a look");
     }
 
+    /// The check only says it's contacting stream servers when it is
+    /// (audit B23: trying the encoders counted as one).
+    #[test]
+    fn the_check_says_what_its_waiting_for() {
+        use crate::engine::precheck::{CheckItem, Level};
+        let it = |what: &str| CheckItem { level: Level::Ok, what: what.into(), detail: String::new() };
+        assert_eq!(super::still_checking(&[it("Disk")], 1), [("Encoders", "trying them…".to_string())]);
+        assert_eq!(super::still_checking(&[it("Disk")], 3), [("Encoders", "trying them…".to_string()), ("Stream servers", "contacting 2…".to_string())]);
+        assert_eq!(super::still_checking(&[it("Encoders"), it("Stream: YouTube")], 1), [("Stream servers", "contacting 1…".to_string())]);
+        assert_eq!(super::still_checking(&[it("Stream: YouTube")], 1), [("Encoders", "trying them…".to_string())]);
+        assert!(super::still_checking(&[it("Encoders")], 0).is_empty());
+    }
+
     #[test]
     fn dropped_scenes_land_where_the_bar_was() {
         use super::moved_to;
@@ -7806,6 +7819,22 @@ fn minutes(m: f32) -> String {
     } else {
         format!("{m:.1} minutes")
     }
+}
+
+/// What the pre-show check is still waiting for, of the `waiting` answers
+/// to come: (what, how it's going).
+fn still_checking(items: &[CheckItem], waiting: usize) -> Vec<(&'static str, String)> {
+    // (The encoders are one of the answers, until they have their line.)
+    let encoders = waiting > 0 && !items.iter().any(|i| i.what == precheck::ENCODERS);
+    let servers = waiting - encoders as usize;
+    let mut v = Vec::new();
+    if encoders {
+        v.push((precheck::ENCODERS, "trying them…".to_string()));
+    }
+    if servers > 0 {
+        v.push(("Stream servers", format!("contacting {servers}…")));
+    }
+    v
 }
 
 /// The one-line verdict under the pre-show check's heading, from its worst result so far.

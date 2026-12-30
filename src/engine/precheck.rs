@@ -30,6 +30,8 @@ pub fn is_camera(device: &str) -> bool {
 
 /// The check for the NDI runtime, when the show uses NDI.
 pub const NDI: &str = "NDI";
+/// The line for trying every encoder at once.
+pub const ENCODERS: &str = "Encoders";
 
 fn item(level: Level, what: impl Into<String>, detail: impl Into<String>) -> CheckItem {
     CheckItem { level, what: what.into(), detail: detail.into() }
@@ -237,7 +239,7 @@ fn size_verdict(jobs: &[(String, encode::VideoSettings)], proxies: bool, hardwar
 /// Open every encoder in the plan at the same time and say whether they
 /// all started, and on what.
 pub fn check_encoders(plan: &EncoderPlan) -> CheckItem {
-    const WHAT: &str = "Encoders";
+    const WHAT: &str = ENCODERS;
     let mut open = Vec::new();
     let mut failed = Vec::new();
     let mut notes = Vec::new();
