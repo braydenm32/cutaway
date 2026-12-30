@@ -6233,7 +6233,9 @@ impl App {
                         ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
                         ui.add_space(4.0);
                     }
-                    egui::Grid::new("sync_results").num_columns(5).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
+                    // (Many cameras and mics scroll, so the buttons stay in the window.)
+                    let rows = (ctx.content_rect().height() - 220.0).max(120.0);
+                    egui::ScrollArea::vertical().max_height(rows).auto_shrink([false, true]).show(ui, |ui| egui::Grid::new("sync_results").num_columns(5).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
                         for t in ["", "", "Clap", "Delay now", "Suggested"] {
                             ui.label(RichText::new(t).color(TEXT_DIM()).size(TEXT_SMALL));
                         }
@@ -6252,7 +6254,7 @@ impl App {
                             ui.label(RichText::new(format!("{} ms", item.suggested_ms)).color(color));
                             ui.end_row();
                         }
-                    });
+                    }));
                     ui.add_space(6.0);
                     ui.label(RichText::new("The latest camera or input sets the time; everything else is held back to match it. Sources and inputs restart for a moment when delays change.").size(TEXT_SMALL).color(TEXT_DIM()));
                     if busy {
