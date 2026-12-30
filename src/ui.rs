@@ -4273,18 +4273,22 @@ impl App {
         // What's being edited (red ON AIR with Preview off: forensics edit
         // #1), then Undo / Redo / Done. (No Save: scene edits save as you go,
         // like every other page.)
+        // (Narrow: Undo and Redo are only their arrows, then PREVIEW is left to
+        // the label on the picture; TAKE and CUT always show.)
+        let row = ui.available_width();
+        let (arrows, tiny) = (row < 480.0, row < 330.0);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Done").on_hover_text("Back to Switch (Esc). Your changes are saved as you make them.").clicked() {
                     self.edit_mode = false;
                 }
-                if ui.add_enabled(self.history.can_redo().is_some(), egui::Button::new("↷ Redo")).on_hover_text(match self.history.can_redo() {
+                if ui.add_enabled(self.history.can_redo().is_some(), egui::Button::new(if arrows { "↷" } else { "↷ Redo" })).on_hover_text(match self.history.can_redo() {
                     Some(l) => format!("Redo: {l}{redo_key}"),
                     None => format!("Nothing to redo{redo_key}"),
                 }).clicked() {
                     redo_clicked = true;
                 }
-                if ui.add_enabled(self.history.can_undo().is_some(), egui::Button::new("↶ Undo")).on_hover_text(match self.history.can_undo() {
+                if ui.add_enabled(self.history.can_undo().is_some(), egui::Button::new(if arrows { "↶" } else { "↶ Undo" })).on_hover_text(match self.history.can_undo() {
                     Some(l) => format!("Undo: {l}{undo_key}"),
                     None => format!("Nothing to undo{undo_key}"),
                 }).clicked() {
@@ -4293,7 +4297,9 @@ impl App {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if in_preview {
                         let chip = egui::Button::new(RichText::new("PREVIEW").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(GREEN_DIM()).sense(Sense::hover());
-                        ui.add(chip);
+                        if !tiny {
+                            ui.add(chip);
+                        }
                         // (Here while editing, rather than over the frames.)
                         if ui.add(egui::Button::new(RichText::new("TAKE").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(TAKE())).on_hover_text(format!("{} to program{}", self.cfg.transition.mode.label(), take_key)).clicked() {
                             take_clicked = Some(false);
@@ -4302,82 +4308,111 @@ impl App {
                             take_clicked = Some(true);
                         }
                         let what = format!("{}: the program stays as it is until you Take", scene.name);
-                        ui.add(egui::Label::new(RichText::new(what).color(GREEN()).size(TEXT_BODY)).truncate()).on_hover_text("With Preview on you edit the next shot. Take (or Cut) puts it on air.");
+                        if ui.available_width() > 60.0 {
+                            ui.add(egui::Label::new(RichText::new(what).color(GREEN()).size(TEXT_BODY)).truncate()).on_hover_text("With Preview on you edit the next shot. Take (or Cut) puts it on air.");
+                        }
                     } else {
                         let chip = egui::Button::new(RichText::new("● ON AIR").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(ON_AIR()).sense(Sense::hover());
                         ui.add(chip).on_hover_text("You're editing the scene on air: the recording and the stream show each change");
-                        if ui.button("Edit in preview").on_hover_text("Turn on Preview: edit the next shot without it showing, then Take it").clicked() {
+                        if ui.button(if tiny { "Preview" } else { "Edit in preview" }).on_hover_text("Turn on Preview: edit the next shot without it showing, then Take it").clicked() {
                             preview_on = true;
                         }
                         let what = format!("{}: changes show at once", scene.name);
-                        ui.add(egui::Label::new(RichText::new(what.clone()).color(TEXT_STRONG()).size(TEXT_BODY)).truncate()).on_hover_text(format!("{what}, in the recording and the stream"));
+                        if ui.available_width() > 60.0 {
+                            ui.add(egui::Label::new(RichText::new(what.clone()).color(TEXT_STRONG()).size(TEXT_BODY)).truncate()).on_hover_text(format!("{what}, in the recording and the stream"));
+                        }
                     }
                 });
             });
         });
-        // The groups side by side as far as they fit (as measured last
-        // time), the rest on the next row.
-        let widths_id = egui::Id::unique("edit_group_widths");
-        let widths: [f32; 2] = ui.ctx().data(|d| d.get_temp(widths_id)).unwrap_or([f32::INFINITY; 2]);
+        // PICTURE and SCENE side by side where both fit whole, else each on
+        // a line of its own. A line that's too narrow for a group says less,
+        // rather than going on to another line: shorter words and a shorter
+        // slider, then no slider, then no heading; SCENE puts what it's
+        // short of room for under ⋯. The scene's name gets what's left.
         let (avail, gap) = (ui.available_width(), ui.spacing().item_spacing.x);
-        let mut new_row = [false; 2];
-        let mut x = 0.0;
-        for (i, w) in widths.iter().enumerate() {
-            if x > 0.0 && x + gap + w > avail {
-                new_row[i] = true;
-                x = *w;
-            } else {
-                x += if x > 0.0 { gap } else { 0.0 } + w;
-            }
-        }
-        let mut measured = [0.0; 2];
+        let (pad, body) = (ui.spacing().button_padding.x * 2.0, egui::TextStyle::Button.resolve(ui.style()));
+        let wide = |ui: &egui::Ui, words: &[&str]| words.iter().map(|w| ui.painter().layout_no_wrap(w.to_string(), body.clone(), Color32::WHITE).size().x + pad + gap).sum::<f32>();
+        let heading = |ui: &egui::Ui, t: &str| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(TEXT_SMALL), Color32::WHITE).size().x + gap;
+        let picture_words = [["Fit in frame", "Fill frame", "✥ Move picture", "Reset picture"], ["Fit", "Fill", "✥ Move", "Reset"], ["Fit", "Fill", "✥ Move", "Reset"], ["Fit", "Fill", "✥", "Reset"]];
+        let sliders = [90.0, 50.0, 0.0, 0.0];
+        let picture_wide = |ui: &egui::Ui, step: usize| {
+            let slider = if sliders[step] > 0.0 { sliders[step] + gap } else { 0.0 };
+            wide(ui, &picture_words[step]) + slider + ZOOM_BOX + if step < 3 { heading(ui, "PICTURE") } else { 0.0 } + TOOL_GROUP_SIDES
+        };
+        // (Without the name, whose box is NAME_LEAST wide or more.)
+        let has_layout = scene.preset.is_some();
+        let scene_wide = |ui: &egui::Ui, step: usize| {
+            let words: &[&str] = match step {
+                0 if has_layout => &["Audio (9)", "Also run…", "＋ New scene", crate::settings::RESET_TO_LAYOUT, "Duplicate", "Remove"],
+                0 => &["Audio (9)", "Also run…", "＋ New scene", "Duplicate", "Remove"],
+                1 => &["Audio (9)", "Also run…", "＋ New scene", "⋯"],
+                _ => &["Audio (9)", "⋯"],
+            };
+            wide(ui, words) + if step < 2 { heading(ui, "SCENE") } else { 0.0 } + TOOL_GROUP_SIDES
+        };
+        let beside = picture_wide(ui, 0) + gap + scene_wide(ui, 0) + 120.0 <= avail;
+        let picture_step = (0..3).find(|s| beside || picture_wide(ui, *s) <= avail).unwrap_or(3);
+        let scene_step = (0..2).find(|s| beside || scene_wide(ui, *s) + NAME_LEAST <= avail).unwrap_or(2);
+        let name_room = avail - scene_wide(ui, scene_step) - if beside { picture_wide(ui, 0) + gap } else { 0.0 };
         // The selected frame (its own row, FRAME, shows only then: below).
         let sel = self.selected_layer.filter(|&i| i < scene.layers.len());
         ui.horizontal_wrapped(|ui| {
             // Picture: the picture in the selected frame, fitted or filling,
             // its zoom, and moving it (always there, so the bar doesn't
             // change size on a click).
-            measured[0] = tool_group(ui, "PICTURE", |ui| {
-                ui.spacing_mut().slider_width = 90.0;
+            tool_group(ui, (picture_step < 3).then_some("PICTURE"), |ui| {
+                let words = picture_words[picture_step];
+                ui.spacing_mut().slider_width = sliders[picture_step];
                 let on = sel.is_some();
                 let mut none = Layer::at(0, 0.0, 0.0, 1.0, 1.0);
                 let l = match sel {
                     Some(i) => &mut scene.layers[i],
                     None => &mut none,
                 };
-                if ui.add_enabled(on, egui::Button::selectable(!l.fill && on, "Fit in frame")).on_hover_text("Show the whole picture inside its frame (bars where the frame is another shape)").on_disabled_hover_text("Click a frame first").clicked() {
+                if ui.add_enabled(on, egui::Button::selectable(!l.fill && on, words[0])).on_hover_text("Show the whole picture inside its frame (bars where the frame is another shape)").on_disabled_hover_text("Click a frame first").clicked() {
                     l.fill = false;
                     changed = true;
                 }
-                if ui.add_enabled(on, egui::Button::selectable(l.fill, "Fill frame")).on_hover_text("The picture fills its frame, cropped to the frame's shape (or double-click the frame). The frame stays the size it is: Whole screen, under FRAME, makes the frame itself bigger.").on_disabled_hover_text("Click a frame first").clicked() {
+                if ui.add_enabled(on, egui::Button::selectable(l.fill, words[1])).on_hover_text("The picture fills its frame, cropped to the frame's shape (or double-click the frame). The frame stays the size it is: Whole screen, under FRAME, makes the frame itself bigger.").on_disabled_hover_text("Click a frame first").clicked() {
                     l.fill = true;
                     changed = true;
                 }
-                if ui.add_enabled(on, egui::Slider::new(&mut l.zoom, 1.0..=crate::scene::MAX_ZOOM).step_by(0.05).fixed_decimals(1).suffix("×")).on_hover_text("Zoom (or scroll over the frame)").changed() {
+                let tip = "Zoom (or scroll over the frame)";
+                if sliders[picture_step] > 0.0 && ui.add_enabled(on, egui::Slider::new(&mut l.zoom, 1.0..=crate::scene::MAX_ZOOM).step_by(0.05).show_value(false)).on_hover_text(tip).changed() {
+                    changed = true;
+                }
+                // (Its box as tall as the buttons beside it.)
+                ui.spacing_mut().interact_size = vec2(ZOOM_BOX - gap, TOOL_HEIGHT);
+                if ui.add_enabled(on, egui::DragValue::new(&mut l.zoom).range(1.0..=crate::scene::MAX_ZOOM).speed(0.02).fixed_decimals(1).suffix("×")).on_hover_text(tip).changed() {
                     changed = true;
                 }
                 // Moving the picture inside its frame, without holding Alt
                 // (route map #5): on until clicked again.
                 let pan_tip = format!("Drag inside a frame to move the picture in it, once it's zoomed or set to Fill frame (or hold {} while dragging). Click again to move frames.", if cfg!(target_os = "macos") { "Option" } else { "Alt" });
-                if ui.selectable_label(self.pan_tool, "✥ Move picture").on_hover_text(pan_tip).clicked() {
+                if ui.selectable_label(self.pan_tool, words[2]).on_hover_text(pan_tip).clicked() {
                     self.pan_tool = !self.pan_tool;
                 }
-                if ui.add_enabled(on && (l.crops() || l.focus != [0.5, 0.5]), egui::Button::new("Reset picture")).on_hover_text("This frame's picture back to Fit in frame, no zoom, centred. The frame and the rest of the scene stay as they are.").clicked() {
+                if ui.add_enabled(on && (l.crops() || l.focus != [0.5, 0.5]), egui::Button::new(words[3])).on_hover_text("This frame's picture back to Fit in frame, no zoom, centred. The frame and the rest of the scene stay as they are.").clicked() {
                     (l.fill, l.zoom, l.focus) = (false, 1.0, [0.5, 0.5]);
                     changed = true;
                 }
             });
-            if new_row[1] {
+            if !beside {
                 ui.end_row();
             }
             // Scene: its name, sound and what else it runs, and the scene
             // itself. (Its sources are frames: FRAME, below.)
-            measured[1] = tool_group(ui, "SCENE", |ui| {
+            tool_group(ui, (scene_step < 2).then_some("SCENE"), |ui| {
                 let mut name = match &self.scene_name_edit {
                     Some((of, text)) if *of == old_name => text.clone(),
                     _ => scene.name.clone(),
                 };
-                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(if ui.available_width() < 600.0 { 84.0 } else { 120.0 })).on_hover_text("The scene's name");
+                // (As wide as the name, as far as there's room.)
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let whole = ui.painter().layout_no_wrap(name.clone(), font, Color32::WHITE).size().x + 24.0;
+                let name_w = whole.max(120.0).min(name_room - gap).max(44.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(name_w - 8.0)).on_hover_text("The scene's name");
                 if r.changed() {
                     self.scene_name_edit = Some((old_name.clone(), name.clone()));
                 }
@@ -4397,33 +4432,47 @@ impl App {
                 // Scene audio (inputs it turns on or off) and Also run (its
                 // cues): the same menus as Scenes › Scenes.
                 changed |= crate::settings::scene_audio_menu(ui, &mut scene, &inputs);
-                changed |= crate::settings::scene_cues_menu(ui, &mut scene, &cue_suggestions);
-                fresh = crate::settings::new_scene_menu(ui, &self.cfg.sources, &self.scenes, true);
-                // From a layout: put its frames back (Undo brings the edit
-                // back).
-                if let Some(p) = scene.preset {
-                    let back = crate::scene::reset_layers(&scene, &self.cfg.sources);
-                    let differs = back.as_ref().is_some_and(|l| *l != scene.layers);
-                    let tip = crate::settings::reset_to_layout_tip(p, back.is_some(), differs, true);
-                    if ui.add_enabled(differs, egui::Button::new(crate::settings::RESET_TO_LAYOUT)).on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
-                        if let Some(layers) = back {
-                            scene.layers = layers;
-                            self.selected_layer = None;
-                            changed = true;
+                if scene_step < 2 {
+                    changed |= crate::settings::scene_cues_menu(ui, &mut scene, &cue_suggestions);
+                    fresh = crate::settings::new_scene_menu(ui, &self.cfg.sources, &self.scenes, true);
+                }
+                let mut rest = |ui: &mut egui::Ui| {
+                    if scene_step == 2 {
+                        changed |= crate::settings::scene_cues_menu(ui, &mut scene, &cue_suggestions);
+                        fresh = crate::settings::new_scene_menu(ui, &self.cfg.sources, &self.scenes, true);
+                        ui.separator();
+                    }
+                    // From a layout: put its frames back (Undo brings the edit
+                    // back).
+                    if let Some(p) = scene.preset {
+                        let back = crate::scene::reset_layers(&scene, &self.cfg.sources);
+                        let differs = back.as_ref().is_some_and(|l| *l != scene.layers);
+                        let tip = crate::settings::reset_to_layout_tip(p, back.is_some(), differs, true);
+                        if ui.add_enabled(differs, egui::Button::new(crate::settings::RESET_TO_LAYOUT)).on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
+                            if let Some(layers) = back {
+                                scene.layers = layers;
+                                self.selected_layer = None;
+                                changed = true;
+                            }
                         }
                     }
-                }
-                if ui.button("Duplicate").on_hover_text("A copy of this scene, to change").clicked() {
-                    let mut s = scene.clone();
-                    s.name = unique_name(&self.scenes, &format!("{} copy", scene.name));
-                    new_scene = Some(s);
-                }
-                if ui.add_enabled(self.scenes.len() > 1, egui::Button::new("Remove")).on_hover_text("Remove this scene: Undo brings it back (it asks first if something uses it or it's on air)").on_disabled_hover_text("The last scene can't go").clicked() {
-                    delete = true;
+                    if ui.button("Duplicate").on_hover_text("A copy of this scene, to change").clicked() {
+                        let mut s = scene.clone();
+                        s.name = unique_name(&self.scenes, &format!("{} copy", scene.name));
+                        new_scene = Some(s);
+                    }
+                    if ui.add_enabled(self.scenes.len() > 1, egui::Button::new("Remove")).on_hover_text("Remove this scene: Undo brings it back (it asks first if something uses it or it's on air)").on_disabled_hover_text("The last scene can't go").clicked() {
+                        delete = true;
+                    }
+                };
+                if scene_step == 0 {
+                    rest(ui);
+                } else {
+                    let r = ui.menu_button("⋯", rest).response;
+                    r.on_hover_text("More for this scene: duplicate it, remove it, put its layout back");
                 }
             });
         });
-        ui.ctx().data_mut(|d| d.insert_temp(widths_id, measured));
         // What the mouse does on the picture (scroll and double-click have
         // no button of their own).
         let alt = if cfg!(target_os = "macos") { "Option" } else { "Alt" };
@@ -4433,13 +4482,20 @@ impl App {
         } else {
             format!("Drag a frame to move it, or arrow keys for a pixel (Shift: 10) · corner to resize (Shift keeps shape), or {cmd}arrows · Tab for the next frame · {cmd}drag doesn't snap · scroll to zoom · double-click to fit or fill · right-click, or drag a source onto it, to swap the source · ✥ or {alt}-drag moves the picture · Esc when done")
         };
+        // (With no room for all of it: as much of the everyday part as fits,
+        // whole words, and all of it on hover.)
+        let short_hints: &[&str] = if self.pan_tool { &["Drag inside a frame to move its picture · scroll to zoom"] } else { &["Drag to move · corner to resize · scroll to zoom · double-click to fit or fill · right-click to swap the source", "Drag to move · corner to resize · scroll to zoom", "Drag to move · scroll to zoom"] };
         // One line, always as tall: FRAME with Add source, and beside it
         // Remove and the rest when a frame is selected, then what the mouse
         // does. (Its height never changes, so the picture doesn't move under
         // the mouse as you pick a frame.)
         ui.horizontal(|ui| {
             ui.set_min_height(26.0);
-            ui.label(RichText::new("FRAME").color(TEXT_DIM()).size(TEXT_SMALL).strong());
+            // (Narrow: To front and Whole screen are under ⋯, then Remove too.)
+            let (few, fewer) = (ui.available_width() < 545.0, ui.available_width() < 370.0);
+            if !fewer {
+                ui.label(RichText::new("FRAME").color(TEXT_DIM()).size(TEXT_SMALL).strong());
+            }
             // A source's frame (each source once per scene: the program
             // has one picture of each).
             egui::ComboBox::from_id_salt("add_layer").selected_text("Add source").show_ui(ui, |ui| {
@@ -4454,22 +4510,18 @@ impl App {
             .response
             .on_hover_text("A new frame in this scene, showing the source you pick");
             if let Some(i) = sel {
-                if ui.button("Remove").on_hover_text("Take this frame (and its source) out of the scene").clicked() {
-                    scene.layers.remove(i);
-                    self.selected_layer = None;
-                    changed = true;
-                } else {
-                    if ui.button("To front").on_hover_text("In front of the other frames").clicked() {
-                        let l = scene.layers.remove(i);
-                        scene.layers.push(l);
-                        self.selected_layer = Some(scene.layers.len() - 1);
-                        changed = true;
+                // What the three buttons do, here or under ⋯ (1: Remove, 2: To
+                // front, 3: Whole screen).
+                let mut act = 0;
+                let buttons = |ui: &mut egui::Ui, which: std::ops::RangeInclusive<usize>, act: &mut i32| {
+                    for (k, label, tip) in [(1, "Remove", "Take this frame (and its source) out of the scene"), (2, "To front", "In front of the other frames"), (3, "Whole screen", "Make this frame cover the whole program picture")] {
+                        if which.contains(&k) && ui.button(label).on_hover_text(tip).clicked() {
+                            *act = k as i32;
+                        }
                     }
-                    if ui.button("Whole screen").on_hover_text("Make this frame cover the whole program picture").clicked() {
-                        let l = &mut scene.layers[self.selected_layer.unwrap_or(i)];
-                        (l.x, l.y, l.w, l.h) = (0.0, 0.0, 1.0, 1.0);
-                        changed = true;
-                    }
+                };
+                buttons(ui, if fewer { 0..=0 } else if few { 1..=1 } else { 1..=3 }, &mut act);
+                {
                     // Another source in this frame (trading places with
                     // it if it's in the scene already).
                     let at = self.selected_layer.unwrap_or(i);
@@ -4491,6 +4543,13 @@ impl App {
                     let more = ui.button("⋯");
                     let mut pressed = false;
                     egui::Popup::menu(&more).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                        if few {
+                            buttons(ui, if fewer { 1..=3 } else { 2..=3 }, &mut act);
+                            if act != 0 {
+                                ui.close();
+                            }
+                            ui.separator();
+                        }
                         if !inline {
                             ui.label(RichText::new("Place and size, in pixels").strong());
                             ui.horizontal(|ui| measured_as = measure_boxes(ui, (&old_name, at), &mut scene.layers[at], &name, canvas));
@@ -4502,13 +4561,35 @@ impl App {
                     share = pressed.then(|| scene.layers[at]);
                     changed |= measured_as.is_some();
                 }
+                match act {
+                    1 => {
+                        scene.layers.remove(i);
+                        self.selected_layer = None;
+                        changed = true;
+                    }
+                    2 => {
+                        let l = scene.layers.remove(i);
+                        scene.layers.push(l);
+                        self.selected_layer = Some(scene.layers.len() - 1);
+                        changed = true;
+                    }
+                    3 => {
+                        let l = &mut scene.layers[i];
+                        (l.x, l.y, l.w, l.h) = (0.0, 0.0, 1.0, 1.0);
+                        changed = true;
+                    }
+                    _ => {}
+                }
                 ui.add_space(6.0);
             } else {
                 ui.add_space(6.0);
             }
-            // (With no room for its first words: a "?" to hover.)
-            let short = if ui.available_width() < 40.0 { "?" } else { hint.as_str() };
-            ui.add(egui::Label::new(RichText::new(short).color(TEXT_DIM()).size(TEXT_SMALL)).truncate()).on_hover_text(&hint);
+            let room = ui.available_width();
+            let fits = |t: &&str| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(TEXT_SMALL), Color32::WHITE).size().x <= room;
+            let short = std::iter::once(hint.as_str()).chain(short_hints.iter().copied()).chain(["? Mouse and keys", "?"]).find(fits);
+            if let Some(short) = short {
+                ui.add(egui::Label::new(RichText::new(short).color(TEXT_DIM()).size(TEXT_SMALL)).truncate()).on_hover_text(&hint);
+            }
         });
         if let Some(n) = rename_clash {
             self.toast(format!("There's already a scene called {n}"), true);
@@ -8256,17 +8337,25 @@ fn moved_to(from: usize, to: usize, n: usize) -> Option<usize> {
     (to != from).then_some(to)
 }
 
-/// A labelled group of tools on the edit bar ("FRAME", "SCENE").
-/// Wraps inside when the window is too narrow for it; its width.
-fn tool_group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) -> f32 {
-    let r = egui::Frame::new().stroke(Stroke::new(1.0, theme::legacy(Color32::from_rgb(52, 58, 70), LINE()))).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-        ui.set_max_width(ui.available_width() - 18.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(title).color(TEXT_DIM()).size(TEXT_SMALL).strong());
+/// The edit bar's groups: as tall as a button, the zoom's box (with the gap
+/// after it), what a group's outline and margins add, and the least the
+/// scene's name gets.
+const TOOL_HEIGHT: f32 = 26.0;
+const ZOOM_BOX: f32 = 54.0;
+const TOOL_GROUP_SIDES: f32 = 8.0;
+const NAME_LEAST: f32 = 92.0;
+
+/// A group of tools on the edit bar ("PICTURE", "SCENE"), on one line.
+fn tool_group(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new().stroke(Stroke::new(1.0, theme::legacy(Color32::from_rgb(52, 58, 70), LINE()))).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(TOOL_HEIGHT);
+            if let Some(title) = title {
+                ui.label(RichText::new(title).color(TEXT_DIM()).size(TEXT_SMALL).strong());
+            }
             add(ui);
         });
     });
-    r.response.rect.width()
 }
 
 fn unique_name(scenes: &[Scene], base: &str) -> String {
