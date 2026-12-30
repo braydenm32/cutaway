@@ -52,8 +52,10 @@
   so your scenes and keys still point at them. The guests panel says
   "reconnecting…" beside their name, and their spot shows it too until
   they're back, and then a message says that too. After two minutes without them the spot goes back to waiting,
-  but their page keeps trying. A screen they were sharing comes back too. If
-  they reload the page instead, they press **Join** again.
+  but their page keeps trying for ten minutes. Then it turns their camera and
+  microphone off and asks them to press **Join again**, so a laptop shut after
+  one show never joins the next by itself. A screen they were sharing comes
+  back too. If they reload the page instead, they press **Join** again.
 - **One device at a time:** each link is for one guest on one device. If they
   join on another (their phone instead of the laptop, say), the newer one
   takes over, and the first page says so and stops, with a button to use it
@@ -68,6 +70,9 @@
   press **Join with voice only**. Their spot then shows their name in place of
   a picture, in scenes and in their own recorded file. If they find a camera
   later, they pick it under **Camera & mic**.
+- **Nothing before Join:** opening the page, or pressing **Join again**, only
+  shows guests their own camera. Nothing of them is recorded or sent to the
+  show until they press **Join**.
 
 - **Their ON AIR light:** a guest's page says **ON THE SHOW** in green while
   they're connected, and a big red **ON AIR**, with a red frame round their
@@ -129,7 +134,7 @@
   after the computer: renaming it in Tailscale changes the links.
 - **Your own address:** instead of the tunnel, choose **my own https://
   address** and forward it to the guest port (8792); browsers only allow the
-  camera on https pages.
+  camera on https pages (on an `http://` link, the guest's page says so).
 - **Echo:** ask guests to wear headphones; their browser's echo cancellation
   handles the rest.
 - **Backup recordings:** tick **Backup recordings** and, while you record,

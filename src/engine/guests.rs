@@ -2988,6 +2988,18 @@ mod tests {
         drop(running);
     }
 
+    /// The pages' own code: nothing of a guest recorded or sent before they
+    /// press Join, and no getting back for ever. (It needs Node; without it
+    /// this says so and passes.)
+    #[test]
+    fn the_guest_pages_do_as_theyre_told() {
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/guest_page.js");
+        match std::process::Command::new("node").arg(script).output() {
+            Ok(o) => assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
+            Err(e) => eprintln!("the guest pages weren't tested: no Node here ({e})"),
+        }
+    }
+
     /// Backup recordings: pieces arrive in order into the take's Guests
     /// folder, repeats are ignored, and it's only taken while it should be.
     #[test]

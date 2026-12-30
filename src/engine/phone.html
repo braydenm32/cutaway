@@ -76,7 +76,13 @@ async function load() {
   $('name').textContent = info.slot || 'Phone camera';
   document.title = (info.slot || 'Phone camera') + ' · Cutaway';
   try { $('quality').value = localStorage.getItem('cutaway_phone_quality') || '1080'; } catch (e) {}
+  // (Without https, a browser hides the camera altogether.)
+  if (!window.isSecureContext) { pill('Can\'t send', 'warn'); say('This link has to start with https:// before a browser lets it use the camera. Check the address in Cutaway\'s guest settings, then scan the code again.'); notYet(); $('go').hidden = true; return; }
   if (!navigator.mediaDevices || !window.RTCPeerConnection) { pill('Can\'t send', 'warn'); say('This browser can\'t send video. Use Safari on iPhone or Chrome on Android.'); return; }
+  // It was put off before the page reloaded (phones do that to old pages by
+  // themselves): it stays off, camera and all, until the button's pressed.
+  const why = wasPutOff();
+  if (why) { putOff(why); notYet(); return; }
   try { await openCamera(); } catch (e) { pill('No camera', 'warn'); say('Allow the camera to use this phone (' + e.message + ').'); return; }
   await listCameras();
   // Cutaway takes H.264 (Safari, and Chrome on phones, send it).
@@ -85,6 +91,9 @@ async function load() {
   if (!h264) { cantSend(); return; }
   connect();
 }
+
+// The camera hasn't been opened, so there's nothing to choose from.
+function notYet() { $('cam').hidden = $('flip').hidden = $('quality').hidden = true; }
 
 function cantSend() {
   wanted = false;
@@ -121,6 +130,7 @@ async function listCameras() {
   if (cur) sel.value = cur;
   sel.hidden = devs.length < 2;
   $('flip').hidden = devs.length < 2;
+  $('quality').hidden = false;
 }
 
 function tune(sender) {
@@ -198,6 +208,7 @@ async function connect() {
 // other off for ever. A press on the button puts it back on.
 function putOff(why) {
   wanted = been = false;
+  try { sessionStorage.setItem('cutaway_off_' + id, why); } catch (e) {}
   clearTimeout(retry);
   if (pc) { pc.close(); pc = null; }
   connNo = null;
@@ -209,6 +220,8 @@ function putOff(why) {
   clearTimeout(hideAt);
   $('bar').classList.remove('hide'); $('top').classList.remove('hide');
 }
+
+function wasPutOff() { try { return sessionStorage.getItem('cutaway_off_' + id); } catch (e) { return null; } }
 
 // The red light: whether this phone's picture is in the program. The show
 // answers as soon as that changes (or after a while, and it's asked again).
@@ -294,7 +307,7 @@ function orientation() {
   const t = stream && stream.getVideoTracks()[0];
   const s = t ? t.getSettings() : {};
   const tall = s.width && s.height ? s.height > s.width : innerHeight > innerWidth;
-  $('turn').hidden = !tall;
+  $('turn').hidden = !stream || !tall;
 }
 
 let hideAt = null;
@@ -307,8 +320,9 @@ function showBar() {
 $('view').onclick = showBar;
 $('go').onclick = () => {
   if (wanted) { stop(); return; }
+  try { sessionStorage.removeItem('cutaway_off_' + id); } catch (e) {}
   wanted = true; say(''); $('go').textContent = 'Stop'; $('go').className = 'stop';
-  (stream && stream.getVideoTracks()[0].readyState === 'live' ? Promise.resolve() : openCamera()).then(connect).catch(e => say(e.message));
+  (stream && stream.getVideoTracks()[0].readyState === 'live' ? Promise.resolve() : openCamera().then(listCameras)).then(connect).catch(e => say(e.message));
 };
 $('cam').onchange = () => openCamera().catch(e => say(e.message));
 $('flip').onclick = () => {
