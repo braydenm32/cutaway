@@ -62,8 +62,10 @@ fn only_an_installer(flags: u32, shutting_down: bool) -> bool {
 
 unsafe extern "system" fn answer(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        // Yes, straight away: the show carries on until it's certain
-        // (another program may still call the shutdown off).
+        // Yes, straight away. Nothing is stopped yet, but a program that says
+        // yes is told to end next, before the other programs are asked: if one
+        // of those then calls the shutdown off, Cutaway has already saved and
+        // closed.
         WM_QUERYENDSESSION => {
             hold(window);
             LRESULT(1)

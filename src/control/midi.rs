@@ -268,7 +268,12 @@ mod imp {
                     if stopped.try_recv() == Err(crossbeam_channel::TryRecvError::Disconnected) {
                         return;
                     }
-                    opener.look(&mut open);
+                    // (A controller can answer oddly while it's being pulled
+                    // out; the next look tries again.)
+                    let _ = crate::util::guard("Looking for MIDI controllers", || {
+                        opener.look(&mut open);
+                        Ok(())
+                    });
                 }
             })?;
             Ok(Midi { open, stop: Some(stop), shared })
