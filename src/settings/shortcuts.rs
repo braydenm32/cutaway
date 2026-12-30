@@ -3,13 +3,90 @@
 
 use super::*;
 use crate::config::CustomKey;
-use crate::control::shortcuts::{builtin_keys, capture_problem, cheat_sheet, is_modifier, Builtin, KeyCombo, Keymap, MAC_FN_KEYS};
+use crate::control::shortcuts::{builtin_keys, capture_problem, cheat_sheet, command_problem, is_modifier, Builtin, KeyCombo, Keymap, MAC_FN_KEYS};
 
 /// The shortcut waiting for a key press.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum KeyCapture {
     Builtin(Builtin),
     Custom(usize),
+}
+
+/// What a key or a MIDI pad does: picked from the list of what this show has,
+/// or "Type a command…", which opens the box below it (`command_box`).
+/// `row` is its table and place there; `typing` is the one being typed.
+pub(super) fn command_picker(ui: &mut egui::Ui, row: (&'static str, usize), command: &mut String, list: &[(String, String)], faders: &[(String, String)], typing: &mut Option<(&'static str, usize)>, width: f32, most: f32) {
+    let shown = if command_typed(row, command, list, faders, typing) {
+        "Type a command".to_string()
+    } else {
+        list.iter().chain(faders).find(|c| c.0 == *command).map(|c| c.1.clone()).unwrap_or_else(|| "choose…".into())
+    };
+    dropdown(ui, row, &shown, width, most, |ui| {
+        // (First, so it isn't at the end of a long list.)
+        if ui.selectable_label(shown == "Type a command", "Type a command…").clicked() {
+            *typing = Some(row);
+            // (Asked for until it has it: the list gives its button the keyboard
+            // back as it closes, and letters typed then would press shortcuts.)
+            ui.data_mut(|d| d.insert_temp(command_box_id(row), true));
+        }
+        ui.separator();
+        for (n, part) in [list, faders].into_iter().enumerate() {
+            if n > 0 && !part.is_empty() {
+                ui.separator();
+            }
+            for (code, text) in part {
+                if ui.selectable_value(command, code.clone(), text).clicked() {
+                    *typing = None;
+                }
+            }
+        }
+    });
+}
+
+/// Whether this row's command is in its box: it's being typed, or it isn't one
+/// the list has.
+fn command_typed(row: (&'static str, usize), command: &str, list: &[(String, String)], faders: &[(String, String)], typing: &Option<(&'static str, usize)>) -> bool {
+    *typing == Some(row) || !(command.is_empty() || list.iter().chain(faders).any(|c| c.0 == command))
+}
+
+fn command_box_id(row: (&'static str, usize)) -> egui::Id {
+    egui::Id::unique(("command_box", row))
+}
+
+/// The box a command is typed in, with what it does (or why it isn't a
+/// command) said below as it's typed, and where the whole list is. A row of its
+/// own under the picker's; `before` is how many cells of the table come first.
+/// Says whether it was shown.
+pub(super) fn command_box(ui: &mut egui::Ui, row: (&'static str, usize), before: usize, command: &mut String, list: &[(String, String)], faders: &[(String, String)], typing: &mut Option<(&'static str, usize)>, width: f32) -> bool {
+    if !command_typed(row, command, list, faders, typing) {
+        return false;
+    }
+    for _ in 0..before {
+        ui.label("");
+    }
+    ui.vertical(|ui| {
+        let r = ui.add(egui::TextEdit::singleline(command).id(command_box_id(row)).desired_width(width).font(egui::TextStyle::Monospace).hint_text("scene:2"));
+        if ui.data(|d| d.get_temp(command_box_id(row)) == Some(true)) {
+            if r.has_focus() {
+                ui.data_mut(|d| d.remove_temp::<bool>(command_box_id(row)));
+            } else {
+                r.request_focus();
+            }
+        }
+        // (So the box stays while the words in it match the list for a moment.)
+        if r.has_focus() {
+            *typing = Some(row);
+        }
+        let says = match crate::control::check_typed(command, list, !faders.is_empty()) {
+            Ok(what) => RichText::new(what).color(TEXT_DIM()),
+            Err(_) if command.trim().is_empty() => RichText::new("Type a command, such as scene:2 or clip:45.").color(TEXT_DIM()),
+            Err(e) => RichText::new(format!("⚠ {e}")).color(AMBER()),
+        };
+        ui.add(egui::Label::new(says.size(TEXT_BODY)).wrap());
+        ui.hyperlink_to(RichText::new("See every command in the manual").size(TEXT_BODY), crate::net::update::manual_url("control.md#every-command"));
+    });
+    ui.end_row();
+    true
 }
 
 impl SettingsUi {
@@ -66,7 +143,10 @@ impl SettingsUi {
         }
         let map = Keymap::new(&self.draft.keys);
         // Problems with a key show on its row too (below); all of them here.
-        for p in &map.problems {
+        // (Not the one being typed: a line coming and going up here would move
+        // the box under your hands.)
+        let typed = self.typing_command.and_then(|(_, i)| self.draft.keys.custom.get(i)).and_then(|k| command_problem(&k.key, &k.command));
+        for p in map.problems.iter().filter(|p| typed.as_ref() != Some(p)) {
             ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
         }
 
@@ -121,7 +201,7 @@ impl SettingsUi {
         let mut remove = None;
         let mut add = false;
         if self.draft.keys.custom.is_empty() {
-            hint(ui, "None yet. Add one to put any command on a key: a scene, a graphic, a sound pad, a macro, a camera move, a lower third…");
+            hint(ui, "None yet. Add one to put any command on a key: a scene, a graphic, a sound pad, a macro, a camera move… Choose it from the list, or type it.");
         }
         egui::Grid::new("custom_keys").num_columns(3).spacing(TABLE_GAP).show(ui, |ui| {
             for (i, k) in self.draft.keys.custom.iter_mut().enumerate() {
@@ -137,20 +217,21 @@ impl SettingsUi {
                     r.surrender_focus();
                 }
                 let combo = KeyCombo::parse(&k.key);
-                let shown = commands.iter().find(|c| c.0 == k.command).map(|c| c.1.clone()).unwrap_or_else(|| if k.command.is_empty() { "choose…".into() } else { k.command.clone() });
-                dropdown(ui, ("key_action", i), &shown, 280.0, 480.0, |ui| {
-                    for (code, text) in &commands {
-                        ui.selectable_value(&mut k.command, code.clone(), text);
-                    }
-                });
+                // (As it was when the problems were listed, before it's typed in.)
+                let said = command_problem(&k.key, &k.command);
+                let row = ("key_action", i);
+                command_picker(ui, row, &mut k.command, &commands, &[], &mut self.typing_command, 280.0, 480.0);
                 if row_buttons(ui, i, 0, false) == Some(RowEdit::Remove) {
                     remove = Some(i);
                 }
                 ui.end_row();
+                let boxed = command_box(ui, row, 1, &mut k.command, &commands, &[], &mut self.typing_command, 280.0);
+                // (What's wrong with a typed command is said under its box.)
+                let said = said.filter(|_| boxed);
                 // Its problem (two jobs on one key, a key the numbered
                 // shortcuts use, a command Cutaway doesn't know) on its row.
                 let mine: Vec<&String> = match combo {
-                    Some(c) => map.problems.iter().filter(|p| p.starts_with(&c.label())).collect(),
+                    Some(c) => map.problems.iter().filter(|p| p.starts_with(&c.label()) && said.as_ref() != Some(p)).collect(),
                     None => map.problems.iter().filter(|p| p.starts_with(&format!("Shortcut {}:", i + 1))).collect(),
                 };
                 let taking: Vec<&str> = combo.map(|c| map.taken.iter().filter(|(_, t)| *t == c).map(|(b, _)| b.describe()).collect()).unwrap_or_default();
@@ -174,6 +255,7 @@ impl SettingsUi {
         if let Some(i) = remove {
             self.draft.keys.custom.remove(i);
             self.key_capture = None;
+            self.typing_command = None;
         }
         ui.horizontal(|ui| {
             if ui.button("＋ Add a shortcut").clicked() {

@@ -711,7 +711,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
 - **Keyboard** shortcuts for everything you do during a show. Move any of
   them to another key or turn one off, and add your own keys for any
   command (a scene, a graphic, a pad, a macro, a camera move) in
-  **More › Remote control › Shortcuts**. A key you pick wins over a built-in
+  **More › Remote control › Shortcuts**: choose it from the list, or pick
+  **Type a command…** and type [any command](control.md#every-command). A key you pick wins over a built-in
   one (the built-in's row then shows its key struck through, "taken by your
   own shortcut"), mistakes like a key given two jobs are flagged on the row
   they belong to as you go. On a Mac, Control isn't used for shortcuts (⌘, ⇧ and ⌥ are),

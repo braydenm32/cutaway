@@ -38,7 +38,7 @@ dials and the Stream Deck app's virtual decks).
 | Talkback | your mic in the presenters' ears | while held (or press on, press off) |
 | Clip | save the last few seconds as a clip | while recording; the length is Cutaway's setting or the key's own |
 | Timer | start/pause, reset, start, pause or stop a countdown or stopwatch | shows its time |
-| Guest | a remote guest spot: show them full screen or in preview | green with their name when they're on; the border shows the tally |
+| Guest | a remote guest: show them full screen or in preview. The key keeps to that guest when the list of guests, shared screens and phones changes | green with their name when they're on; the border shows the tally |
 | Fade to Black | hold a second to fade the program (picture and sound) to black; a press fades back up | "BLACK" with an amber edge while it's black |
 | Instant Replay | play the last few seconds again (slow motion if set) while recording | red while it plays; press again to stop |
 | Macro | run one of Cutaway's macros | the macro's colour and name |
@@ -47,6 +47,18 @@ dials and the Stream Deck app's virtual decks).
 | Viewer Comment | show the next chat comment, or hide it | amber while one's on screen, with how many are waiting |
 | Rundown | next segment, previous, or stop | the next key shows this segment's time left (an amber edge when over) and what's next |
 | Command | any Cutaway command | e.g. `preview:2`, `graphic:Logo:on`, `gain:Mic:-6` |
+
+Long scene and source names take two lines.
+
+In a Multi Action nothing can be held (the Stream Deck app sends each press
+and release together), so there a key that needs a hold works straight away:
+Record stops, Go Live starts or ends the stream, Fade to Black goes to black
+and a mic turns off. Talkback turns on, and off the next time; a "while held"
+pad plays to its end.
+
+Guest keys set up before plugins kept to a guest had a place in the list
+instead. The first time one connects to a Cutaway that says who each guest is,
+it keeps to whoever is in that place from then on.
 
 Live pictures refresh once a second by default (choose Smooth (twice a second), Slow or Off
 in any key's settings).
@@ -72,6 +84,7 @@ python3 make_icons.py                       # redraw the icons (the plugin icon 
 npx @elgato/cli validate app.cutaway.streamdeck.sdPlugin
 ./pack.sh   # → Cutaway.streamDeckPlugin (a test checks it matches the folder)
 node test/mock-streamdeck.js 127.0.0.1:8790 1234       # end-to-end test against a running Cutaway
+node test/keys.js                                      # Guest keys and Multi Actions, with a stand-in for Cutaway
 ```
 
 The test stands in for the Stream Deck app: it takes scene 2, starts a

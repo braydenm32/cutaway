@@ -50,8 +50,10 @@ one isn't up. Along the bottom, above the tabs: **Names**, **◆ Marker** and
 once in More › Remote control › Phone remote → **Quick marker names**; Good, Retake
 and Cut here to start with): one tap adds a marker with that name, so you
 don't type mid-show. On a short screen (a phone on its side) the bars and
-the picture get smaller, and the top scrolls away with the page; a long
-status list or pre-show check scrolls inside its box.
+the picture get smaller; a long status list or pre-show check scrolls inside
+its box. With the phone or tablet on its side, the picture, **TAKE** and
+**CUT** stay on the left while the scenes scroll on the right, so TAKE is
+always on screen.
 
 Taps you can't take back need a one-second hold (a fill grows across the
 button, and letting go sooner only says **Hold to…**): stopping the recording,
@@ -109,7 +111,9 @@ fetches the show and reconnects straight away.
   the pre-show check while it's open, recent viewer comments), `/api/program.jpg`
   (the program picture), `/api/tally/<n>` (`program`, `preview` or `off`),
   `/api/key/scene/<n>.png` and `/api/key/source/<n>.png` (key pictures with
-  tally, `?size=144`).
+  tally, `?size=144`; a long name takes two lines). Each remote guest in
+  `/api/state` has an `id` that stays the same while their link does, so a
+  key or script can keep to a person when the list changes.
   In `/api/state` and the WebSocket, the recording and live times, the
   rundown's elapsed time and a media player's position are whole seconds, and
   a pad's progress is in whole percents, so the state only changes when
@@ -142,6 +146,18 @@ to always take, preview or cut; **Preview** and **Back** keys turn Preview
 mode on and off and go back to the last scene; a **Marker** key can carry a
 name (one of your quick marker names).
 
+A **Guest** key keeps to its guest: adding, removing or renaming other
+guests, shared screens or phone cameras doesn't move it to someone else. Pick
+the guest by name in the key's settings. If you make that guest a new link, the
+key finds them by the name. (Guest keys set up with an older plugin went by
+place in the list. The first time they connect to this version they keep to whoever is
+in that place, so check them once.)
+
+In a **Multi Action** nothing can be held, so a key that needs a hold works
+straight away there: Record stops a recording, Go Live goes live or ends the
+stream, Fade to Black goes to black, and a mic turns off. Talkback turns on, and off the next
+time. A "while held" pad plays to its end.
+
 ### OSC
 
 Turn on **OSC** in More › Remote control › OSC and MIDI (UDP port 8791). At first
@@ -156,16 +172,26 @@ Addresses follow the commands (the `/cutaway` prefix is optional):
 | `/cutaway/scene/2` or `/cutaway/scene "Host"` | Take a scene |
 | `/cutaway/preview/2`, `/cutaway/take`, `/cutaway/cut` | Preview / take / cut |
 | `/cutaway/record 1`, `/cutaway/live 0`, `/cutaway/talkback 1` | On / off (no argument = toggle); a button sending 1 then 0 holds talkback |
+| `/cutaway/ftb/on`, `/cutaway/ftb/off` | To black, and back up. Each does the same thing however often it's sent |
+| `/cutaway/ftb` | Fade to black or back, whichever it isn't now. A button's 0 (letting go) does nothing |
 | `/cutaway/graphic/1`, `/cutaway/audio/Mic 0` | Graphics, inputs |
 | `/cutaway/fader/Mic 0.8` | An input's level from a fader (0…1) |
 | `/cutaway/gain/Mic -6` | An input's level in dB |
 
 Set **Send state to** and Cutaway sends `/cutaway/program`, `/preview`,
 `/record`, `/live`, `/tally/N`, `/scene/N`, `/graphic/N`, `/audio/N`,
-`/level/N` and the clocks as they change (and everything every 5 seconds),
+`/level/N`, `/ftb` and the clocks as they change (and everything every 5 seconds),
 for button feedback. `/live` is on from Go live; `/stream` says how it's
 really going, as the phone does (`connecting`, `live`, `trouble` while some
 destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
+While it's black, `/ftb` and `/ftb/on` are 1 and `/ftb/off` is 0, so each
+button of a pair can light by itself.
+
+### Every command
+
+These work everywhere commands do: your own keys, MIDI pads, macros, cues, a
+Stream Deck **Command** key, web addresses and OSC. When you type one in
+Settings, Cutaway says below the box what it does, or what's wrong with it.
 
 | Command | Does |
 |---|---|
@@ -236,7 +262,8 @@ it's taken: by hand, from a controller, or by automatic switching.
 
 **MIDI** (macOS and Windows): pick the controller (it stays picked on this
 computer whichever show is open; the mappings go with the show), then **＋ Add a mapping**, press
-**Learn** and hit the pad, key or fader. Pads can run any command above
+**Learn** and hit the pad, key or fader. Choose what it does from the list, or
+pick **Type a command…** and type [any command above](#every-command)
 (a "while held" sound pad or `talkback:on` stops when you let go);
 faders (CC) can set an input's level. Pads light up for the scene on air, the
 one in preview, recording, live, auto, graphics and inputs that are on. A

@@ -150,6 +150,13 @@ pub fn numbered_combo(combo: KeyCombo, physical: Option<Key>) -> KeyCombo {
     }
 }
 
+/// What a held key is remembered by, so letting it go is noticed: its place
+/// on the keyboard, not what it types, which changes if Shift is let go
+/// first (Shift+/ goes down as "?" and comes up as "/").
+pub fn held_place(key: Key, physical: Option<Key>) -> Key {
+    physical.unwrap_or(key)
+}
+
 /// Keys egui names after the symbol they type.
 fn is_symbol(key: Key) -> bool {
     use Key::*;
@@ -378,8 +385,8 @@ impl Keymap {
                 map.problems.push(format!("Shortcut {}: \"{}\" isn't a key Cutaway knows", i + 1, k.key));
                 continue;
             };
-            if let Err(e) = Action::parse(&k.command) {
-                map.problems.push(format!("{}: {e}", combo.label()));
+            if let Some(p) = command_problem(&k.key, &k.command) {
+                map.problems.push(p);
                 continue;
             }
             add(&mut map, combo, Binding::Command(k.command.trim().to_string()), format!("\"{}\"", k.command.trim()));
@@ -489,9 +496,17 @@ pub fn capture_problem(m: Modifiers) -> Option<&'static str> {
     (cfg!(target_os = "macos") && m.ctrl && !m.command).then_some("Control isn't used for shortcuts on a Mac: use ⌘, ⇧ or ⌥ with the key instead.")
 }
 
-/// A command in words, from the same list Settings offers.
+/// What's wrong with the command one of your own keys runs, as `Keymap::new`
+/// lists it.
+pub fn command_problem(key: &str, command: &str) -> Option<String> {
+    let e = Action::parse(command).err()?;
+    Some(format!("{}: {e}", KeyCombo::parse(key)?.label()))
+}
+
+/// A command in words, from the same list Settings offers. One that was
+/// typed says what it does.
 pub fn describe_command(cfg: &crate::config::Config, command: &str) -> String {
-    super::held_suggestions(cfg).into_iter().find(|(code, _)| code == command.trim()).map(|(_, words)| words).unwrap_or_else(|| command.trim().to_string())
+    super::held_suggestions(cfg).into_iter().find(|(code, _)| code == command.trim()).map(|(_, words)| words).or_else(|| Action::parse(command).ok().map(|a| a.describe())).unwrap_or_else(|| command.trim().to_string())
 }
 
 #[cfg(test)]
@@ -557,6 +572,15 @@ mod tests {
         assert_eq!(numbered_combo(KeyCombo::plain(Key::End), Some(Key::Num1)).key, Key::End);
         assert_eq!(numbered_combo(KeyCombo::plain(Key::ArrowLeft), Some(Key::Num4)).key, Key::ArrowLeft);
         assert_eq!(numbered_combo(KeyCombo::new(Key::Exclamationmark, shift), None).key, Key::Exclamationmark);
+    }
+
+    #[test]
+    fn a_held_key_is_let_go_even_if_shift_went_first() {
+        // Down with Shift ("?"), Shift let go, then up ("/").
+        assert_eq!(held_place(Key::Questionmark, Some(Key::Slash)), held_place(Key::Slash, Some(Key::Slash)));
+        // Another key coming up lets nothing go; no place known: what it types.
+        assert_ne!(held_place(Key::Questionmark, Some(Key::Slash)), held_place(Key::Period, Some(Key::Period)));
+        assert_eq!(held_place(Key::B, None), Key::B);
     }
 
     #[test]

@@ -269,6 +269,7 @@ impl SettingsUi {
                     ("/cutaway/scene/2", "take scene 2 (or /cutaway/scene \"Host\")"),
                     ("/cutaway/preview/2  ·  /cutaway/take  ·  /cutaway/cut", "preview, then take or cut"),
                     ("/cutaway/record 1  ·  /cutaway/record 0", "record on / off (no value toggles); also live, auto, captions"),
+                    ("/cutaway/ftb/on  ·  /cutaway/ftb/off", "fade to black / back up"),
                     ("/cutaway/graphic/1 1  ·  /cutaway/audio/2 0", "graphics and audio inputs on / off"),
                     ("/cutaway/fader/Mic 0.75  ·  /cutaway/gain/Mic -6", "input level from a fader (0–1) or in dB"),
                     ("/cutaway/marker \"Guest arrives\"  ·  /cutaway/source/3", "a marker; a source full screen"),
@@ -278,7 +279,7 @@ impl SettingsUi {
                         ui.label(RichText::new(what).size(TEXT_BODY).color(TEXT_DIM()));
                     });
                 }
-                hint(ui, "State goes back to the address above whenever it changes: /cutaway/scene/N and /cutaway/preview/N (1 or 0), /cutaway/record, /cutaway/live, /cutaway/graphic/N, /cutaway/audio/N, /cutaway/level/N (0–1), /cutaway/tally/N and more (see the manual: Remote control, Stream Deck, OSC and MIDI).");
+                hint(ui, "State goes back to the address above whenever it changes: /cutaway/scene/N and /cutaway/preview/N (1 or 0), /cutaway/record, /cutaway/live, /cutaway/graphic/N, /cutaway/audio/N, /cutaway/level/N (0–1), /cutaway/tally/N, /cutaway/ftb and more (see the manual: Remote control, Stream Deck, OSC and MIDI).");
             }
         });
         if !midi::available() {
@@ -318,6 +319,7 @@ impl SettingsUi {
             }
             ui.add_space(6.0);
             let commands = crate::control::held_suggestions(&self.draft);
+            let faders: Vec<(String, String)> = self.draft.audio.iter().map(|a| (format!("fader:{}", a.name), format!("Fader: {} level", a.name))).collect();
             let m = &mut self.draft.midi;
             let mut remove = None;
             // Learn: the next message received fills in the mapping.
@@ -334,30 +336,24 @@ impl SettingsUi {
                     if ui.add(egui::Button::selectable(learning, if learning { "press a pad…" } else { "Learn" })).clicked() {
                         self.learning = if learning { None } else { Some(i) };
                     }
-                    let shown = commands.iter().find(|c| c.0 == map.action).map(|c| c.1.clone()).unwrap_or_else(|| if map.action.is_empty() { "choose…".into() } else { map.action.clone() });
-                    dropdown(ui, ("map_action", i), &shown, 240.0, 360.0, |ui| {
-                        for (code, text) in &commands {
-                            ui.selectable_value(&mut map.action, code.clone(), text);
-                        }
-                        ui.separator();
-                        for a in &self.draft.audio {
-                            ui.selectable_value(&mut map.action, format!("fader:{}", a.name), format!("Fader: {} level", a.name));
-                        }
-                    });
+                    let row = ("map_action", i);
+                    shortcuts::command_picker(ui, row, &mut map.action, &commands, &faders, &mut self.typing_command, 240.0, 360.0);
                     if row_buttons(ui, i, 0, false) == Some(RowEdit::Remove) {
                         remove = Some(i);
                     }
                     ui.end_row();
+                    shortcuts::command_box(ui, row, 2, &mut map.action, &commands, &faders, &mut self.typing_command, 240.0);
                 }
             });
             if let Some(i) = remove {
                 m.mappings.remove(i);
+                self.typing_command = None;
             }
             if ui.button("＋ Add a mapping").clicked() {
                 m.mappings.push(MidiMapping::default());
                 self.learning = Some(m.mappings.len() - 1);
             }
-            hint(ui, "Press Learn, then the pad, key or fader. Faders (CC messages) can set an input's level.");
+            hint(ui, "Press Learn, then the pad, key or fader. Faders (CC messages) can set an input's level. Choose what it does from the list, or type a command.");
             if self.learning.is_some() {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             }

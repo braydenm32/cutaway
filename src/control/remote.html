@@ -16,7 +16,7 @@
              quiet outlines of the warning, REC and LIVE buttons; the hold-to-confirm
              fill; the small line on a sound pad. */
           --onfill:#e8eaf0; --ambertext:#f5a623; --warnline:#5a4520; --recline:#783038; --liveline:#6a2a48; --hold:#ffffff55; --padsmall:#fffb;
-          --bottom:0px; }
+          --top:0px; --bottom:0px; }
   /* A phone in light mode gets a light remote (the Cutaway window's own
      Appearance setting doesn't reach here: it's the phone's choice). Red is
      still on air, green preview, amber "check"; the picture and the meters
@@ -131,11 +131,12 @@
 
   /* ---- bottom: Names / Marker / Clip and the tab bar ---- */
   #bottom { position:fixed; left:0; right:0; bottom:0; z-index:5; background:var(--bg); border-top:1px solid var(--panel); padding-bottom:env(safe-area-inset-bottom); }
-  .actions { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; padding-top:8px; }
+  /* (The marker's is wider: ▾ sits beside it.) */
+  .actions { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(0,1fr); gap:8px; padding-top:8px; }
   .actions.two { grid-template-columns:repeat(2,1fr); }
-  .actions button { min-height:50px; font-weight:650; }
+  .actions button { min-height:50px; font-weight:650; white-space:nowrap; padding-left:3px; padding-right:3px; }
   .mk { display:flex; gap:4px; min-width:0; }
-  .mk #marker { flex:1 1 auto; min-width:0; white-space:nowrap; padding-left:6px; padding-right:6px; }
+  .mk #marker { flex:1 1 auto; min-width:0; }
   .mk #markmore { flex:0 0 44px; padding:10px 0; }
   #marks { display:flex; flex-wrap:wrap; gap:8px; padding-top:8px; }
   #marks button { flex:1 1 30%; min-height:44px; }
@@ -203,6 +204,42 @@
     .tabs button { min-height:42px; }
     .takerow button { min-height:44px; }
   }
+  /* A narrow phone: the whole of "REC 00:00:00" still fits its button. */
+  @media (max-width:359px) { .pill { font-size:13px; padding-left:6px; padding-right:6px; } .actions button { font-size:13px; } }
+
+  /* Held sideways (a phone or a tablet): the picture with TAKE and CUT under
+     it on the left, always on screen (the picture gives way, never TAKE), and
+     the scenes on the right, which scroll by themselves. */
+  @media (orientation:landscape) and (min-width:560px) {
+    #tab-scenes { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:12px; align-items:start; }
+    #airside { position:sticky; top:calc(var(--top) + 10px); display:flex; flex-direction:column; height:calc(100vh - var(--top) - var(--bottom) - 20px); height:calc(100dvh - var(--top) - var(--bottom) - 20px); }
+    #airside > * { flex:0 0 auto; }
+    #segline { order:1; }
+    #airside .monitor { flex:0 1 auto; min-height:0; max-height:none; width:100%; margin:0; }
+    #pickside .switchrow { margin-top:0; }
+    #pickside h2 { margin-top:12px; }
+    main { padding-bottom:calc(var(--bottom) + 10px); }
+  }
+  /* A phone on its side: one row at the top (the show, REC, LIVE) and one at
+     the bottom (the tabs, then Names, Marker and Clip). */
+  @media (orientation:landscape) and (min-width:560px) and (max-height:520px) {
+    #top { position:sticky; display:flex; flex-wrap:wrap; align-items:center; column-gap:10px; padding-top:max(4px,env(safe-area-inset-top)); padding-bottom:4px; max-height:50vh; overflow:auto; }
+    #top > * { flex:1 0 100%; }
+    #top .statusline { flex:1 1 0; min-width:0; }
+    #top .pills { flex:0 0 auto; grid-template-columns:150px 150px; margin-top:0; }
+    #top .sheet { max-height:30vh; }
+    .light { min-height:40px; }
+    #bottom { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.1fr); align-items:center; }
+    #marks { grid-row:1; grid-column:1 / -1; padding-top:4px; padding-bottom:0; }
+    #marks button { flex:1 1 auto; min-height:40px; }
+    #bottom .tabs { grid-row:2; grid-column:1; padding-left:max(4px,env(safe-area-inset-left)); }
+    #bottom .actions { grid-row:2; grid-column:2; gap:6px; padding-top:4px; padding-bottom:4px; padding-left:6px; }
+    .tabs button { min-height:46px; padding:8px 2px; }
+    .mk #markmore { flex-basis:36px; }
+    .tabs button.sel::after { left:20%; right:20%; }
+  }
+  /* (No room for the time left on the drive: tapping the light lists it.) */
+  @media (orientation:landscape) and (max-width:639px) and (max-height:520px) { .left { display:none; } .actions button { font-size:13px; } }
 </style>
 </head>
 <body>
@@ -224,6 +261,8 @@
 
 <main class="pad-x">
 <section id="tab-scenes">
+  <!-- (Side by side when the phone is on its side, one under the other upright.) -->
+  <div id="airside">
   <div class="monitor"><img id="program" alt=""><div class="tags"><span class="tag">ON AIR</span><span class="name" id="pname"></span></div><div class="cc" id="cc"></div></div>
   <button class="segline" id="segline" hidden></button>
   <!-- As on the desk: TAKE and CUT always mean the same (the scene in
@@ -231,6 +270,8 @@
   <div class="takerow">
     <button class="take" id="take">TAKE</button><button id="cut">CUT</button>
   </div>
+  </div>
+  <div id="pickside">
   <div class="switchrow">
     <button class="toggle" id="pvmode">Preview</button><button class="chip" id="trchip">Mix ▾</button><button id="swback">⟲ Back</button>
   </div>
@@ -244,6 +285,7 @@
       <button class="ftb" id="ftb">Fade to black</button>
     </div>
   </details>
+  </div>
 </section>
 
 <section id="tab-sound" hidden>
@@ -312,6 +354,12 @@ const q = new URLSearchParams(location.search);
 // Browser storage can be missing (private mode): the page works without it.
 function stored(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 function store(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+// A kept PIN that's refused is forgotten: trying two old ones on every load
+// would soon count as guessing, and Cutaway makes a guesser wait a minute.
+function forget(old) {
+  try { if (localStorage.getItem('cutaway_pin') === old) localStorage.removeItem('cutaway_pin'); } catch (e) {}
+  try { if ((document.cookie.match(/cutaway_pin=([^;]+)/) || [])[1] === old) document.cookie = 'cutaway_pin=; Path=/; Max-Age=0'; } catch (e) {}
+}
 let pin = q.get('pin') || stored('cutaway_pin') || '';
 const tallySource = q.get('tally');
 let state = null, imgBusy = false;
@@ -497,8 +545,13 @@ function selectTab(t) {
   refresh();
 }
 document.querySelectorAll('[data-tab]').forEach(b => onTap(b, () => selectTab(b.dataset.tab)));
-function measure() { document.documentElement.style.setProperty('--bottom', $('bottom').offsetHeight + 'px'); }
+function measure() {
+  document.documentElement.style.setProperty('--bottom', $('bottom').offsetHeight + 'px');
+  document.documentElement.style.setProperty('--top', $('top').offsetHeight + 'px');
+}
 window.addEventListener('resize', measure);
+// (The top grows and shrinks with what it has to say.)
+if (window.ResizeObserver) { const o = new ResizeObserver(measure); o.observe($('top')); o.observe($('bottom')); }
 
 // ---- fixed controls (made once, updated in place) ----
 // Each sends what it means (start, stop), never "toggle": a screen a
@@ -946,7 +999,8 @@ function renderTally() {
   // Nothing heard for a while: grey, never a red or green that may be old.
   if (document.body.classList.contains('stale')) { t.style.background = '#33373f'; $('tstate').textContent = 'No connection to Cutaway'; return; }
   const src = state.sources[parseInt(tallySource) - 1];
-  if (!src) { $('tname').textContent = 'No source ' + tallySource; return; }
+  // The source is gone: grey, never the red or green it had.
+  if (!src) { t.style.background = '#33373f'; $('tname').textContent = 'No source ' + tallySource; $('tstate').textContent = ''; return; }
   t.style.background = src.tally === 'program' ? '#e01020' : src.tally === 'preview' ? '#10a040' : '#111';
   $('tname').textContent = src.name;
   $('tstate').textContent = src.tally === 'program' ? 'ON AIR' : src.tally === 'preview' ? 'PREVIEW' : '';
@@ -963,6 +1017,7 @@ async function poll() {
     if (r.status === 401) {
       // An old link or home-screen icon: the PIN typed on this phone since
       // may be the right one, so try that before asking.
+      forget(pin);
       const saved = stored('cutaway_pin');
       if (!typed && saved && saved !== pin && pin === q.get('pin')) { pin = saved; return; }
       askPin(typed ? 'That PIN didn\'t work. The PIN is shown in Cutaway under More › Remote control.' : pin ? 'The PIN has changed. The new one is shown in Cutaway under More › Remote control.' : 'It\'s shown in Cutaway under More › Remote control.');

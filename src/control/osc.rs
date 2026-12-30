@@ -10,6 +10,7 @@
 //! /cutaway/source/2           source 2 full screen
 //! /cutaway/record 1|0         on / off (no value: toggle); also live, auto,
 //!                             captions, graphic/N, audio/N
+//! /cutaway/ftb/on  /cutaway/ftb/off    fade to black, and back up
 //! /cutaway/marker ["name"]    /cutaway/transition/mix
 //! /cutaway/gain/Mic -6.0      level in dB    /cutaway/fader/Mic 0.75 (0..1)
 //! /cutaway/media/Clips/next
@@ -235,6 +236,10 @@ pub fn state_messages(s: &ShowState) -> Vec<Message> {
         msg("/cutaway/live".into(), f(s.live)),
         msg("/cutaway/auto".into(), f(s.auto)),
         msg("/cutaway/captions".into(), f(s.captions)),
+        // (Each address's own button lights: black, or not.)
+        msg("/cutaway/ftb".into(), f(s.black)),
+        msg("/cutaway/ftb/on".into(), f(s.black)),
+        msg("/cutaway/ftb/off".into(), f(!s.black)),
         msg("/cutaway/transition".into(), Arg::Str(s.transition.clone())),
         msg("/cutaway/rec_time".into(), Arg::Str(if s.recording { clock(s.rec_seconds) } else { String::new() })),
         msg("/cutaway/live_time".into(), Arg::Str(if s.live { clock(s.live_seconds) } else { String::new() })),
@@ -447,6 +452,28 @@ mod tests {
         assert_eq!(cmd("/cutaway/pad/all/stop", off()), None);
         // A pad called "Stop" is a pad.
         assert_eq!(cmd("/cutaway/pad/Stop", on()), pad(Target::Name("Stop".into()), PadCmd::Press));
+    }
+
+    #[test]
+    fn black_on_and_black_off_have_addresses_of_their_own() {
+        let (one, zero) = (|| vec![Arg::Float(1.0)], || vec![Arg::Float(0.0)]);
+        // Sent twice, black on is still black. Letting go does nothing.
+        for (addr, does) in [("/cutaway/ftb/on", Toggle::On), ("/cutaway/ftb/off", Toggle::Off)] {
+            assert_eq!(cmd(addr, vec![]), Some(Action::Ftb(does.clone())));
+            assert_eq!(cmd(addr, one()), Some(Action::Ftb(does)));
+            assert_eq!(cmd(addr, zero()), None);
+        }
+        // The plain address as it always was: a push-button that sends 1 and
+        // then 0 fades to black on one press and back up on the next.
+        assert_eq!(cmd("/cutaway/ftb", one()), Some(Action::Ftb(Toggle::Toggle)));
+        assert_eq!(cmd("/cutaway/ftb", zero()), None);
+        assert_eq!(cmd("/cutaway/ftb", vec![]), Some(Action::Ftb(Toggle::Toggle)));
+        // Whether it's black goes back.
+        let says = |black: bool, addr: &str| state_messages(&ShowState { black, ..Default::default() }).into_iter().find(|m| m.addr == addr).map(|m| m.args);
+        for (addr, when) in [("/cutaway/ftb", true), ("/cutaway/ftb/on", true), ("/cutaway/ftb/off", false)] {
+            assert_eq!(says(when, addr), Some(one()), "{addr}");
+            assert_eq!(says(!when, addr), Some(zero()), "{addr}");
+        }
     }
 
     #[test]

@@ -437,6 +437,9 @@ pub struct RemoteServer {
 
 impl Drop for RemoteServer {
     fn drop(&mut self) {
+        // First, so a hold filed after the holds thread has ended is seen to
+        // be over by the request that filed it, which lets go itself.
+        self.shared.session.fetch_add(1, Ordering::SeqCst);
         self.stop.store(true, Ordering::Relaxed);
         self.shared.holds_changed.notify_all();
         // The accept below waits for a connection: make one.
@@ -654,6 +657,13 @@ fn handle(mut conn: TcpStream, sh: &RemoteShared, session: u64) -> std::io::Resu
     if !authed {
         return respond(&mut conn, "401 Unauthorized", "text/plain", b"PIN needed", "");
     }
+    // The remote was turned off (or the PIN changed) while this request was
+    // still arriving. Closed without an answer: "PIN needed" would have a
+    // page with the right PIN say it's wrong.
+    let over = || sh.session.load(Ordering::SeqCst) != session;
+    if over() {
+        return Ok(());
+    }
     if path == "/api/ws" {
         return match (upgrade, ws_key) {
             (true, Some(key)) => websocket(conn, &key, sh, session, param("mode").as_deref() == Some("tally")),
@@ -717,6 +727,13 @@ fn handle(mut conn: TcpStream, sh: &RemoteShared, session: u64) -> std::io::Resu
                 // (A page that says who it is gets its holds let go if it
                 // stops saying it's still holding.)
                 sh.note_hold(&param("who").unwrap_or_default(), &cmd);
+                // Turned off while it was being done: nobody watches the
+                // holds any more, and the page can't get through to let go.
+                if over() {
+                    if let Some(up) = let_go_of(&cmd.trim().to_ascii_lowercase()) {
+                        let _ = sh.run(&up);
+                    }
+                }
             }
             match result {
                 Ok(msg) => respond(&mut conn, "200 OK", "text/plain", msg.as_bytes(), ""),
@@ -1087,6 +1104,21 @@ mod tests {
         assert_eq!(who(mapped), "192.168.1.5".parse::<IpAddr>().unwrap());
     }
 
+    /// Both pages work in a browser that blocks storage, and forget a kept PIN
+    /// that's refused (two old ones on every load would soon be a lock-out).
+    #[test]
+    fn the_pages_guard_storage_and_forget_an_old_pin() {
+        for page in [PAGE, PROMPTER_PAGE] {
+            for line in page.lines().filter(|l| l.contains("localStorage.") || l.contains("document.cookie")) {
+                assert!(line.contains("try {"), "not guarded: {line}");
+            }
+            assert!(page.contains("forget(pin);") && page.contains("localStorage.removeItem('cutaway_pin')") | page.contains("localStorage.removeItem(\"cutaway_pin\")"));
+        }
+        // A tally light whose source has gone doesn't stay red or green.
+        let gone = PAGE.lines().find(|l| l.contains("'No source '")).unwrap();
+        assert!(gone.contains("style.background"), "{gone}");
+    }
+
     #[test]
     fn a_page_from_another_site_cant_guess_or_lock_out() {
         let (tx, _rx) = crossbeam_channel::unbounded::<Request>();
@@ -1135,6 +1167,14 @@ mod tests {
         seen
     }
 
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn ws_open(port: u16, pin: &str) -> TcpStream {
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -1181,8 +1221,8 @@ mod tests {
         sh.set_pin("2222");
         assert!(!ws_run(&mut c, "take"), "closed");
         assert_eq!(takes(), 1);
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(offs(), 1);
+        // (Let go on the connection's own thread, a moment after it closes.)
+        wait_for("the held talkback let go", || offs() == 1);
         assert!(get(port, "/api/state?pin=1111").0.contains("401"));
         // Turned off: the same, for a device with the right PIN, even one
         // that only listens, and for talkback held over plain HTTP.
@@ -1195,8 +1235,50 @@ mod tests {
         assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
         assert!(!ws_run(&mut c, "take"));
         assert_eq!(takes(), 2);
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(offs(), 2, "the held talkback is let go");
+        wait_for("the talkback held over plain HTTP let go", || offs() == 2);
+    }
+
+    #[test]
+    fn a_request_still_arriving_when_the_remote_is_turned_off_does_nothing() {
+        let (tx, rx) = crossbeam_channel::unbounded::<Request>();
+        let sh = RemoteShared::new(tx, Arc::new(|| {}));
+        let seen = answer_all(rx);
+        sh.set_pin("1111");
+        let port = crate::util::free_tcp_port();
+        let server = RemoteServer::start(port, sh.clone()).unwrap();
+        let mut slow = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        slow.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(slow, "GET /api/action?do=take&pin=11").unwrap();
+        // (Taken in turn: once this one is answered, the slow one is being read.)
+        assert!(get(port, "/api/action?do=marker&pin=1111").0.contains("200"));
+        drop(server);
+        let _ = write!(slow, "11 HTTP/1.1\r\nHost: x\r\n\r\n");
+        let mut answer = String::new();
+        let _ = slow.read_to_string(&mut answer);
+        assert_eq!(answer, "", "closed without an answer");
+        assert!(!seen.lock_ok().contains(&Action::Take), "{:?}", seen.lock_ok());
+    }
+
+    #[test]
+    fn talkback_pressed_as_the_remote_is_turned_off_is_let_go() {
+        let (tx, rx) = crossbeam_channel::unbounded::<Request>();
+        let sh = RemoteShared::new(tx, Arc::new(|| {}));
+        sh.set_pin("1111");
+        let port = crate::util::free_tcp_port();
+        let mut server = RemoteServer::start(port, sh.clone()).unwrap();
+        let holds = server.holds.take().unwrap();
+        let phone = std::thread::spawn(move || get(port, "/api/action?do=talkback%3Aon&who=a&pin=1111"));
+        // The desk is busy turning the remote off when it's asked, so the
+        // hold is filed after the thread that watches holds has ended.
+        let on = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(on.action, Action::Talkback(super::super::Toggle::On));
+        drop(server);
+        holds.join().unwrap();
+        on.reply.unwrap().send(Ok("Talkback on".into())).unwrap();
+        let off = rx.recv_timeout(Duration::from_secs(5)).expect("talkback is let go");
+        assert_eq!(off.action, Action::Talkback(super::super::Toggle::Off));
+        off.reply.unwrap().send(Ok("Talkback off".into())).unwrap();
+        phone.join().unwrap();
     }
 
     #[test]

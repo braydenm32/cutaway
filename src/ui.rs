@@ -2446,6 +2446,8 @@ impl App {
                     .map(|g| show::GuestState {
                         source: e.sources.iter().position(|s| s.name == g.source).map(|i| i + 1).unwrap_or(0),
                         name: g.source,
+                        kind: if g.screen { "screen" } else if g.camera { "phone" } else { "guest" }.into(),
+                        id: show::spot_mark(&g.id),
                         guest_name: g.guest_name,
                         connected: g.connected,
                         connecting: g.connecting,
@@ -2579,7 +2581,7 @@ impl App {
         // (Keys typed on the second screen count as typed here: it opens
         // with the keyboard, and keeps only F, Esc and Cmd/Ctrl+W.)
         let mut from_output = std::mem::take(&mut self.output_keys);
-        let mut ups: Vec<Key> = ctx.input(|i| i.events.iter().chain(&from_output).filter_map(|e| if let egui::Event::Key { key, pressed: false, .. } = e { Some(*key) } else { None }).collect());
+        let mut ups: Vec<Key> = ctx.input(|i| i.events.iter().chain(&from_output).filter_map(|e| if let egui::Event::Key { key, physical_key, pressed: false, .. } = e { Some(shortcuts::held_place(*key, *physical_key)) } else { None }).collect());
         // The window losing focus (another app, ⌘Tab) never sends the key's
         // release: let go of everything held then.
         if ctx.input(|i| i.events.iter().chain(&from_output).any(|e| matches!(e, egui::Event::WindowFocused(false)))) {
@@ -2632,13 +2634,13 @@ impl App {
             });
             match binding {
                 // Only undo and redo repeat while the key is held.
-                Some(Binding::Builtin(b)) if !repeat || matches!(b, Builtin::Undo | Builtin::Redo) => self.run_builtin(ctx, b, combo.key),
+                Some(Binding::Builtin(b)) if !repeat || matches!(b, Builtin::Undo | Builtin::Redo) => self.run_builtin(ctx, b, shortcuts::held_place(combo.key, physical)),
                 Some(Binding::Command(c)) if !repeat => {
                     match Action::parse(&c) {
                         Ok(a) => {
                             self.run_key_command(a);
                             if let Some(up) = shortcuts::release_of(&c) {
-                                self.held_keys.push((combo.key, up));
+                                self.held_keys.push((shortcuts::held_place(combo.key, physical), up));
                             }
                         }
                         Err(e) => self.toast(e, true),
@@ -2649,7 +2651,7 @@ impl App {
                 // (Esc in one of a frame's boxes only gives up what was typed.)
                 None if !repeat && self.shell_key(combo, egui::Popup::is_any_open(ctx) || typing_a_measure(ctx)) => {}
                 // (By the key's place: Shift+1 types "!".)
-                None if !repeat => self.numbered_key(shortcuts::numbered_combo(combo, physical)),
+                None if !repeat => self.numbered_key(shortcuts::numbered_combo(combo, physical), physical),
                 None => {}
             }
         }
@@ -2794,7 +2796,7 @@ impl App {
 
     /// 1–9 and 0 (the tenth) take a scene (Shift cuts straight to it),
     /// Alt/Option + 1–9 and 0 show a graphic, F1–F12 play sound pads.
-    fn numbered_key(&mut self, combo: KeyCombo) {
+    fn numbered_key(&mut self, combo: KeyCombo, physical: Option<Key>) {
         if combo.command {
             return;
         }
@@ -2809,7 +2811,7 @@ impl App {
         } else if let Some(i) = shortcuts::PAD_KEYS.iter().position(|k| *k == combo.key) {
             if !combo.alt && !combo.shift && i < self.cfg.pads.len() {
                 self.act(Action::Pad(control::Target::Index(i), control::PadCmd::Press));
-                self.held_keys.push((combo.key, Action::Pad(control::Target::Index(i), control::PadCmd::Release)));
+                self.held_keys.push((shortcuts::held_place(combo.key, physical), Action::Pad(control::Target::Index(i), control::PadCmd::Release)));
             }
         }
     }
