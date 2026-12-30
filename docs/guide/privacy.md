@@ -96,8 +96,8 @@ voice and name, so it's worth telling them:
 
 **More › App › Diagnostics → Remove my settings and keys…** closes Cutaway,
 then removes your settings (the remote's PIN too) and every saved show, the stream keys and
-passwords in the Keychain or Credential Manager, the log, the list of
-uploads still to go and Cutaway's own downloads (the guest tunnel program).
+passwords in the Keychain or Credential Manager, the log, the lists of
+uploads still to go and YouTube events still open, and Cutaway's own downloads (the guest tunnel program).
 Your recordings and Cutaway itself stay. To keep a copy of your settings,
 export them first (**More › Shows → Export settings…**).
 

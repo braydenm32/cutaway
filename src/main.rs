@@ -602,6 +602,12 @@ fn headless(cfg: &Config, seconds: f64, switch_every: Option<f64>, stream: bool,
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    // (And the scheduled YouTube event is ended, if it had one.)
+    engine.youtube_event.closing();
+    engine.youtube_event.wait_ended(Duration::from_secs(20));
+    for text in engine.youtube_event.take_news().into_iter().filter_map(|n| n.say.map(|(text, _)| text).or(n.log)) {
+        println!("  {text}");
+    }
     let st = engine.status.lock_ok();
     for line in st.log.iter().filter(|l| l.level != engine::LogLevel::Info) {
         println!("  {:?}: {}", line.level, line.text);

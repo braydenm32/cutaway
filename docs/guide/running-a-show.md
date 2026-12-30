@@ -165,7 +165,8 @@ takes you to it.
 - **Who can watch:** public, unlisted or private.
 - **Schedule on YouTube** makes the event, so its page (with a countdown and
   a reminder button) is there to share before you go live. **Copy link**
-  copies it. Change anything and press **Update on YouTube**. Cutaway also points your YouTube destination's
+  copies it. Change anything and press **Update on YouTube** (also when
+  you're running late, or live). Cutaway also points your YouTube destination's
   stream key at the event, so going live lands on that page.
 - **Go live by itself:** tick **At the start time** and Cutaway presses
   Go live for you when it's time, as long as it's open (up to 10 minutes
@@ -174,15 +175,25 @@ takes you to it.
   If your internet drops, the event stays open and carries on when
   Cutaway reconnects.
 - **At the end:** when you stop the stream, Cutaway ends the event on
-  YouTube a few seconds later. If it can't (you're offline, or signed out of
-  Google) it says so and keeps trying while it's open. **If Cutaway or the
-  computer crashes while you're live, the event stays open on YouTube:** go
-  live again to carry on with it, or end it yourself in YouTube Studio.
+  YouTube a few seconds later. If it can't because you're offline, it says so
+  and keeps trying while it's open, whatever show you open next. If you're
+  signed out of Google, or signed in to another YouTube account, it says so:
+  end the event in YouTube Studio.
+- **Quitting:** if the event is still to be ended, Cutaway saves your
+  recording and settings first, then stays a moment and says **Ending the
+  YouTube event…**. **Quit now** doesn't wait. An event that couldn't be
+  ended is remembered: the next time Cutaway starts it ends it, or tells you
+  it's still open so you can end it in YouTube Studio.
+- **If Cutaway or the computer crashes while you're live, the event stays
+  open on YouTube,** and Cutaway says so when it starts again: go live again
+  to carry on with it, or end it yourself in YouTube Studio.
 - **Your next show:** once the event is over, press **Schedule the next one**.
   The finished event and its video stay on YouTube, and Cutaway makes a
-  new event for the new date.
+  new event for the new date. If the last event is still open, Cutaway ends
+  it first (both use the same stream key, so your next show would appear on
+  its page too), or tells you why it can't.
 - **Take it off YouTube…** deletes the event, and its video if it has been
-  live. It asks first, because it can't be undone.
+  live. It shows the event's title and asks first, because it can't be undone.
 - **The first time**, follow the link under those settings to the
   [YouTube and Google sign-in](after-the-show.md#youtube-and-google-sign-in)
   card on **Record & stream › Other ▾ › Upload**, and press **Sign in to allow

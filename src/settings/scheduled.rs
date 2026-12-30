@@ -5,7 +5,7 @@
 use super::upload::{client_of, google_line, google_missing, google_ready, GoogleFor};
 use super::*;
 use crate::config::{Service, StreamDestination, YoutubePrivacy};
-use crate::net::google::Auth;
+use crate::net::google::{Auth, Client};
 use crate::net::youtube_live::{self, Plan, Scheduled};
 use crate::util::LockExt;
 
@@ -17,17 +17,25 @@ pub struct ScheduleJob {
 pub enum JobDone {
     Scheduled(Result<Scheduled, String>),
     Cancelled(Result<(), String>),
+    /// Before the next one: the last event is over (true: this account has no
+    /// such event), or why it can't be left yet.
+    LeftBehind(Result<bool, String>),
 }
 
 impl ScheduleJob {
-    fn run(ctx: &egui::Context, job: impl FnOnce() -> JobDone + Send + 'static) -> ScheduleJob {
+    /// (There's always an answer in the end, even if the job goes wrong:
+    /// other things wait for it, like opening another show.)
+    fn run<T: 'static>(ctx: &egui::Context, done: fn(Result<T, String>) -> JobDone, job: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> ScheduleJob {
         let result = Arc::new(Mutex::new(None));
         let (r2, ctx2) = (result.clone(), ctx.clone());
-        let _ = std::thread::Builder::new().name("youtube live".into()).spawn(move || {
-            let done = job();
-            *r2.lock_ok() = Some(done);
+        let spawned = std::thread::Builder::new().name("youtube live".into()).spawn(move || {
+            let r = crate::util::guard("talking to YouTube", job);
+            *r2.lock_ok() = Some(done(r.map_err(|e| format!("{e:#}"))));
             ctx2.request_repaint();
         });
+        if let Err(e) = spawned {
+            *result.lock_ok() = Some(done(Err(format!("couldn't start ({e})"))));
+        }
         ScheduleJob { result }
     }
 }
@@ -54,7 +62,8 @@ pub(crate) fn describe_start(at: chrono::DateTime<chrono::Local>, twelve: bool) 
 }
 
 impl SettingsUi {
-    pub(super) fn scheduled(&mut self, ui: &mut egui::Ui) {
+    /// `live`: streaming now.
+    pub(super) fn scheduled(&mut self, ui: &mut egui::Ui, live: bool) {
         self.google_answered();
         let start = self.draft.schedule.start_time();
         let on_youtube = if self.draft.schedule.youtube_done { "finished on YouTube" } else { "on YouTube" };
@@ -78,6 +87,11 @@ impl SettingsUi {
         let mut to_card = false;
         let busy = self.jobs.borrow().scheduling();
         let signing_in = self.jobs.borrow().signing_in();
+        let open_events = self.jobs.borrow().open.clone();
+        let now = chrono::Local::now();
+        let past = self.draft.schedule.event_past(now);
+        // (Not while it's on: the next one would share its stream key.)
+        let next_offered = !live && (past || self.draft.schedule.event_due(now) || self.jobs.borrow().missing.as_ref().is_some_and(|id| *id == self.draft.schedule.youtube_id));
         part(ui, "scheduled", "Scheduled stream", &state, open, |ui| {
             hint(ui, "Set the next show up ahead: its YouTube page (to share before you go live) with the title, description and picture, and Cutaway can go live by itself when it's time.");
             let s = &mut self.draft.schedule;
@@ -143,13 +157,12 @@ impl SettingsUi {
                     let s = &self.draft.schedule;
                     let ready = !s.title.trim().is_empty() && s.start_time().is_some();
                     let text = if s.youtube_id.is_empty() { "Schedule on YouTube" } else { "Update on YouTube" };
-                    if s.event_past(chrono::Local::now()) {
-                        // (It can't be changed any more, only followed by another.)
-                        if ui.button("Schedule the next one").on_hover_text("Keeps this event and its video on YouTube, and lets you set up another here").clicked() {
-                            next_one = true;
-                        }
-                    } else if ui.add_enabled(ready, egui::Button::new(text)).on_disabled_hover_text("Give it a title and a start time first").clicked() {
+                    // (Last time's can't be changed any more, only followed by another.)
+                    if (!past || (live && !s.youtube_done)) && ui.add_enabled(ready, egui::Button::new(text)).on_disabled_hover_text("Give it a title and a start time first").clicked() {
                         schedule = true;
+                    }
+                    if next_offered && ui.button("Schedule the next one").on_hover_text("Keeps this event and its video on YouTube, and lets you set up another here").clicked() {
+                        next_one = true;
                     }
                     if !s.youtube_id.is_empty() {
                         let url = youtube_live::watch_url(&s.youtube_id);
@@ -163,10 +176,15 @@ impl SettingsUi {
                     }
                 }
             });
-            if self.draft.schedule.event_past(chrono::Local::now()) {
+            if past && !live {
                 hint(ui, "This event's time has passed. For your next show, press Schedule the next one: this event and its video stay on YouTube.");
+            } else if next_offered && self.draft.schedule.event_due(now) {
+                hint(ui, "This event's start time has passed. Go live to start it now. Once the show is over, press Schedule the next one: this event and its video stay on YouTube.");
             } else if !self.draft.schedule.youtube_id.is_empty() {
                 hint(ui, "When you go live, YouTube starts this event. Cutaway ends it when you stop, so a dropped connection doesn't. Twitch, Facebook and the others go live at the same moment; their titles are set on their own sites.");
+            }
+            for e in open_events.all().iter().filter(|e| e.trouble) {
+                ui.label(RichText::new(format!("⚠ Still open on YouTube, last time Cutaway looked: {}. End it in YouTube Studio.", e.name())).color(AMBER()));
             }
         });
 
@@ -185,17 +203,39 @@ impl SettingsUi {
                 thumbnail: s.thumbnail.clone(),
                 stream_key: yt_key,
                 existing: (!s.youtube_id.is_empty()).then(|| s.youtube_id.clone()),
+                // (The one that's live now is ended when it stops.)
+                open: open_events.all().into_iter().filter(|e| e.id != s.youtube_id && (e.stopped || !live)).collect(),
             };
-            let mut auth = Auth::new(client_of(&self.draft.upload), self.draft.upload.refresh_token.clone());
-            self.jobs.borrow_mut().schedule = Some(ScheduleJob::run(ui.ctx(), move || JobDone::Scheduled(youtube_live::schedule(&mut auth, &plan).map_err(|e| format!("{e:#}")))));
+            let (title, start) = (plan.title.clone(), s.start.trim().to_string());
+            let mut auth = self.youtube_auth();
+            self.jobs.borrow_mut().schedule = Some(ScheduleJob::run(ui.ctx(), JobDone::Scheduled, move || {
+                let s = youtube_live::schedule(&mut auth, &plan)?;
+                s.ended.iter().chain(s.over.then_some(&s.id)).for_each(|id| open_events.over(id));
+                Ok(Scheduled { title, start, ..s })
+            }));
         }
-        if next_one {
-            self.draft.schedule.forget_event();
-            self.message = Some(("Ready for the next one: set its title and start time, then press Schedule on YouTube.".into(), false));
+        if next_one && self.draft.schedule.youtube_done {
+            self.message = Some(JobDone::LeftBehind(Ok(false)).put_in(&mut self.draft));
+        } else if next_one {
+            // Not known to be over: it's made sure of first. (Both would use
+            // the same stream key, and the next show would be on its page too.)
+            let id = self.draft.schedule.youtube_id.clone();
+            let mut auth = self.youtube_auth();
+            let open = self.jobs.borrow().open.clone();
+            self.jobs.borrow_mut().schedule = Some(ScheduleJob::run(ui.ctx(), JobDone::LeftBehind, move || {
+                let missing = youtube_live::leave_behind(&mut auth, &id)?;
+                open.over(&id);
+                Ok(missing)
+            }));
         }
         if self.jobs.borrow().scheduling() || self.jobs.borrow().signing_in() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
         }
+    }
+
+    fn youtube_auth(&self) -> Auth {
+        let u = &self.draft.upload;
+        Auth::new(Client { ep: self.jobs.borrow().ep.clone(), ..client_of(u) }, u.refresh_token.clone())
     }
 
     /// "Take it off YouTube…": asks first, as it can't be put back.
@@ -208,22 +248,32 @@ impl SettingsUi {
         let r = egui::Modal::new(egui::Id::unique("delete_event")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.heading("Delete this event from YouTube?");
-            ui.label(youtube_live::watch_url(&self.draft.schedule.youtube_id));
+            let s = &self.draft.schedule;
+            let title = if s.event_title().is_empty() { "No title" } else { s.event_title() };
+            ui.add(egui::Label::new(RichText::new(title).strong()).wrap());
+            if let Some(t) = s.event_start() {
+                ui.label(format!("{}, {}", t.format("%A %-d %B %Y"), t.format(crate::engine::timers::time_format(self.draft.ui.clock_12h, false))));
+            }
+            ui.label(RichText::new(youtube_live::watch_url(&s.youtube_id)).color(TEXT_DIM()));
             ui.add_space(4.0);
             ui.label(if streamed {
-                "Its page goes, and the video of the show with it. To set up another show, choose Schedule the next one instead: that leaves this one on YouTube."
+                "Its page goes, and the video of the show is deleted with it. To set up another show, choose Schedule the next one instead: that leaves this one on YouTube."
             } else {
-                "Its page goes, and the link stops working for anyone you've sent it to. If it has been live, the video of the show goes too."
+                "Its page goes, and the link stops working for anyone you've sent it to. If it has been live, the video of the show is deleted too."
             });
             ui.label(RichText::new("This can't be undone.").color(TEXT_DIM()));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button(RichText::new("Delete from YouTube").color(ERROR())).clicked() {
+                let delete = ui.button(RichText::new("Delete from YouTube").color(ERROR()));
+                if delete.clicked() {
                     (yes, done) = (true, true);
                 }
-                if ui.button("Keep it").clicked() {
-                    done = true;
+                let keep = ui.button("Keep it");
+                // (Enter keeps it, unless Delete was picked with Tab.)
+                if !delete.has_focus() && !keep.has_focus() {
+                    keep.request_focus();
                 }
+                done |= keep.clicked();
             });
         });
         if done || r.should_close() {
@@ -231,8 +281,13 @@ impl SettingsUi {
         }
         if yes && !self.jobs.borrow().scheduling() {
             let id = self.draft.schedule.youtube_id.clone();
-            let mut auth = Auth::new(client_of(&self.draft.upload), self.draft.upload.refresh_token.clone());
-            self.jobs.borrow_mut().schedule = Some(ScheduleJob::run(ctx, move || JobDone::Cancelled(youtube_live::cancel(&mut auth, &id).map_err(|e| format!("{e:#}")))));
+            let mut auth = self.youtube_auth();
+            let open = self.jobs.borrow().open.clone();
+            self.jobs.borrow_mut().schedule = Some(ScheduleJob::run(ctx, JobDone::Cancelled, move || {
+                youtube_live::cancel(&mut auth, &id)?;
+                open.over(&id);
+                Ok(())
+            }));
         }
     }
 }
@@ -244,12 +299,16 @@ impl JobDone {
         match self {
             JobDone::Scheduled(Ok(s)) if s.over => {
                 cfg.schedule.youtube_done = true;
-                ("That event has finished, or isn't on YouTube any more, so it can't be changed. Press Schedule the next one to make another.".into(), true)
+                ("That event has finished, so it can't be changed. Press Schedule the next one to make another.".into(), true)
+            }
+            JobDone::Scheduled(Ok(s)) if s.missing => {
+                ("Cutaway can't find this event on the YouTube account it's signed in to. If you're signed in to another account, sign in to the right one in Record & stream › Upload. If the event was deleted, press Schedule the next one.".into(), true)
             }
             JobDone::Scheduled(Ok(s)) => {
                 let new = cfg.schedule.youtube_id != s.id;
                 cfg.schedule.youtube_id = s.id.clone();
                 cfg.schedule.youtube_done = false;
+                (cfg.schedule.youtube_title, cfg.schedule.youtube_start) = (s.title, s.start);
                 let mut said = if new { "Scheduled on YouTube".to_string() } else { "Updated on YouTube".to_string() };
                 if let Some((server, key)) = s.ingest {
                     let dests = &mut cfg.streaming.destinations;
@@ -277,6 +336,12 @@ impl JobDone {
                 ("Taken off YouTube.".into(), false)
             }
             JobDone::Cancelled(Err(e)) => (format!("Couldn't take it off YouTube: {e}"), true),
+            JobDone::LeftBehind(Ok(missing)) => {
+                cfg.schedule.forget_event();
+                let next = "Ready for the next one: set its title and start time, then press Schedule on YouTube.";
+                (if missing { format!("{next} (Cutaway can't find the last event on this YouTube account. If it's still open, end it in YouTube Studio.)") } else { next.into() }, false)
+            }
+            JobDone::LeftBehind(Err(e)) => (format!("Not ready for the next one: {e}."), true),
         }
     }
 }
@@ -299,11 +364,16 @@ mod tests {
     /// Draws the part (and its question), clicking `click` first if given;
     /// the words there are then.
     fn page(ctx: &egui::Context, win: &mut SettingsUi, click: Option<&str>) -> Vec<String> {
+        page_while(ctx, win, click, false, &[])
+    }
+
+    /// The same, live or not, and pressing `keys` in the end.
+    fn page_while(ctx: &egui::Context, win: &mut SettingsUi, click: Option<&str>, live: bool, keys: &[egui::Key]) -> Vec<String> {
         let mut words: Vec<(String, egui::Pos2)> = Vec::new();
         let mut pass = |win: &mut SettingsUi, events: Vec<egui::Event>| {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 1600.0))), events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
-                win.scheduled(ui);
+                win.scheduled(ui, live);
                 win.confirm_event_delete_window(&ui.ctx().clone());
             });
             out.textures_delta.clear();
@@ -323,7 +393,122 @@ mod tests {
                 pass(win, vec![]);
             }
         }
+        for &key in keys {
+            for pressed in [true, false] {
+                pass(win, vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }]);
+            }
+        }
         words.into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// The pretend YouTube, for a page.
+    fn at(win: &SettingsUi, port: u16) {
+        let base = format!("http://127.0.0.1:{port}");
+        win.jobs.borrow_mut().ep = crate::net::google::Endpoints { token: format!("{base}/token"), youtube_api: format!("{base}/yt"), ..Default::default() };
+    }
+
+    /// Draws the page until YouTube has answered; the words there are then.
+    fn answered(ctx: &egui::Context, win: &mut SettingsUi) -> Vec<String> {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while win.jobs.borrow().scheduling() {
+            assert!(std::time::Instant::now() < until, "no answer");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            page(ctx, win, None);
+        }
+        page(ctx, win, None)
+    }
+
+    /// An event that isn't known to be over is never just forgotten: it's
+    /// ended first, or it stays and the page says why.
+    #[test]
+    fn the_next_show_never_forgets_an_event_that_may_be_live() {
+        use crate::net::youtube_live::tests::{ends, fake_event};
+        for (life, calls, left) in [("live", 1, true), ("complete", 0, true), ("gone", 0, true), ("ready", 0, false), ("busy", 0, false), ("no", 0, false)] {
+            let (port, log, _) = fake_event(serde_json::json!({"items": []}), &[life]);
+            let ctx = egui::Context::default();
+            let mut cfg = scheduled_show("2020-01-01 19:30");
+            cfg.schedule.youtube_id = "ev1".into();
+            let mut win = SettingsUi::new(cfg.clone()).open_at(Section::Streaming);
+            at(&win, port);
+            let open = win.jobs.borrow().open.clone();
+            open.stopped("ev1", "Show 12");
+            page(&ctx, &mut win, Some("Schedule the next one"));
+            answered(&ctx, &mut win);
+            assert_eq!((ends(&log), win.draft.schedule.youtube_id.is_empty(), open.all().is_empty()), (calls, left, left), "{life}");
+            let (said, problem) = win.message.clone().unwrap();
+            assert_eq!((said.contains("Ready for the next one"), problem), (left, !left), "{life}: {said}");
+        }
+    }
+
+    /// Running late, the title can still be put right. While it's on there's
+    /// no next one to press by mistake; half a day later there's only that.
+    #[test]
+    fn a_show_running_late_can_still_be_changed() {
+        let has = |words: &[String], t: &str| words.iter().any(|w| w == t);
+        let ago = |h: i64| (chrono::Local::now() - chrono::Duration::hours(h)).format("%Y-%m-%d %H:%M").to_string();
+        for (start, live, done, update, next) in [(ago(1), false, false, true, true), (ago(1), true, false, true, false), (ago(20), true, false, true, false), (ago(20), false, false, false, true), (ago(1), false, true, false, true), (ago(1), true, true, false, false), ("2099-01-01 19:30".into(), false, false, true, false)] {
+            let ctx = egui::Context::default();
+            let mut cfg = scheduled_show(&start);
+            cfg.schedule.youtube_done = done;
+            let mut win = SettingsUi::new(cfg).open_at(Section::Streaming);
+            let words = page_while(&ctx, &mut win, None, live, &[]);
+            assert_eq!((has(&words, "Update on YouTube"), has(&words, "Schedule the next one")), (update, next), "{start} live {live} done {done}");
+            assert_eq!(words.iter().any(|w| w.contains("time has passed")), next, "{words:?}");
+        }
+    }
+
+    /// The question names the show as YouTube has it (not the next one's
+    /// title, typed already), and Enter never deletes anything.
+    #[test]
+    fn the_delete_question_names_the_show_and_enter_keeps_it() {
+        use crate::net::youtube_live::tests::fake_event;
+        use egui::Key;
+        let (port, log, _) = fake_event(serde_json::json!({"items": []}), &["complete"]);
+        let mut cfg = scheduled_show("2026-10-30 19:30");
+        (cfg.schedule.youtube_title, cfg.schedule.youtube_start) = ("Show 12, the finale".into(), "2026-10-23 19:30".into());
+        cfg.schedule.title = "Show 13".into();
+        for keys in [&[Key::Enter][..], &[Key::Space], &[Key::Escape]] {
+            let ctx = egui::Context::default();
+            let mut win = SettingsUi::new(cfg.clone()).open_at(Section::Streaming);
+            at(&win, port);
+            let words = page(&ctx, &mut win, Some("Take it off YouTube…"));
+            assert!(words.iter().any(|w| w == "Show 12, the finale") && words.iter().any(|w| w.starts_with("Friday 23 October 2026")) && words.iter().any(|w| w.contains("video of the show is deleted")), "{words:?}");
+            let words = page_while(&ctx, &mut win, None, false, keys);
+            assert!(words.iter().all(|w| w != "Delete this event from YouTube?") && !win.jobs.borrow().scheduling(), "{keys:?}: kept");
+        }
+        assert!(log.lock_ok().is_empty(), "YouTube was never asked");
+    }
+
+    /// Signed in to another account, the event isn't called finished; if it
+    /// was deleted, the next one can be made.
+    #[test]
+    fn an_event_this_account_doesnt_have_isnt_called_finished() {
+        use crate::net::youtube_live::tests::fake_event;
+        let (port, _, _) = fake_event(serde_json::json!({"items": []}), &["gone"]);
+        let ctx = egui::Context::default();
+        let cfg = scheduled_show("2099-01-01 19:30");
+        let mut win = SettingsUi::new(cfg.clone()).open_at(Section::Streaming);
+        at(&win, port);
+        page(&ctx, &mut win, Some("Update on YouTube"));
+        let words = answered(&ctx, &mut win);
+        assert!(win.message.clone().unwrap().0.contains("can't find this event"));
+        assert_eq!(win.draft.schedule, cfg.schedule);
+        assert!(words.iter().any(|w| w == "Schedule the next one"), "{words:?}");
+    }
+
+    /// Whatever happens to the job there's an answer, so nothing waits for it
+    /// for ever (switching shows, importing, resetting).
+    #[test]
+    fn a_job_that_goes_wrong_still_answers() {
+        let mut jobs = GoogleJobs { schedule: Some(ScheduleJob::run(&egui::Context::default(), JobDone::Scheduled, || panic!("boom"))), ..Default::default() };
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !jobs.answered() {
+            assert!(std::time::Instant::now() < until, "never answered");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (text, problem) = jobs.answers().remove(0).put_in(&mut Config::default());
+        assert!(problem && text.contains("Not scheduled") && text.contains("boom"), "{text}");
+        assert!(!jobs.scheduling());
     }
 
     /// After the show the next one can be scheduled without touching the
@@ -367,7 +552,7 @@ mod tests {
         drop(win);
         assert!(jobs.borrow().scheduling() && jobs.borrow_mut().answers().is_empty());
 
-        *result.lock_ok() = Some(JobDone::Scheduled(Ok(Scheduled { id: "event2".into(), url: String::new(), ingest: Some(("rtmps://a".into(), "key2".into())), note: None, over: false })));
+        *result.lock_ok() = Some(JobDone::Scheduled(Ok(Scheduled { id: "event2".into(), url: String::new(), ingest: Some(("rtmps://a".into(), "key2".into())), ..Default::default() })));
         // Settings opened again meanwhile sees it as well.
         assert!(SettingsUi::new(cfg.clone()).with_jobs(jobs.clone()).jobs.borrow().scheduling());
         let answers: Vec<GoogleAnswer> = jobs.borrow_mut().answers();

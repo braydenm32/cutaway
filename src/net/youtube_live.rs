@@ -4,6 +4,7 @@
 //! Cutaway's stream arrives.
 
 use super::google::{agent, encode, read_json, reason, Auth, Unreachable};
+use super::open_events::OpenEvent;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -24,10 +25,13 @@ pub struct Plan {
     pub stream_key: Option<String>,
     /// Change this event instead of making a new one.
     pub existing: Option<String>,
+    /// Earlier events that may still be open. They share the stream key, so
+    /// this show would be on their pages too: they're ended first.
+    pub open: Vec<OpenEvent>,
 }
 
 /// The event on YouTube.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Scheduled {
     pub id: String,
     /// The watch page, to share.
@@ -37,8 +41,16 @@ pub struct Scheduled {
     pub ingest: Option<(String, String)>,
     /// Something that didn't work but didn't stop it (the thumbnail).
     pub note: Option<String>,
-    /// It was to be changed, but it has finished (or is gone): it wasn't.
+    /// It was to be changed, but it has finished: it wasn't.
     pub over: bool,
+    /// It was to be changed, but this account has no such event.
+    pub missing: bool,
+    /// The earlier events known to be over now (see `Plan::open`).
+    pub ended: Vec<String>,
+    /// Its title and start (in this computer's time), as they are there now.
+    /// (Filled in by whoever asked.)
+    pub title: String,
+    pub start: String,
 }
 
 /// YouTube couldn't be reached, or was too busy to answer: not a refusal,
@@ -60,18 +72,21 @@ pub fn no_answer(e: &anyhow::Error) -> bool {
 
 /// Where an event is in its life (YouTube's `lifeCycleStatus`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stage {
+pub enum Stage {
     /// Made, and not started ("created", "ready").
     Waiting,
     /// On its way to being live ("liveStarting"; or the same for a test).
     Starting,
     OnAir,
-    /// Finished or taken down; or there's no such event any more.
+    /// Finished or taken down.
     Over,
+    /// YouTube doesn't know it: deleted, or it belongs to another channel
+    /// than the one Cutaway is signed in to (where it may well be live).
+    Missing,
 }
 
 fn stage(event: Option<&Value>) -> Stage {
-    let Some(event) = event else { return Stage::Over };
+    let Some(event) = event else { return Stage::Missing };
     match event["status"]["lifeCycleStatus"].as_str().unwrap_or("") {
         "complete" | "revoked" => Stage::Over,
         "live" | "testing" => Stage::OnAir,
@@ -87,7 +102,7 @@ pub fn watch_url(id: &str) -> String {
 /// One call to YouTube's API, with a fresh token (and once more if the
 /// token had just expired).
 fn call(auth: &mut Auth, method: &str, url: &str, body: Option<&Value>) -> Result<Value> {
-    let http = agent(Duration::from_secs(60));
+    let http = agent(Duration::from_secs(30));
     for attempt in 0..2 {
         let token = auth.token()?;
         let bearer = format!("Bearer {token}");
@@ -141,17 +156,25 @@ fn look_up(auth: &mut Auth, id: &str) -> Result<Option<Value>> {
     Ok(v["items"].as_array().and_then(|l| l.first()).cloned())
 }
 
-/// The event's settings with "end about a minute after the stream stops
-/// arriving" off: YouTube can't tell the internet dropping from the end of
-/// the show, and a finished event can't be started again. Cutaway ends it
-/// itself (`end_event`). Everything else goes back as it was: a change has to
-/// name the monitor stream, and leaving out the captions turns them off.
+/// Where the event is in its life now.
+pub fn stage_of(auth: &mut Auth, id: &str) -> Result<Stage> {
+    Ok(stage(look_up(auth, id)?.as_ref()))
+}
+
+/// The change that turns off "end about a minute after the stream stops
+/// arriving": YouTube can't tell the internet dropping from the end of the
+/// show, and a finished event can't be started again. Cutaway ends it itself
+/// (`end_event`). Only that: some settings can't be sent at all once the
+/// stream is arriving, and what's left out stays as it is. Except these: a
+/// change has to name the monitor stream, leaving out the captions turns them
+/// off, and a 360 event has to say it's one.
 fn kept_open(details: &Value) -> Value {
     let mut out = json!({ "enableAutoStop": false });
-    for k in ["enableAutoStart", "enableDvr", "enableEmbed", "recordFromStart", "latencyPreference", "closedCaptionsType", "projection"] {
-        if !details[k].is_null() {
-            out[k] = details[k].clone();
-        }
+    if !details["closedCaptionsType"].is_null() {
+        out["closedCaptionsType"] = details["closedCaptionsType"].clone();
+    }
+    if details["projection"] == "360" {
+        out["projection"] = "360".into();
     }
     let monitor = &details["monitorStream"];
     // (On, with no delay, is what an event has unless it's told otherwise.)
@@ -164,8 +187,8 @@ fn kept_open(details: &Value) -> Value {
 
 /// Going live now, for an event already made: YouTube is told not to end it
 /// at a dropped connection, if it's from an older version and hasn't started.
-/// True: it's already over. An error means Cutaway won't be able to end it.
-pub fn going_live(auth: &mut Auth, id: &str) -> Result<bool> {
+/// Where it was. An error means Cutaway won't be able to end it.
+pub fn going_live(auth: &mut Auth, id: &str) -> Result<Stage> {
     let event = look_up(auth, id)?;
     let stage = stage(event.as_ref());
     if let (Some(e), true) = (&event, stage != Stage::Over) {
@@ -178,7 +201,61 @@ pub fn going_live(auth: &mut Auth, id: &str) -> Result<bool> {
             }
         }
     }
-    Ok(stage == Stage::Over)
+    Ok(stage)
+}
+
+/// End an event that's on air.
+fn complete(auth: &mut Auth, id: &str) -> Result<()> {
+    let api = auth.client.ep.youtube_api.clone();
+    call(auth, "POST", &format!("{api}/liveBroadcasts/transition?broadcastStatus=complete&id={}&part=id,status", encode(id)), None).map(|_| ())
+}
+
+/// How to end one by hand.
+pub const IN_STUDIO: &str = "End it in YouTube Studio";
+
+/// Before another event takes this one's place: it's ended if it's still on
+/// air. (Both use the same stream key, so the next show would be on this
+/// one's page too.) An error says why it can't be left yet. True: there's no
+/// such event on this account.
+pub fn leave_behind(auth: &mut Auth, id: &str) -> Result<bool> {
+    match stage_of(auth, id).map_err(|e| anyhow!("Cutaway can't tell whether this event has ended ({e:#}). If it's still open, your next show would appear on its page too, so try again in a moment"))? {
+        Stage::Over => Ok(false),
+        Stage::Missing => Ok(true),
+        Stage::OnAir => {
+            if let Err(e) = complete(auth, id) {
+                // (It may have ended at that very moment.)
+                if stage_of(auth, id).ok() != Some(Stage::Over) {
+                    bail!("this event is still open on YouTube and Cutaway couldn't end it ({e:#}). Your next show would appear on its page too. {IN_STUDIO}, then try again");
+                }
+            }
+            Ok(false)
+        }
+        Stage::Starting => bail!("YouTube is still starting this event. Try again in a minute"),
+        Stage::Waiting => bail!("this event hasn't been live yet, and it would start along with your next show. Give it the new title and start time and press Update on YouTube, or take it off YouTube first"),
+    }
+}
+
+/// End the earlier events a new one on `stream` would share its picture with
+/// (and any the show had been stopped for already). The ones that are over.
+fn end_open(auth: &mut Auth, open: &[OpenEvent], stream: &str) -> Result<Vec<String>> {
+    let mut over = Vec::new();
+    for o in open {
+        let name = o.name();
+        let event = look_up(auth, &o.id).with_context(|| format!("checking that {name} has ended"))?;
+        match stage(event.as_ref()) {
+            Stage::Over | Stage::Missing => over.push(o.id.clone()),
+            Stage::OnAir if o.stopped || event.as_ref().is_some_and(|e| e["contentDetails"]["boundStreamId"] == stream) => {
+                if let Err(e) = complete(auth, &o.id) {
+                    if stage_of(auth, &o.id).ok() != Some(Stage::Over) {
+                        bail!("{name} is still open on YouTube, and this show would appear on its page too. {IN_STUDIO}, then try again ({e:#})");
+                    }
+                }
+                over.push(o.id.clone());
+            }
+            _ => {}
+        }
+    }
+    Ok(over)
 }
 
 /// How patient `end_event` is.
@@ -211,6 +288,8 @@ pub enum Ended {
     NotStarted,
     /// Live again before it was ended: it carries on.
     LeftOpen,
+    /// This account has no such event.
+    Missing,
 }
 
 /// What the rest of Cutaway is doing, for `end_event`.
@@ -219,45 +298,50 @@ pub enum Meanwhile {
     Carry,
     /// Live again.
     LiveAgain,
-    /// Cutaway is closing: no more waiting for the internet.
+    /// Cutaway is closing: one more try, and no more waiting for the internet.
     Closing,
 }
 
 /// The stream has stopped: end its event. Keeps trying while YouTube can't be
 /// reached (`stuck` is told the first time why); an error is a refusal.
 pub fn end_event(auth: &mut Auth, id: &str, patience: &Patience, now: &dyn Fn() -> Meanwhile, stuck: &mut dyn FnMut(&anyhow::Error)) -> Result<Ended> {
-    // False: live again.
-    let wait = |d: Duration| {
+    // False: live again. (`cut`: Cutaway closing ends the wait.)
+    let wait = |d: Duration, cut: bool| {
         let until = Instant::now() + d;
-        while Instant::now() < until && now() != Meanwhile::LiveAgain {
+        while Instant::now() < until && now() != Meanwhile::LiveAgain && !(cut && now() == Meanwhile::Closing) {
             std::thread::sleep(Duration::from_millis(50).min(d));
         }
         now() != Meanwhile::LiveAgain
     };
-    let api = auth.client.ep.youtube_api.clone();
     let (mut tries, mut refused, mut looked) = (0, 0, Duration::ZERO);
     let mut next = patience.first;
+    let mut offline = false;
     loop {
-        if !wait(next) {
+        if !wait(next, offline) {
             return Ok(Ended::LeftOpen);
         }
         next = patience.look;
+        offline = false;
+        // (Closing as from before this try: a wait cut short gets its try.)
+        let closing = now() == Meanwhile::Closing;
         let r = look_up(auth, id).and_then(|event| {
             let stage = stage(event.as_ref());
             if stage == Stage::OnAir {
-                call(auth, "POST", &format!("{api}/liveBroadcasts/transition?broadcastStatus=complete&id={}&part=id,status", encode(id)), None)?;
+                complete(auth, id)?;
                 return Ok(Stage::Over);
             }
             Ok(stage)
         });
         match r {
             Ok(Stage::Over) => return Ok(Ended::Over),
+            Ok(Stage::Missing) => return Ok(Ended::Missing),
             Ok(_) if looked >= patience.start => return Ok(Ended::NotStarted),
             Ok(_) => looked += patience.look,
             Err(e) if no_answer(&e) => {
-                if now() == Meanwhile::Closing {
+                if closing {
                     return Err(e);
                 }
+                offline = true;
                 if tries == 0 {
                     stuck(&e);
                 }
@@ -282,12 +366,13 @@ pub fn schedule(auth: &mut Auth, p: &Plan) -> Result<Scheduled> {
     }
     let api = auth.client.ep.youtube_api.clone();
     let status = json!({ "privacyStatus": p.privacy, "selfDeclaredMadeForKids": false });
+    let mut ended = Vec::new();
     let (id, ingest) = match &p.existing {
         Some(id) => {
             let event = look_up(auth, id)?;
             let stage = stage(event.as_ref());
-            if stage == Stage::Over {
-                return Ok(Scheduled { url: watch_url(id), id: id.clone(), ingest: None, note: None, over: true });
+            if matches!(stage, Stage::Over | Stage::Missing) {
+                return Ok(Scheduled { url: watch_url(id), id: id.clone(), ingest: None, note: None, over: stage == Stage::Over, missing: stage == Stage::Missing, ..Default::default() });
             }
             let mut body = json!({ "id": id, "snippet": snippet(p), "status": status });
             let mut parts = "snippet,status";
@@ -310,6 +395,7 @@ pub fn schedule(auth: &mut Auth, p: &Plan) -> Result<Scheduled> {
             let v = call(auth, "POST", &format!("{api}/liveBroadcasts?part=snippet,status,contentDetails"), Some(&body))?;
             let id = v["id"].as_str().ok_or_else(|| anyhow!("YouTube didn't say which event it made"))?.to_string();
             let tied = find_or_make_stream(auth, &api, p.stream_key.as_deref()).and_then(|stream| {
+                ended = end_open(auth, &p.open, &stream.0)?;
                 call(auth, "POST", &format!("{api}/liveBroadcasts/bind?id={id}&part=id,contentDetails&streamId={}", stream.0), None).context("tying the event to the stream")?;
                 Ok(stream)
             });
@@ -328,7 +414,7 @@ pub fn schedule(auth: &mut Auth, p: &Plan) -> Result<Scheduled> {
         Some(path) => set_thumbnail(auth, &id, path).err().map(|e| format!("the thumbnail wasn't set: {e:#}")),
         None => None,
     };
-    Ok(Scheduled { url: watch_url(&id), id, ingest, note, over: false })
+    Ok(Scheduled { url: watch_url(&id), id, ingest, note, ended, ..Default::default() })
 }
 
 /// A stream's (server, key): the encrypted RTMPS address when YouTube
@@ -539,6 +625,7 @@ pub mod tests {
             thumbnail: None,
             stream_key: Some("my-key".into()),
             existing: None,
+            open: Vec::new(),
         }
     }
 
@@ -580,11 +667,11 @@ pub mod tests {
         assert!(log.iter().any(|r| r.0 == "PUT" && r.2.contains("(moved)") && r.2.contains("\"id\":\"ev1\"")), "{log:?}");
         assert!(!log.iter().any(|r| r.1.contains("bind")));
         // An event from an older version stops ending at a drop too, and
-        // keeps the rest of its settings.
+        // keeps the rest of its settings: nothing else is sent.
         let sent: Value = serde_json::from_str(&log.iter().find(|r| r.0 == "PUT").unwrap().2).unwrap();
         assert_eq!(
             sent["contentDetails"],
-            json!({"enableAutoStart": true, "enableAutoStop": false, "enableDvr": true, "latencyPreference": "normal", "closedCaptionsType": "closedCaptionsEmbedded", "monitorStream": {"enableMonitorStream": false, "broadcastStreamDelayMs": 0}})
+            json!({"enableAutoStop": false, "closedCaptionsType": "closedCaptionsEmbedded", "monitorStream": {"enableMonitorStream": false, "broadcastStreamDelayMs": 0}})
         );
         assert!(schedule(&mut auth(port), &Plan { title: " ".into(), ..plan() }).is_err());
     }
@@ -607,9 +694,10 @@ pub mod tests {
             // Stopped seconds after it arrived: YouTube was still starting it.
             (&["ready", "liveStarting", "live"], Ended::Over, 1, 0),
             (&["ready"], Ended::NotStarted, 0, 0),
-            // Ended in YouTube Studio, or deleted there.
+            // Ended in YouTube Studio.
             (&["complete"], Ended::Over, 0, 0),
-            (&["gone"], Ended::Over, 0, 0),
+            // Not on this account (deleted, or signed in to another one).
+            (&["gone"], Ended::Missing, 0, 0),
             (&["busy", "busy", "busy", "live"], Ended::Over, 1, 1),
             (&["no", "live"], Ended::Over, 1, 0),
         ] {
@@ -649,14 +737,19 @@ pub mod tests {
     #[test]
     fn an_older_event_is_kept_open_when_going_live() {
         let (port, log, _) = fake_event(json!({"items": []}), &["ready"]);
-        assert!(!going_live(&mut auth(port), "ev1").unwrap());
+        assert_eq!(going_live(&mut auth(port), "ev1").unwrap(), Stage::Waiting);
         let log = log.lock_ok().clone();
         let put = log.iter().find(|r| r.0 == "PUT" && r.1 == "/yt/liveBroadcasts?part=contentDetails").expect("changed");
         let sent: Value = serde_json::from_str(&put.2).unwrap();
         assert_eq!((&sent["id"], &sent["contentDetails"]["enableAutoStop"]), (&json!("ev1"), &json!(false)));
-        for life in ["complete", "gone"] {
+        // Only what has to be sent: how it starts can't be, once the stream
+        // is arriving, and the whole change would be refused with it.
+        let names: Vec<&String> = sent["contentDetails"].as_object().unwrap().keys().collect();
+        assert_eq!(names, ["closedCaptionsType", "enableAutoStop", "monitorStream"]);
+        assert_eq!(kept_open(&json!({"projection": "360"}))["projection"], "360");
+        for (life, stage) in [("complete", Stage::Over), ("gone", Stage::Missing)] {
             let (port, log, _) = fake_event(json!({"items": []}), &[life]);
-            assert!(going_live(&mut auth(port), "ev1").unwrap());
+            assert_eq!(going_live(&mut auth(port), "ev1").unwrap(), stage);
             assert!(!log.lock_ok().iter().any(|r| r.0 == "PUT"));
         }
     }
@@ -668,8 +761,76 @@ pub mod tests {
         for life in ["complete", "gone"] {
             let (port, log, _) = fake_event(json!({"items": []}), &[life]);
             let s = schedule(&mut auth(port), &Plan { existing: Some("ev1".into()), ..plan() }).unwrap();
-            assert!(s.over);
+            assert_eq!((s.over, s.missing), (life == "complete", life == "gone"));
             assert!(!log.lock_ok().iter().any(|r| r.0 == "PUT" || r.0 == "DELETE" || (r.0 == "POST" && r.1 != "/token")));
+        }
+    }
+
+    fn open(stopped: bool) -> OpenEvent {
+        OpenEvent { id: "ev1".into(), title: "Show 12".into(), stopped, ..Default::default() }
+    }
+
+    /// Last week's event is still open: it's ended before next week's shares
+    /// its stream key, or next week's isn't made and it says why.
+    #[test]
+    fn an_event_still_open_is_ended_before_the_next_shares_its_key() {
+        let mine = json!({"items":[{"id":"st-mine","cdn":{"ingestionInfo":{"ingestionAddress":"rtmp://a","streamName":"my-key"}}}]});
+        let other = json!({"items":[{"id":"st-other","cdn":{"ingestionInfo":{"ingestionAddress":"rtmp://a","streamName":"my-key"}}}]});
+        for (life, stopped, streams, calls, over) in [
+            ("live", true, &mine, 1, true),
+            // (It closed unexpectedly while live, so it was never stopped.)
+            ("live", false, &mine, 1, true),
+            // Never stopped, and on another key: none of this show's business.
+            ("live", false, &other, 0, false),
+            ("live", true, &other, 1, true),
+            ("complete", true, &mine, 0, true),
+            ("gone", true, &mine, 0, true),
+            ("ready", true, &mine, 0, false),
+        ] {
+            let (port, log, _) = fake_event(streams.clone(), &[life]);
+            let s = schedule(&mut auth(port), &Plan { open: vec![open(stopped)], ..plan() }).unwrap();
+            assert_eq!((ends(&log), s.ended), (calls, if over { vec!["ev1".to_string()] } else { vec![] }), "{life} {stopped}");
+            let log = log.lock_ok();
+            let at = |what: &str| log.iter().position(|r| r.1.contains(what));
+            assert!(at("transition").is_none_or(|t| t < at("/bind").unwrap()), "ended before the key is shared: {log:?}");
+        }
+        // It can't be ended: the new event isn't left on the key with it.
+        let (port, log, _) = fake_event(mine, &["no"]);
+        let e = schedule(&mut auth(port), &Plan { open: vec![open(true)], ..plan() }).unwrap_err();
+        assert!(format!("{e:#}").contains("Show 12"), "{e:#}");
+        assert!(!log.lock_ok().iter().any(|r| r.1.contains("/bind")));
+        assert!(log.lock_ok().iter().any(|r| r.0 == "DELETE"), "the half-made one goes");
+    }
+
+    /// Before "Schedule the next one" lets go of an event it's known to be
+    /// over, or it's ended, or it says why not.
+    #[test]
+    fn an_event_is_only_left_behind_once_its_over() {
+        for (life, calls, left) in [("live", 1, Ok(false)), ("complete", 0, Ok(false)), ("gone", 0, Ok(true)), ("ready", 0, Err("hasn't been live")), ("liveStarting", 0, Err("still starting")), ("busy", 0, Err("can't tell"))] {
+            let (port, log, _) = fake_event(json!({"items": []}), &[life]);
+            match (leave_behind(&mut auth(port), "ev1"), left) {
+                (Ok(gone), Ok(expected)) => assert_eq!(gone, expected, "{life}"),
+                (Err(e), Err(why)) => assert!(format!("{e:#}").contains(why), "{e:#}"),
+                (got, _) => panic!("{life}: {got:?}"),
+            }
+            assert_eq!(ends(&log), calls, "{life}");
+        }
+        // Offline: refused, not forgotten.
+        let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert!(leave_behind(&mut auth(nobody), "ev1").is_err());
+    }
+
+    /// Closing while it waits to try again: it tries once more at once (the
+    /// internet may be back) and then waits no longer.
+    #[test]
+    fn closing_tries_once_more_without_waiting() {
+        let slow = Patience { again: vec![Duration::from_secs(600)], ..quick() };
+        for (life, ended, calls) in [(&["busy", "live"][..], true, 1), (&["busy"], false, 0)] {
+            let (port, log, _) = fake_event(json!({"items": []}), life);
+            let closing = std::cell::Cell::new(false);
+            let now = || if closing.get() { Meanwhile::Closing } else { Meanwhile::Carry };
+            let r = end_event(&mut auth(port), "ev1", &slow, &now, &mut |_| closing.set(true));
+            assert_eq!((r.is_ok(), ends(&log)), (ended, calls), "{life:?}");
         }
     }
 

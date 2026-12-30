@@ -375,6 +375,12 @@ pub(super) fn google_line(ui: &mut egui::Ui, u: &UploadConfig, need: GoogleFor, 
 pub struct GoogleJobs {
     pub(super) sign_in: Option<GoogleSignIn>,
     pub(super) schedule: Option<super::scheduled::ScheduleJob>,
+    /// The events that may still be open on YouTube (the app's own list).
+    pub open: crate::net::open_events::OpenEvents,
+    /// The event YouTube said it doesn't know, on this account.
+    pub(super) missing: Option<String>,
+    /// Where YouTube is (the tests have a pretend one).
+    pub(super) ep: Endpoints,
 }
 
 /// An answer to one of them.
@@ -385,6 +391,10 @@ pub enum GoogleAnswer {
 }
 
 impl GoogleJobs {
+    pub fn new(open: crate::net::open_events::OpenEvents) -> GoogleJobs {
+        GoogleJobs { open, ..Default::default() }
+    }
+
     pub fn signing_in(&self) -> bool {
         self.sign_in.is_some()
     }
@@ -392,6 +402,12 @@ impl GoogleJobs {
     /// Talking to YouTube about the scheduled event.
     pub fn scheduling(&self) -> bool {
         self.schedule.is_some()
+    }
+
+    /// YouTube has answered, and that's still to be put in the settings.
+    #[cfg(test)]
+    pub fn answered(&self) -> bool {
+        self.schedule.as_ref().is_some_and(|j| j.result.lock_ok().is_some())
     }
 
     /// The answers there are now, each once.
@@ -403,6 +419,9 @@ impl GoogleJobs {
         }
         if let Some(done) = self.schedule.as_ref().and_then(|j| j.result.lock_ok().take()) {
             self.schedule = None;
+            if let super::scheduled::JobDone::Scheduled(Ok(s)) = &done {
+                self.missing = s.missing.then(|| s.id.clone());
+            }
             out.push(GoogleAnswer::Schedule(done));
         }
         out

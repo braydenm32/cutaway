@@ -158,6 +158,12 @@ pub struct ScheduleConfig {
     /// That event has been streamed (or ended on YouTube): it's over.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub youtube_done: bool,
+    /// What it's called on YouTube, and when it starts there (the title and
+    /// start above may be changed since, for the next one).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub youtube_title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub youtube_start: String,
 }
 
 impl ScheduleConfig {
@@ -170,12 +176,30 @@ impl ScheduleConfig {
     pub fn forget_event(&mut self) {
         self.youtube_id.clear();
         self.youtube_done = false;
+        self.youtube_title.clear();
+        self.youtube_start.clear();
     }
 
-    /// The event on YouTube is last time's: streamed already, or its time has
-    /// passed.
+    /// What the event is called on YouTube. (Made by an older version: the
+    /// title here.)
+    pub fn event_title(&self) -> &str {
+        if self.youtube_title.is_empty() { self.title.trim() } else { &self.youtube_title }
+    }
+
+    /// When the event starts, as it is on YouTube.
+    pub fn event_start(&self) -> Option<chrono::DateTime<chrono::Local>> {
+        if self.youtube_start.is_empty() { self.start_time() } else { crate::net::youtube_live::parse_local(&self.youtube_start) }
+    }
+
+    /// The event's start time has passed. (It may be running late, or on now.)
+    pub fn event_due(&self, now: chrono::DateTime<chrono::Local>) -> bool {
+        !self.youtube_id.is_empty() && self.start_time().is_some_and(|t| t < now)
+    }
+
+    /// The event on YouTube is last time's: streamed already, or half a day
+    /// late.
     pub fn event_past(&self, now: chrono::DateTime<chrono::Local>) -> bool {
-        !self.youtube_id.is_empty() && (self.youtube_done || self.start_time().is_some_and(|t| t < now))
+        self.event_due(now - chrono::Duration::hours(12)) || (self.youtube_done && !self.youtube_id.is_empty())
     }
 }
 
@@ -1688,30 +1712,6 @@ fn secret_in_address(address: &str) -> Option<SecretInAddress> {
     (!found.value.trim().is_empty()).then_some(found)
 }
 
-/// What an SRT destination was sent as before IDs were kept as typed: its
-/// address, and the ID in it. (The key box took an ID written as in a web
-/// address, and other SRT options after it.)
-fn srt_id_from_before(server: &str, key: &str) -> (String, String) {
-    const OPTIONS: &[&str] = &["passphrase", "latency", "mode", "transtype", "pbkeylen", "maxbw", "pkt_size", "rcvlatency", "peerlatency", "connect_timeout", "timeout"];
-    let decode = |id: &str| crate::util::percent_decode(id, false);
-    let Some((id, more)) = key.trim().split_once('&') else { return (server.to_string(), decode(key.trim())) };
-    if more.split('&').all(|o| o.split_once('=').is_some_and(|(name, _)| OPTIONS.contains(&name))) {
-        let server = server.trim();
-        return (format!("{server}{}{more}", if server.contains('?') { '&' } else { '?' }), decode(id));
-    }
-    // An ID with & in it: what was sent was cut short there.
-    (server.to_string(), key.trim().to_string())
-}
-
-impl StreamDestination {
-    /// Full address handed to the network sink.
-    pub fn url(&self) -> String {
-        let server = self.server.trim();
-        // (A placeholder is never sent as a key.)
-        let key = Some(self.key.trim()).filter(|k| !crate::secrets::missing(k)).unwrap_or("");
-        if self.service.is_srt() {
-            if key.is_empty() {
-                server.to_string()
 /// The passwords in a settings file's text that can't be read as settings (a
 /// quote or a bracket is missing, say), and where: whatever follows `key =`
 /// and the like, and the ones inside addresses. In order.
@@ -1772,6 +1772,30 @@ fn passwords_in_text(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
     found
 }
 
+/// What an SRT destination was sent as before IDs were kept as typed: its
+/// address, and the ID in it. (The key box took an ID written as in a web
+/// address, and other SRT options after it.)
+fn srt_id_from_before(server: &str, key: &str) -> (String, String) {
+    const OPTIONS: &[&str] = &["passphrase", "latency", "mode", "transtype", "pbkeylen", "maxbw", "pkt_size", "rcvlatency", "peerlatency", "connect_timeout", "timeout"];
+    let decode = |id: &str| crate::util::percent_decode(id, false);
+    let Some((id, more)) = key.trim().split_once('&') else { return (server.to_string(), decode(key.trim())) };
+    if more.split('&').all(|o| o.split_once('=').is_some_and(|(name, _)| OPTIONS.contains(&name))) {
+        let server = server.trim();
+        return (format!("{server}{}{more}", if server.contains('?') { '&' } else { '?' }), decode(id));
+    }
+    // An ID with & in it: what was sent was cut short there.
+    (server.to_string(), key.trim().to_string())
+}
+
+impl StreamDestination {
+    /// Full address handed to the network sink.
+    pub fn url(&self) -> String {
+        let server = self.server.trim();
+        // (A placeholder is never sent as a key.)
+        let key = Some(self.key.trim()).filter(|k| !crate::secrets::missing(k)).unwrap_or("");
+        if self.service.is_srt() {
+            if key.is_empty() {
+                server.to_string()
             } else {
                 let sep = if server.contains('?') { '&' } else { '?' };
                 format!("{server}{sep}streamid={}", crate::net::google::encode(key))
@@ -3143,30 +3167,6 @@ impl Config {
         Ok(true)
     }
 
-    /// A settings file from somewhere else (Import settings), made safe to
-    /// try: its keychain placeholders are dropped, not looked up (a file
-    /// someone made could point one of *your* keys at their server), and
-    /// its stream destinations come in switched off. With what it brings
-    /// that's worth a look before using it, in plain words.
-    pub fn load_import(path: &Path) -> Result<(Self, Vec<String>)> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let mut cfg: Config = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-        cfg.validate()?;
-        cfg.mend_levels();
-        cfg.adopt_clock_format();
-        cfg.osc.from_network = Some(cfg.osc.from_other_devices());
-        cfg.with_secrets(|fields| {
-            for (name, v) in fields {
-                if v.starts_with(crate::secrets::PREFIX) {
-                    // (Inside an address it's still marked: without a
-                    // password, that input would let anyone in.)
-                    *v = if name.ends_with(IN_ADDRESS) { crate::secrets::TAKEN_OUT.into() } else { String::new() };
-                }
-            }
-        });
-        cfg.held_secrets.clear();
-        cfg.adopt_srt_ids();
-        cfg.adopt_frame_sizes();
     /// The same for the copy kept of a settings file that couldn't be opened:
     /// its text can't be read as settings, so what's written after each
     /// password's name is moved, and the rest is left letter for letter.
@@ -3207,6 +3207,30 @@ impl Config {
         files.filter(|e| Some(e.file_name().to_string_lossy()).is_some_and(|n| n.starts_with(&start) && n.ends_with(").toml"))).map(|e| e.path()).collect()
     }
 
+    /// A settings file from somewhere else (Import settings), made safe to
+    /// try: its keychain placeholders are dropped, not looked up (a file
+    /// someone made could point one of *your* keys at their server), and
+    /// its stream destinations come in switched off. With what it brings
+    /// that's worth a look before using it, in plain words.
+    pub fn load_import(path: &Path) -> Result<(Self, Vec<String>)> {
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let mut cfg: Config = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        cfg.validate()?;
+        cfg.mend_levels();
+        cfg.adopt_clock_format();
+        cfg.osc.from_network = Some(cfg.osc.from_other_devices());
+        cfg.with_secrets(|fields| {
+            for (name, v) in fields {
+                if v.starts_with(crate::secrets::PREFIX) {
+                    // (Inside an address it's still marked: without a
+                    // password, that input would let anyone in.)
+                    *v = if name.ends_with(IN_ADDRESS) { crate::secrets::TAKEN_OUT.into() } else { String::new() };
+                }
+            }
+        });
+        cfg.held_secrets.clear();
+        cfg.adopt_srt_ids();
+        cfg.adopt_frame_sizes();
         let mut notes = Vec::new();
         for s in &cfg.sources {
             if secret_in_address(&s.device).is_some_and(|x| crate::secrets::missing(&x.value)) {
@@ -4256,30 +4280,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The person said no to the Keychain: passwords stay in the file, and
-    /// everything works as before (E6).
-    #[test]
-    fn without_the_keychain_passwords_stay_in_the_file() {
-        use crate::secrets::tests::{pretend, Mem};
-        for mem in [Mem { fail_read: true, ..Default::default() }, Mem { fail_write: std::sync::Arc::new(std::sync::Mutex::new(true)), ..Default::default() }] {
-            pretend(None);
-            let dir = temp_dir("refused-passwords");
-            let path = dir.join("config.toml");
-            let cfg = show_with_passwords();
-            cfg.save(&path).unwrap();
-            let before = std::fs::read_to_string(&path).unwrap();
-            pretend(Some(mem));
-            assert!(!Config::secure_file(&path).unwrap());
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "left alone");
-            let back = Config::load(&path).unwrap();
-            assert_eq!(back, cfg);
-            back.save(&path).unwrap();
-            assert_eq!(open_words(&std::fs::read_to_string(&path).unwrap()).len(), PASSWORDS.len());
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-    }
-
-    /// The Keychain is refused when it already holds the passwords: the
     /// The copy kept of a settings file that can't be opened has no passwords
     /// in it either, whatever is wrong with it, and is otherwise as it was.
     #[test]
@@ -4326,6 +4326,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The person said no to the Keychain: passwords stay in the file, and
+    /// everything works as before (E6).
+    #[test]
+    fn without_the_keychain_passwords_stay_in_the_file() {
+        use crate::secrets::tests::{pretend, Mem};
+        for mem in [Mem { fail_read: true, ..Default::default() }, Mem { fail_write: std::sync::Arc::new(std::sync::Mutex::new(true)), ..Default::default() }] {
+            pretend(None);
+            let dir = temp_dir("refused-passwords");
+            let path = dir.join("config.toml");
+            let cfg = show_with_passwords();
+            cfg.save(&path).unwrap();
+            let before = std::fs::read_to_string(&path).unwrap();
+            pretend(Some(mem));
+            assert!(!Config::secure_file(&path).unwrap());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "left alone");
+            let back = Config::load(&path).unwrap();
+            assert_eq!(back, cfg);
+            back.save(&path).unwrap();
+            assert_eq!(open_words(&std::fs::read_to_string(&path).unwrap()).len(), PASSWORDS.len());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The Keychain is refused when it already holds the passwords: the
     /// inputs stay closed rather than open to anyone, saving keeps what stands
     /// for each password, and they're all back once it's allowed (E6). And a
     /// destination taken out or moved meanwhile takes nobody else's key (E15).
@@ -4420,12 +4444,18 @@ mod tests {
         let mut s = old.schedule.clone();
         assert!(!s.youtube_done && !toml::to_string(&old).unwrap().contains("youtube_done"));
         let at = |t: &str| crate::net::youtube_live::parse_local(t).unwrap();
-        assert!(!s.event_past(at("2026-10-30 19:00")));
-        assert!(s.event_past(at("2026-10-30 21:00")));
+        assert_eq!((s.event_title(), s.event_start()), ("Show 12", Some(at("2026-10-30 19:30"))));
+        assert!(!s.event_due(at("2026-10-30 19:00")) && !s.event_past(at("2026-10-30 19:00")));
+        // Running late, or on now: not last time's yet.
+        assert!(s.event_due(at("2026-10-30 21:00")) && !s.event_past(at("2026-10-30 21:00")));
+        assert!(s.event_past(at("2026-10-31 08:00")));
         s.youtube_done = true;
         assert!(s.event_past(at("2026-10-30 19:00")));
+        // The title typed for the next one isn't this one's.
+        (s.youtube_title, s.title) = ("Show 12".into(), "Show 13".into());
+        assert_eq!(s.event_title(), "Show 12");
         s.forget_event();
-        assert_eq!((s.event_past(at("2026-10-30 21:00")), s.title.as_str()), (false, "Show 12"));
+        assert_eq!((s.event_past(at("2026-10-31 21:00")), s.event_title()), (false, "Show 13"));
     }
 
     /// A receiver gets the stream ID as it was typed, whatever is in it. The

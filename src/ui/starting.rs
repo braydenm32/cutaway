@@ -102,7 +102,8 @@ impl App {
         let vcam = s.vcam;
         self.starting = None;
         match got {
-            Ok(e) => {
+            Ok(mut e) => {
+                e.youtube_event = self.youtube.clone();
                 *self.remote_shared.program.lock_ok() = Some(e.program_preview.clone());
                 self.engine = Some(e);
                 self.engine_error = None;
@@ -135,7 +136,8 @@ impl App {
     /// stops it properly.
     pub(super) fn finish_starting(&mut self) {
         if let Some(s) = self.starting.take() {
-            if let Ok(Ok(e)) = s.rx.recv_timeout(Duration::from_secs(15)) {
+            if let Ok(Ok(mut e)) = s.rx.recv_timeout(Duration::from_secs(15)) {
+                e.youtube_event = self.youtube.clone();
                 self.engine = Some(e);
             }
         }
