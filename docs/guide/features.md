@@ -560,6 +560,10 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   and recording, green is preview and amber means check. Errors have a red
   of their own, nearer orange, so a failure never looks like being on air.
   The camera pictures and sound meters stay on black so you judge them the same way.
+
+  <img src="../look-light.png" alt="The Show screen in Light" width="49%"> <img src="../look-charcoal.png" alt="The Show screen in Charcoal grey" width="49%">
+
+  *The same show in Light and in Charcoal grey.*
 - **The Graphics area:** **All graphics** lists every graphic in the
   order of their Alt (⌥) keys, with a preview of the one you pick beside
   **Show** / **Take off**, and adds every kind (**＋ More kinds…** has each
@@ -853,4 +857,4 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   before recording or going live** (off unless you turn it on). Search (⌘K)
   finds it as "pre-show check", "precheck" or "before you start".
 
-![Pre-show check](../precheck.png)
+<img src="../precheck.png" alt="The pre-show check, with one microphone switched off" width="576">

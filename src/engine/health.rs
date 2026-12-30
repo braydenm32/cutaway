@@ -118,6 +118,10 @@ fn mac_free_for_important_use(path: &Path) -> Option<u64> {
 /// Free and total bytes on the drive holding `path` (or its nearest
 /// existing parent).
 pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(not(any(target_os = "macos", windows)))]
+    if let Some(made_up) = crate::platform::pretend::disk_space() {
+        return Some(made_up);
+    }
     let mut p = path.to_path_buf();
     while !p.exists() {
         p = p.parent()?.to_path_buf();

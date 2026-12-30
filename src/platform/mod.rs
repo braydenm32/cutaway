@@ -8,6 +8,8 @@ pub mod capture;
 pub mod displays;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(not(any(target_os = "macos", windows)))]
+pub mod pretend;
 pub mod quit;
 #[cfg(not(target_os = "macos"))]
 pub mod onnx;
@@ -59,16 +61,20 @@ mod none {
     use crate::engine::sources::{AudioStarted, Running};
     use anyhow::{bail, Result};
 
+    // (No real devices, but `pretend` has some for the manual's pictures.)
     pub fn list_video_devices() -> Vec<DeviceInfo> {
-        Vec::new()
+        super::pretend::cameras()
     }
     pub fn list_audio_devices() -> Vec<DeviceInfo> {
-        Vec::new()
+        super::pretend::mics()
     }
-    pub fn open_camera(_dev: &DeviceInfo, _w: u32, _h: u32, _fps: u32, _sink: FrameSink) -> Result<Box<dyn Running>> {
-        bail!("camera capture isn't available in this build (macOS only for now)")
+    pub fn open_camera(dev: &DeviceInfo, w: u32, h: u32, fps: u32, sink: FrameSink) -> Result<Box<dyn Running>> {
+        super::pretend::open_picture(std::path::Path::new(&dev.id), w, h, fps, sink)
     }
-    pub fn open_screen(_target: &super::capture::ScreenTarget, _w: u32, _h: u32, _fps: u32, _sink: FrameSink) -> Result<Box<dyn Running>> {
+    pub fn open_screen(_target: &super::capture::ScreenTarget, w: u32, h: u32, fps: u32, sink: FrameSink) -> Result<Box<dyn Running>> {
+        if let Some(picture) = super::pretend::screen() {
+            return super::pretend::open_picture(&picture, w, h, fps, sink);
+        }
         bail!("screen capture isn't available in this build (macOS only for now)")
     }
     pub fn capture_targets() -> Result<Vec<super::capture::CaptureTarget>> {
@@ -90,7 +96,10 @@ mod none {
         }
         Ok(v)
     }
-    pub fn open_audio_input(_dev: Option<&DeviceInfo>, _channels: u32, _sink: AudioSink) -> Result<AudioStarted> {
+    pub fn open_audio_input(dev: Option<&DeviceInfo>, channels: u32, sink: AudioSink) -> Result<AudioStarted> {
+        if let Some(dev) = dev {
+            return super::pretend::open_mics(dev, channels, sink);
+        }
         bail!("audio input isn't available in this build (macOS only for now)")
     }
     pub fn list_output_devices() -> Vec<DeviceInfo> {
