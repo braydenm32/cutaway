@@ -1499,15 +1499,20 @@ fn media_editor(ui: &mut egui::Ui, m: &mut MediaConfig, uid: u64) {
                 ui.label(RichText::new(format!("{}.", i + 1)).color(TEXT_DIM));
                 let name = f.file_name().unwrap_or_default().to_string_lossy().to_string();
                 let missing = !crate::util::exists_recent(f);
-                ui.label(RichText::new(&name).color(if missing { AMBER } else { Color32::WHITE })).on_hover_text(f.display().to_string());
-                if missing {
-                    ui.label(RichText::new("missing").color(AMBER).size(TEXT_BODY));
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match row_buttons(ui, i, n, true) {
-                    Some(RowEdit::Up) => swap = Some((i, i - 1)),
-                    Some(RowEdit::Down) => swap = Some((i, i + 1)),
-                    Some(RowEdit::Remove) => remove = Some(i),
-                    None => {}
+                // From the right: the buttons, "missing", then the name in what's left.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    match row_buttons(ui, i, n, true) {
+                        Some(RowEdit::Up) => swap = Some((i, i - 1)),
+                        Some(RowEdit::Down) => swap = Some((i, i + 1)),
+                        Some(RowEdit::Remove) => remove = Some(i),
+                        None => {}
+                    }
+                    if missing {
+                        ui.label(RichText::new("missing").color(AMBER).size(TEXT_BODY));
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(&name).color(if missing { AMBER } else { Color32::WHITE })).truncate().show_tooltip_when_elided(false)).on_hover_text(f.display().to_string());
+                    });
                 });
             });
         }

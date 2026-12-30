@@ -2541,21 +2541,20 @@ pub(super) enum RowEdit {
 }
 
 /// The same small buttons at the end of every row that can move or go
-/// (row `i` of `n`): ↑, ↓ (when `movable`) and ✕.
+/// (row `i` of `n`): ↑, ↓ (when `movable`) and ✕, in that order in a row
+/// filled from the right too.
 pub(super) fn row_buttons(ui: &mut egui::Ui, i: usize, n: usize, movable: bool) -> Option<RowEdit> {
     let mut edit = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if movable {
-            if ui.add_enabled(i > 0, egui::Button::new("↑").small()).on_hover_text("Move up").clicked() {
-                edit = Some(RowEdit::Up);
-            }
-            if ui.add_enabled(i + 1 < n, egui::Button::new("↓").small()).on_hover_text("Move down").clicked() {
-                edit = Some(RowEdit::Down);
-            }
+        let mut buttons = [(RowEdit::Up, "↑", "Move up", i > 0), (RowEdit::Down, "↓", "Move down", i + 1 < n), (RowEdit::Remove, "✕", "Remove", true)];
+        if ui.layout().prefer_right_to_left() {
+            buttons.reverse();
         }
-        if ui.add(egui::Button::new("✕").small()).on_hover_text("Remove").clicked() {
-            edit = Some(RowEdit::Remove);
+        for (what, text, tip, can) in buttons {
+            if (movable || what == RowEdit::Remove) && ui.add_enabled(can, egui::Button::new(text).small()).on_hover_text(tip).clicked() {
+                edit = Some(what);
+            }
         }
     });
     edit
