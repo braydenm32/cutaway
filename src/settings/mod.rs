@@ -1410,7 +1410,7 @@ impl SettingsUi {
                 self.ask_import(&path, info.profiles_dir.as_deref());
             }
             if ui.button("Reset to defaults…").on_hover_text("Every setting back to how it was the first time, after asking; the show you have open stays as it is").clicked() {
-                let mut fresh = Config::default();
+                let mut fresh = Config::new_show();
                 fresh.output.folder = self.draft.output.folder.clone();
                 self.confirm_replace = Some(ReplaceCheck { cfg: Box::new(fresh), import: None, notes: Vec::new() });
             }

@@ -21,6 +21,7 @@ mod media;
 mod net;
 mod platform;
 mod recovery;
+mod region;
 mod report;
 mod scene;
 mod secrets;
@@ -463,7 +464,7 @@ fn measure_sync(cfg: &Config, seconds: f64) -> Result<()> {
 
 /// First-run settings from whatever is plugged in.
 fn auto_config() -> Config {
-    let mut cfg = Config::default();
+    let mut cfg = Config::new_show();
     let video = devices::list(devices::Kind::Video);
     for (i, d) in video.iter().take(8).enumerate() {
         // Two of the same camera (or names alike in their first letters)
@@ -479,6 +480,7 @@ fn auto_config() -> Config {
             name,
             device: d.name.clone(),
             device_id: d.id.clone(),
+            fps: devices::starting_fps(cfg.program.fps, &d.modes, (1920, 1080)),
             ..Default::default()
         });
     }

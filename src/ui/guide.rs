@@ -235,7 +235,12 @@ impl App {
                     (c, 0) => format!("{} Check the cable, that no other app is using {}, and that Cutaway may use the camera ({CAMERA_PRIVACY}).", if c == 1 { "The camera has no picture." } else { "None of the cameras has a picture." }, if c == 1 { "it" } else { "them" }),
                     (c, a) => format!("{a} of {c} cameras have a picture. Check the cable, or that no other app is using {}.", if c - a == 1 { "the one without" } else { "them" }),
                 };
-                if step(ui, cam_state, "Cameras", cam_text, Some("Cameras…"), None) {
+                // The frame rate it chose (or the show has), and where to change it.
+                let rate = crate::region::about_rate(self.cfg.program.fps, crate::region::mains_hz());
+                let mut rate = |ui: &mut egui::Ui| {
+                    ui.add(egui::Label::new(RichText::new(&rate).color(TEXT_DIM())).wrap());
+                };
+                if step(ui, cam_state, "Cameras", cam_text, Some("Cameras…"), Some(&mut rate)) {
                     go_place = Some("sources/cameras/list");
                 }
 

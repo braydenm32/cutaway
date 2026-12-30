@@ -12,7 +12,9 @@
   a phone or Stream Deck**. Each step has a button to
   the right page and ticks itself off when it's done. The cameras step counts
   real cameras only: test pictures standing in when none was found don't
-  tick it, and it says where to let Cutaway use the camera. The microphone
+  tick it, and it says where to let Cutaway use the camera. It also says how
+  many frames a second your show runs at and why (see **Frame rate** below).
+  The microphone
   step names the mic it listens to and ticks only when that mic hears you
   (sound on another input doesn't count; it says which one does, so you can
   pick it in Sound › Inputs). Naming
@@ -57,6 +59,14 @@
   `%APPDATA%\Cutaway\config.toml`).
   Change anything in the areas down the left of the window, or edit the
   file directly. `cutaway.example.toml` explains every option.
+- **Frame rate:** a new show runs at 25 frames a second where mains power is
+  50 Hz (Australia, the UK, Europe, India, China…) and at 30 where it's 60 Hz
+  (the USA, Canada, Brazil, Korea…), so lights are less likely to flicker in
+  the picture. Cutaway goes by the computer's time zone, or its region if the
+  time zone doesn't say, without asking the internet; when it can't tell, it's
+  30. Japan has both, and gets 30, as its TV does. Change it in **Scenes ›
+  Other ▾ › Program picture**, and set your cameras to match (25 or 50, or 30
+  or 60). A show you already have keeps the rate it has.
 - **The rail down the left** has the areas: **Show** (the Show screen, where you run the show),
   **Sources**, **Scenes**, **Sound**, **Graphics**, **Record & stream** (it shows as **Record** on the rail), and **More**
   at the bottom (⌘1–⌘7, or Ctrl+1–7 on Windows; **Esc** goes back to the Show screen

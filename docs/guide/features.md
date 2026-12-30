@@ -756,7 +756,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   passphrase or stream key stay closed until you type it in again.
 - **Reset to defaults** (More › Shows) puts every setting back to how it was
   the first time and carries on as "No show". The show you had open isn't
-  changed, and ↶ Undo puts everything back.
+  changed, and ↶ Undo puts everything back. Its frame rate is the one a new
+  show starts at: 25 where mains power is 50 Hz, 30 elsewhere.
 - **Your data:** stream keys and passwords live in the Keychain (Mac) or
   Credential Manager (Windows), not the settings file, and nothing about you
   or your shows is sent anywhere you didn't set up. **More › App ›

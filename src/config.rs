@@ -2914,6 +2914,19 @@ impl Config {
         }
     }
 
+    /// What a new show starts from (the first run, Reset to defaults): the
+    /// defaults, at the frame rate that suits the lights here. (`default()`
+    /// stays at 30 everywhere: it's what a show that leaves the rate out has.)
+    pub fn new_show() -> Self {
+        Self::new_show_at(crate::region::fps_for(crate::region::mains_hz()))
+    }
+
+    fn new_show_at(fps: u32) -> Self {
+        let mut cfg = Config::default();
+        (cfg.program.fps, cfg.streaming.fps) = (fps, fps);
+        cfg
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading {}", path.display()))?;
@@ -4529,6 +4542,23 @@ mod tests {
         let mut expected = edited.clone();
         expected.ui.clock_12h = moved.ui.clock_12h;
         assert_eq!(moved.with_edits(&live, &edited), expected);
+    }
+
+    /// Only a new show starts at the rate for the lights here (audit L4): one
+    /// saved before keeps its own, also when its file leaves it out.
+    #[test]
+    fn only_a_new_show_starts_at_another_frame_rate() {
+        let new = Config::new_show_at(25);
+        assert_eq!((new.program.fps, new.streaming.fps), (25, 25));
+        new.validate().unwrap();
+        let back: Config = toml::from_str(&new.save_text().unwrap()).unwrap();
+        assert_eq!((back.program.fps, back.streaming.fps), (25, 25));
+        for old in ["", "[program]\nwidth = 1280\n[streaming]\nwidth = 1280\n", "[program]\nfps = 30\n[streaming]\nfps = 30\n"] {
+            let old: Config = toml::from_str(old).unwrap();
+            assert_eq!((old.program.fps, old.streaming.fps), (30, 30));
+        }
+        let old: Config = toml::from_str("[program]\nfps = 50\n").unwrap();
+        assert_eq!(old.program.fps, 50);
     }
 
     /// A segment of the rundown keeps its identity through an edit made while
