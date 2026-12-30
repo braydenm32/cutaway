@@ -672,7 +672,7 @@ try {{
   # A file another program is using is noticed here, before anything has moved.
   $All = @($Names | ForEach-Object {{ Files (Join-Path $New $_) }}) + @($Here | ForEach-Object {{ Files (Join-Path $Dir $_) }})
   foreach ($f in $All) {{ Again {{ Free $f }} }}
-  if (Test-Path -LiteralPath $Old) {{ Again {{ Remove-Item -LiteralPath $Old -Recurse -Force }} }}
+  if (Test-Path -LiteralPath $Old) {{ Again {{ Put $Old (Spare) }} }}
   [void][IO.Directory]::CreateDirectory($Old)
   # (From here on, what's in $Old belongs in $Dir if this is stopped.)
   [IO.File]::WriteAllText($Mark, '')
@@ -1629,6 +1629,10 @@ mod tests {
     /// file in use would simply move, so `hold` holds the folder itself.)
     #[test]
     fn a_held_file_never_costs_the_powershell_helper_the_app() {
+        // (Elsewhere `hold` needs Linux's chattr, and there's nothing to run the helper with anyway.)
+        if cfg!(not(windows)) && std::env::var_os("CUTAWAY_TEST_PWSH").is_none() {
+            return eprintln!("skipping: no PowerShell here");
+        }
         let one = |item: &str, new: bool, look: bool| {
             let a = WinApp::new(&format!("ps-held-{}{}{look}", if new { "new-" } else { "" }, item.replace('.', "-")));
             // (A folder where the log goes: nothing can be written to it.)
@@ -1663,6 +1667,10 @@ mod tests {
     /// the update still goes in, whole.
     #[test]
     fn a_file_held_for_a_moment_doesnt_stop_the_powershell_helper() {
+        // (Elsewhere `hold` needs Linux's chattr, and there's nothing to run the helper with anyway.)
+        if cfg!(not(windows)) && std::env::var_os("CUTAWAY_TEST_PWSH").is_none() {
+            return eprintln!("skipping: no PowerShell here");
+        }
         let one = |item: &str, new: bool, look: bool| {
             let mut a = WinApp::new(&format!("ps-brief-{}{}{look}", if new { "new-" } else { "" }, item.replace('.', "-")));
             a.opens(true, "");

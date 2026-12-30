@@ -2483,11 +2483,15 @@ pub(super) fn input_advanced_changed(a: &AudioConfig, max: u32) -> Vec<&'static 
 /// A file's place on Diagnostics, on more lines when it's long, with room
 /// for the button after it.
 fn path_text(ui: &mut egui::Ui, path: &std::path::Path) {
-    let text = RichText::new(path.display().to_string()).monospace().color(TEXT_DIM());
-    ui.scope(|ui| {
-        ui.set_max_width((ui.available_width() - 70.0).max(100.0));
-        ui.add(egui::Label::new(text).wrap());
-    });
+    // (On one line, cut in its middle: a long one wrapped over several lines
+    // ran into the row below on a page's first frame. Hover has all of it.)
+    let full = path.display().to_string();
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let shown = shorten(ui, &full, font, (ui.available_width() - 70.0).max(100.0));
+    let r = ui.add(egui::Label::new(RichText::new(&shown).monospace().color(TEXT_DIM())).truncate());
+    if shown != full {
+        r.on_hover_text(full);
+    }
 }
 
 /// `text` cut with … in its middle where it's wider than `width`, for a name

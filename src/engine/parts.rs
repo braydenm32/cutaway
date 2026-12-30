@@ -1729,6 +1729,10 @@ mod tests {
     #[test]
     fn an_encoder_that_fails_after_the_main_drive_has_carries_on_in_the_backup() {
         for (kbps, folder_stays) in [(925, true), (926, false)] {
+            // (Windows won't let a folder be renamed while files in it are open.)
+            if cfg!(windows) && !folder_stays {
+                continue;
+            }
             let rig = Rig::new(&format!("both-fail-{folder_stays}"));
             let (take, backup) = (rig.dir.join("take"), rig.dir.join("backup"));
             bad_encoder::set(kbps, Bad { fails_after: vec![60], takes_with_it: 3, ..Default::default() });
