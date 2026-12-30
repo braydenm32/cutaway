@@ -16,6 +16,8 @@
   #name { font-weight:700; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .pill { padding:4px 10px; border-radius:20px; font-size:13px; font-weight:700; background:#000a; border:1px solid var(--line); white-space:nowrap; }
   .pill.on { background:var(--green); color:#04140a; border-color:var(--green); }
+  .pill.air { background:var(--red); color:#fff; border-color:var(--red); }
+  #air { position:fixed; inset:0; z-index:2; border:8px solid var(--red); pointer-events:none; }
   .pill.warn { background:var(--amber); color:#1d1300; border-color:var(--amber); }
   #bar { position:fixed; left:0; right:0; bottom:0; display:flex; gap:8px; flex-wrap:wrap; justify-content:center; align-items:center; padding:12px 12px calc(12px + env(safe-area-inset-bottom)); background:linear-gradient(#0000,#000c); transition:opacity .4s; }
   #bar.hide, #top.hide { opacity:0; pointer-events:none; }
@@ -31,6 +33,7 @@
 </head>
 <body>
 <video id="view" autoplay playsinline muted></video>
+<div id="air" hidden></div>
 <div id="top"><span id="name">Phone camera</span><span class="pill" id="state">Starting…</span></div>
 <div id="msg"></div>
 <div id="turn" hidden><b>Turn the phone sideways</b>The show's picture is wide (16:9). If it doesn't turn, switch off the phone's rotation lock.</div>
@@ -143,7 +146,8 @@ async function connect() {
   mine.onconnectionstatechange = () => {
     if (pc !== mine) return;
     const s = mine.connectionState;
-    if (s === 'connected') { pill('● Sending', 'on'); say(''); tune(tr.sender); keepAwake(); }
+    showAir();
+    if (s === 'connected') { say(''); tune(tr.sender); keepAwake(); }
     if (s === 'disconnected') { pill('Reconnecting…', 'warn'); retry = setTimeout(() => { if (pc === mine && mine.connectionState !== 'connected') connect(); }, 5000); }
     if (s === 'failed') { pill('Reconnecting…', 'warn'); retry = setTimeout(connect, 2000); }
   };
@@ -168,6 +172,35 @@ async function connect() {
     retry = setTimeout(connect, 4000);
   }
 }
+
+// The red light: whether this phone's picture is in the program. The show
+// answers as soon as that changes (or after a while, and it's asked again).
+let onAir = false, airSeen = '';
+function showAir() {
+  const on = !!pc && pc.connectionState === 'connected';
+  if (on) pill(onAir ? 'ON AIR' : '● Sending', onAir ? 'air' : 'on');
+  $('air').hidden = !(on && onAir);
+}
+(async () => {
+  for (;;) {
+    let rest = 1500;
+    if (pc && pc.connectionState === 'connected') {
+      const ctl = new AbortController(), late = setTimeout(() => ctl.abort(), 15000);
+      try {
+        const r = await fetch(base + '/state?seen=' + airSeen, { cache: 'no-store', signal: ctl.signal });
+        if (r.ok) {
+          const s = await r.json();
+          if (s.seen !== airSeen || s.waitedMs > 1000) rest = 0;
+          airSeen = s.seen;
+          onAir = s.onAir;
+          showAir();
+        }
+      } catch (e) {}
+      clearTimeout(late);
+    } else rest = 300;
+    if (rest) await new Promise(r => setTimeout(r, rest));
+  }
+})();
 
 // How the Wi-Fi is holding up, for Cutaway (and a word here when it isn't).
 let linkPrev = null, linkSaid = false;
@@ -206,6 +239,7 @@ function stop() {
   clearTimeout(retry);
   fetch(base + '/leave', { method: 'POST' }).catch(() => {});
   if (pc) { pc.close(); pc = null; }
+  showAir();
   pill('Stopped');
   $('go').textContent = 'Start'; $('go').className = 'primary';
   if (lock) { lock.release().catch(() => {}); lock = null; }
