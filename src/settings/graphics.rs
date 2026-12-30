@@ -115,7 +115,9 @@ impl SettingsUi {
                         job.append("● ", 0.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT_STATE), AMBER));
                     }
                     job.append(&format!("{}\n", g.name), 0.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT_STATE), Color32::WHITE));
-                    job.append(&sub, 0.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT_SMALL), TEXT_DIM));
+                    // (The dim grey can't be read on the picked row's blue.)
+                    let dim = if self.sel_graphic == i { Color32::WHITE.gamma_multiply(0.8) } else { TEXT_DIM };
+                    job.append(&sub, 0.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT_SMALL), dim));
                     let b = egui::Button::selectable(self.sel_graphic == i, job).min_size(vec2(220.0, 40.0));
                     let r = ui.add(b);
                     let r = if on { r.on_hover_text("On screen now") } else { r };
