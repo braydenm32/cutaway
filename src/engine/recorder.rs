@@ -943,16 +943,16 @@ impl SoundEncoding {
         if self.stopped.is_none() {
             self.status.lock_ok().push(LogLevel::Error, format!("{}: {why}", self.name));
             let at = super::fmt_duration(Duration::from_secs(self.given / self.cfg.rate.max(1) as u64));
-            self.problem.get_or_insert_with(|| format!("{}: its encoder stopped {at} into the recording ({why})", self.name));
+            self.problem.get_or_insert_with(|| format!("{}: making the sound stopped {at} into the recording ({why})", self.name));
         }
         let (since, tries) = self.stopped.as_ref().map_or((self.given, 0), |s| (s.0, s.2));
         self.stopped = Some((since, why.clone(), tries + 1, std::time::Instant::now() + super::parts::wait_before(tries)));
         // (Tried twice, the second time after a second: it isn't just a moment.)
         if tries == 2 && !std::mem::replace(&mut self.said, true) {
             let text = if self.mix {
-                format!("The video files are getting no sound: its encoder stopped ({why}) and won't start again yet. Cutaway keeps trying.")
+                format!("The video files are getting no sound: making it stopped ({why}) and won't start again yet. Cutaway keeps trying.")
             } else {
-                format!("{} is getting no sound: its encoder stopped ({why}) and won't start again yet. Cutaway keeps trying.", self.name)
+                format!("{} is getting no sound: making it stopped ({why}) and won't start again yet. Cutaway keeps trying.", self.name)
             };
             let mut st = self.status.lock_ok();
             st.push(LogLevel::Error, text.clone());
@@ -994,7 +994,7 @@ impl SoundEncoding {
                     let secs = (self.given - since) as f64 / self.cfg.rate.max(1) as f64;
                     let lost = (silent * AAC_FRAME as usize) as f64 / self.cfg.rate.max(1) as f64;
                     let how = if lost > 0.0 { format!("started again after {secs:.0} s; the first {:.0} s of that are silent", lost.max(1.0)) } else { "started again, and nothing was lost".to_string() };
-                    self.status.lock_ok().push(LogLevel::Warning, format!("{}: its encoder {how}", self.name));
+                    self.status.lock_ok().push(LogLevel::Warning, format!("{}: making the sound {how}", self.name));
                     if let Some(p) = self.problem.as_mut() {
                         *p += &format!(". It {how}");
                     }
@@ -1025,7 +1025,7 @@ impl SoundEncoding {
         }
         let why = self.stopped.take().map(|s| s.1).unwrap_or_default();
         let at = super::fmt_duration(Duration::from_secs((self.given + (self.back * AAC_FRAME as usize) as u64).saturating_sub(self.held.len() as u64 / self.cfg.channels.max(1) as u64) / self.cfg.rate.max(1) as u64));
-        (out, Err(anyhow!("the sound stops {at} into the recording, as its encoder stopped ({why})")))
+        (out, Err(anyhow!("the sound stops {at} into the recording, as making it stopped ({why})")))
     }
 }
 

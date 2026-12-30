@@ -2150,7 +2150,7 @@ impl Engine {
 
     pub(crate) fn describe_setup(&self) -> String {
         let mut s = String::new();
-        s += &format!("Program: {}x{} @ {} fps, composited on {}\n", self.info.canvas.0, self.info.canvas.1, self.info.fps, self.info.compositor);
+        s += &format!("Program: {}x{} @ {} fps, drawn by {}\n", self.info.canvas.0, self.info.canvas.1, self.info.fps, self.info.compositor);
         s += &format!("Video encoding: {}\n", self.encoder_description());
         if !self.audio.is_empty() {
             // (Windows' encoder tops out at 192.)
@@ -3509,7 +3509,7 @@ mod tests {
             assert_eq!(std::fs::metadata(p).unwrap().len(), std::fs::metadata(&copy).unwrap().len(), "{}", copy.display());
         }
         // What goes with it: the notes, and each file in the timelines.
-        assert!(report.problems.iter().any(|p| p.starts_with("Program: its encoder stopped 00:00:01 into the recording")), "{:?}", report.problems);
+        assert!(report.problems.iter().any(|p| p.starts_with("Program: making its video stopped 00:00:01 into the recording")), "{:?}", report.problems);
         let note = std::fs::read_to_string(main.join("Take.txt")).unwrap();
         let x = std::fs::read_to_string(main.join(format!("{}.fcpxml", name(&main)))).unwrap();
         for p in program.iter().chain(&late) {

@@ -9008,7 +9008,8 @@ mod small_tests {
     }
 
     /// What people read says what happened in their words, not the code's
-    /// (audit L18): no "engine" or "compositor" in a message.
+    /// (audit L18): no "engine" or "compositor" in a message, and an
+    /// encoder that fails is told as what it was making.
     #[test]
     fn messages_dont_use_names_from_inside_the_code() {
         let files = [
@@ -9020,6 +9021,10 @@ mod small_tests {
             ("engine/mod.rs", include_str!("engine/mod.rs")),
             ("engine/health.rs", include_str!("engine/health.rs")),
             ("engine/precheck.rs", include_str!("engine/precheck.rs")),
+            ("engine/parts.rs", include_str!("engine/parts.rs")),
+            ("engine/recorder.rs", include_str!("engine/recorder.rs")),
+            ("engine/streamer.rs", include_str!("engine/streamer.rs")),
+            ("engine/take.rs", include_str!("engine/take.rs")),
         ];
         let mut found = Vec::new();
         for (file, text) in files {
@@ -9028,7 +9033,7 @@ mod small_tests {
                 // (The odd pieces are inside quotes; a single word there is a name, not a message.)
                 for said in line.split('"').skip(1).step_by(2).filter(|s| s.trim().contains(' ')) {
                     let low = said.to_lowercase().replace("{compositor_name}", ""); // (the graphics card's name)
-                    if ["engine", "compositor", "encoder can't", "encoder crashed"].iter().any(|w| low.contains(w)) {
+                    if ["engine", "composit", "encoder can't", "encoder crashed", "encoder stopped", "encoder keeps", "its encoder"].iter().any(|w| low.contains(w)) {
                         found.push(format!("{file}:{}: {said}", n + 1));
                     }
                 }
