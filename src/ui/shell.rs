@@ -472,6 +472,7 @@ impl App {
             _ => Vec::new(),
         };
         let update = self.update.lock_ok().as_ref().is_some_and(|r| r.version != self.cfg.ui.skip_version);
+        let recording = self.engine.as_ref().is_some_and(|e| e.is_recording());
         let bottom = ui.max_rect().bottom();
         let item_h = if wide { 54.0 } else { 44.0 };
         let mut go = None;
@@ -493,7 +494,7 @@ impl App {
             }
             let color = if on { TEXT_STRONG() } else { TEXT_DIM() };
             let icon_c = if wide { rect.center_top() + vec2(0.0, 18.0) } else { rect.center() };
-            draw_icon(p, area.icon, icon_c, color);
+            draw_icon(p, area.icon, icon_c, color, recording);
             if wide {
                 p.text(rect.center_bottom() - vec2(0.0, 8.0), Align2::CENTER_BOTTOM, rail_label(area.label), FontId::proportional(TEXT_SMALL), color);
             }
@@ -1544,7 +1545,9 @@ fn sections() -> impl Iterator<Item = (usize, usize, usize)> {
 
 /// An area's icon on the rail, drawn (not a font glyph, so it looks the
 /// same on every computer).
-fn draw_icon(p: &egui::Painter, icon: Icon, c: egui::Pos2, color: Color32) {
+/// `recording`: Record's dot is red while a recording runs, whatever page is
+/// open, and never otherwise.
+fn draw_icon(p: &egui::Painter, icon: Icon, c: egui::Pos2, color: Color32, recording: bool) {
     let s = Stroke::new(1.6, color);
     match icon {
         Icon::Monitor => {
@@ -1574,7 +1577,7 @@ fn draw_icon(p: &egui::Painter, icon: Icon, c: egui::Pos2, color: Color32) {
         }
         Icon::RecordDot => {
             p.circle_stroke(c, 8.0, s);
-            p.circle_filled(c, 4.0, if color == Color32::WHITE { REC_DOT() } else { color });
+            p.circle_filled(c, if recording { 5.0 } else { 4.0 }, record_dot(color, recording));
         }
         Icon::Dots => {
             for dx in [-6.0, 0.0, 6.0] {
@@ -1582,6 +1585,11 @@ fn draw_icon(p: &egui::Painter, icon: Icon, c: egui::Pos2, color: Color32) {
             }
         }
     }
+}
+
+/// The dot in Record's icon: red only while recording.
+fn record_dot(color: Color32, recording: bool) -> Color32 {
+    if recording { REC_DOT() } else { color }
 }
 
 /// The name under an area's icon on the rail, which has room for one short
@@ -1703,6 +1711,13 @@ mod tests {
         assert!(bad.is_empty(), "text still names the old Settings window:\n{}", bad.join("\n"));
     }
 
+    #[test]
+    fn the_record_icon_is_red_only_while_recording() {
+        for open_or_not in [TEXT_STRONG(), TEXT_DIM()] {
+            assert_eq!(record_dot(open_or_not, false), open_or_not);
+            assert_eq!(record_dot(open_or_not, true), REC_DOT());
+        }
+    }
     #[test]
     fn rail_names_fit() {
         assert_eq!(rail_label("Record & stream"), "Record");
