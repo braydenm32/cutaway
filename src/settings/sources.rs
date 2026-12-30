@@ -1014,7 +1014,8 @@ impl SettingsUi {
                     label(ui, "NDI source");
                     ui.horizontal(|ui| {
                         let mut name = src.device.trim().strip_prefix("ndi:").unwrap_or("").to_string();
-                        let r = egui::ComboBox::from_id_salt("ndi_source").selected_text(if name.is_empty() { "choose…".to_string() } else { name.clone() }).width(260.0).show_ui(ui, |ui| {
+                        let picked = if name.is_empty() { "choose…".to_string() } else { name.clone() };
+                        dropdown(ui, "ndi_source", &picked, 260.0, 360.0, |ui| {
                             match &ndi {
                                 Some(Ok(list)) if !list.is_empty() => {
                                     for n in list {
@@ -1032,7 +1033,6 @@ impl SettingsUi {
                                 }
                             }
                         });
-                        let _ = r;
                         if ui.button("Find").clicked() {
                             scan_ndi = true;
                         }
@@ -1137,7 +1137,8 @@ impl SettingsUi {
                     if src.record && !wide.is_empty() {
                         let own = "as its own video file".to_string();
                         let crop = format!("as a crop of {wide}");
-                        egui::ComboBox::from_id_salt("vptz_save_as").selected_text(if src.save_as_crop { &crop } else { &own }).width(220.0).show_ui(ui, |ui| {
+                        let picked = if src.save_as_crop { &crop } else { &own };
+                        dropdown(ui, "vptz_save_as", picked, 220.0, 380.0, |ui| {
                             ui.selectable_value(&mut src.save_as_crop, false, own.as_str()).on_hover_text("A file of its own: what it showed, ready to use");
                             ui.selectable_value(&mut src.save_as_crop, true, crop.as_str())
                                 .on_hover_text(format!("Lighter: no file of its own. The editor timelines use {wide}'s file, zoomed in to the same shot, so you can reframe it there"));

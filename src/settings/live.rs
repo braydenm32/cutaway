@@ -732,7 +732,7 @@ impl SettingsUi {
                 }
             } else if let Some((m, err)) = &self.message {
                 // Why the last change didn't save, or what a button did ("Exported to…").
-                short_label(ui, RichText::new(m).color(if *err { ERROR() } else { TEXT_DIM() }), room).on_hover_text(m.clone());
+                short_label(ui, RichText::new(m).color(if *err { ERROR() } else { TEXT_DIM() }), room);
             } else if typing {
                 short_label(ui, RichText::new("Saves when you press Enter or click elsewhere").color(TEXT_DIM()), room);
             } else if held.is_empty() {

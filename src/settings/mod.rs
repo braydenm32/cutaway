@@ -1359,7 +1359,14 @@ impl SettingsUi {
         title(ui, "General", "Times of day, the size and appearance of the window, how sharp its monitors are, and updates.");
         egui::Grid::new("general").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Interface size");
-            ui.add(percent(&mut self.draft.ui.scale, 0.75..=2.0, "").step_by(0.05));
+            ui.vertical(|ui| {
+                ui.add(percent(&mut self.draft.ui.scale, 0.75..=2.0, "").step_by(0.05));
+                // (Drawn at less than what's asked for: say so, and why.)
+                let most = crate::ui::most_zoom(ui.ctx().content_rect().size() * ui.ctx().zoom_factor());
+                if self.draft.ui.scale > most + 0.005 {
+                    ui.label(RichText::new(format!("This window has room for {:.0}%. Make the window bigger to get {:.0}%.", (most * 100.0).floor(), self.draft.ui.scale * 100.0)).size(TEXT_BODY).color(TEXT_DIM()));
+                }
+            });
             ui.end_row();
             label(ui, "Appearance");
             ui.horizontal(|ui| {
@@ -2526,12 +2533,17 @@ pub(super) fn short_label(ui: &mut egui::Ui, text: RichText, width: f32) -> egui
 /// one, which is then cut (see `shorten`) with all of it on hover. (On its own a
 /// dropdown grows with the name, and pushes what's after it away.)
 pub(super) fn dropdown<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, picked: &str, width: f32, most: f32, list: impl FnOnce(&mut egui::Ui) -> R) -> egui::Response {
-    let s = ui.spacing();
-    let room = most - s.button_padding.x * 2.0 - s.icon_width - s.icon_spacing * 2.0;
-    let shown = shorten(ui, picked, egui::TextStyle::Button.resolve(ui.style()), room);
+    let shown = dropdown_text(ui, picked, most);
     let cut = shown != picked;
     let r = egui::ComboBox::from_id_salt(id).selected_text(shown).width(width).show_ui(ui, list).response;
     if cut { r.on_hover_text(picked) } else { r }
+}
+
+/// What a dropdown at most `most` wide shows of the name picked in it.
+fn dropdown_text(ui: &egui::Ui, picked: &str, most: f32) -> String {
+    let s = ui.spacing();
+    let room = most - s.button_padding.x * 2.0 - s.icon_width - s.icon_spacing * 2.0;
+    shorten(ui, picked, egui::TextStyle::Button.resolve(ui.style()), room)
 }
 
 /// The file picked in a row, before its Choose… and Clear buttons: a long
@@ -2588,9 +2600,10 @@ fn shown_as_percent<'a, N: egui::emath::Numeric>(value: &'a mut N, range: std::o
 }
 
 /// What's typed in a percentage's box, as a share: "40", "40%" and "40% of
-/// the picture" are all 0.4.
+/// the picture" are all 0.4. A comma is a decimal point ("12,5"): no
+/// percentage here gets to a thousand.
 fn typed_percent(text: &str) -> Option<f64> {
-    let number: String = text.chars().filter(|c| !c.is_whitespace()).map(|c| if c == '\u{2212}' { '-' } else { c }).take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')).collect();
+    let number: String = text.chars().filter(|c| !c.is_whitespace()).map(|c| match c { '\u{2212}' => '-', ',' => '.', c => c }).take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')).collect();
     number.parse::<f64>().ok().map(|v| v / 100.0)
 }
 
@@ -2984,7 +2997,7 @@ pub(super) fn video_device_combo(ui: &mut egui::Ui, value: &mut String, id: &mut
     let current = crate::devices::chosen(value, id, devices);
     let shown = current.map(|d| d.name.clone()).unwrap_or_else(|| short_device(value));
     let before = value.clone();
-    egui::ComboBox::from_id_salt("video_device").selected_text(shown).width(300.0).show_ui(ui, |ui| {
+    dropdown(ui, "video_device", &shown, 300.0, 420.0, |ui| {
         if devices.is_empty() {
             ui.label(RichText::new("No cameras or capture cards found").color(TEXT_DIM()));
         }
@@ -3013,7 +3026,8 @@ pub(super) fn audio_device_combo(ui: &mut egui::Ui, value: &mut String, id: &mut
     let current = crate::devices::chosen(value, id, devices);
     let shown = current.map(|d| d.name.clone()).unwrap_or_else(|| short_audio_device(value));
     let before = value.clone();
-    let r = egui::ComboBox::from_id_salt("audio_device").selected_text(shown).width(300.0).height(420.0).show_ui(ui, |ui| {
+    let text = dropdown_text(ui, &shown, 420.0);
+    let r = egui::ComboBox::from_id_salt("audio_device").selected_text(&text).width(300.0).height(420.0).show_ui(ui, |ui| {
         if devices.is_empty() {
             ui.label(RichText::new("No audio inputs found").color(TEXT_DIM()));
         }
@@ -3054,6 +3068,9 @@ pub(super) fn audio_device_combo(ui: &mut egui::Ui, value: &mut String, id: &mut
     // Not a device any more: no device ID.
     if *value != before && !devices.iter().any(|d| d.name == *value) {
         id.clear();
+    }
+    if text != shown {
+        r.response.on_hover_text(shown);
     }
     r.inner.is_some()
 }
@@ -3616,7 +3633,7 @@ mod tests {
     /// is (it used to be read as 40 times the whole picture, on air).
     #[test]
     fn typing_40_in_a_percentage_box_means_40_percent() {
-        for (text, want) in [("40", 0.4), ("40%", 0.4), ("12.5", 0.125), ("40% of the picture", 0.4), ("7 %", 0.07), ("400", 1.0), ("0.4", 0.02), ("nothing", 0.11), ("", 0.11)] {
+        for (text, want) in [("40", 0.4), ("40%", 0.4), ("12.5", 0.125), ("12,5", 0.125), ("40% of the picture", 0.4), ("7 %", 0.07), ("400", 1.0), ("0.4", 0.02), ("nothing", 0.11), ("", 0.11)] {
             let ctx = egui::Context::default();
             let mut v = 0.11_f32;
             let r = drawn(&ctx, 900.0, vec![], |ui| ui.add(percent(&mut v, 0.02..=1.0, " of the picture")).rect);
@@ -3843,7 +3860,10 @@ mod tests {
         const NAME: &str = "The whole of the panel from the left of the stage, by the door";
         let source = |n: &str, device: String| SourceConfig { name: format!("{n}: {NAME}"), device, person: "Bartholomew Featherstonehaugh-Cholmondeley".into(), role: "Senior presenter and executive producer of the show".into(), ..Default::default() };
         let mut cfg = Config::default();
-        cfg.sources = vec![source("1", "test".into()), source("2", format!("vptz:1: {NAME}")), source("3", format!("frame:1: {NAME}")), source("4", "media".into()), source("5", "srt-in:9000".into()), source("6", "phone:abc".into())];
+        cfg.sources = vec![source("1", "test".into()), source("2", format!("vptz:1: {NAME}")), source("3", format!("frame:1: {NAME}")), source("4", "media".into()), source("5", "srt-in:9000".into()), source("6", "phone:abc".into()), source("7", format!("ndi:STUDIO-MACBOOK-PRO-16.LOCAL ({NAME})")), source("8", format!("vptz:1: {NAME}")), source("9", NAME.into())];
+        // (A close-up kept as a crop of a camera that isn't recorded: it has a ⚠ at the end.)
+        cfg.sources[0].record = false;
+        (cfg.sources[7].record, cfg.sources[7].save_as_crop) = (true, true);
         for (i, s) in cfg.sources.iter_mut().enumerate() {
             s.uid = i as u64 + 1;
             s.look.lut = Some(format!("/looks/{NAME}.cube").into());
@@ -3885,7 +3905,6 @@ mod tests {
         let mut bad = Vec::new();
         for s in Section::ALL {
             let egui = egui::Context::default();
-            egui.global_style_mut(|st| st.text_styles.values_mut().for_each(|f| f.size *= TEXT_SCALE));
             // (Every fold open.)
             egui.memory_mut(|m| m.set_everything_is_visible(true));
             let mut win = SettingsUi::new(cfg.clone()).open_at(s);
@@ -3904,6 +3923,7 @@ mod tests {
                 set(&mut win);
                 let w = drawn(&egui, ROOM, vec![], |ui| {
                     ui.scope(|ui| {
+                        settings_look(ui);
                         ui.set_max_width(ROOM);
                         win.page(ui, &info)
                     })
