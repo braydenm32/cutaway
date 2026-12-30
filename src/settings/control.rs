@@ -405,7 +405,7 @@ impl SettingsUi {
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             let room = ui.available_width() - if is_current { 120.0 } else { 0.0 };
-                            short_label(ui, RichText::new(name).strong().color(if is_current { GREEN() } else { Color32::WHITE }), room);
+                            short_label(ui, RichText::new(name).strong().color(if is_current { GREEN() } else { TEXT_STRONG() }), room);
                             if is_current {
                                 ui.label(RichText::new("(these settings)").size(TEXT_BODY).color(TEXT_DIM()));
                             }
