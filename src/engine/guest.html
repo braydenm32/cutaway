@@ -103,21 +103,25 @@ const randomName = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b
 // opened since on another device), and the show knows it when it comes back.
 const page = randomName();
 let stream = null, pc = null, connNo = null, meterStop = null;
+// `on`: they pressed Join and the call isn't over (which Join this is, or 0).
+// Only then is anything of theirs recorded or sent.
+let on = 0, joins = 0;
 const mine = (no) => '?page=' + page + (no === null ? '' : '&conn=' + no);
 const leaveUrl = () => base + '/leave' + mine(connNo);
 const $ = (x) => document.getElementById(x);
 const say = (t, warn, where) => { const s = $(where || 'status'); s.textContent = t; s.className = 'note' + (warn ? ' warn' : ''); };
 const line = (where, t) => { $(where).textContent = t; $(where).hidden = !t; };
 
-async function load() {
+// `again`: they pressed Join again.
+async function load(again) {
   try {
     const r = await fetch(base + '/info');
     if (!r.ok) throw new Error(await r.text());
     info = await r.json();
   } catch (e) {
-    $('title').textContent = 'This link isn\'t active';
-    $('subtitle').textContent = 'Ask the host for a new link (the show may not have started yet).';
-    $('setup').hidden = true;
+    $('title').textContent = again ? 'The show can\'t be reached' : 'This link isn\'t active';
+    $('subtitle').textContent = again ? 'Check your internet, then press Join again. If that doesn\'t help, ask the host for a new link.' : 'Ask the host for a new link (the show may not have started yet).';
+    $('setup').hidden = true; $('ended').hidden = !again;
     return;
   }
   heading('Join ' + (info.show || 'the show'));
@@ -168,6 +172,13 @@ async function allowed(name) {
 }
 
 async function start() {
+  // (Without https, a browser hides the camera and microphone altogether.)
+  if (!window.isSecureContext) {
+    line('ptext', 'This link has to start with https:// before a browser lets it use your camera and microphone. Ask the host for a new one.');
+    $('problem').hidden = false; $('retry').hidden = $('form').hidden = true;
+    layout();
+    return;
+  }
   if (!navigator.mediaDevices || !window.RTCPeerConnection) {
     say('This browser can\'t send video. Try Chrome, Edge, Safari or Firefox.', true);
     return;
@@ -309,6 +320,7 @@ async function devicesChanged() {
     else if (!t && missing[kind] && ids.length) {
       try {
         const got = await open(kind);
+        if (left) { got.stop(); return; }
         await use(kind, got);
         await listDevices();
         devSay('Your ' + word[kind] + ' is back' + (got.label ? ': ' + got.label : '') + '.');
@@ -393,7 +405,9 @@ async function join() {
   const name = $('name').value.trim();
   try { localStorage.setItem('cutaway_guest_name', name); } catch (e) {}
   say('Connecting…');
+  on = ++joins; heard = Date.now();
   try { await call(false); } catch (e) {
+    on = 0;
     say('Couldn\'t join: ' + e.message, true);
     $('join').disabled = false;
     return;
@@ -405,7 +419,7 @@ async function join() {
   devSay('');
   layout();
   followShow();
-  linkTimer = setInterval(() => { sendStats(pc, ''); if (spc) sendStats(spc, 'screen'); }, 2000);
+  linkTimer = setInterval(() => { stillOn(); sendStats(pc, ''); if (spc) sendStats(spc, 'screen'); }, 2000);
   // Sharing needs a computer: phones and tablets can't.
   $('share').hidden = !info.screen || !(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
 }
@@ -444,6 +458,8 @@ async function fetchFor(ms, url, opts) {
 // Connect to the show. `again`: getting back after the connection dropped.
 // Nothing there was before is let go of until the show has answered.
 async function call(again) {
+  const me = on;
+  if (!me) throw new Error('left');
   const next = new RTCPeerConnection({ iceServers: info.iceServers });
   try {
     // (Both are there even with nothing to send yet: a camera or microphone
@@ -467,9 +483,10 @@ async function call(again) {
       if (s === 'disconnected') dropped(4000);
       if (s === 'failed' || s === 'closed') dropped(0);
     };
-    const body = await offer(next, '/offer', { again, voice: !have.cam });
-    if (left) {
-      // They left while the show was answering: this one goes too.
+    const body = await offer(next, '/offer', { again, voice: !have.cam || camOff });
+    if (me !== on || tooLong()) {
+      // They left (or the computer slept) while the show was answering: this
+      // one goes too.
       fetch(base + '/leave' + mine(body.conn === undefined ? null : body.conn), { method: 'POST' }).catch(() => {});
       throw new Error('left');
     }
@@ -492,11 +509,19 @@ async function call(again) {
 
 // ---- getting back after the connection drops ---------------------------------------
 // `downAt`: since when it's been down; `beenOn`: they got through at least once.
-let downAt = 0, beenOn = false, tries = 0, retry = null, calling = false, gone = false;
+// `heard`: when they were last known to be on. All by the clock on the wall,
+// which goes on while a computer sleeps: one shut after a show mustn't join a
+// later one by itself when it's opened.
+let downAt = 0, heard = 0, beenOn = false, tries = 0, retry = null, calling = false, gone = false;
+const GIVE_UP = 10 * 60 * 1000;
+const tooLong = () => downAt > 0 && Date.now() - downAt > GIVE_UP;
+// (After a long sleep the connection still looks alive for a moment. Only the
+// show can say that it is: see `followShow`.)
+function stillOn() { if (joined && pc && pc.connectionState === 'connected' && Date.now() - heard < GIVE_UP) heard = Date.now(); }
 
 function connected() {
   clearTimeout(retry); retry = null;
-  downAt = 0; tries = 0; gone = false;
+  downAt = 0; tries = 0; gone = false; heard = Date.now();
   joined = beenOn = true;
   badge = 'ON THE SHOW';
   heading('You\'re on ' + (info.show || 'the show'));
@@ -507,13 +532,14 @@ function connected() {
 
 // The connection dropped, or the show has lost it: get back in `wait` ms.
 function dropped(wait) {
-  if (left) return;
+  if (!on) return;
   joined = false;
-  downAt = downAt || performance.now();
+  downAt = downAt || heard;
+  if (tooLong()) { endCall('lost'); return; }
   badge = beenOn ? 'Reconnecting…' : 'Connecting…';
   showAir();
   $('linkstat').hidden = true;
-  const long = performance.now() - downAt > 45000;
+  const long = Date.now() - downAt > 45000;
   line('status2', !beenOn ? 'It\'s taking a while to get through. Still trying… If it doesn\'t work, the network you\'re on may be blocking it (some offices, schools and hotels do): try another Wi-Fi, or a phone\'s hotspot.'
     : 'Reconnecting… Your connection to the show dropped. It comes back by itself, so keep this page open.' + (long ? ' If it goes on, check your internet, or ask the host for a new link.' : onAir ? ' You may still be on air.' : ''));
   if (calling) return;
@@ -522,7 +548,9 @@ function dropped(wait) {
 }
 
 async function getBack() {
-  if (left || calling) return;
+  const me = on;
+  if (!me || calling) return;
+  if (tooLong()) { endCall('lost'); return; }
   calling = true;
   clearTimeout(retry);
   let wait = null;
@@ -531,7 +559,8 @@ async function getBack() {
     const r = await fetchFor(8000, base + '/info');
     if (!r.ok) throw new Error(await r.text());
     const fresh = await r.json();
-    if (left) return;
+    if (me !== on) return;
+    if (tooLong()) { endCall('lost'); return; }
     if (pc && pc.connectionState === 'connected' && !gone) { connected(); return; }
     info = fresh;
     await call(true);
@@ -540,15 +569,16 @@ async function getBack() {
     // Answered, but nothing gets through: once more from the start.
     wait = 20000;
   } catch (e) {
-    if (left) return;
+    if (me !== on) return;
     if (e.why) { endCall(e.why); return; }
     wait = Math.min(1000 * 2 ** tries++, 8000);
   } finally {
-    calling = false;
+    // (An old call's end says nothing about one they've joined since.)
+    if (me === on) calling = false;
   }
-  if (wait !== null && !left && !(pc && pc.connectionState === 'connected' && !gone)) dropped(wait);
+  if (wait !== null && me === on && !(pc && pc.connectionState === 'connected' && !gone)) dropped(wait);
 }
-addEventListener('online', () => { if (downAt && !left) dropped(0); });
+addEventListener('online', () => { if (downAt && on) dropped(0); });
 
 // ---- screen sharing ----------------------------------------------------------------
 // The screen goes on a second connection of its own, so the camera stays on.
@@ -564,23 +594,30 @@ async function share() {
     }
   } catch (e) {}
   $('share').disabled = true;
+  const me = on;
+  let picked;
   try {
-    sstream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    picked = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
   } catch (e) {
     $('share').disabled = false;
     if (e.name !== 'NotAllowedError') shareSay('Couldn\'t share the screen (' + e.message + ').', true);
     return;
   }
+  // (The call ended while they were choosing.)
+  if (!on || me !== on) { picked.getTracks().forEach(t => t.stop()); return; }
+  sstream = picked;
   const t = sstream.getVideoTracks()[0];
   // Text and slides: keep them sharp rather than smooth.
   try { t.contentHint = 'detail'; } catch (e) {}
   t.onended = () => stopShare();
   shareSay('Starting to share…');
   try { await sendScreen(sstream, false); } catch (e) {
+    if (sstream !== picked) return;
     shareSay('Couldn\'t share the screen: ' + e.message, true);
     stopShare(true);
     return;
   }
+  if (sstream !== picked) return;
   $('share').disabled = false;
   $('share').textContent = 'Stop sharing'; $('share').className = 'off';
 }
@@ -692,6 +729,7 @@ async function followShow() {
       if (no === connNo && (s.you === 'taken' || s.you === 'hungup')) { endCall(s.you); break; }
       if (no === connNo && s.you === 'gone' && !calling && !gone) { gone = true; dropped(0); }
       answered = t1;
+      if (no === connNo && joined && s.you === 'on') heard = Date.now();
       // (Straight away again, unless the show answered at once with nothing new.)
       if (s.seen !== seen || s.waitedMs > 1000) rest = 0;
       seen = s.seen;
@@ -735,7 +773,8 @@ async function sendStats(conn, part) {
       if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s;
     });
     const st = { limited: out ? (out.qualityLimitationReason || 'none') : 'none', camera: part ? false : !!(have.cam && !camOff) };
-    if (!part) st.voice = !have.cam;
+    // (With the camera off too, the show puts their name up.)
+    if (!part) st.voice = !have.cam || camOff;
     if (out && out.framesPerSecond != null) st.fps = out.framesPerSecond;
     if (pair && pair.currentRoundTripTime != null) st.rtt = pair.currentRoundTripTime * 1000;
     else if (remote && remote.roundTripTime != null) st.rtt = remote.roundTripTime * 1000;
@@ -787,10 +826,11 @@ function followRecording(s, at) {
 // to. (`settling`: one went away, and what takes over is still being found.)
 let settling = false;
 function carryOnBackup() {
-  if (take && !settling && !bk && !left && stream.getTracks().length) { const now = performance.now(); startBackup(take.take, now - take.began, now); }
+  if (take && !settling && !bk && stream.getTracks().length) { const now = performance.now(); startBackup(take.take, now - take.began, now); }
 }
 
 function startBackup(take, elapsedMs, at) {
+  if (!on) return;
   const type = recType();
   if (!type || !stream || !stream.getTracks().length) { showBackup('This browser can\'t record a backup of you; the show still records you as usual.'); return; }
   let rec;
@@ -842,7 +882,7 @@ function showBackup(problem) {
   el.hidden = !t;
   el.className = 'note' + (waiting > 2e7 && !bk ? ' warn' : '');
   if (left) {
-    $('subtitle').textContent = waiting > 0 || bk ? 'Sending your backup recording (' + mb(waiting) + ' to go): keep this page open until it\'s done.' : goodbye;
+    $('subtitle').textContent = waiting > 0 || bk ? (lostTouch ? goodbye + ' ' : '') + 'Sending your backup recording (' + mb(waiting) + ' to go): keep this page open until it\'s done.' : goodbye;
   }
 }
 window.addEventListener('beforeunload', (e) => { if (queue.length || bk) { e.preventDefault(); e.returnValue = ''; } });
@@ -851,13 +891,15 @@ $('join').onclick = join;
 $('mute').onclick = () => { muted = !muted; if (have.mic) have.mic.enabled = !muted; layout(); };
 $('camoff').onclick = () => { camOff = !camOff; if (have.cam) have.cam.enabled = !camOff; layout(); sendStats(pc, ''); };
 
-// The call is over: they left, joined on another device since ("taken"), or
-// the show hung up ("hungup"). Either way the camera and microphone go off.
-let goodbye = 'You can close this page.';
+// The call is over: they left, joined on another device since ("taken"), the
+// show hung up ("hungup"), or it hasn't been reached for a good while ("lost").
+// Either way the camera and microphone go off, and nothing starts again
+// until they press Join.
+let goodbye = 'You can close this page.', lostTouch = false;
 function endCall(why) {
   if (left) return;
   if (!why) fetch(leaveUrl(), { method: 'POST' }).catch(() => {});
-  left = true; joined = false;
+  left = true; joined = calling = false; on = 0; take = null; follow++;
   clearTimeout(noteTimer);
   clearInterval(linkTimer);
   clearTimeout(retry);
@@ -869,8 +911,10 @@ function endCall(why) {
   if (meterStop) meterStop();
   meterStop = null;
   for (const s of ['onair', 'setup', 'notepop', 'lastnote', 'airstat', 'linkstat']) $(s).hidden = true;
-  heading(why === 'taken' ? 'You\'re on from another device' : why === 'hungup' ? 'The show has ended your call' : 'Thanks for joining!');
-  goodbye = why === 'taken' ? 'Your link was opened and joined on another device, so this page has stopped sending. You can close it.' : 'You can close this page.';
+  heading(why === 'taken' ? 'You\'re on from another device' : why === 'hungup' ? 'The show has ended your call' : why === 'lost' ? 'The show can\'t be reached' : 'Thanks for joining!');
+  lostTouch = why === 'lost';
+  goodbye = why === 'taken' ? 'Your link was opened and joined on another device, so this page has stopped sending. You can close it.'
+    : why === 'lost' ? 'This page couldn\'t get through to the show for 10 minutes, so it has stopped trying and turned your camera and microphone off. If you\'re still meant to be on, press Join again.' : 'You can close this page.';
   $('subtitle').textContent = goodbye;
   $('rejoin').textContent = why === 'taken' ? 'Use this device instead' : 'Join again';
   $('ended').hidden = !why;
@@ -883,7 +927,7 @@ $('rejoin').onclick = async () => {
   deviceBoxes('form');
   showBackup();
   $('subtitle').textContent = 'Check your camera and microphone, then join.';
-  await load();
+  await load(true);
 };
 // (The screen by its own number: if they've joined on another device since,
 // leaving hangs up nothing, but this page's share must still go.)

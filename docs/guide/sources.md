@@ -47,7 +47,8 @@ raise it for Wi-Fi or the internet.
 
 Each code is for one phone at a time. If a second phone scans it, that one
 takes over and the first says so and stops, with a **Use this phone instead**
-button. For two phones, add two phone cameras.
+button. It stays stopped until that's pressed, even if the phone reloads the
+page. For two phones, add two phone cameras.
 
 The picture goes straight over your network (the tunnel only carries the
 page), so keep the phone on the same Wi-Fi for the best picture. It needs
