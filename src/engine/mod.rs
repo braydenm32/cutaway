@@ -438,8 +438,10 @@ fn restart_players(switcher: &Switcher, cfg: &Config, scene: &crate::scene::Scen
 /// between frames (with the switcher, so what's on air follows).
 struct CompLineup {
     generation: u64,
-    /// For each source now: the number it had (None: new).
+    /// For each source now: the number it had (None: new, or restarted).
     from: Vec<Option<usize>>,
+    /// The same, for the scenes: a source that restarts keeps its place in them.
+    same: Vec<Option<usize>>,
     sizes: Vec<(u32, u32)>,
     slots: Vec<Arc<SourceSlot>>,
     thumbs: Vec<Arc<FrameSlot>>,
@@ -1433,6 +1435,7 @@ impl Engine {
                 old.sources.get(j).filter(|o| source_key(o) == source_key(sc) || (!recording && sources::carries_on(o, sc, &old.sources, &new.sources))).map(|_| j)
             })
             .collect();
+        let same: Vec<Option<usize>> = new.sources.iter().map(|sc| self.sources.iter().position(|h| h.uid == sc.uid)).collect();
         // A close-up or virtual camera follows its wide source when that's remade.
         loop {
             let mut again = false;
@@ -1557,6 +1560,7 @@ impl Engine {
         *self.comp_lineup.lock_ok() = Some(CompLineup {
             generation,
             from: keep.clone(),
+            same,
             sizes: new.sources.iter().map(|s| (s.width, s.height)).collect(),
             slots: self.sources.iter().map(|s| s.slot.clone()).collect(),
             thumbs: self.sources.iter().map(|s| s.preview.clone()).collect(),
@@ -2179,7 +2183,7 @@ impl CompositorLoop {
                     for (i, why) in self.comp.set_looks(&l.looks, &l.style) {
                         self.status.lock_ok().push(LogLevel::Warning, format!("Source {}: {why}", i + 1));
                     }
-                    self.switcher.remap_sources(&l.from, l.aspects, l.uids);
+                    self.switcher.remap_sources(&l.same, l.aspects, l.uids);
                     self.slots = l.slots;
                     self.thumbs = l.thumbs;
                     // (New tiles get their thumbnails even if the picture
@@ -2553,6 +2557,89 @@ mod tests {
         let st = status.lock_ok();
         assert!(st.fatal.as_deref().is_some_and(|f| f.starts_with("the sound mixer keeps failing")), "{:?}", st.fatal);
         assert!(st.log.len() <= 4, "not a line per failure: {}", st.log.len());
+    /// An engine with small test sources, and its program pictures as they
+    /// come out (None where it can't start).
+    fn small_engine(sources: Vec<crate::config::SourceConfig>) -> Option<(Config, Engine, crossbeam_channel::Receiver<VideoFrame>)> {
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.output.folder = std::env::temp_dir().join(format!("cutaway-small-{}", std::process::id()));
+        cfg.sources = sources;
+        cfg.assign_uids();
+        let e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return None;
+            }
+        };
+        let (tx, rx) = bounded::<VideoFrame>(64);
+        e.video_taps.lock_ok().listeners.push((999, tx));
+        Some((cfg, e, rx))
+    }
+
+    fn small(name: &str, device: &str) -> crate::config::SourceConfig {
+        crate::config::SourceConfig { name: name.into(), device: device.into(), width: 320, height: 180, fps: 15, ..Default::default() }
+    }
+
+    fn mean_luma(f: &VideoFrame) -> f64 {
+        f.pixels.with_planes(|p| (0..p.y.len()).step_by(97).map(|i| p.y[i] as f64).sum::<f64>() / (p.y.len() / 97) as f64)
+    }
+
+    /// How bright the program is `ms` from now.
+    fn program_luma(rx: &crossbeam_channel::Receiver<VideoFrame>, ms: u64) -> f64 {
+        std::thread::sleep(Duration::from_millis(ms));
+        mean_luma(&rx.try_iter().last().expect("program frames"))
+    }
+
+    /// A camera changed while it's on air (its delay, size, rate, device or,
+    /// during a recording, its name) restarts, and is still in the scene
+    /// when it's back.
+    #[test]
+    fn changing_a_camera_on_air_keeps_it_in_the_program() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let Some((cfg, mut e, rx)) = small_engine(vec![small("Bars", "test:smpte"), small("Dark", "test:ball")]) else { return };
+        let scenes = cfg.effective_scenes();
+        e.take_scene(&scenes[1], TransitionMode::Cut, 0);
+        e.take_scene(&scenes[0], TransitionMode::Cut, 0);
+        e.switcher.set_preview(Some(scenes[0].clone()));
+        let on_air = program_luma(&rx, 800);
+        assert!(on_air > 40.0, "the bars: {on_air}");
+        let mut now = cfg.clone();
+        type Edit = fn(&mut crate::config::SourceConfig);
+        let edits: [(&str, Edit); 4] = [
+            ("delay", |s| s.delay_ms = 40),
+            ("size", |s| (s.width, s.height) = (640, 360)),
+            ("frame rate", |s| s.fps = 30),
+            ("device", |s| s.device = "test:gradient".into()),
+        ];
+        for (what, edit) in edits {
+            let before = e.sources[0].input.clone();
+            edit(&mut now.sources[0]);
+            e.apply_lineup(&now);
+            e.update_config(&now).unwrap();
+            assert!(!Arc::ptr_eq(&before, &e.sources[0].input), "{what}: it restarts");
+            let shows = |s: &crate::scene::Scene| s.layers.iter().map(|l| l.source).collect::<Vec<_>>();
+            assert_eq!(shows(&e.switcher.live()), vec![0], "{what}: still on air");
+            assert_eq!(shows(&e.switcher.preview().unwrap()), vec![0], "{what}: still in preview");
+            let back = program_luma(&rx, 1200);
+            assert!(back > 40.0, "{what}: its picture is back by itself: {on_air} then {back}");
+        }
+        if e.start_recording().is_ok() {
+            let before = e.sources[0].input.clone();
+            now.rename_source(0, "Stage").unwrap();
+            e.apply_lineup(&now);
+            e.update_config(&now).unwrap();
+            assert!(!Arc::ptr_eq(&before, &e.sources[0].input), "renamed while recording: it restarts");
+            let back = program_luma(&rx, 1200);
+            assert!(back > 40.0, "renamed while recording: {back}");
+            e.stop_recording();
+            e.wait_finalized();
+        }
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.output.folder);
+    }
+
     }
 
     fn tiny() -> Frame {
