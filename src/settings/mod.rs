@@ -2625,8 +2625,10 @@ pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::De
     let heading = ui.painter().layout_job(job);
     let cut = heading.elided;
     let mut header = egui::CollapsingHeader::new(heading).default_open(open);
+    let opening = ui.make_persistent_id(("opening", &id));
     if help::take_open_part(&format!("{id:?}")) {
         header = header.open(Some(true));
+        ui.data_mut(|d| d.insert_temp(opening, true));
     }
     let r = header.id_salt(id).show(ui, |ui| {
         ui.add_space(4.0);
@@ -2636,6 +2638,14 @@ pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::De
         ui.add_space(6.0);
         r
     });
+    // Asked for from somewhere else: the page scrolls to it, all the while
+    // it unfolds (it can only scroll as far as there's a page yet).
+    if ui.data(|d| d.get_temp::<bool>(opening)).is_some() {
+        r.header_response.scroll_to_me(Some(Align::TOP));
+        if r.openness >= 1.0 && !ui.ctx().will_discard() {
+            ui.data_mut(|d| d.remove::<bool>(opening));
+        }
+    }
     if cut {
         r.header_response.on_hover_text(state);
     }
@@ -3719,6 +3729,88 @@ mod tests {
         win.view = SourcesView::Cameras;
         let page = words(&ctx, size, |ui| win.sources(ui, &info));
         assert!(page.iter().any(|(t, _)| t == "Controlled by"), "{page:?}");
+    }
+
+    /// A part that opens because it was asked for elsewhere is scrolled to:
+    /// in a small window it was under the bottom edge.
+    #[test]
+    fn a_part_asked_for_is_scrolled_to() {
+        let ctx = egui::Context::default();
+        let size = vec2(900.0, 400.0);
+        let page = |ui: &mut egui::Ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space(700.0);
+                part(ui, ("ptz", 1), "PTZ camera", "off", false, |ui| {
+                    ui.label("Controlled by");
+                    ui.add_space(200.0);
+                });
+                ui.add_space(20.0);
+            });
+        };
+        let at = |t: &str| {
+            // (Over a second or so: it unfolds, and glides there.)
+            let mut found = Vec::new();
+            for _ in 0..12 {
+                found = words(&ctx, size, page);
+            }
+            found.into_iter().find(|w| w.0.starts_with(t)).map(|w| w.1)
+        };
+        assert!(at("PTZ camera").is_none_or(|r| r.top() > size.y));
+        help::open_part(("ptz", 1));
+        let (heading, inside) = (at("PTZ camera").expect("in view"), at("Controlled by").expect("open"));
+        assert!(heading.top() >= 0.0 && inside.bottom() < size.y - 150.0, "{heading:?} {inside:?}");
+    }
+
+    /// Tables know their widths before anything of them is shown: a page's
+    /// very first frame has no words over each other.
+    #[test]
+    fn a_page_opens_without_words_on_top_of_each_other() {
+        fn gather(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match s {
+                // (Row by row: a link can follow on the last row of a long line.)
+                egui::Shape::Text(t) => out.extend(t.galley.rows.iter().filter(|r| !r.text().trim().is_empty()).map(|r| (r.text(), r.rect_without_leading_space().translate(t.pos.to_vec2())))),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| gather(s, out)),
+                _ => {}
+            }
+        }
+        // How many pairs of words are drawn over each other.
+        let clashes = |out: &egui::FullOutput| {
+            let mut words = Vec::new();
+            for s in &out.shapes {
+                let from = words.len();
+                gather(&s.shape, &mut words);
+                // (A long name in a box is cut at the box's edges.)
+                words[from..].iter_mut().for_each(|w| w.1 = w.1.intersect(s.clip_rect));
+            }
+            let over = |a: &egui::Rect, b: &egui::Rect| {
+                let both = a.intersect(*b);
+                both.width() > 3.0 && both.height() > 3.0
+            };
+            (0..words.len()).flat_map(|i| (0..i).map(move |j| (i, j))).filter(|&(i, j)| over(&words[i].1, &words[j].1)).map(|(i, j)| format!("{} / {}", words[i].0, words[j].0)).collect::<Vec<_>>()
+        };
+        let mut bad = Vec::new();
+        for cfg in [Config::default(), long_names()] {
+            for s in Section::ALL {
+                let ctx = egui::Context::default();
+                let info = self::ctx(false);
+                let mut win = SettingsUi::new(cfg.clone()).open_at(s);
+                // The first frame is before the page is opened; the second is the page's first.
+                for frame in 0..4 {
+                    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 3000.0))), time: Some(frame as f64), ..Default::default() };
+                    let out = ctx.run_ui(input, |ui| {
+                        if frame > 0 {
+                            settings_look(ui);
+                            win.page(ui, &info);
+                        }
+                    });
+                    let found = clashes(&out);
+                    if !found.is_empty() {
+                        bad.push(format!("{s:?}, frame {frame}: {found:?}"));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     /// Everything in a row is on one line: its name, the sliders' numbers,
