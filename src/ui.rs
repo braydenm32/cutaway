@@ -6758,6 +6758,7 @@ impl App {
         if new.scenes.is_empty() {
             new.scenes = self.cfg.scenes.clone();
         }
+        new.follow_inputs(&self.cfg);
         // (The blank ones stay blank, rather than going with those that lose
         // their last picture. A show's own scenes all stay.)
         let blank: Vec<String> = new.scenes.iter().filter(|s| own_scenes || s.layers.is_empty()).map(|s| s.name.clone()).collect();
