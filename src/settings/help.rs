@@ -383,7 +383,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Captions, "Transcript") => "Saves what was said with every recording: Transcript.txt, and Captions.srt and Captions.vtt for an editor or YouTube.",
 
         // ---- Switching
-        (Switching, "Transition") => "How scenes change. Cut is instant; Mix glides frames to their new places and cross-fades; Wipe and Push bring the new picture in from a side; Dip goes through a colour; Stinger plays a video over the change. It's the same setting as CUT, MIX and ⋯ beside the scenes on the Show screen: change either and both change. T switches between Cut and this.",
+        (Switching, "Transition") => "How scenes change. Cut is instant; Mix glides frames to their new places and cross-fades; Wipe and Push bring the new picture in from a side; Dip goes through a colour; Stinger plays a video over the change. Take another scene before one has finished and the next starts from the picture on screen. It's the same setting as CUT, MIX and ⋯ beside the scenes on the Show screen: change either and both change. T switches between Cut and this.",
         (Switching, "Length") => "How long a transition takes (Mix, Wipe, Push and Dip): the same length as the one beside CUT and MIX on the Show screen. A cut is instant and a stinger lasts as long as its video, so the length is greyed for those, here and on the Show screen.",
         (Switching, "Wipes and pushes go") => "Which way wipes and pushes move.",
         (Switching, "Dip through") => "The colour a Dip passes through between scenes.",

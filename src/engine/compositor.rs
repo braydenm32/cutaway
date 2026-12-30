@@ -425,6 +425,15 @@ struct SceneTex {
     view: wgpu::TextureView,
 }
 
+/// The sources a layout draws, bottom first (their uniforms are written).
+enum Plan {
+    One(Vec<usize>),
+    /// Two scenes, blended.
+    Two(Vec<usize>, Vec<usize>),
+    /// The kept picture, blended with this scene.
+    Kept(Vec<usize>),
+}
+
 /// How long a source that's restarting shows its last picture, waiting for
 /// its first new one (a capture card can take a few seconds to open).
 const HOLD: Duration = Duration::from_secs(10);
@@ -508,6 +517,10 @@ pub struct Compositor {
     scene_a: Option<SceneTex>,
     scene_b: Option<SceneTex>,
     trans: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// The picture on screen when a transition was cut short by another, and
+    /// what mixes it with the scene coming in; and the one kept before it.
+    kept: Option<(SceneTex, (wgpu::Buffer, wgpu::BindGroup))>,
+    kept_spare: Option<SceneTex>,
     /// The stinger's picture (and its matte), and whether to draw it.
     stinger: Option<SourceGpu>,
     stinger_pipe: wgpu::RenderPipeline,
@@ -794,6 +807,8 @@ impl Compositor {
             scene_a: None,
             scene_b: None,
             trans: None,
+            kept: None,
+            kept_spare: None,
             stinger: None,
             stinger_pipe,
             stinger_draw: false,
@@ -1620,6 +1635,168 @@ impl Compositor {
         (tex, bind)
     }
 
+    /// What `layout` draws, with the uniforms for it written.
+    fn plan(&mut self, layout: &Layout) -> Plan {
+        let canvas = (self.canvas.width, self.canvas.height);
+        let uniforms = |mode: TransitionMode, t: f32, direction: &[f32; 2], dip: &[f32; 3]| {
+            let kind = match mode {
+                TransitionMode::Wipe => 2.0,
+                TransitionMode::Push => 3.0,
+                TransitionMode::Mix | TransitionMode::Cut => 5.0,
+                _ => 4.0,
+            };
+            Quad { trans: [kind, t, direction[0], direction[1]], dip: [dip[0], dip[1], dip[2], 0.0], ..Quad::full(1.0, 1.0, [0.0, 0.0]) }
+        };
+        match layout {
+            Layout::One(states) => Plan::One(self.prepare_layers(states, SLOT_A, canvas)),
+            Layout::Stinger { under, .. } => self.plan(under),
+            Layout::Two { from, to, mode, t, direction, dip } => {
+                let a = self.prepare_layers(from, SLOT_A, canvas);
+                let b = self.prepare_layers(to, SLOT_B, canvas);
+                self.make_scene_textures();
+                self.queue.write_buffer(&self.trans.as_ref().unwrap().0, 0, bytemuck::bytes_of(&uniforms(*mode, *t, direction, dip)));
+                Plan::Two(a, b)
+            }
+            Layout::Kept { to, mode, t, direction, dip, .. } => {
+                // (Nothing kept isn't expected: then just the scene.)
+                let Some((_, (buf, _))) = &self.kept else { return Plan::One(self.prepare_layers(to, SLOT_A, canvas)) };
+                self.queue.write_buffer(buf, 0, bytemuck::bytes_of(&uniforms(*mode, *t, direction, dip)));
+                Plan::Kept(self.prepare_layers(to, SLOT_B, canvas))
+            }
+        }
+    }
+
+    /// The off-screen scenes a transition blends, once one needs them.
+    fn make_scene_textures(&mut self) {
+        if self.scene_a.is_none() {
+            let (sa, sb) = (self.scene_tex("scene a"), self.scene_tex("scene b"));
+            let bind = self.bind(Quad::full(1.0, 1.0, [0.0, 0.0]), &sa.view, &sb.view);
+            self.scene_a = Some(sa);
+            self.scene_b = Some(sb);
+            self.trans = Some(bind);
+        }
+    }
+
+    /// Keep the picture `was` draws (with its stinger, without graphics): the
+    /// transition that comes next starts from it. It's drawn from the pictures
+    /// each source showed last, so it's the one that was on screen.
+    pub fn keep_picture(&mut self, was: &Layout) {
+        // (That one may start from a kept picture itself.)
+        if let Some(before) = was.to_keep() {
+            self.keep_picture(before);
+        }
+        self.make_scene_textures();
+        let plan = self.plan(was);
+        let next = self.kept_spare.take().unwrap_or_else(|| self.scene_tex("kept"));
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        self.draw_plan(&mut enc, &next.view, &plan, None);
+        if let (true, true, Some(s)) = (self.stinger_draw, matches!(was, Layout::Stinger { .. }), &self.stinger) {
+            let mut rp = self.over_pass(&mut enc, "stinger", &next.view);
+            rp.set_pipeline(&self.stinger_pipe);
+            rp.set_bind_group(0, &s.slots[SLOT_A].1, &[]);
+            rp.draw(0..4, 0..1);
+        }
+        self.queue.submit([enc.finish()]);
+        let bind = self.bind(Quad::full(1.0, 1.0, [0.0, 0.0]), &next.view, &self.scene_b.as_ref().unwrap().view);
+        self.kept_spare = self.kept.replace((next, bind)).map(|(t, _)| t);
+    }
+
+    fn clear_color(&self) -> wgpu::Color {
+        wgpu::Color { r: self.background[0], g: self.background[1], b: self.background[2], a: 1.0 }
+    }
+
+    /// A pass that draws over what's on `view`.
+    fn over_pass<'e>(&self, enc: &'e mut wgpu::CommandEncoder, label: &str, view: &wgpu::TextureView) -> wgpu::RenderPass<'e> {
+        enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
+    }
+
+    /// The program: one scene, or a transition's two pictures blended.
+    fn draw_plan(&self, enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, plan: &Plan, graphics: Option<&[(usize, u64)]>) {
+        match plan {
+            Plan::One(order) => self.scene_pass(enc, view, order, SLOT_A, graphics.map(|g| (g, true))),
+            Plan::Two(a, b) => {
+                self.scene_pass(enc, &self.scene_a.as_ref().unwrap().view, a, SLOT_A, None);
+                self.scene_pass(enc, &self.scene_b.as_ref().unwrap().view, b, SLOT_B, None);
+                self.blend_pass(enc, view, &self.trans.as_ref().unwrap().1, graphics);
+            }
+            Plan::Kept(b) => {
+                self.scene_pass(enc, &self.scene_b.as_ref().unwrap().view, b, SLOT_B, None);
+                self.blend_pass(enc, view, &self.kept.as_ref().unwrap().1 .1, graphics);
+            }
+        }
+    }
+
+    /// One scene (background + sources) onto a target, with its graphics
+    /// (true: at the program's size, false: at the preview's).
+    fn scene_pass(&self, enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, order: &[usize], slot: usize, graphics: Option<(&[(usize, u64)], bool)>) {
+        let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("scene"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(self.clear_color()), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        if let Some((_, bind)) = &self.bg_image {
+            rp.set_pipeline(&self.rgba_pipe);
+            rp.set_bind_group(0, bind, &[]);
+            rp.draw(0..4, 0..1);
+        }
+        rp.set_pipeline(&self.layer_pipe);
+        for &i in order {
+            rp.set_bind_group(0, &self.sources[i].slots[slot].1, &[]);
+            rp.draw(0..4, 0..1);
+        }
+        if let Some((keys, program)) = graphics {
+            rp.set_pipeline(&self.rgba_pipe);
+            for k in keys {
+                if let Some(g) = self.graphics.get(k) {
+                    rp.set_bind_group(0, if program { &g.program.1 } else { &g.preview.1 }, &[]);
+                    rp.draw(0..4, 0..1);
+                }
+            }
+        }
+    }
+
+    /// Two whole pictures (in `bind`) blended onto a target, with the graphics on top.
+    fn blend_pass(&self, enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, bind: &wgpu::BindGroup, graphics: Option<&[(usize, u64)]>) {
+        let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("transition"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(self.clear_color()), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rp.set_pipeline(&self.trans_pipe);
+        rp.set_bind_group(0, bind, &[]);
+        rp.draw(0..4, 0..1);
+        rp.set_pipeline(&self.rgba_pipe);
+        for k in graphics.unwrap_or_default() {
+            if let Some(g) = self.graphics.get(k) {
+                rp.set_bind_group(0, &g.program.1, &[]);
+                rp.draw(0..4, 0..1);
+            }
+        }
+    }
+
     /// Draw the program (and the preview bus) and produce what's wanted.
     pub fn render(&mut self, layout: &Layout, preview_bus: Option<&[PadState]>, graphics: &[GraphicLayer], pts: Ns, serial: u64, wants: &Wants) -> Result<Rendered> {
         crate::media::trim_readback_buffers();
@@ -1627,7 +1804,6 @@ impl Compositor {
         for s in self.sources.iter_mut().filter(|s| s.held_until.is_some_and(|t| t <= Instant::now())) {
             (s.serial, s.thumb_serial, s.held_until) = (None, None, None);
         }
-        let canvas = (self.canvas.width, self.canvas.height);
         if let Some((w, h)) = wants.stream {
             let fits = self.stream_out.as_ref().is_some_and(|o| o.y.width == w && o.y.height == h);
             if !fits {
@@ -1655,34 +1831,7 @@ impl Compositor {
         }
 
         // Uniforms for this frame.
-        enum Plan {
-            One(Vec<usize>),
-            Two(Vec<usize>, Vec<usize>),
-        }
-        let plan = match layout {
-            Layout::One(states) => Plan::One(self.prepare_layers(states, SLOT_A, canvas)),
-            Layout::Stinger { states, .. } => Plan::One(self.prepare_layers(states, SLOT_A, canvas)),
-            Layout::Two { from, to, mode, t, direction, dip } => {
-                let a = self.prepare_layers(from, SLOT_A, canvas);
-                let b = self.prepare_layers(to, SLOT_B, canvas);
-                if self.scene_a.is_none() {
-                    let (sa, sb) = (self.scene_tex("scene a"), self.scene_tex("scene b"));
-                    let bind = self.bind(Quad::full(1.0, 1.0, [0.0, 0.0]), &sa.view, &sb.view);
-                    self.scene_a = Some(sa);
-                    self.scene_b = Some(sb);
-                    self.trans = Some(bind);
-                }
-                let kind = match mode {
-                    TransitionMode::Wipe => 2.0,
-                    TransitionMode::Push => 3.0,
-                    TransitionMode::Mix | TransitionMode::Cut => 5.0,
-                    _ => 4.0,
-                };
-                let q = Quad { trans: [kind, *t, direction[0], direction[1]], dip: [dip[0], dip[1], dip[2], 0.0], ..Quad::full(1.0, 1.0, [0.0, 0.0]) };
-                self.queue.write_buffer(&self.trans.as_ref().unwrap().0, 0, bytemuck::bytes_of(&q));
-                Plan::Two(a, b)
-            }
-        };
+        let plan = self.plan(layout);
         let want_bus = wants.preview_bus && preview_bus.is_some();
         let bus_order = match (want_bus, preview_bus) {
             (true, Some(states)) => {
@@ -1696,73 +1845,8 @@ impl Compositor {
         };
 
         let mut enc = self.device.create_command_encoder(&Default::default());
-        let clear = wgpu::Color { r: self.background[0], g: self.background[1], b: self.background[2], a: 1.0 };
-        // One scene (background + sources) onto a target.
-        let draw_scene = |enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, order: &[usize], slot: usize, graphics: Option<bool>| {
-            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("scene"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            if let Some((_, bind)) = &self.bg_image {
-                rp.set_pipeline(&self.rgba_pipe);
-                rp.set_bind_group(0, bind, &[]);
-                rp.draw(0..4, 0..1);
-            }
-            rp.set_pipeline(&self.layer_pipe);
-            for &i in order {
-                rp.set_bind_group(0, &self.sources[i].slots[slot].1, &[]);
-                rp.draw(0..4, 0..1);
-            }
-            // Some(true): program graphics; Some(false): preview-size graphics.
-            if let Some(program) = graphics {
-                rp.set_pipeline(&self.rgba_pipe);
-                for k in &graphic_keys {
-                    if let Some(g) = self.graphics.get(k) {
-                        rp.set_bind_group(0, if program { &g.program.1 } else { &g.preview.1 }, &[]);
-                        rp.draw(0..4, 0..1);
-                    }
-                }
-            }
-        };
-        match &plan {
-            Plan::One(order) => draw_scene(&mut enc, &self.canvas.view, order, SLOT_A, Some(true)),
-            Plan::Two(a, b) => {
-                draw_scene(&mut enc, &self.scene_a.as_ref().unwrap().view, a, SLOT_A, None);
-                draw_scene(&mut enc, &self.scene_b.as_ref().unwrap().view, b, SLOT_B, None);
-                let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("transition"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.canvas.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                rp.set_pipeline(&self.trans_pipe);
-                rp.set_bind_group(0, &self.trans.as_ref().unwrap().1, &[]);
-                rp.draw(0..4, 0..1);
-                rp.set_pipeline(&self.rgba_pipe);
-                for k in &graphic_keys {
-                    if let Some(g) = self.graphics.get(k) {
-                        rp.set_bind_group(0, &g.program.1, &[]);
-                        rp.draw(0..4, 0..1);
-                    }
-                }
-            }
-        }
+        let clear = self.clear_color();
+        self.draw_plan(&mut enc, &self.canvas.view, &plan, Some(&graphic_keys));
         // The stinger over everything.
         if self.stinger_draw && matches!(layout, Layout::Stinger { .. }) {
             if let Some(s) = &self.stinger {
@@ -1833,25 +1917,10 @@ impl Compositor {
         // stinger, replay (without its label) and fade to black.
         if let (true, Some((clean, _))) = (wants.clean, &self.clean) {
             match &plan {
-                Plan::One(order) => draw_scene(&mut enc, &clean.view, order, SLOT_A, None),
-                Plan::Two(..) => {
-                    let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("clean transition"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &clean.view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    rp.set_pipeline(&self.trans_pipe);
-                    rp.set_bind_group(0, &self.trans.as_ref().unwrap().1, &[]);
-                    rp.draw(0..4, 0..1);
-                }
+                Plan::One(order) => self.scene_pass(&mut enc, &clean.view, order, SLOT_A, None),
+                // (The two pictures to blend are drawn already.)
+                Plan::Two(..) => self.blend_pass(&mut enc, &clean.view, &self.trans.as_ref().unwrap().1, None),
+                Plan::Kept(_) => self.blend_pass(&mut enc, &clean.view, &self.kept.as_ref().unwrap().1 .1, None),
             }
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("clean over"),
@@ -1884,7 +1953,7 @@ impl Compositor {
         }
         if want_bus {
             let t = self.preview_bus.as_ref().unwrap();
-            draw_scene(&mut enc, &t.view, &bus_order, SLOT_PREVIEW, Some(false));
+            self.scene_pass(&mut enc, &t.view, &bus_order, SLOT_PREVIEW, Some((&graphic_keys, false)));
             t.copy(&mut enc);
         }
         // The vertical version: its own canvas, from the same sources.
@@ -2325,6 +2394,90 @@ mod tests {
         }
     }
 
+    /// A transition cut short: the next one starts from the very picture
+    /// that was on screen, whichever kinds they are, a stinger's included,
+    /// and one after another. Graphics aren't in it (they carry on on top).
+    #[test]
+    fn a_new_transition_starts_from_the_picture_on_screen() {
+        use super::super::switcher::Switcher;
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (320, 180), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        let colours = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 1.0, 1.0)];
+        for (i, rgb) in colours.into_iter().enumerate() {
+            c.add_source(64, 36);
+            c.upload(i, &solid(64, 36, rgb, 1));
+        }
+        let names: Vec<String> = ["Red", "Green", "Blue", "White"].iter().map(|s| s.to_string()).collect();
+        let p = crate::scene::presets(&names);
+        let pip = p.iter().find(|s| s.name == "Picture in picture").unwrap();
+        // (As the program's loop draws one.)
+        let mut serial = 0;
+        let mut draw = |c: &mut Compositor, l: &Layout| {
+            if let Some(was) = l.to_keep() {
+                c.keep_picture(was);
+            }
+            serial += 1;
+            let r = c.render(l, None, &[], 0, serial, &Wants { program: true, clean: true, ..Default::default() }).unwrap();
+            let whole = |f: VideoFrame| f.pixels.with_planes(|p| (0..180 * 320).map(|i| p.y[i / 320 * p.y_stride + i % 320]).chain((0..90 * 320).map(|i| p.uv[i / 320 * p.uv_stride + i % 320])).collect::<Vec<u8>>());
+            let (program, clean) = (whole(r.program.unwrap()), whole(r.clean.unwrap()));
+            assert_eq!(program, clean, "the program without graphics is the same");
+            program
+        };
+        let far = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        let modes = [TransitionMode::Mix, TransitionMode::Wipe, TransitionMode::Push, TransitionMode::Dip];
+        for first in modes {
+            for second in modes {
+                let sw = Switcher::new((320, 180), vec![16.0 / 9.0; 4], p[0].clone());
+                sw.take(p[1].clone(), first, 600_000);
+                sw.skip(Duration::from_secs(210));
+                sw.take(p[2].clone(), second, 3_600_000);
+                let l = sw.layout();
+                // (What was on screen, drawn as it was then.)
+                let was = draw(&mut c, l.to_keep().expect("cut short"));
+                let now = draw(&mut c, &l);
+                assert!(far(&was, &now) <= 2, "{first:?} then {second:?}: {}", far(&was, &now));
+                assert!(sw.layout().to_keep().is_none(), "kept once");
+                let still = draw(&mut c, &sw.layout());
+                assert!(far(&was, &still) <= 2, "and it goes on from there");
+                // Back to the first before that has finished: from this one.
+                sw.take(p[0].clone(), TransitionMode::Mix, 3_600_000);
+                let again = draw(&mut c, &sw.layout());
+                assert!(far(&was, &again) <= 3, "{first:?}, {second:?}, then a Mix: {}", far(&was, &again));
+            }
+        }
+        // A frame gliding to its corner, cut short.
+        let sw = Switcher::new((320, 180), vec![16.0 / 9.0; 4], p[1].clone());
+        sw.take(pip.clone(), TransitionMode::Mix, 600_000);
+        sw.skip(Duration::from_secs(240));
+        sw.take(p[3].clone(), TransitionMode::Mix, 3_600_000);
+        let l = sw.layout();
+        let was = draw(&mut c, l.to_keep().unwrap());
+        assert!(far(&was, &draw(&mut c, &l)) <= 2, "from the middle of a glide");
+        // A stinger while a mix is going: the mix finishes under it.
+        let sw = Switcher::new((320, 180), vec![16.0 / 9.0; 4], p[0].clone());
+        sw.take(p[1].clone(), TransitionMode::Mix, 3_600_000);
+        sw.take_stinger(p[2].clone(), 7_200_000_000_000, 3_600_000_000_000, 0);
+        match sw.layout() {
+            Layout::Stinger { under, .. } => assert!(matches!(*under, Layout::Two { .. }), "still mixing"),
+            _ => panic!("a stinger"),
+        }
+        // A mix while a stinger is playing: from the stinger's picture.
+        let half = |rgb: (f32, f32, f32), serial| solid(320, 180, rgb, serial);
+        c.set_stinger(Some(&half((0.0, 1.0, 1.0), 9)), Matte::Solid);
+        let playing = draw(&mut c, &sw.layout());
+        sw.take(p[3].clone(), TransitionMode::Mix, 3_600_000);
+        let l = sw.layout();
+        assert!(!matches!(l, Layout::Stinger { .. }));
+        assert!(far(&playing, &draw(&mut c, &l)) <= 2, "from the stinger's picture");
+    }
+
     /// Reading a LUT or a picture doesn't hold up the frames: the source
     /// keeps the look it had until it's here. One that can't be used is said
     /// once, and tried again only when it's chosen again.
@@ -2674,7 +2827,7 @@ mod tests {
         let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| (*x as i32 - y as i32).abs() <= 12);
         let wants = Wants { preview: true, ..Default::default() };
         let full = PadState { x: 0, y: 0, w: 320, h: 180, alpha: 1.0, zorder: 2, crop: PadState::WHOLE };
-        let layout = Layout::Stinger { states: vec![full], elapsed: 0 };
+        let layout = Layout::Stinger { under: Box::new(Layout::One(vec![full])), elapsed: 0 };
         let (green, red) = ([0, 255, 0], [255, 0, 0]);
 
         c.set_stinger(Some(&sting), Matte::Right);

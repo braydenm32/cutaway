@@ -1888,6 +1888,10 @@ impl Engine {
         let inputs: Vec<(String, Arc<InputShared>)> = self.audio.iter().map(|a| (a.name.clone(), a.shared.clone())).collect();
         let mut mode = mode;
         if mode == TransitionMode::Stinger {
+            // (Taken again while its stinger is still bringing it in: it carries on.)
+            if self.switcher.stinger_bringing(&s) {
+                return;
+            }
             match self.stinger.trigger() {
                 Some(st) => {
                     if let Some(sound) = st.sound {
@@ -2350,6 +2354,11 @@ impl CompositorLoop {
                 if wants.program || wants.stream.is_some() || wants.preview || wants.preview_bus || !wants.thumbs.is_empty() || wants.tall || wants.tall_preview || wants.clean {
                     self.comp.set_black(self.switcher.black_level());
                     let layout = self.switcher.layout();
+                    // A transition cut short by another: that one starts from
+                    // the picture on screen, kept before anything new goes in.
+                    if let Some(was) = layout.to_keep() {
+                        self.comp.keep_picture(was);
+                    }
                     // The vertical version follows the same scenes.
                     let mut tall_sources = Vec::new();
                     if let Some((cfg, framing)) = &self.tall_on {
@@ -2361,12 +2370,11 @@ impl CompositorLoop {
                             let one = names.iter().position(|n| n.eq_ignore_ascii_case(&l.source));
                             vertical::frames(scene, l.mode, one, aspect, framing)
                         };
-                        let (from, to, k) = self.switcher.scenes_now();
-                        let to_frames = frames_of(&to);
-                        let frames = match from {
-                            Some(f) => vertical::compose(Some(&frames_of(&f)), &to_frames, k),
-                            None => to_frames,
-                        };
+                        fn mixed(m: &switcher::SceneMix, frames_of: &dyn Fn(&crate::scene::Scene) -> Vec<vertical::TallFrame>) -> Vec<vertical::TallFrame> {
+                            let from = m.from.as_ref().map(|f| mixed(f, frames_of));
+                            vertical::compose(from.as_deref(), &frames_of(&m.to), m.t)
+                        }
+                        let frames = mixed(&self.switcher.scenes_now(), &frames_of);
                         if wants.tall || wants.tall_preview {
                             tall_sources = frames.iter().filter(|f| f.alpha > 0.001).map(|f| f.source).collect();
                         }
@@ -2534,12 +2542,17 @@ fn sources_drawn(n: usize, layout: &switcher::Layout, bus: Option<&[crate::scene
             }
         }
     };
-    match layout {
-        switcher::Layout::One(states) | switcher::Layout::Stinger { states, .. } => mark(states),
+    let mut shown = layout;
+    while let switcher::Layout::Stinger { under, .. } = shown {
+        shown = under;
+    }
+    match shown {
+        switcher::Layout::One(states) | switcher::Layout::Kept { to: states, .. } => mark(states),
         switcher::Layout::Two { from, to, .. } => {
             mark(from);
             mark(to);
         }
+        switcher::Layout::Stinger { .. } => {}
     }
     if let Some(b) = bus {
         mark(b);

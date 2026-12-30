@@ -379,6 +379,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   crop along with the frame.
 - **Transitions:** Cut, Mix (shared frames glide to their new places while
   others fade), Wipe, Push and Dip to a colour, with a direction and length.
+  Taking another scene before one has finished carries on from the picture on
+  screen at that moment, with no jump.
   CUT / MIX / ⋯ beside the scenes and **Scenes › Switching** are the same
   setting: change either and the other shows it at once. That one page
   also holds the stinger, Fade to black and instant replay, each in a part
