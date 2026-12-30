@@ -778,14 +778,19 @@ fn ticker_sizes(canvas: (u32, u32)) -> (f32, f32) {
     (text_px, (text_px * 1.9).ceil())
 }
 
+/// A ticker's label as it's drawn (in capitals, so it's measured in them).
+fn ticker_label(cfg: &Graphic) -> String {
+    cfg.subtitle.trim().to_uppercase()
+}
+
 pub fn ticker_label_width(cfg: &Graphic, canvas: (u32, u32)) -> f32 {
-    let label = cfg.subtitle.trim();
+    let label = ticker_label(cfg);
     if label.is_empty() {
         return 0.0;
     }
     let (bold, _) = fonts(&cfg.font);
     let (text_px, _) = ticker_sizes(canvas);
-    (text_width(&bold, text_px * 0.9, label) + text_px * 1.6).ceil()
+    (text_width(&bold, text_px * 0.9, &label) + text_px * 1.6).ceil()
 }
 
 /// A ticker's band: the box, and its label at the left in the text
@@ -798,14 +803,14 @@ pub fn render_ticker_band(cfg: &Graphic, canvas: (u32, u32)) -> RgbaImage {
     let text_rgb = rgb_of(&cfg.text_color, 0xffffff);
     let box_a = (cfg.box_opacity.clamp(0.0, 1.0) * 255.0) as u8;
     let mut img = RgbaImage::from_pixel(w.max(2), band_h as u32, image::Rgba([box_rgb[0], box_rgb[1], box_rgb[2], box_a]));
-    let label = cfg.subtitle.trim();
+    let label = ticker_label(cfg);
     if !label.is_empty() {
         let lw = ticker_label_width(cfg, canvas) as i32;
         super::text::fill_rect(&mut img, 0, 0, lw, band_h as i32, [text_rgb[0], text_rgb[1], text_rgb[2], 255]);
         let size = text_px * 0.9;
-        let tw = text_width(&bold, size, label);
+        let tw = text_width(&bold, size, &label);
         let ascent = bold.as_scaled(PxScale::from(size)).ascent();
-        draw_text(&mut img, &bold, size, (lw as f32 - tw) / 2.0, (band_h + ascent * 0.72) / 2.0, &label.to_uppercase(), box_rgb);
+        draw_text(&mut img, &bold, size, (lw as f32 - tw) / 2.0, (band_h + ascent * 0.72) / 2.0, &label, box_rgb);
     }
     img
 }
@@ -970,6 +975,25 @@ mod tests {
         assert_eq!(img.width(), 8192);
         let img = render_clock(&Graphic::clock("C", crate::config::ClockKind::Time, &words), "19:30", false, canvas);
         assert!(img.width() <= 8192, "{}", img.width());
+    }
+
+    /// A ticker's label sits inside its box, in the middle, at every size
+    /// (audit B7: it's drawn in capitals, so measured in them).
+    #[test]
+    fn a_tickers_label_fits_its_box() {
+        for canvas in [(1280, 720), (1920, 1080), (3840, 2160)] {
+            for label in ["Now", "Breaking news", "Tonight on the show", "Follow us on social", "COMING UP"] {
+                let cfg = Graphic { box_opacity: 1.0, ..Graphic::ticker("Ticker", "News", label) };
+                let img = render_ticker_band(&cfg, canvas);
+                let lw = ticker_label_width(&cfg, canvas) as u32;
+                let paper = *img.get_pixel(0, 0);
+                let inked = |x: u32| (0..img.height()).any(|y| *img.get_pixel(x, y) != paper);
+                let left = (0..lw).take_while(|x| !inked(*x)).count() as i32;
+                let right = (0..lw).rev().take_while(|x| !inked(*x)).count() as i32;
+                let gap = (ticker_sizes(canvas).0 * 0.8) as i32;
+                assert!(left > gap / 2 && right > gap / 2 && (left - right).abs() <= gap / 3, "{label:?} at {canvas:?}: {left} left, {right} right");
+            }
+        }
     }
     }
 
