@@ -98,6 +98,10 @@ impl App {
     /// (Re)start the engine in the background. The window carries on; the
     /// monitors say what's happening until it's ready.
     pub(super) fn start_engine(&mut self) {
+        #[cfg(test)]
+        if super::showtests::NO_CAMERAS.get() {
+            return;
+        }
         if let Some(s) = &mut self.starting {
             // Already starting: start again with these settings once it's up.
             self.restart_again = true;

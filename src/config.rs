@@ -3894,6 +3894,23 @@ impl Saver {
         }
     }
 
+    /// The settings still to be written, or tried again when quitting.
+    #[cfg(test)]
+    pub fn queued(&self) -> Vec<Config> {
+        let s = self.lock();
+        s.waiting.iter().chain(&s.unsaved).map(|j| j.cfg.clone()).collect()
+    }
+
+    /// As if Cutaway crashed: what isn't on disk yet never gets there.
+    #[cfg(test)]
+    pub fn lose(&self) {
+        let mut s = self.lock();
+        s.waiting.clear();
+        (s.since, s.unsaved) = (None, None);
+        drop(s);
+        self.wait();
+    }
+
     /// Something isn't on disk yet.
     pub fn busy(&self) -> bool {
         let s = self.lock();

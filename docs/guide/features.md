@@ -775,7 +775,10 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   changes made on the settings pages or by switching shows. The show itself (taking
   scenes, recording, going live) is never undone. While recording or live,
   an undo that would take out or restart sources, or switch shows, says so
-  and waits until you've stopped.
+  and waits until you've stopped. Undoing a switch of show (or an import, a
+  reset, or saving as another show) also waits while changes on a page are
+  still waiting for Apply, or YouTube is still being asked about the show's
+  scheduled stream.
 - **Phone and tablet remote:** a web page served by Cutaway, on any device on
   the same network, with a PIN, laid out for one hand: **Scenes | Sound |
   Titles | More** tabs at the bottom, record and live at the top. Program
@@ -811,7 +814,10 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   you've given them a Recording name of your own). Deleting the show you
   have open really deletes it: you carry on with the same settings, as
   "No show". Stream keys and passwords that only a deleted show used are
-  removed from the Keychain or Credential Manager too.
+  removed from the Keychain or Credential Manager too. ↶ Undo goes back to a
+  show under the name it has now. If you've deleted it since, its settings
+  open as "No show", and the show itself stays deleted. If what you had open
+  wasn't a show, Undo first saves it as "My setup", as switching does.
 - **This computer's own settings** stay as they are when you switch shows,
   import settings or start over: the interface size, the appearance, the
   update choices, the phone remote (on or off, its port and PIN), the MIDI
