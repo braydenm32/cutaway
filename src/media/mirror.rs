@@ -79,6 +79,8 @@ struct Going {
     backed: AtomicBool,
     /// When something was last written to it (host time); MAX meanwhile.
     at: AtomicI64,
+    /// Bytes its backup copy still has to write.
+    behind: Mutex<Option<Arc<AtomicU64>>>,
 }
 
 impl Going {
@@ -219,11 +221,22 @@ impl Drives {
     }
 
     fn add_file(&self) -> Arc<Going> {
-        let g = Arc::new(Going { open: AtomicBool::new(true), backed: AtomicBool::new(false), at: AtomicI64::new(super::clock::now()) });
+        let g = Arc::new(Going { open: AtomicBool::new(true), backed: AtomicBool::new(false), at: AtomicI64::new(super::clock::now()), behind: Default::default() });
         let mut l = self.going.lock_ok();
         l.retain(|g| g.open.load(Ordering::Relaxed));
         l.push(g.clone());
         g
+    }
+
+    /// Bytes handed over for the backup drive that it hasn't taken yet: what
+    /// saving waits for when it's slow. (Nothing, once it isn't waited for.)
+    pub fn left_to_write(&self) -> u64 {
+        if self.backup_silent() {
+            return 0;
+        }
+        let going = self.going.lock_ok();
+        let behind = |g: &Arc<Going>| g.behind.lock_ok().as_ref().map_or(0, |b| b.load(Ordering::Relaxed));
+        going.iter().map(behind).sum()
     }
 
     /// As if nothing had been written for a while (an input that went away).
@@ -449,6 +462,7 @@ impl Backup {
                 Ok(f) => f,
                 Err(e) => {
                     *f2.lock_ok() = Some(e.to_string());
+                    b2.store(0, Ordering::Relaxed);
                     let _ = opened.send(Err(e.to_string()));
                     return;
                 }
@@ -480,6 +494,7 @@ impl Backup {
                 let why = r.err().map(|e| e.to_string()).or_else(|| lost(&twin));
                 if let Some(e) = why {
                     *f2.lock_ok() = Some(e);
+                    b2.store(0, Ordering::Relaxed);
                     // (The rest is dropped; whoever waits is let go.)
                     return;
                 }
@@ -684,6 +699,10 @@ impl MirrorFile {
     fn is_backed(&self, on: bool) {
         if let Some(g) = &self.going {
             g.backed.store(on, Ordering::Relaxed);
+            // (Off, what it was given already is still to be written.)
+            if let (true, Some(b)) = (on, &self.backup) {
+                *g.behind.lock_ok() = Some(b.behind.clone());
+            }
         }
     }
 
@@ -725,7 +744,10 @@ impl MirrorFile {
                     Ok(()) => return Ok(()),
                     Err(TrySendError::Full(op)) => op,
                     // (Its thread stopped: a write failed, said just before.)
-                    Err(TrySendError::Disconnected(_)) => break b.failure().unwrap_or_else(|| format!("backup {} stopped", b.path.display())),
+                    Err(TrySendError::Disconnected(_)) => {
+                        b.behind.store(0, Ordering::Relaxed);
+                        break b.failure().unwrap_or_else(|| format!("backup {} stopped", b.path.display()));
+                    }
                 };
                 b.behind.fetch_sub(bytes, Ordering::Relaxed);
             }
@@ -1568,10 +1590,13 @@ mod tests {
             let to = File::create(&b).unwrap();
             let (slow, _, over) = Backup::start(move || Ok((Slow(to), None)), b.clone(), BACKUP_BEHIND);
             (m.backup, m.backup_over) = (Some(slow), Some(over));
+            m.is_backed(true);
             m.carry_on_alone(io::Error::other("gone")).unwrap();
             for i in 0..30u8 {
                 m.write_all(&[i; 1000]).unwrap();
             }
+            // (What the window says it's waiting for.)
+            assert!((20_000..=30_000).contains(&drives.left_to_write()), "{}", drives.left_to_write());
             let started = Instant::now();
             if asked {
                 m.sync_all().unwrap();
@@ -1579,6 +1604,7 @@ mod tests {
             assert!(m.end_backup() && m.take_backup_error().is_none());
             assert!(started.elapsed() > Duration::from_millis(2200), "it was still being written");
             assert!(!drives.backup_silent() && !drives.both_stopped() && drives.short_backups().is_empty());
+            assert_eq!(drives.left_to_write(), 0);
             assert_eq!(std::fs::metadata(&b).unwrap().len(), 30_000);
             let _ = std::fs::remove_dir_all(a.parent().unwrap());
         }

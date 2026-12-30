@@ -19,6 +19,8 @@ pub struct AudioHub {
     map: Mutex<HashMap<String, Sender<AudioBlock>>>,
     /// The sound pads, for an input set to "pads".
     pub pads: Mutex<Option<Arc<super::pads::PadBank>>>,
+    /// Lines for the Log (taken by the engine).
+    notes: Mutex<Vec<String>>,
 }
 
 impl AudioHub {
@@ -42,6 +44,10 @@ impl AudioHub {
         if let Some(tx) = self.map.lock_ok().get(&Self::key(name)) {
             let _ = tx.try_send(block);
         }
+    }
+
+    pub fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut self.notes.lock_ok())
     }
 }
 
@@ -211,6 +217,8 @@ pub struct Feeder {
     eased: Ns,
     /// Since when all its sound has come too late to be heard.
     late_since: Option<Ns>,
+    /// When the Log was last told of that.
+    late_said: Option<Ns>,
     pub errors: Vec<String>,
     decoded: Vec<VideoFrame>,
 }
@@ -235,6 +243,7 @@ impl Feeder {
             picture_drift: Drift::default(),
             eased: 0,
             late_since: None,
+            late_said: None,
             errors: Vec::new(),
             decoded: Vec::new(),
         }
@@ -263,7 +272,11 @@ impl Feeder {
             if spare > -TOO_LATE {
                 self.late_since = None;
             } else if now - *self.late_since.get_or_insert(now) > LATE_FOR {
-                eprintln!("{}: its sound was arriving too late, so it started again a little later", self.name);
+                // (Once a minute at most: a bad network can do it over and over.)
+                if self.late_said.is_none_or(|t| now - t > 60 * NS_PER_SEC) {
+                    self.late_said = Some(now);
+                    self.hub.notes.lock_ok().push(format!("{}: its sound was arriving too late, so it started again a little later", self.name));
+                }
                 // What's usual is kept: once the network is quick again, the
                 // stream has more in hand than that, and is eased back to
                 // where it was.
@@ -508,13 +521,15 @@ mod tests {
     /// catches up again changes nothing.
     #[test]
     fn sound_that_comes_too_late_starts_again() {
-        let (heard, _) = hear(80, 0, 60, |n| if n >= 25 * 50 { 300_000_000 } else { 0 });
+        let (heard, late) = hear(80, 0, 60, |n| if n >= 25 * 50 { 300_000_000 } else { 0 });
         assert!(heard[2] < 990 && heard[2] > 800, "a gap where it changed: {heard:?}");
         assert!(heard[3..5].iter().all(|h| *h >= 998), "and then all of it: {heard:?}");
+        assert_eq!(late.hub.take_notes(), ["Feed: its sound was arriving too late, so it started again a little later"], "said once in the Log");
         let (_, before) = hear(80, 0, 20, |_| 0);
         let (_, after) = hear(80, 0, 40, |n| if (1250..1265).contains(&n) { 250_000_000 } else { 0 });
         // (Stream time against host time is where it was.)
         assert!((before.offset.unwrap() - after.offset.unwrap()).abs() < 5_000_000, "{:?} {:?}", before.offset, after.offset);
+        assert!(after.hub.take_notes().is_empty());
     }
 
     /// A few seconds of slow network (audit A4): the stream starts again

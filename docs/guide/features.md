@@ -244,8 +244,8 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
 - **No sleeping mid-show:** while recording or live, the computer and its
   screens stay awake, even when you only switch from a Stream Deck or the
   phone remote and nobody touches the laptop. The same goes, recording or
-  not, while the program (or the multiview) shows on a second screen or the
-  virtual camera is on. After Stop, the computer (not
+  not, while the program, the multiview or the teleprompter shows on a second
+  screen or the virtual camera is on. After Stop, the computer (not
   the screens) stays awake until the recording is saved, its podcast made and
   its uploads sent.
 - **Crash rescue:** the video files are written so that if Cutaway closes
@@ -313,7 +313,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   sound, the timeline) and how far along it is, on the Record button. Press
   Record while it's saving and the next recording starts as soon as that's
   done (the button says **then records**); press it again to call that off.
-  Switching to another show calls it off too, and says so.
+  Switching to another show calls it off too, and says so. If a slow drive has
+  the only copy (the other one stopped), saving waits for it, and the top bar
+  says how many megabytes are still to go.
 - **Recording saved:** once it's done, a card under the Record button says how
   long the recording is, how big (the files it recorded), how many markers it has
   (click them to see them in **Record & stream › Recordings**), and either ✓ All files

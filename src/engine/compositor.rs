@@ -1099,7 +1099,8 @@ impl Compositor {
     /// keeps a source's textures (and its picture until the next frame
     /// arrives); new ones start empty at `sizes[new]`, except those that are
     /// a source restarting (`restarting[new] = Some(old)`): they show its
-    /// last picture meanwhile, for a while. Looks follow with `set_looks`.
+    /// last picture meanwhile, for a while (counted from the first restart,
+    /// if it's restarted again before it's back). Looks follow with `set_looks`.
     pub fn set_lineup(&mut self, from: &[Option<usize>], restarting: &[Option<usize>], sizes: &[(u32, u32)]) {
         let mut old: Vec<Option<SourceGpu>> = std::mem::take(&mut self.sources).into_iter().map(Some).collect();
         let mut fresh = Vec::with_capacity(from.len());
@@ -1107,7 +1108,7 @@ impl Compositor {
             let last = f.or(restarting.get(i).copied().flatten());
             match last.and_then(|j| old.get_mut(j)).and_then(Option::take) {
                 Some(s) if f.is_some() => fresh.push(s),
-                Some(s) if s.serial.is_some() => fresh.push(SourceGpu { held_until: Some(Instant::now() + HOLD), ..s }),
+                Some(s) if s.serial.is_some() => fresh.push(SourceGpu { held_until: s.held_until.or(Some(Instant::now() + HOLD)), ..s }),
                 _ => {
                     let (w, h) = sizes.get(i).copied().unwrap_or((1920, 1080));
                     fresh.push(self.make_source(w, h, None, None));
@@ -2745,8 +2746,9 @@ mod tests {
         for first in modes {
             for second in modes {
                 let sw = Switcher::new((320, 180), vec![16.0 / 9.0; 4], p[0].clone());
-                sw.take(p[1].clone(), first, 600_000);
-                sw.skip(Duration::from_secs(210));
+                // (Not minutes: Windows counts from when the PC started.)
+                sw.take(p[1].clone(), first, 6_000);
+                sw.skip(Duration::from_millis(2_100));
                 sw.take(p[2].clone(), second, 3_600_000);
                 let l = sw.layout();
                 // (What was on screen, drawn as it was then.)
@@ -2764,8 +2766,8 @@ mod tests {
         }
         // A frame gliding to its corner, cut short.
         let sw = Switcher::new((320, 180), vec![16.0 / 9.0; 4], p[1].clone());
-        sw.take(pip.clone(), TransitionMode::Mix, 600_000);
-        sw.skip(Duration::from_secs(240));
+        sw.take(pip.clone(), TransitionMode::Mix, 6_000);
+        sw.skip(Duration::from_millis(2_400));
         sw.take(p[3].clone(), TransitionMode::Mix, 3_600_000);
         let l = sw.layout();
         let was = draw(&mut c, l.to_keep().unwrap());
@@ -2971,6 +2973,10 @@ mod tests {
         assert!((luma(&mut c) - white).abs() <= 3);
         // It never comes back.
         c.set_lineup(&[None], &[Some(0)], &[(128, 72)]);
+        // (Changed again before it's back: the time goes on from the first.)
+        let until = c.sources[0].held_until;
+        c.set_lineup(&[None], &[Some(0)], &[(64, 36)]);
+        assert!(c.sources[0].held_until == until && (luma(&mut c) - white).abs() <= 3, "still its last picture");
         c.sources[0].held_until = Some(Instant::now());
         assert!(luma(&mut c) <= 17, "the background after a while");
         // One that was lost already, or a new one, starts empty.

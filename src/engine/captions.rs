@@ -134,30 +134,84 @@ fn render(lines: &[String], canvas: (u32, u32), size: f32) -> RgbaImage {
 }
 
 /// How much of the picture captions keep to, from the edge they're at, when
-/// they move out of the way: never into the middle, where faces are.
-const REACH: f32 = 0.4;
+/// they move out of the way: the lower (or upper) third, never the middle,
+/// where faces are. (A hair over, so a line fits above an ordinary title.)
+const REACH: f32 = 0.34;
 
-/// Where captions drawn at `rect` go, clear of `others`: where they were if
-/// that would be too far. It's worked out for the biggest they get, so they
-/// don't jump about as words come in.
-fn clear_place(rect: [f32; 4], style: &CaptionsConfig, others: &[[f32; 4]]) -> [f32; 4] {
-    let [x, y, w, h] = rect;
-    let up = style.place == CaptionPlace::Bottom;
-    // (As `render` makes them: lines of 1.25 times the size, and a pad.)
-    let most = (style.size.clamp(0.02, 0.1) * (1.25 * style.lines.clamp(1, 3) as f32 + 0.45)).max(h);
-    let full = [0.1, if up { y + h - most } else { y }, 0.8, most];
-    let clear = super::graphics::clear_of(full, others, up);
-    let too_far = if up { clear[1] < 1.0 - REACH } else { clear[1] + most > REACH };
-    if too_far {
-        return rect;
+/// Air between captions and what they keep clear of.
+const AIR: f32 = 0.015;
+
+/// Where captions go: this many lines at most, from `edge` (their bottom, or
+/// their top when they're at the top), in the middle of `left`..`right`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Room {
+    lines: u32,
+    edge: f32,
+    left: f32,
+    right: f32,
+}
+
+impl Room {
+    /// Their usual place.
+    fn usual(style: &CaptionsConfig) -> Room {
+        let edge = if style.place == CaptionPlace::Bottom { 0.93 } else { 0.07 };
+        Room { lines: style.lines.clamp(1, 3), edge, left: 0.1, right: 0.9 }
     }
-    [x, y + clear[1] - full[1], w, h]
+
+    /// The most they cover there.
+    fn rect(&self, style: &CaptionsConfig) -> [f32; 4] {
+        // (As `render` makes them: lines of 1.25 times the size, and a pad.)
+        let h = style.size.clamp(0.02, 0.1) * (1.25 * self.lines as f32 + 0.45);
+        [self.left, if style.place == CaptionPlace::Bottom { self.edge - h } else { self.edge }, self.right - self.left, h]
+    }
+}
+
+/// Where captions go with these graphics up: just above them (below, for
+/// captions at the top), with fewer lines if that's what fits, but only
+/// within their own third of the picture. With no room there they stay at
+/// their usual height, one line, beside what's there. It's worked out for
+/// the biggest they get, so they don't jump about as words come in.
+fn room_for(style: &CaptionsConfig, others: &[[f32; 4]]) -> Room {
+    let usual = Room::usual(style);
+    let up = style.place == CaptionPlace::Bottom;
+    let level = |r: [f32; 4], o: &[f32; 4]| r[1] < o[1] + o[3] && o[1] < r[1] + r[3];
+    let covers = |r: [f32; 4]| others.iter().any(|o| level(r, o) && r[0] < o[0] + o[2] && o[0] < r[0] + r[2]);
+    for lines in (1..=usual.lines).rev() {
+        let room = Room { lines, ..usual };
+        let from = room.rect(style);
+        let to = super::graphics::clear_of(from, others, up);
+        let near = if up { to[1] >= 1.0 - REACH } else { to[1] + to[3] <= REACH };
+        if to == from && !covers(to) {
+            return room;
+        }
+        if near && !covers(to) {
+            return Room { edge: room.edge + to[1] - from[1], ..room };
+        }
+    }
+    let one = Room { lines: 1, ..usual };
+    let at = one.rect(style);
+    // The widest gap at their height, if it's wide enough to read a line in.
+    let mut taken: Vec<(f32, f32)> = others.iter().filter(|o| level(at, o)).map(|o| (o[0] - AIR, o[0] + o[2] + AIR)).collect();
+    taken.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut left, mut best) = (0.05, (0.0, 0.0));
+    for (from, to) in taken.into_iter().chain([(0.95, 1.0)]) {
+        if from.min(0.95) - left > best.1 - best.0 {
+            best = (left, from.min(0.95));
+        }
+        left = left.max(to);
+    }
+    if best.1 - best.0 < 0.35 {
+        return one;
+    }
+    Room { left: best.0, right: best.1, ..one }
 }
 
 /// Shared between the captions thread, the compositor and the app.
 struct Shared {
     show: AtomicBool,
     style: Mutex<CaptionsConfig>,
+    /// Where they go while a graphic is in the way of their usual place.
+    room: Mutex<Option<Room>>,
     canvas: (u32, u32),
     /// The caption box: (version, picture, rect).
     image: Mutex<Option<(u64, Arc<RgbaImage>, [f32; 4])>>,
@@ -177,6 +231,7 @@ impl Shared {
         Arc::new(Shared {
             show: AtomicBool::new(cfg.show),
             style: Mutex::new(cfg.clone()),
+            room: Mutex::new(None),
             canvas,
             image: Mutex::new(None),
             text: Mutex::new(String::new()),
@@ -292,14 +347,18 @@ impl Captions {
     }
 
     /// The captions to draw, clear of the graphics that are up
-    /// (`in_the_way`), if the show has them move.
+    /// (`in_the_way`), if the show has them move. (They're drawn again for a
+    /// new place on their own thread, a moment later.)
     pub fn layer_clear_of(&self, in_the_way: impl FnOnce() -> Vec<[f32; 4]>) -> Option<GraphicLayer> {
-        let mut l = self.layer()?;
-        let style = self.shared.style.lock_ok().clone();
-        if style.keep_clear {
-            l.rect = clear_place(l.rect, &style, &in_the_way());
+        if !self.showing() {
+            return None;
         }
-        Some(l)
+        let style = self.shared.style.lock_ok().clone();
+        let room = style.keep_clear.then(|| room_for(&style, &in_the_way())).filter(|r| *r != Room::usual(&style));
+        if std::mem::replace(&mut *self.shared.room.lock_ok(), room) != room {
+            self.shared.restyle.store(true, Ordering::Relaxed);
+        }
+        self.layer()
     }
 
     /// Final cues overlapping [from, to].
@@ -402,10 +461,15 @@ impl Runner {
                 }
                 self.redraw();
             }
-            if self.shared.restyle.swap(false, Ordering::Relaxed) {
-                self.shown.clear();
-                self.redraw();
-            }
+            self.restyle();
+        }
+    }
+
+    /// Drawn again if their look or their place changed.
+    fn restyle(&mut self) {
+        if self.shared.restyle.swap(false, Ordering::Relaxed) {
+            self.shown.clear();
+            self.redraw();
         }
     }
 
@@ -554,9 +618,13 @@ impl Runner {
         }
         let (_, font) = system_fonts();
         let px = (canvas.1 as f32 * style.size.clamp(0.02, 0.1)).max(10.0);
-        let max_w = canvas.0 as f32 * 0.8;
+        let usual = Room::usual(&style);
+        let room = self.shared.room.lock_ok().unwrap_or(usual);
+        // (In a narrower place, the box's edges have to fit as well.)
+        let beside = (room.left, room.right) != (usual.left, usual.right);
+        let max_w = canvas.0 as f32 * (room.right - room.left) - if beside { px * 0.7 + 2.0 } else { 0.0 };
         let all = wrap(font, px, &full, max_w);
-        let n = style.lines.clamp(1, 3) as usize;
+        let n = room.lines as usize;
         let lines: Vec<String> = all[all.len().saturating_sub(n)..].to_vec();
         let shown = lines.join("\n");
         if shown == self.shown {
@@ -570,11 +638,11 @@ impl Runner {
             let (cw, ch) = (canvas.0 as f32, canvas.1 as f32);
             let (w, h) = (img.width() as f32 / cw, img.height() as f32 / ch);
             let y = match style.place {
-                CaptionPlace::Bottom => 0.93 - h,
-                CaptionPlace::Top => 0.07,
+                CaptionPlace::Bottom => room.edge - h,
+                CaptionPlace::Top => room.edge,
             };
             let version = self.shared.version.fetch_add(1, Ordering::Relaxed) + 1;
-            (version, Arc::new(multiply(img)), [(1.0 - w) / 2.0, y, w, h])
+            (version, Arc::new(multiply(img)), [(room.left + room.right - w) / 2.0, y, w, h])
         });
         *self.shared.image.lock_ok() = image;
         (self.waker)();
@@ -768,34 +836,39 @@ mod tests {
     }
 
     /// Captions go above a title or ticker that's up and back when it's
-    /// gone, don't jump as lines come in, and stay put when there's no room
-    /// (audit M12).
+    /// gone, and never leave their third of the picture (audit M12).
     #[test]
     fn captions_keep_clear_of_graphics() {
         let style = CaptionsConfig::default();
-        let at = |lines: f32| [0.3, 0.93 - 0.06 * lines, 0.4, 0.06 * lines];
-        assert_eq!(clear_place(at(1.0), &style, &[]), at(1.0));
-        let (title, ticker) = ([0.05, 0.76, 0.36, 0.14], [0.0, 0.932, 1.0, 0.0685]);
-        let one = clear_place(at(1.0), &style, &[title]);
-        let two = clear_place(at(2.0), &style, &[title]);
-        assert!(one[1] + one[3] < 0.76 && (one[1] + one[3] - two[1] - two[3]).abs() < 1e-4, "{one:?} {two:?}");
-        assert!(clear_place(at(2.0), &style, &[[0.0, 0.92, 1.0, 0.07]])[1] + 0.12 < 0.92, "an old ticker, a little higher");
-        let c = clear_place(at(2.0), &style, &[ticker]);
-        assert!(c[1] + c[3] < 0.925 && c[1] + c[3] > 0.9, "not touching a new one: {c:?}");
-        // A comment over the title as well: the only free place is across
-        // the middle, over faces, so they stay at the bottom.
-        let comment = [0.05, 0.55, 0.42, 0.19];
-        assert_eq!(clear_place(at(2.0), &style, &[title, comment]), at(2.0));
-        assert!((clear_place(at(2.0), &style, &[[0.0, 0.0, 0.9, 0.9]])[1] - at(2.0)[1]).abs() < 1e-4, "no room");
+        let usual = Room::usual(&style);
+        assert_eq!(room_for(&style, &[]), usual);
+        let (title, comment, ticker) = ([0.05, 0.76, 0.36, 0.14], [0.05, 0.55, 0.42, 0.19], [0.0, 0.932, 1.0, 0.0685]);
+        // Above a title there's room for one line.
+        let r = room_for(&style, &[title]);
+        assert!(r.lines == 1 && r.edge < 0.76 && r.edge > 0.73 && r.left == usual.left, "{r:?}");
+        // Above a ticker, for both; a comment alone isn't in the way.
+        let r = room_for(&style, &[ticker]);
+        assert!(r.lines == 2 && r.edge < 0.925 && r.edge > 0.9, "not touching it: {r:?}");
+        assert_eq!(room_for(&style, &[comment]), usual);
+        // A comment over the title: the only free place above is over faces,
+        // so they stay as low as they were, one line, beside the title.
+        for up in [vec![title, comment], vec![comment, title, ticker]] {
+            let r = room_for(&style, &up);
+            assert!(r.lines == 1 && r.edge == usual.edge && r.left > 0.41 && r.right == 0.95, "{r:?}");
+        }
+        // Nowhere at all: one line where they were.
+        assert_eq!(room_for(&style, &[[0.0, 0.0, 0.9, 0.9]]), Room { lines: 1, ..usual });
         // At the top they go down.
         let top = CaptionsConfig { place: CaptionPlace::Top, ..style };
-        assert!(clear_place([0.3, 0.07, 0.4, 0.06], &top, &[[0.8, 0.05, 0.15, 0.13]])[1] > 0.18);
-        assert_eq!(clear_place([0.3, 0.07, 0.4, 0.06], &top, &[[0.0, 0.05, 0.9, 0.3]]), [0.3, 0.07, 0.4, 0.06], "not into the middle");
+        let r = room_for(&top, &[[0.8, 0.05, 0.15, 0.13]]);
+        assert!(r.lines == 2 && r.edge > 0.18, "{r:?}");
+        let r = room_for(&top, &[[0.0, 0.05, 0.5, 0.3]]);
+        assert!(r.lines == 1 && r.edge == 0.07 && r.left > 0.5, "not into the middle: {r:?}");
     }
 
     /// Whatever is up, and however big they're set, captions keep out of the
-    /// middle of the picture, and in the vertical version they stay in the
-    /// band (top or bottom) they were in.
+    /// middle of the picture and off the graphics, and in the vertical
+    /// version they stay in the band (top or bottom) they were in.
     #[test]
     fn captions_never_cover_the_middle() {
         use crate::engine::vertical::graphic_rect;
@@ -803,17 +876,53 @@ mod tests {
             for size in [0.03, 0.045, 0.06, 0.1] {
                 for lines in 1..=3u32 {
                     let style = CaptionsConfig { place, size, lines, ..Default::default() };
-                    let h = size * (1.25 * lines as f32 + 0.45);
-                    let from = [0.1, if place == CaptionPlace::Bottom { 0.93 - h } else { 0.07 }, 0.8, h];
+                    let usual = Room::usual(&style);
                     for (y, tall) in (0..20).flat_map(|k| [0.05, 0.14, 0.3].map(|t| (k as f32 * 0.05, t))) {
-                        let c = clear_place(from, &style, &[[0.05, y, 0.4, tall], [0.3, 0.76, 0.3, 0.14]]);
-                        let middle = if place == CaptionPlace::Bottom { c[1] >= 0.6 - 1e-4 } else { c[1] + c[3] <= 0.4 + 1e-4 };
-                        assert!(middle || c == from, "{place:?} {size} {lines}: {c:?}");
+                        let up = [[0.05, y, 0.4, tall], [0.3, 0.76, 0.3, 0.14]];
+                        let room = room_for(&style, &up);
+                        let (c, from) = (room.rect(&style), usual.rect(&style));
+                        let third = if place == CaptionPlace::Bottom { c[1] >= 0.66 - 1e-4 } else { c[1] + c[3] <= 0.34 + 1e-4 };
+                        assert!(third || room.edge == usual.edge, "{place:?} {size} {lines}: {c:?}");
+                        // (With no gap wide enough, one line where they were.)
+                        let over = up.iter().any(|o| c[0] < o[0] + o[2] && o[0] < c[0] + c[2] && c[1] < o[1] + o[3] && o[1] < c[1] + c[3]);
+                        assert!(!over || room == Room { lines: 1, ..usual }, "{place:?} {size} {lines}: {c:?} over {up:?}");
                         let band = |r: [f32; 4]| graphic_rect(r, 16.0 / 9.0, 9.0 / 16.0)[1] < 0.4;
                         assert_eq!(band(c), band(from), "{place:?} {size} {lines}: {c:?}");
                     }
                 }
             }
+        }
+    }
+
+    /// The box is drawn again for where it goes: fewer words beside a title,
+    /// all of them inside the free part, and as it was once it's clear. A
+    /// show saved before captions moved keeps them where they are.
+    #[test]
+    fn captions_are_drawn_to_fit_beside_a_title() {
+        let (title, comment) = ([0.05, 0.76, 0.36, 0.14], [0.05, 0.55, 0.42, 0.19]);
+        let words = "So the harbour bridge opened in 1932, and people walked across it all day long before a single car did, which nobody had planned for";
+        for (keep_clear, canvas) in [(true, (1920, 1080)), (true, (3840, 2160)), (false, (1920, 1080))] {
+            let shared = Shared::new(&CaptionsConfig { keep_clear, ..Default::default() }, canvas);
+            let mut r = Runner::new(shared.clone(), Box::new(Puppet { events: crossbeam_channel::unbounded().1, restarts: Default::default() }), Arc::new(|| {}));
+            let c = Captions { shared: shared.clone(), stop: Default::default(), started: Default::default(), thread: None };
+            r.handle(Event::Partial { request: 1, text: words.into() });
+            let mut with = |up: Vec<[f32; 4]>| {
+                c.layer_clear_of(|| up.clone());
+                r.restyle();
+                c.layer_clear_of(|| up).unwrap().rect
+            };
+            let alone = with(vec![]);
+            let both = with(vec![title, comment]);
+            if keep_clear {
+                assert!(both[0] > 0.41 && both[0] + both[2] <= 0.95 && both[3] < alone[3] * 0.7, "{both:?}");
+                assert!((both[1] + both[3] - 0.93).abs() < 1e-3, "{both:?}");
+                let one = with(vec![title]);
+                assert!(one[1] + one[3] < 0.76 && one[1] > 0.66 - 1e-3, "{one:?}");
+            } else {
+                assert_eq!(both, alone);
+            }
+            assert_eq!(with(vec![]), alone);
+            assert!((alone[1] + alone[3] - 0.93).abs() < 1e-6 && (alone[0] * 2.0 + alone[2] - 1.0).abs() < 1e-6);
         }
     }
 }

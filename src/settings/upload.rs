@@ -404,6 +404,12 @@ impl GoogleJobs {
         self.schedule.is_some()
     }
 
+    /// As if YouTube had been asked something and hadn't answered.
+    #[cfg(test)]
+    pub fn ask_nothing(&mut self) {
+        self.schedule = Some(super::scheduled::ScheduleJob { result: Default::default() });
+    }
+
     /// YouTube has answered, and that's still to be put in the settings.
     #[cfg(test)]
     pub fn answered(&self) -> bool {

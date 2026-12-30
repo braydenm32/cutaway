@@ -992,7 +992,7 @@ mod tests {
         drives.all_idle();
         assert!(tick().1.is_some_and(|f| f.contains("nothing more was reaching either drive")));
         // Not once Stop was pressed: the files close one after another.
-        status.lock_ok().rec = RecState::Finalizing { folder: dir.clone(), step: String::new(), done: 0.0 };
+        status.lock_ok().rec = RecState::Finalizing { folder: dir.clone(), step: String::new(), done: 0.0, left_mb: 0 };
         assert_eq!(tick().1, None);
         // The sound's encoder stopped, until it's started again.
         let sound = Arc::new(super::super::parts::SoundFan::default());

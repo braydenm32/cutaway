@@ -220,7 +220,20 @@ pub enum RecState {
         /// What it's doing now, and how far along it is (0 to 1).
         step: String,
         done: f32,
+        /// Megabytes a slow drive still has to take, while that's what it's
+        /// waiting for (0: it isn't).
+        left_mb: u64,
     },
+}
+
+impl RecState {
+    /// What saving is doing now, for the top bar and the remotes (None: it
+    /// isn't saving). `next`: Record is waiting for it to finish.
+    pub fn saving_line(&self, next: Option<&str>) -> Option<String> {
+        let RecState::Finalizing { step, left_mb, .. } = self else { return None };
+        let what = next.unwrap_or(step);
+        Some(if *left_mb > 0 { format!("{what}: {left_mb} MB still to go to a slow drive") } else { what.to_string() })
+    }
 }
 
 /// Inputs' levels from the meters (see `Engine::input_levels`).
@@ -919,8 +932,11 @@ impl Engine {
                         }
                     })
                 }, {
-                    let (lineup, st) = (lineup.clone(), status.clone());
+                    let (lineup, st, hub) = (lineup.clone(), status.clone(), hub.clone());
                     Box::new(move || {
+                        for said in hub.take_notes() {
+                            st.lock_ok().push(LogLevel::Warning, said);
+                        }
                         // Media files a player skipped.
                         let video = lineup.lock_ok().video.clone();
                         for v in video {
@@ -1564,7 +1580,7 @@ impl Engine {
             .collect();
         let same: Vec<Option<usize>> = new.sources.iter().map(|sc| self.sources.iter().position(|h| h.uid == sc.uid)).collect();
         // (One that was lost already has no picture worth keeping up.)
-        let restarting: Vec<Option<usize>> = same.iter().map(|j| j.filter(|&j| !self.sources[j].slot.stale(2.0))).collect();
+        let restarting: Vec<Option<usize>> = same.iter().map(|j| j.filter(|&j| self.sources[j].slot.worth_holding())).collect();
         // A close-up or virtual camera follows its wide source when that's remade.
         loop {
             let mut again = false;

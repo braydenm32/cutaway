@@ -10,7 +10,7 @@
 //! older Cutaway's settings) or can't be read.
 
 use crate::config::Config;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -73,10 +73,7 @@ impl Computer {
     pub fn read(config_path: &Path) -> Result<Self> {
         let p = file(config_path);
         match std::fs::read_to_string(&p) {
-            Ok(text) => toml::from_str(&text).map_err(|e| {
-                let line = e.span().map_or(1, |s| text.as_bytes()[..s.start.min(text.len())].iter().filter(|b| **b == b'\n').count() + 1);
-                anyhow!("line {line} of {} isn't right", p.file_name().unwrap_or_default().to_string_lossy())
-            }),
+            Ok(text) => toml::from_str(&text).map_err(|e| crate::config::misread(&e, &text, &p)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", p.display())),
         }

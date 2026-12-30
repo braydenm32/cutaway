@@ -256,7 +256,7 @@ mod tests {
         fn wait_to_record(&mut self) {
             let e = self.app.engine.as_ref().unwrap();
             let mut st = e.status.lock_ok();
-            st.rec = RecState::Finalizing { folder: PathBuf::new(), step: "Saving".into(), done: 0.5 };
+            st.rec = RecState::Finalizing { folder: PathBuf::new(), step: "Saving".into(), done: 0.5, left_mb: 0 };
             st.rec_next = true;
         }
 
@@ -324,6 +324,25 @@ mod tests {
         let (same, ctx) = (d.app.cfg.clone(), d.ctx.clone());
         d.app.apply_settings_as(same, &ctx, true).unwrap();
         assert!(d.rec_next());
+        d.app.engine.take().unwrap().shutdown();
+    }
+
+    /// Undoing "Switch to…" while YouTube is still being asked about this
+    /// show's event waits too, as switching does: the answer would go in the
+    /// other show.
+    #[test]
+    fn undoing_a_show_switch_waits_for_youtube() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let Some(mut d) = Desk::new(a_show()) else { return };
+        let ctx = d.ctx.clone();
+        let mut before = d.app.snapshot(undo::Kind::Show, "Switch to \"Friday\"");
+        before.cfg.ui.profile = "Thursday".into();
+        d.app.history.record(before);
+        d.app.google_jobs.borrow_mut().ask_nothing();
+        d.app.undo(&ctx);
+        assert!(d.said("still talking to YouTube") && d.app.cfg.ui.profile == "Friday");
+        assert!(d.app.history.can_undo().is_some(), "it can be undone in a moment");
         d.app.engine.take().unwrap().shutdown();
     }
 

@@ -131,6 +131,11 @@ impl App {
         // (Not at once: it comes up where Quit was, for a second click.)
         let can_quit = l.safe.is_some_and(|t| t.elapsed() > Duration::from_secs(1));
         let (title, body) = step.words();
+        // (How far it has got, when a slow drive holds it up.)
+        let slow = self.engine.as_ref().and_then(|e| match &e.status.lock_ok().rec {
+            rec @ RecState::Finalizing { left_mb: 1.., .. } => rec.saving_line(None),
+            _ => None,
+        });
         let mut quit = false;
         egui::Modal::new(egui::Id::unique("leaving")).show(ctx, |ui| {
             ui.set_width(360.0);
@@ -139,6 +144,9 @@ impl App {
                 ui.heading(title);
             });
             ui.label(body);
+            if let Some(slow) = slow {
+                ui.label(RichText::new(slow).color(TEXT_DIM()));
+            }
             if step != Step::Saving {
                 ui.add_space(10.0);
                 let hint = if step == Step::Ending { "The event stays open on YouTube for now. Cutaway ends it the next time it starts, or end it in YouTube Studio" } else { "The event may still be made on YouTube: look in YouTube Studio" };

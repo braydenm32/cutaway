@@ -728,7 +728,7 @@ impl Engine {
         let drives = take.opts.drives.clone();
         // (Where it's really being saved, if the main drive stopped.)
         let saving_to = take.opts.backup_folder.clone().filter(|_| drives.main_stopped().is_some()).unwrap_or_else(|| folder.clone());
-        self.status.lock_ok().rec = RecState::Finalizing { folder: saving_to, step: "Catching the last frames".into(), done: 0.0 };
+        self.status.lock_ok().rec = RecState::Finalizing { folder: saving_to, step: "Catching the last frames".into(), done: 0.0, left_mb: 0 };
         drop(guard);
         self.clips.stop();
         for (_, a, _) in self.angles.lock_ok().drain(..) {
@@ -819,7 +819,10 @@ impl Engine {
                 // (90% of the bar); then the notes and timelines.
                 let program_stats = take.program_stats.clone();
                 let (files, crops) = (take.files.clone(), take.crops.clone());
-                let mut report = take.collect_with(|what, f| saving(what, f * 0.9));
+                let mut report = {
+                    let _said = SlowDrive::watch(&drives, &status, &waker);
+                    take.collect_with(|what, f| saving(what, f * 0.9))
+                };
                 // (An encoder may start another file until it ends.)
                 side.export_files = with_shots(&files.export(), &crops);
                 // (Final once the encoders have finished.)
@@ -925,6 +928,43 @@ impl Engine {
             }
         });
         self.finalizers.lock_ok().push(handle);
+    }
+}
+
+/// While the files are finished: says how much a slow drive still has to
+/// take, which can be minutes when it has the only copy. Until it's dropped.
+struct SlowDrive(crossbeam_channel::Sender<()>, Option<std::thread::JoinHandle<()>>);
+
+impl SlowDrive {
+    /// (A drive that keeps up has taken it all before the first look.)
+    const EVERY: Duration = Duration::from_millis(700);
+
+    fn watch(drives: &Arc<crate::media::mirror::Drives>, status: &Arc<Mutex<super::Status>>, waker: &super::Waker) -> SlowDrive {
+        let (tx, over) = crossbeam_channel::bounded::<()>(0);
+        let (drives, status, waker) = (drives.clone(), status.clone(), waker.clone());
+        let say = move |mb: u64| {
+            if let RecState::Finalizing { left_mb, .. } = &mut status.lock_ok().rec {
+                *left_mb = mb;
+            }
+            waker();
+        };
+        let look = move || {
+            while over.recv_timeout(Self::EVERY) == Err(crossbeam_channel::RecvTimeoutError::Timeout) {
+                say(drives.left_to_write() / 1_000_000);
+            }
+            say(0);
+        };
+        let thread = std::thread::Builder::new().name("slow drive".into()).spawn(look).ok();
+        SlowDrive(tx, thread)
+    }
+}
+
+impl Drop for SlowDrive {
+    fn drop(&mut self) {
+        self.0 = crossbeam_channel::bounded(0).0; // (lets it go)
+        if let Some(t) = self.1.take() {
+            let _ = t.join();
+        }
     }
 }
 
@@ -2120,6 +2160,38 @@ mod tests {
         assert!(k.side.earlier_extras(&k.stopped(30, "gone")).unwrap().starts_with("Clips and guests' own recordings from before"));
         let k = Kit::new("no-clips");
         assert_eq!(k.side.earlier_extras(&k.stopped(30, "gone")), None);
+    }
+
+    /// While saving waits for a slow drive, how much it still has to take is
+    /// said, with Record waiting as well; and not once it's over.
+    #[test]
+    fn saving_says_what_a_slow_drive_still_has_to_take() {
+        use crate::media::mirror::{bad_drive, MirrorFile};
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("cutaway-slow-drive-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let (p, b) = (dir.join("Program.mp4"), dir.join("backup.mp4"));
+        bad_drive::set(&b, bad_drive::Bad::Hangs { at: 1000 });
+        let drives = Arc::new(Drives::default());
+        let mut f = MirrorFile::create_on(&p, Some(&b), Some(drives.clone())).unwrap();
+        f.write_all(&vec![7; 3_500_000]).unwrap();
+        let status = Arc::new(Mutex::new(super::super::Status::default()));
+        status.lock_ok().rec = RecState::Finalizing { folder: dir.clone(), step: "Saving Program".into(), done: 0.4, left_mb: 0 };
+        let line = |next| status.lock_ok().rec.saving_line(next).unwrap();
+        assert_eq!(line(None), "Saving Program");
+        let watch = SlowDrive::watch(&drives, &status, &(Arc::new(|| {}) as super::super::Waker));
+        let until = Instant::now() + Duration::from_secs(60);
+        while line(None) == "Saving Program" {
+            assert!(Instant::now() < until, "never said");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(line(None), "Saving Program: 3 MB still to go to a slow drive");
+        assert_eq!(line(Some("Then it records")), "Then it records: 3 MB still to go to a slow drive");
+        drop(watch);
+        assert_eq!(line(None), "Saving Program");
+        assert_eq!(RecState::Idle.saving_line(None), None);
+        drop(f);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The main drive is full to the last byte, so a file there that goes
