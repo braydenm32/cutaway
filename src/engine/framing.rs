@@ -305,7 +305,7 @@ impl FramingShared {
 }
 
 /// Watcher ids for parents' slots (kept clear of the engine's tap ids).
-static WATCHER_IDS: AtomicU64 = AtomicU64::new(1 << 48);
+pub(super) static WATCHER_IDS: AtomicU64 = AtomicU64::new(1 << 48);
 
 struct Framed {
     stop: Arc<AtomicBool>,

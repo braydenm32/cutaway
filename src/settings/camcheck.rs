@@ -93,8 +93,13 @@ fn faces(f: &Frame) -> Vec<[f32; 4]> {
         serial: 0,
     };
     d.detect(&frame)
-        .map(|found| found.into_iter().filter(|d| d.face).map(|d| [d.rect[0] / w as f32, d.rect[1] / h as f32, d.rect[2] / w as f32, d.rect[3] / h as f32]).collect())
+        .map(|found| face_rects(found))
         .unwrap_or_default()
+}
+
+/// The faces among what was found (already as fractions of the picture).
+fn face_rects(found: Vec<crate::platform::vision::Detection>) -> Vec<[f32; 4]> {
+    found.into_iter().filter(|d| d.face).map(|d| d.rect).collect()
 }
 
 impl Job {
@@ -642,5 +647,30 @@ impl CamCheck {
 
     fn stamp(&mut self) {
         self.when = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Someone in the shot is measured where they are, so a sharp camera
+    /// isn't called soft (audit B3).
+    #[test]
+    fn a_sharp_camera_with_someone_in_the_shot_is_sharp() {
+        let (w, h) = (320usize, 180usize);
+        // A bright, detailed face in the middle of a plain dark wall.
+        let rgba = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let v = if (120..200).contains(&x) && (40..120).contains(&y) { if (x / 2 + y / 2) % 2 == 0 { 230 } else { 150 } } else { 40 };
+                [v, v, v, 255]
+            })
+            .collect();
+        let f = Frame { width: w, height: h, rgba };
+        let found = crate::platform::vision::Detection { rect: [120.0 / 320.0, 40.0 / 180.0, 80.0 / 320.0, 80.0 / 180.0], face: true, confidence: 0.9 };
+        let s = camcheck::measure_scene(&[&f], &face_rects(vec![found])).unwrap();
+        assert!(s.sharpness > 0.1, "{}", s.sharpness);
+        assert!(s.face.is_some_and(|v| v > 0.5), "{:?}", s.face);
     }
 }

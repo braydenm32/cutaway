@@ -154,12 +154,20 @@ struct Shared {
 pub struct Captions {
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
+    /// The recogniser has started.
+    started: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for Captions {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::SeqCst);
+        // Still starting (macOS may be asking whether it can listen, which
+        // can take minutes to be answered): don't hold the window up. The
+        // thread ends by itself then, without listening.
+        if !self.started.load(Ordering::SeqCst) {
+            return;
+        }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -185,12 +193,15 @@ impl Captions {
             restyle: AtomicBool::new(false),
         });
         let stop = Arc::new(AtomicBool::new(false));
-        let (s2, stop2) = (shared.clone(), stop.clone());
+        let started = Arc::new(AtomicBool::new(false));
+        let (s2, stop2, started2) = (shared.clone(), stop.clone(), started.clone());
         let thread = std::thread::Builder::new()
             .name("captions".into())
             .spawn(move || {
                 let rec = match make() {
                     Ok(r) => r,
+                    // (Switched off meanwhile: nobody's asking any more.)
+                    Err(_) if stop2.load(Ordering::SeqCst) => return,
                     Err(e) => {
                         let msg = format!("{e:#}");
                         *s2.status.lock_ok() = format!("not running: {msg}");
@@ -199,12 +210,17 @@ impl Captions {
                         return;
                     }
                 };
+                // (In this order: `drop` sets `stop`, then looks at `started`.)
+                started2.store(true, Ordering::SeqCst);
+                if stop2.load(Ordering::SeqCst) {
+                    return;
+                }
                 *s2.status.lock_ok() = "listening".into();
                 waker();
                 Runner::new(s2, rec, waker).run(audio, &stop2);
             })
             .expect("thread");
-        Captions { shared, stop, thread: Some(thread) }
+        Captions { shared, stop, started, thread: Some(thread) }
     }
 
     pub fn showing(&self) -> bool {
@@ -281,6 +297,11 @@ struct Runner {
     partial: String,
     last_change: Instant,
     shown: String,
+    /// Errors one soon after another, and when the last one was.
+    errors: u32,
+    last_error: Option<Instant>,
+    /// After an error: when to listen again (nothing is heard until then).
+    retry_at: Option<Instant>,
 }
 
 impl Runner {
@@ -301,6 +322,9 @@ impl Runner {
             partial: String::new(),
             last_change: Instant::now(),
             shown: String::new(),
+            errors: 0,
+            last_error: None,
+            retry_at: None,
         }
     }
 
@@ -317,9 +341,10 @@ impl Runner {
             if asked {
                 self.shared.restart_at.store(Ns::MAX, Ordering::Relaxed);
             }
-            if asked || (age > 45.0 && self.quiet_ms >= 300) || age > 58.0 {
+            if self.retry_at.is_none() && (asked || (age > 45.0 && self.quiet_ms >= 300) || age > 58.0) {
                 self.restart();
             }
+            self.retry();
             while let Ok(e) = self.events.try_recv() {
                 self.handle(e);
             }
@@ -346,13 +371,18 @@ impl Runner {
         if mono.is_empty() {
             return;
         }
+        let end = b.pts + mono.len() as i64 * NS_PER_SEC / 48_000;
+        if self.retry_at.is_some() {
+            self.audio_end = end;
+            return;
+        }
         self.bases.entry(self.request).or_insert(b.pts);
         let rms = (mono.iter().map(|s| s * s).sum::<f32>() / mono.len() as f32).sqrt();
         let ms = (mono.len() * 1000 / 48_000) as u32;
         self.quiet_ms = if rms < 0.003 { self.quiet_ms.saturating_add(ms) } else { 0 };
         self.rec.push(&mono);
         self.pushed += mono.len() as u64;
-        self.audio_end = b.pts + mono.len() as i64 * NS_PER_SEC / 48_000;
+        self.audio_end = end;
     }
 
     fn restart(&mut self) {
@@ -370,9 +400,32 @@ impl Runner {
         self.update_settled();
     }
 
+    /// Listen again after an error, once its pause is over.
+    fn retry(&mut self) {
+        if self.retry_at.is_some_and(|t| Instant::now() >= t) {
+            self.retry_at = None;
+            self.request = self.rec.restart();
+            self.pushed = 0;
+        }
+    }
+
+    /// Words arrived: whatever went wrong before, it's working now.
+    fn heard(&mut self) {
+        self.errors = 0;
+        let mut status = self.shared.status.lock_ok();
+        if status.starts_with("problem") {
+            *status = "listening".into();
+            drop(status);
+            (self.waker)();
+        }
+    }
+
     fn handle(&mut self, e: Event) {
         match e {
             Event::Partial { request, text } if request == self.request => {
+                if !text.is_empty() {
+                    self.heard();
+                }
                 if text != self.partial {
                     self.partial = text;
                     self.last_change = Instant::now();
@@ -381,6 +434,9 @@ impl Runner {
             }
             Event::Partial { .. } => {}
             Event::Final { request, text, words } => {
+                if !text.is_empty() {
+                    self.heard();
+                }
                 if let Some(&base) = self.bases.get(&request) {
                     let cues = cues_from_words(base, &words);
                     let mut all = self.shared.cues.lock_ok();
@@ -398,6 +454,7 @@ impl Runner {
                         self.committed = format!("{} {text}", self.committed).trim().to_string();
                         self.last_change = Instant::now();
                     }
+                    self.retry_at = None;
                     self.request = self.rec.restart();
                     self.pushed = 0;
                     self.redraw();
@@ -410,8 +467,17 @@ impl Runner {
                 *self.shared.status.lock_ok() = format!("problem: {message}");
                 self.pending.retain(|r| *r != request);
                 if request == self.request {
-                    self.request = self.rec.restart();
+                    // Straight back the first time. One that comes again
+                    // soon after gets a pause, longer each time (up to 5 s),
+                    // rather than being asked for over and over.
+                    let again = self.last_error.is_some_and(|t| t.elapsed() < Duration::from_secs(10));
+                    self.errors = if again { self.errors + 1 } else { 1 };
+                    let pause = Duration::from_secs(self.errors.saturating_sub(1).min(5) as u64);
+                    self.last_error = Some(Instant::now());
+                    self.retry_at = Some(Instant::now() + pause);
+                    self.bases.remove(&request);
                     self.pushed = 0;
+                    self.retry();
                 }
                 (self.waker)();
             }
@@ -531,5 +597,94 @@ mod tests {
         assert!(!cues.is_empty());
         assert_eq!(cues[0].start, t0);
         assert!(cues[0].text.starts_with("Welcome back to the show."), "{cues:?}");
+    }
+
+    /// A recogniser that does what the test says.
+    struct Puppet {
+        events: Receiver<Event>,
+        restarts: Arc<AtomicU64>,
+    }
+
+    impl Recognizer for Puppet {
+        fn push(&mut self, _: &[f32]) {}
+        fn restart(&mut self) -> u64 {
+            1 + self.restarts.fetch_add(1, Ordering::Relaxed) + 1
+        }
+        fn events(&self) -> Receiver<Event> {
+            self.events.clone()
+        }
+    }
+
+    /// One passing error isn't "problem" for the rest of the show, and an
+    /// error that comes straight back is waited out rather than asked for
+    /// again and again (audit B19).
+    #[test]
+    fn a_passing_speech_error_clears_when_words_arrive() {
+        let (tx, events) = crossbeam_channel::unbounded();
+        let restarts = Arc::new(AtomicU64::new(0));
+        let shared = Captions::start(&CaptionsConfig::default(), (1280, 720), crossbeam_channel::unbounded().1, Box::new(|| anyhow::bail!("not used")), Default::default(), Arc::new(|| {})).shared.clone();
+        *shared.status.lock_ok() = "listening".into();
+        let mut r = Runner::new(shared.clone(), Box::new(Puppet { events, restarts: restarts.clone() }), Arc::new(|| {}));
+        drop(tx);
+        let status = || shared.status.lock_ok().clone();
+        let speech = |t: i64| AudioBlock { pts: t, rate: 48_000, channels: 1, samples: vec![0.2; 480] };
+        r.push(&speech(0));
+        r.handle(Event::Error { request: 1, message: "it went away".into() });
+        assert_eq!(status(), "problem: it went away");
+        assert_eq!((r.request, restarts.load(Ordering::Relaxed)), (2, 1), "the first time, straight back");
+        r.handle(Event::Partial { request: 2, text: "hello".into() });
+        assert_eq!(status(), "listening");
+        // The same error at once, over and over.
+        for _ in 0..50 {
+            r.push(&speech(NS_PER_SEC));
+            r.handle(Event::Error { request: r.request, message: "Siri is off".into() });
+            r.retry();
+        }
+        assert!(restarts.load(Ordering::Relaxed) <= 3, "{} restarts", restarts.load(Ordering::Relaxed));
+        assert_eq!(status(), "problem: Siri is off");
+        // Stopping a take meanwhile doesn't wait for words that won't come.
+        r.push(&speech(9 * NS_PER_SEC));
+        r.update_settled();
+        assert!(shared.settled_until.load(Ordering::Relaxed) >= 9 * NS_PER_SEC);
+        // Its time comes: listening again.
+        r.retry_at = r.retry_at.map(|_| Instant::now());
+        let before = restarts.load(Ordering::Relaxed);
+        r.retry();
+        assert_eq!(restarts.load(Ordering::Relaxed), before + 1);
+        r.handle(Event::Final { request: r.request, text: "back".into(), words: vec![w("back", 0.0)] });
+        assert_eq!(status(), "listening");
+    }
+
+    /// Captions switched off while the system is still asking whether they
+    /// may listen: nothing waits for the answer (audit B20).
+    #[test]
+    fn captions_turned_off_while_starting_dont_hold_the_window_up() {
+        let (answer, asked) = crossbeam_channel::bounded::<()>(1);
+        let (_audio, rx) = crossbeam_channel::unbounded();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let (gone_tx, gone) = crossbeam_channel::bounded::<()>(0);
+        struct Told(Scripted, #[allow(dead_code)] crossbeam_channel::Sender<()>);
+        impl Recognizer for Told {
+            fn push(&mut self, s: &[f32]) {
+                self.0.push(s)
+            }
+            fn restart(&mut self) -> u64 {
+                self.0.restart()
+            }
+            fn events(&self) -> Receiver<Event> {
+                self.0.events()
+            }
+        }
+        let make: MakeRecognizer = Box::new(move || {
+            let _ = asked.recv_timeout(Duration::from_secs(5));
+            Ok(Box::new(Told(Scripted::new(), gone_tx)) as Box<dyn Recognizer>)
+        });
+        let c = Captions::start(&CaptionsConfig::default(), (1280, 720), rx, make, status, Arc::new(|| {}));
+        let since = Instant::now();
+        drop(c);
+        assert!(since.elapsed() < Duration::from_secs(1), "waited {:?}", since.elapsed());
+        // Allowed after all: it sees it isn't wanted, and never listens.
+        answer.send(()).unwrap();
+        assert!(matches!(gone.recv_timeout(Duration::from_secs(3)), Err(RecvTimeoutError::Disconnected)), "the recogniser is let go");
     }
 }

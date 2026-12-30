@@ -170,7 +170,8 @@ fn fs_layer(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     let inside = 1.0 - smoothstep(-0.5, 0.5, d);
-    let in_pic = 1.0 - smoothstep(-0.5, 0.5, d + bw);
+    // (No border: none of its colour in the soft edge.)
+    let in_pic = select(1.0 - smoothstep(-0.5, 0.5, d + bw), 1.0, bw <= 0.0);
     let col = mix(u.border.rgb, rgb, in_pic);
     let a = inside * mix(1.0, key_alpha, in_pic);
 

@@ -280,14 +280,15 @@ impl Graphics {
     }
 
     /// Settings changed: redraw graphics whose look changed; on/off states
-    /// carry over by name. Titles that follow the program go on naming
+    /// carry over by name (or to its new name). Titles that follow the program go on naming
     /// whoever is on air, without a showing by themselves for them (they
     /// aren't new on air because a graphic was edited).
     pub fn update(&self, cfgs: &[Graphic]) {
         let person = self.follow.lock_ok().on_air.clone();
         let mut items = self.items.lock_ok();
         let mut old: Vec<Item> = std::mem::take(&mut *items);
-        for cfg in cfgs {
+        let renamed = renames(&old, cfgs);
+        for (i, cfg) in cfgs.iter().enumerate() {
             let named;
             let cfg = match &person {
                 Some((name, role)) if cfg.kind == GraphicKind::Title && cfg.follow => {
@@ -296,7 +297,17 @@ impl Graphics {
                 }
                 _ => cfg,
             };
-            let prev = old.iter().position(|o| o.cfg.name == cfg.name).map(|i| old.remove(i));
+            let was = renamed.iter().find(|r| r.1 == i).map(|r| r.0.as_str());
+            let prev = old.iter().position(|o| o.cfg.name == was.unwrap_or(&cfg.name)).map(|i| old.remove(i));
+            if let (Some(was), Some(p)) = (was, &prev) {
+                // Its countdown and its time on screen go on under the new name.
+                self.timers.rename(was, &cfg.name);
+                if p.visible {
+                    let t = clock::now() - VIDEO_LATENCY;
+                    self.log_change(t, was, false);
+                    self.log_change(t, &cfg.name, true);
+                }
+            }
             let mut item = match prev {
                 Some(mut p) if p.cfg == *cfg => {
                     p.cfg = cfg.clone();
@@ -323,7 +334,7 @@ impl Graphics {
             }
             items.push(item);
         }
-        // Gone (or renamed) while on screen: off as far as the log goes.
+        // Gone while on screen: off as far as the log goes.
         let t = clock::now() - VIDEO_LATENCY;
         for o in old.iter().filter(|o| o.visible) {
             self.log_change(t, &o.cfg.name, false);
@@ -372,7 +383,9 @@ impl Graphics {
                     it.cfg.subtitle = role.clone();
                     it.image = Some(Arc::new(render_title(&it.cfg, self.canvas)));
                     it.version = self.next_version();
-                    if it.cfg.auto_secs > 0 && !it.visible {
+                    // (Up by itself for the last person: the new one gets
+                    // their full time too, not what's left of it.)
+                    if it.cfg.auto_secs > 0 && (!it.visible || it.auto_until.is_some()) {
                         let again = it.cfg.again_after_min as i64 * 60_000_000_000;
                         let key = format!("{}\u{1f}{}", it.cfg.name, name.to_lowercase());
                         if f.last_auto.get(&key).is_none_or(|last| t - last >= again) {
@@ -614,6 +627,32 @@ impl Graphics {
     }
 }
 
+/// The graphics that only have a new name: (old name, which one it is now).
+/// Everything else about it is as it was, and no other graphic that came or
+/// went is just like it: otherwise (another show's graphics) it's a new one,
+/// which mustn't come on air by itself.
+fn renames(old: &[Item], cfgs: &[Graphic]) -> Vec<(String, usize)> {
+    let gone: Vec<&Graphic> = old.iter().map(|o| &o.cfg).filter(|o| !cfgs.iter().any(|c| c.name == o.name)).collect();
+    let new: Vec<(usize, &Graphic)> = cfgs.iter().enumerate().filter(|(_, c)| !old.iter().any(|o| o.cfg.name == c.name)).collect();
+    // (A title that follows the program holds the name of whoever was on
+    // air last, which isn't in the settings.)
+    let same = |o: &Graphic, c: &Graphic| {
+        let mut o = Graphic { name: c.name.clone(), ..o.clone() };
+        if o.kind == GraphicKind::Title && o.follow {
+            (o.title, o.subtitle) = (c.title.clone(), c.subtitle.clone());
+        }
+        o == *c
+    };
+    gone.iter()
+        .filter_map(|o| {
+            let mut like = new.iter().filter(|(_, c)| same(o, c));
+            let (i, c) = like.next()?;
+            let only = like.next().is_none() && gone.iter().filter(|o| same(o, c)).count() == 1;
+            only.then(|| (o.name.clone(), *i))
+        })
+        .collect()
+}
+
 /// A web graphic's page, opened in the background.
 fn open_page(cfg: &Graphic) -> Option<super::web::WebPage> {
     (cfg.kind == GraphicKind::Web).then(|| super::web::WebPage::open(&cfg.url, (cfg.page_size[0], cfg.page_size[1]), Arc::new(|| {})))
@@ -666,18 +705,38 @@ fn load_image(path: &Path) -> Result<RgbaImage, String> {
         return Err("choose an image file".into());
     }
     let img = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut img = img.to_rgba8();
     // Keep GPU textures reasonable.
-    if img.width() > 4096 || img.height() > 4096 {
-        img = image::imageops::resize(&img, img.width().min(4096), img.height().min(4096), image::imageops::FilterType::Triangle);
+    Ok(shrunk(img.to_rgba8(), 4096))
+}
+
+/// A picture made smaller, all round, if a side is over `max`.
+fn shrunk(img: RgbaImage, max: u32) -> RgbaImage {
+    let (w, h) = fit_within(img.dimensions(), max);
+    if (w, h) == img.dimensions() {
+        return img;
     }
-    Ok(img)
+    image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle)
+}
+
+/// A picture's size with its longer side at most `max`, the same shape.
+pub fn fit_within((w, h): (u32, u32), max: u32) -> (u32, u32) {
+    let k = max as f64 / w.max(h).max(1) as f64;
+    if k >= 1.0 {
+        return (w, h);
+    }
+    let side = |v: u32| ((v as f64 * k).round() as u32).clamp(1, max);
+    (side(w), side(h))
 }
 
 pub(super) fn rgb_of(s: &str, fallback: u32) -> [u8; 3] {
     let c = parse_color(s).unwrap_or(fallback);
     [(c >> 16) as u8, (c >> 8) as u8, c as u8]
 }
+
+/// The widest a title or clock is drawn. Its words are on one line, however
+/// long, and the graphics card can't take a picture much wider: the whole
+/// program would stop. (It's shown at its set width either way.)
+const WIDEST: u32 = 8192;
 
 /// A lower-third name title, in its look: a box with the name and a smaller
 /// line under it, or one of the ready-made ones (`title_looks`).
@@ -715,7 +774,7 @@ pub fn render_title(cfg: &Graphic, canvas: (u32, u32)) -> RgbaImage {
         let dim = [((text_rgb[0] as u16 * 3 + box_rgb[0] as u16) / 4) as u8, ((text_rgb[1] as u16 * 3 + box_rgb[1] as u16) / 4) as u8, ((text_rgb[2] as u16 * 3 + box_rgb[2] as u16) / 4) as u8];
         draw_text(&mut img, &regular, sub_px, x, pad + title_px * 1.05 + sub_px * 0.25 + sub_ascent, &cfg.subtitle, dim);
     }
-    img
+    shrunk(img, WIDEST)
 }
 
 /// A clock: an optional label over the time, in a box like a title's.
@@ -746,7 +805,7 @@ pub fn render_clock(cfg: &Graphic, text: &str, over: bool, canvas: (u32, u32)) -
     let ascent = bold.as_scaled(PxScale::from(time_px)).ascent();
     let x = (w as f32 - text_width(&bold, time_px, text)) / 2.0;
     draw_text(&mut img, &bold, time_px, x, pad + label_h + ascent * 0.92, text, text_rgb);
-    img
+    shrunk(img, WIDEST)
 }
 
 /// Text sizes of a ticker band.
@@ -756,14 +815,19 @@ fn ticker_sizes(canvas: (u32, u32)) -> (f32, f32) {
     (text_px, (text_px * 1.9).ceil())
 }
 
+/// A ticker's label as it's drawn (in capitals, so it's measured in them).
+fn ticker_label(cfg: &Graphic) -> String {
+    cfg.subtitle.trim().to_uppercase()
+}
+
 pub fn ticker_label_width(cfg: &Graphic, canvas: (u32, u32)) -> f32 {
-    let label = cfg.subtitle.trim();
+    let label = ticker_label(cfg);
     if label.is_empty() {
         return 0.0;
     }
     let (bold, _) = fonts(&cfg.font);
     let (text_px, _) = ticker_sizes(canvas);
-    (text_width(&bold, text_px * 0.9, label) + text_px * 1.6).ceil()
+    (text_width(&bold, text_px * 0.9, &label) + text_px * 1.6).ceil()
 }
 
 /// A ticker's band: the box, and its label at the left in the text
@@ -776,14 +840,14 @@ pub fn render_ticker_band(cfg: &Graphic, canvas: (u32, u32)) -> RgbaImage {
     let text_rgb = rgb_of(&cfg.text_color, 0xffffff);
     let box_a = (cfg.box_opacity.clamp(0.0, 1.0) * 255.0) as u8;
     let mut img = RgbaImage::from_pixel(w.max(2), band_h as u32, image::Rgba([box_rgb[0], box_rgb[1], box_rgb[2], box_a]));
-    let label = cfg.subtitle.trim();
+    let label = ticker_label(cfg);
     if !label.is_empty() {
         let lw = ticker_label_width(cfg, canvas) as i32;
         super::text::fill_rect(&mut img, 0, 0, lw, band_h as i32, [text_rgb[0], text_rgb[1], text_rgb[2], 255]);
         let size = text_px * 0.9;
-        let tw = text_width(&bold, size, label);
+        let tw = text_width(&bold, size, &label);
         let ascent = bold.as_scaled(PxScale::from(size)).ascent();
-        draw_text(&mut img, &bold, size, (lw as f32 - tw) / 2.0, (band_h + ascent * 0.72) / 2.0, &label.to_uppercase(), box_rgb);
+        draw_text(&mut img, &bold, size, (lw as f32 - tw) / 2.0, (band_h + ascent * 0.72) / 2.0, &label, box_rgb);
     }
     img
 }
@@ -808,6 +872,31 @@ pub fn render_ticker_strip(cfg: &Graphic, canvas: (u32, u32)) -> (RgbaImage, f32
     (img, cycle)
 }
 
+/// A comment's words as up to four lines no wider than `max_w` pixels: a
+/// word too long for a line (a web address) goes on to the next, and what
+/// doesn't fit in four ends with "…".
+fn comment_lines(font: &ab_glyph::FontArc, size: f32, text: &str, max_w: f32) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let mut part = String::new();
+        for c in word.chars() {
+            part.push(c);
+            if text_width(font, size, &part) > max_w && part.chars().count() > 1 {
+                part.pop();
+                words.push(std::mem::replace(&mut part, c.to_string()));
+            }
+        }
+        words.push(part);
+    }
+    let mut lines = super::text::wrap(font, size, &words.join(" "), max_w);
+    if lines.len() > 4 {
+        let last = format!("{} {}", lines[3], lines[4]);
+        lines.truncate(3);
+        lines.push(super::text::ellipsize(font, size, &last, max_w));
+    }
+    lines
+}
+
 /// A viewer comment: the name in its colour over the message, in a box.
 pub fn render_comment(c: &Comment, style: &crate::config::CommentsConfig, canvas: (u32, u32)) -> RgbaImage {
     let (bold, regular) = fonts(Path::new(""));
@@ -816,8 +905,7 @@ pub fn render_comment(c: &Comment, style: &crate::config::CommentsConfig, canvas
     let text_px = (ch * 0.036).max(9.0);
     let pad = ch * 0.02;
     let w = (style.width.clamp(0.05, 1.0) * canvas.0 as f32).ceil();
-    let lines = super::text::wrap(&regular, text_px, &c.text, w - pad * 2.0);
-    let lines: Vec<String> = lines.into_iter().take(4).collect();
+    let lines = comment_lines(&regular, text_px, &c.text, w - pad * 2.0);
     let h = (pad * 2.0 + name_px * 1.35 + lines.len().max(1) as f32 * text_px * 1.25).ceil() as u32;
     let box_rgb = rgb_of(&style.box_color, 0x1b1f2a);
     let text_rgb = rgb_of(&style.text_color, 0xffffff);
@@ -839,8 +927,16 @@ pub fn render_comment(c: &Comment, style: &crate::config::CommentsConfig, canvas
 /// One title for the people on air: one person as they are; two or three
 /// as "Maya Chen & Sam Lee" (roles the same way, when each has one, or the
 /// one role they share); nobody for none, or more than three (too many
-/// names to read, so it never guesses).
-fn together(people: &[(String, String)]) -> Option<(String, String)> {
+/// names to read, so it never guesses). Someone in two frames counts once.
+fn together(everyone: &[(String, String)]) -> Option<(String, String)> {
+    let mut people: Vec<(String, String)> = Vec::new();
+    for (name, role) in everyone {
+        match people.iter_mut().find(|p| p.0.to_lowercase() == name.to_lowercase()) {
+            Some(p) if p.1.is_empty() => p.1 = role.clone(),
+            Some(_) => {}
+            None => people.push((name.clone(), role.clone())),
+        }
+    }
     fn join(v: &[&str]) -> String {
         match v {
             [] => String::new(),
@@ -896,6 +992,157 @@ mod tests {
         assert_eq!(together(&[p("Maya Chen", "Host"), p("Sam Lee", "")]), Some(p("Maya Chen & Sam Lee", "")));
         assert_eq!(together(&[p("A", ""), p("B", ""), p("C", "")]), Some(p("A, B & C", "")));
         assert_eq!(together(&[p("A", ""), p("B", ""), p("C", ""), p("D", "")]), None);
+    }
+
+    /// Two cameras on one person name them once (audit B10).
+    #[test]
+    fn the_same_person_in_two_frames_is_named_once() {
+        let p = |n: &str, r: &str| (n.to_string(), r.to_string());
+        assert_eq!(together(&[p("Maya", "Host"), p("Maya", "Host")]), Some(p("Maya", "Host")));
+        assert_eq!(together(&[p("Maya Chen", ""), p("maya chen", "Host")]), Some(p("Maya Chen", "Host")), "whichever has the role");
+        assert_eq!(together(&[p("Maya", "Host"), p("Sam", "Guest"), p("Maya", "Host")]), Some(p("Maya & Sam", "Host & Guest")));
+        assert_eq!(together(&[p("A", ""), p("B", ""), p("A", ""), p("C", "")]), Some(p("A, B & C", "")), "three people in four frames");
+    }
+
+    /// Cut to while the last person's title is still up: they get their own
+    /// full time, not what's left of it (audit B4).
+    #[test]
+    fn someone_new_is_named_for_their_full_time() {
+        let g = Graphics::new(&[Graphic { auto_secs: 6, ..Graphic::names("Names") }], (1280, 720), Timers::new());
+        g.set_people(vec![Person { name: "Ana Diaz".into(), ..Default::default() }, Person { name: "Ben Ito".into(), ..Default::default() }]);
+        let nobody = |_: &str| None;
+        let on = |g: &Graphics| g.items.lock_ok().first().filter(|i| i.visible).map(|i| i.cfg.title.clone());
+        let ms = 1_000_000;
+        let t = clock::now();
+        g.follow(&[0], t, &nobody);
+        assert_eq!(on(&g).as_deref(), Some("Ana Diaz"));
+        g.follow(&[1], t + 5_500 * ms, &nobody);
+        assert_eq!(on(&g).as_deref(), Some("Ben Ito"));
+        g.follow(&[1], t + 6_500 * ms, &nobody);
+        assert_eq!(on(&g).as_deref(), Some("Ben Ito"), "past Ana's six seconds, within Ben's");
+        g.follow(&[1], t + 11_400 * ms, &nobody);
+        assert_eq!(on(&g).as_deref(), Some("Ben Ito"));
+        g.follow(&[1], t + 11_600 * ms, &nobody);
+        assert_eq!(on(&g), None, "off after his own six");
+        // Switched on by its button it stays on through cuts, as before.
+        g.set_visible(0, true);
+        g.follow(&[0], t + 13_000 * ms, &nobody);
+        g.follow(&[0], t + 30_000 * ms, &nobody);
+        assert_eq!(on(&g).as_deref(), Some("Ana Diaz"));
+    }
+
+    /// A new name for a graphic doesn't take it off the picture, and its
+    /// countdown carries on (audit I2); any other graphic starts off.
+    #[test]
+    fn renaming_a_graphic_keeps_it_on_air() {
+        let title = |name: &str, text: &str| Graphic { fade_ms: 0, ..Graphic::title(name, text, "Host") };
+        let break_in = |name: &str| Graphic { seconds: 120, fade_ms: 0, ..Graphic::clock(name, crate::config::ClockKind::Countdown, "Back in") };
+        let g = Graphics::new(&[title("Titel", "Maya"), break_in("Brake")], (1280, 720), Timers::new());
+        g.set_visible(0, true);
+        g.set_visible(1, true);
+        g.timers.start("Brake");
+        g.timers.inner_for_tests_shift("Brake", std::time::Duration::from_secs(30));
+        let on = |g: &Graphics| g.list().into_iter().filter(|x| x.1).map(|x| x.0).collect::<Vec<_>>();
+        g.update(&[title("Title", "Maya"), break_in("Brake")]);
+        assert_eq!(on(&g), ["Title", "Brake"]);
+        g.update(&[title("Title", "Maya"), break_in("Break")]);
+        assert_eq!(on(&g), ["Title", "Break"]);
+        assert_eq!(g.clock_text(1).unwrap().0, "1:30", "counting on");
+        assert!(g.timers.running("Break") && !g.timers.running("Brake"));
+        // How long it was on is counted under both names.
+        let t = clock::now();
+        let log = g.on_air(0, t + 1_000_000_000);
+        assert_eq!(log.iter().map(|o| (o.name.as_str(), o.showings.len())).collect::<Vec<_>>(), [("Titel", 1), ("Brake", 1), ("Title", 1), ("Break", 1)]);
+        // Another show's graphics, as many of them: none comes on by itself.
+        g.update(&[title("Guest", "Sam"), Graphic { seconds: 600, ..break_in("Starting") }]);
+        assert!(on(&g).is_empty(), "{:?}", on(&g));
+        assert_eq!(g.clock_text(1).unwrap().0, "10:00");
+        // Two alike: which one it was can't be told, so neither.
+        g.update(&[title("A", "Sam"), title("B", "Sam")]);
+        g.set_visible(0, true);
+        g.update(&[title("C", "Sam"), title("D", "Sam")]);
+        assert!(on(&g).is_empty(), "{:?}", on(&g));
+    }
+
+    /// A title that names whoever is on air is switched on, and renamed
+    /// while nobody is: still switched on (audit I2).
+    #[test]
+    fn renaming_a_name_title_keeps_it_switched_on() {
+        let g = Graphics::new(&[Graphic::names("Names")], (1280, 720), Timers::new());
+        g.set_people(vec![Person { name: "Ana".into(), ..Default::default() }, Person::default()]);
+        let t = clock::now();
+        g.follow(&[0], t, &|_| None);
+        g.set_visible(0, true);
+        g.follow(&[1], t + 20_000_000_000, &|_| None);
+        g.update(&[Graphic::names("Name title")]);
+        assert_eq!(g.follow_state(0).map(|s| (s.0, s.1)), Some((false, true)));
+        g.follow(&[0], t + 21_000_000_000, &|_| None);
+        assert_eq!(g.follow_state(0).map(|s| (s.0, s.1)), Some((true, true)));
+    }
+
+    /// A picture too big for the graphics card is made smaller all round
+    /// (audit B12).
+    #[test]
+    fn big_logos_keep_their_shape() {
+        let dir = std::env::temp_dir().join(format!("cutaway-logo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (w, h, want) in [(6000, 1500, (4096, 1024)), (300, 6000, (205, 4096)), (9000, 1, (4096, 1)), (4096, 200, (4096, 200))] {
+            let p = dir.join(format!("{w}x{h}.png"));
+            RgbaImage::new(w, h).save(&p).unwrap();
+            assert_eq!(load_image(&p).unwrap().dimensions(), want, "{w}x{h}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A page of text pasted into a title at 4K is still something the
+    /// graphics card can take (audit B1).
+    #[test]
+    fn a_very_long_title_isnt_too_wide_to_draw() {
+        let words = "Author, speaker and professor of modern history ".repeat(9);
+        let canvas = (3840, 2160);
+        let img = render_title(&Graphic::title("T", &words, "Guest"), canvas);
+        assert_eq!(img.width(), 8192);
+        let img = render_clock(&Graphic::clock("C", crate::config::ClockKind::Time, &words), "19:30", false, canvas);
+        assert!(img.width() <= 8192, "{}", img.width());
+    }
+
+    /// A ticker's label sits inside its box, in the middle, at every size
+    /// (audit B7: it's drawn in capitals, so measured in them).
+    #[test]
+    fn a_tickers_label_fits_its_box() {
+        for canvas in [(1280, 720), (1920, 1080), (3840, 2160)] {
+            for label in ["Now", "Breaking news", "Tonight on the show", "Follow us on social", "COMING UP"] {
+                let cfg = Graphic { box_opacity: 1.0, ..Graphic::ticker("Ticker", "News", label) };
+                let img = render_ticker_band(&cfg, canvas);
+                let lw = ticker_label_width(&cfg, canvas) as u32;
+                let paper = *img.get_pixel(0, 0);
+                let inked = |x: u32| (0..img.height()).any(|y| *img.get_pixel(x, y) != paper);
+                let left = (0..lw).take_while(|x| !inked(*x)).count() as i32;
+                let right = (0..lw).rev().take_while(|x| !inked(*x)).count() as i32;
+                let gap = (ticker_sizes(canvas).0 * 0.8) as i32;
+                assert!(left > gap / 2 && right > gap / 2 && (left - right).abs() <= gap / 3, "{label:?} at {canvas:?}: {left} left, {right} right");
+            }
+        }
+    }
+
+    /// A comment too long for its box says so, and a long address stays
+    /// inside it (audit M15).
+    #[test]
+    fn long_comments_are_shortened_in_their_box() {
+        let (_, font) = fonts(Path::new(""));
+        let (px, w) = (38.0, 700.0);
+        let lines = |t: &str| comment_lines(&font, px, t, w);
+        let fits = |l: &[String]| l.iter().all(|l| text_width(&font, px, l) <= w);
+        assert_eq!(lines("Hello from Perth"), ["Hello from Perth"]);
+        let long = lines(&"loving the show tonight, everyone here says hi ".repeat(8));
+        assert!(long.len() == 4 && long[3].ends_with('…') && fits(&long), "{long:?}");
+        assert!(!long[..3].iter().any(|l| l.contains('…')));
+        let link = format!("look: https://example.com/{} nice", "abc123".repeat(12));
+        let l = lines(&link);
+        assert!(fits(&l), "{l:?}");
+        assert_eq!(l.concat().replace(' ', ""), link.replace(' ', ""), "all of it there");
+        let four = lines(&"W".repeat(60));
+        assert!(four.len() <= 4 && fits(&four), "{four:?}");
     }
 
     #[test]

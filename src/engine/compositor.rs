@@ -2045,6 +2045,28 @@ mod tests {
         assert_eq!((r.thumbs.len(), r.thumbs_same.len()), (1, 0));
     }
 
+    /// Rounded corners with no border have none of its colour in them
+    /// (audit M8: white specks on every framed camera).
+    #[test]
+    fn rounded_corners_without_a_border_are_clean() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (320, 180), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        c.add_source(64, 36);
+        c.upload(0, &solid(64, 36, (0.0, 0.0, 0.0), 1));
+        c.set_looks(&[SourceLook::default()], &FrameStyle { corner_radius: 16.0, border_width: 0.0, border_color: "#ffffff".into(), shadow: 0.0 });
+        let tile = PadState { x: 80, y: 45, w: 160, h: 90, alpha: 1.0, zorder: 2, crop: PadState::WHOLE };
+        let r = c.render(&Layout::One(vec![tile]), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+        let brightest = r.program.unwrap().pixels.with_planes(|p| p.y.iter().copied().max().unwrap());
+        assert!(brightest <= 17, "a black picture on black, at its brightest: {brightest}");
+    }
+
     /// Sources moved, removed and added while it runs keep their pictures.
     #[test]
     fn keeps_pictures_when_sources_move() {
