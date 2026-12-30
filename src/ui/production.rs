@@ -14,6 +14,21 @@ fn color_of(s: &str, fallback: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
+/// The highest preset number a camera can be told to save.
+const MOST_PRESETS: usize = 255;
+
+/// Which preset (counted from 0) `save` means: one that's there, a new
+/// number, or for a new name the next one. A number far too high is a
+/// slip of the keys: every preset up to it would be made.
+fn preset_to_save(t: &Target, presets: &[String]) -> Result<usize, String> {
+    match (t, t.find(presets)) {
+        (_, Some(n)) => Ok(n),
+        (Target::Index(n) | Target::Place(n), None) if *n >= MOST_PRESETS => Err(format!("presets only go up to {MOST_PRESETS}, so {} wasn't saved", n + 1)),
+        (Target::Index(n) | Target::Place(n), None) => Ok(*n),
+        (Target::Name(_), None) => Ok(presets.len()),
+    }
+}
+
 /// Macros inside macros go this deep at most.
 const MAX_DEPTH: usize = 4;
 /// How long Undo stays beside PTZ Home.
@@ -188,11 +203,8 @@ impl App {
                 return Ok(format!("{name}: {label}"));
             }
             PtzCmd::Store(t) => {
-                let n = match (&t, t.find(&presets)) {
-                    (_, Some(n)) => n,
-                    (Target::Index(n) | Target::Place(n), None) => *n,
-                    (Target::Name(_), None) => presets.len(),
-                };
+                // (Before the camera's told to save anything.)
+                let n = preset_to_save(&t, &presets)?;
                 p.send(Move::Store(n));
                 // Remember it (a virtual camera's position, a real one's name).
                 let list = &mut self.cfg.sources[i].ptz.presets;
@@ -788,4 +800,26 @@ pub(super) fn draw_prompter(ui: &egui::Ui, area: egui::Rect, cfg: &crate::config
         AMBER,
         egui::Stroke::NONE,
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mistyped_preset_number_makes_no_presets() {
+        let presets = vec!["Wide".to_string(), "Left".to_string()];
+        let save = |n: &str| preset_to_save(&Target::parse(n), &presets);
+        assert_eq!(save("2"), Ok(1));
+        assert_eq!(save("Left"), Ok(1));
+        assert_eq!(save("Close"), Ok(2), "a new name goes at the end");
+        assert_eq!(save("5"), Ok(4));
+        assert_eq!(save("255"), Ok(254));
+        assert!(save("256").is_err());
+        assert!(save("#500").is_err());
+        assert_eq!(save("500").unwrap_err(), "presets only go up to 255, so 500 wasn't saved");
+        // One that's already there can always be saved again.
+        let many: Vec<String> = (1..=300).map(|n| format!("Preset {n}")).collect();
+        assert_eq!(preset_to_save(&Target::parse("300"), &many), Ok(299));
+    }
 }
