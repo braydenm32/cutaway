@@ -23,7 +23,8 @@
   @media (hover: hover) and (pointer: fine) { #bar .keys { display: inline; } }
   #pin { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: #10131a; }
   #pin input { font-size: 28px; width: 160px; text-align: center; padding: 8px; border-radius: 8px; border: 0; }
-  #msg { position: fixed; top: 12px; left: 0; right: 0; text-align: center; color: #f5a524; font-size: 14px; }
+  #msg { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); width: max-content; max-width: 90%; box-sizing: border-box; padding: 5px 12px; border-radius: 8px; background: rgba(20,22,28,.85); text-align: center; color: #f5a524; font-size: 14px; pointer-events: none; }
+  #msg:empty { display: none; }
 </style>
 </head>
 <body>
@@ -46,24 +47,53 @@
 const $ = (id) => document.getElementById(id);
 let pin = new URLSearchParams(location.search).get("pin") || (document.cookie.match(/cutaway_pin=([^;]+)/) || [])[1] || localStorage.getItem("cutaway_pin") || "";
 let st = null, stAt = 0, version = -1, textNode = null, ws = null;
+// While the PIN box is up nothing else asks Cutaway. `retry`: the one timer
+// that tries again. `note`: what the page has to say while it's connected.
+let needPin = false, retry = null, note = "", lastHeard = Date.now(), lost = false, wsAt = 0;
 const q = () => (pin ? "?pin=" + encodeURIComponent(pin) : "");
 
 function send(cmd) {
   if (ws && ws.readyState === 1) ws.send(cmd);
-  else fetch("/api/action?do=" + encodeURIComponent(cmd) + (pin ? "&pin=" + encodeURIComponent(pin) : ""));
+  else fetch("/api/action?do=" + encodeURIComponent(cmd) + (pin ? "&pin=" + encodeURIComponent(pin) : "")).catch(() => {});
 }
 
+function say(t) { note = t; showMsg(); }
+function showMsg() { const t = lost ? "No connection to Cutaway" : note; if ($("msg").textContent !== t) $("msg").textContent = t; }
+function heard() { lastHeard = Date.now(); if (lost) { lost = false; showMsg(); } }
+
+// The script, then the live connection; tried again until both are there.
+async function start() {
+  clearTimeout(retry);
+  if (needPin) return;
+  try { if (await loadScript()) connect(); } catch (e) { again(); }
+}
+function again() { clearTimeout(retry); if (!needPin) retry = setTimeout(start, 1500); }
+
+// False if it wants the PIN first.
 async function loadScript() {
-  const r = await fetch("/api/prompter" + q());
-  if (r.status === 401) return askPin();
-  const j = await r.json();
+  const stop = new AbortController(), late = setTimeout(() => stop.abort(), 5000);
+  let r, j;
+  try {
+    r = await fetch("/api/prompter" + q(), { signal: stop.signal });
+    if (r.ok) j = await r.json();
+  } finally { clearTimeout(late); }
+  if (r.status === 401) { askPin(); return false; }
+  if (r.status === 429) { heard(); say("Too many wrong PINs: wait a minute"); }
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  heard();
   version = j.version;
   const el = $("text");
   el.textContent = j.text || "";
   textNode = el.firstChild;
+  return true;
 }
 
 function askPin() {
+  needPin = true;
+  clearTimeout(retry);
+  hangUp();
+  lost = false;
+  say("");
   $("pin").style.display = "flex";
   $("pinbox").focus();
 }
@@ -72,25 +102,39 @@ document.querySelector("#pin form").onsubmit = (e) => {
   pin = $("pinbox").value.trim();
   localStorage.setItem("cutaway_pin", pin);
   $("pin").style.display = "none";
-  connect();
+  needPin = false;
+  lastHeard = Date.now();
+  start();
 };
 
+function hangUp() { if (ws) { ws.onclose = null; ws.close(); ws = null; } }
+
 function connect() {
+  if (needPin || (ws && ws.readyState <= 1)) return;
   const proto = location.protocol === "https:" ? "wss" : "ws";
+  wsAt = Date.now();
   ws = new WebSocket(proto + "://" + location.host + "/api/ws" + q());
   ws.onmessage = (ev) => {
+    heard();
     const m = JSON.parse(ev.data);
     if (m.type !== "state") return;
     const p = m.state.prompter;
-    if (!p) { $("msg").textContent = "No script (More › Show tools › Teleprompter)"; st = null; return; }
-    $("msg").textContent = "";
+    if (!p) { say("No script (More › Show tools › Teleprompter)"); st = null; return; }
+    say("");
     st = p; stAt = performance.now();
-    if (p.version !== version) loadScript();
+    if (p.version !== version) loadScript().catch(again);
     style();
   };
-  ws.onclose = () => setTimeout(connect, 1500);
-  ws.onerror = () => { fetch("/api/state" + q()).then((r) => { if (r.status === 401) askPin(); }); };
+  // (Asking for the script again also finds out if it's the PIN.)
+  ws.onclose = again;
 }
+// Cutaway sends something at least every two seconds. Nothing for five: say
+// so, and start a fresh connection (this one may be quietly dead).
+setInterval(() => {
+  if (needPin || document.hidden || Date.now() - lastHeard < 5000) return;
+  if (!lost) { lost = true; showMsg(); }
+  if (ws && Date.now() - wsAt > 5000) { hangUp(); start(); }
+}, 1000);
 
 function style() {
   const h = innerHeight;
@@ -159,7 +203,7 @@ async function keepAwake() {
 keepAwake();
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") keepAwake(); });
 showBar();
-loadScript().then(connect);
+start();
 requestAnimationFrame(frame);
 </script>
 </body>

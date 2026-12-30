@@ -961,7 +961,7 @@ impl App {
     fn apply_control_settings(&mut self) {
         self.apply_services();
         let r = self.cfg.remote.clone();
-        *self.remote_shared.pin.lock_ok() = r.pin.trim().to_string();
+        self.remote_shared.set_pin(r.pin.trim());
         let running_port = self.remote.as_ref().map(|s| s.port);
         if !r.enabled {
             self.remote = None;

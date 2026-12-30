@@ -184,7 +184,7 @@
   .destline { display:flex; gap:8px; align-items:baseline; padding:8px 0; border-bottom:1px solid var(--panel); }
   .destline .grow { flex:1; font-weight:600; }
 
-  #pin { position:fixed; inset:0; background:var(--bg); display:none; align-items:center; justify-content:center; flex-direction:column; gap:12px; padding:24px; text-align:center; z-index:10; }
+  #pin { position:fixed; inset:0; background:var(--bg); display:none; align-items:center; justify-content:center; flex-direction:column; gap:12px; padding:24px; text-align:center; z-index:30; }
   #pin input { font-size:28px; text-align:center; width:180px; padding:10px; border-radius:12px; border:1px solid var(--line); background:var(--raised); color:var(--text); letter-spacing:8px; }
   .tally { position:fixed; inset:0; display:none; align-items:center; justify-content:center; flex-direction:column; font-size:9vw; font-weight:800; z-index:20; color:var(--onfill); }
 
@@ -943,6 +943,8 @@ function renderMore(s) {
 function renderTally() {
   document.querySelectorAll('body > :not(#tally)').forEach(e => e.style.display = 'none');
   const t = $('tally'); t.style.display = 'flex';
+  // Nothing heard for a while: grey, never a red or green that may be old.
+  if (document.body.classList.contains('stale')) { t.style.background = '#33373f'; $('tstate').textContent = 'No connection to Cutaway'; return; }
   const src = state.sources[parseInt(tallySource) - 1];
   if (!src) { $('tname').textContent = 'No source ' + tallySource; return; }
   t.style.background = src.tally === 'program' ? '#e01020' : src.tally === 'preview' ? '#10a040' : '#111';
@@ -1013,11 +1015,12 @@ let lastHeard = Date.now();
 // Cutaway is answering but its show hasn't been updated for a while (the
 // tick says how long): say so, as for a lost connection.
 function frozen(on) {
+  if (tallySource !== null) return;
   const c = $('conn');
   if (on) { setText(c, 'Cutaway isn\'t updating'); if (!document.body.classList.contains('stale')) { document.body.classList.add('stale'); measure(); } }
   else if (c.textContent !== 'Reconnecting to Cutaway…') { setText(c, 'Reconnecting to Cutaway…'); }
 }
-function heard() { lastHeard = Date.now(); if (document.body.classList.contains('stale')) { document.body.classList.remove('stale'); measure(); } }
+function heard() { lastHeard = Date.now(); if (document.body.classList.contains('stale')) { document.body.classList.remove('stale'); measure(); if (tallySource !== null && state) renderTally(); } }
 function reconnectNow() {
   if (needPin) return;
   if (ws) { try { ws.onclose = null; ws.close(); } catch (e) {} ws = null; }
@@ -1025,9 +1028,9 @@ function reconnectNow() {
   poll(); connectWs(); resendOwed();
 }
 setInterval(() => {
-  if (needPin || tallySource !== null || document.hidden) return;
+  if (needPin || document.hidden) return;
   const quiet = Date.now() - lastHeard;
-  if (quiet > 5000) { setText($('conn'), 'Reconnecting to Cutaway…'); if (!document.body.classList.contains('stale')) { document.body.classList.add('stale'); measure(); } }
+  if (quiet > 5000) { setText($('conn'), 'Reconnecting to Cutaway…'); if (!document.body.classList.contains('stale')) { document.body.classList.add('stale'); measure(); if (tallySource !== null) renderTally(); } }
   if (quiet > 5000 && wsLive) reconnectNow();
 }, 1000);
 // Back on screen (unlocked, switched back to): fresh state and connection now.
