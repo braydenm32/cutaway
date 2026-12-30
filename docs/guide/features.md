@@ -53,7 +53,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   camera stays on. Their page shows a red **ON AIR** light while they're in
   the program, and you can write them a note that pops up on it ("On in 2
   minutes"). Signal bars warn you when a guest's connection is
-  struggling, before their picture freezes. Cutaway reaches them through a
+  struggling, before their picture freezes. If it drops, their page gets
+  them back into the same spot by itself. They can change camera or mic while
+  they're on, and someone without a webcam can join by voice. Cutaway reaches them through a
   free Cloudflare tunnel, so there's no router setup, or through Tailscale
   Funnel for links that stay the same from one show to the next (see
   [Remote guests](guests.md#remote-guests)). The guest page tells guests

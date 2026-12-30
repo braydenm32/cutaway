@@ -50,11 +50,16 @@
 const id = location.pathname.split('/').filter(Boolean)[1];
 const base = '/g/' + id;
 const $ = (x) => document.getElementById(x);
-// `connNo`: the number Cutaway gave this page's connection, so leaving only
-// ever hangs up this one (not one another phone has made since).
+// `connNo`: the number Cutaway gave this page's connection; `page`: what this
+// page calls itself. With them leaving only ever hangs up this phone (not
+// another that has scanned the code since), and Cutaway knows it when it comes
+// back. `been`: it got through, so from now on it's getting back by itself.
+const page = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
+let been = false;
 let info = { iceServers: [] }, stream = null, pc = null, connNo = null, wanted = true, retry = null, lock = null, facing = 'environment';
 
-const leaveUrl = () => base + '/leave' + (connNo === null ? '' : '?conn=' + connNo);
+const me = () => '?page=' + page + (connNo === null ? '' : '&conn=' + connNo);
+const leaveUrl = () => base + '/leave' + me();
 function say(t) { $('msg').textContent = t || ''; }
 function pill(t, cls) { $('state').textContent = t; $('state').className = 'pill' + (cls ? ' ' + cls : ''); }
 
@@ -135,7 +140,7 @@ async function connect() {
   if (!wanted || !stream) return;
   if (pc) { try { pc.close(); } catch (e) {} pc = null; }
   connNo = null;
-  pill('Connecting…');
+  pill(been ? 'Reconnecting…' : 'Connecting…', been ? 'warn' : '');
   let mine;
   try { mine = new RTCPeerConnection({ iceServers: info.iceServers }); } catch (e) {
     pill('Not connected', 'warn');
@@ -157,8 +162,8 @@ async function connect() {
     const s = mine.connectionState;
     showAir();
     if (s === 'connected') { say(''); tune(tr.sender); keepAwake(); }
-    if (s === 'disconnected') { pill('Reconnecting…', 'warn'); retry = setTimeout(() => { if (pc === mine && mine.connectionState !== 'connected') connect(); }, 5000); }
-    if (s === 'failed') { pill('Reconnecting…', 'warn'); retry = setTimeout(connect, 2000); }
+    if (s === 'disconnected') { pill('Reconnecting…', 'warn'); clearTimeout(retry); retry = setTimeout(() => { if (pc === mine && mine.connectionState !== 'connected') connect(); }, 5000); }
+    if (s === 'failed') { pill('Reconnecting…', 'warn'); clearTimeout(retry); retry = setTimeout(connect, 2000); }
   };
   try {
     const offer = await mine.createOffer();
@@ -168,19 +173,41 @@ async function connect() {
       const tm = setTimeout(done, 2500);
       mine.onicegatheringstatechange = () => { if (mine.iceGatheringState === 'complete') { clearTimeout(tm); done(); } };
     });
-    const r = await fetch(base + '/offer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sdp: mine.localDescription.sdp, name: '' }) });
+    // (Not waited for for ever: the network can go while it's asking.)
+    const ctl = new AbortController(), late = setTimeout(() => ctl.abort(), 25000);
+    const r = await fetch(base + '/offer', { method: 'POST', signal: ctl.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sdp: mine.localDescription.sdp, name: '', page, again: been }) });
     const body = await r.json().catch(() => ({ error: 'no answer from Cutaway' }));
-    if (!r.ok || !body.sdp) throw new Error(body.error || ('HTTP ' + r.status));
+    clearTimeout(late);
     if (pc !== mine) return;
+    if (body.why) { putOff(body.why); return; }
+    if (!r.ok || !body.sdp) throw new Error(body.error || ('HTTP ' + r.status));
+    been = true;
     if (body.conn !== undefined) connNo = body.conn;
     await mine.setRemoteDescription({ type: 'answer', sdp: body.sdp });
     if (/^m=video 0 /m.test(body.sdp)) { mine.close(); pc = null; cantSend(); }
   } catch (e) {
     if (pc !== mine) return;
-    pill('Not connected', 'warn');
-    say('Couldn\'t reach Cutaway (' + e.message + '). Trying again…');
+    pill(been ? 'Reconnecting…' : 'Not connected', 'warn');
+    say(been ? 'The connection to Cutaway dropped. It comes back by itself, so keep this page open.' : 'Couldn\'t reach Cutaway (' + e.message + '). Trying again…');
     retry = setTimeout(connect, 4000);
   }
+}
+
+// Another phone has scanned the code since ("taken"), or it was disconnected
+// from the desk ("hungup"): this one stops, rather than the two pushing each
+// other off for ever. A press on the button puts it back on.
+function putOff(why) {
+  wanted = been = false;
+  clearTimeout(retry);
+  if (pc) { pc.close(); pc = null; }
+  connNo = null;
+  showAir();
+  pill(why === 'taken' ? 'Not in use' : 'Disconnected', 'warn');
+  say(why === 'taken' ? 'Another phone is using this code now, so this one has stopped.' : 'Cutaway disconnected this phone.');
+  $('go').textContent = why === 'taken' ? 'Use this phone instead' : 'Start'; $('go').className = 'primary';
+  if (lock) { lock.release().catch(() => {}); lock = null; }
+  clearTimeout(hideAt);
+  $('bar').classList.remove('hide'); $('top').classList.remove('hide');
 }
 
 // The red light: whether this phone's picture is in the program. The show
@@ -194,12 +221,16 @@ function showAir() {
 (async () => {
   for (;;) {
     let rest = 1500;
-    if (pc && pc.connectionState === 'connected') {
+    if (pc && connNo !== null) {
+      const no = connNo;
       const ctl = new AbortController(), late = setTimeout(() => ctl.abort(), 15000);
       try {
-        const r = await fetch(base + '/state?seen=' + airSeen, { cache: 'no-store', signal: ctl.signal });
+        const r = await fetch(base + '/state' + me() + '&seen=' + airSeen, { cache: 'no-store', signal: ctl.signal });
         if (r.ok) {
           const s = await r.json();
+          // (Not about a connection that's been replaced meanwhile.)
+          if (no === connNo && (s.you === 'taken' || s.you === 'hungup')) { putOff(s.you); continue; }
+          if (no === connNo && s.you === 'gone') { pill('Reconnecting…', 'warn'); connect(); continue; }
           if (s.seen !== airSeen || s.waitedMs > 1000) rest = 0;
           airSeen = s.seen;
           onAir = s.onAir;
@@ -245,7 +276,7 @@ setInterval(async () => {
 }, 2000);
 
 function stop() {
-  wanted = false;
+  wanted = been = false;
   clearTimeout(retry);
   fetch(leaveUrl(), { method: 'POST' }).catch(() => {});
   if (pc) { pc.close(); pc = null; }
@@ -276,7 +307,7 @@ function showBar() {
 $('view').onclick = showBar;
 $('go').onclick = () => {
   if (wanted) { stop(); return; }
-  wanted = true; $('go').textContent = 'Stop'; $('go').className = 'stop';
+  wanted = true; say(''); $('go').textContent = 'Stop'; $('go').className = 'stop';
   (stream && stream.getVideoTracks()[0].readyState === 'live' ? Promise.resolve() : openCamera()).then(connect).catch(e => say(e.message));
 };
 $('cam').onchange = () => openCamera().catch(e => say(e.message));

@@ -270,13 +270,15 @@ impl App {
             ui.horizontal(|ui| {
                 let (dot, color) = if g.connected { ("●", GREEN()) } else if g.connecting { ("●", AMBER()) } else { ("○", TEXT_DIM()) };
                 ui.label(RichText::new(dot).color(color));
-                let mut detail = if g.screen {
+                let mut detail = if g.dropped {
+                    if g.screen || g.guest_name.is_empty() { "reconnecting…".to_string() } else { format!("{} reconnecting…", g.guest_name) }
+                } else if g.screen {
                     if g.connected { "sharing" } else if g.connecting { "starting…" } else { "not sharing" }.to_string()
                 } else if g.connected && g.camera {
                     "phone on".to_string()
                 } else if g.connected {
                     let t = g.since.map(|s| crate::engine::timers::fmt_span(s.elapsed(), false)).unwrap_or_default();
-                    format!("{} {t}", if g.guest_name.is_empty() { "on".to_string() } else { g.guest_name.clone() })
+                    format!("{} {t}{}", if g.guest_name.is_empty() { "on".to_string() } else { g.guest_name.clone() }, if g.voice { " · voice" } else { "" })
                 } else if g.connecting {
                     if g.camera { "connecting…" } else { "joining…" }.into()
                 } else if g.camera {
