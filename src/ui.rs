@@ -6063,7 +6063,7 @@ impl App {
         let mut open_sync = false;
         let items = pc.items.clone();
         let waiting = pc.waiting;
-        egui::Modal::new(egui::Id::unique("precheck")).show(ctx, |ui| {
+        let r = egui::Modal::new(egui::Id::unique("precheck")).show(ctx, |ui| {
             ui.set_width(560.0);
             ui.heading(match then {
                 Some(Then::Record) => "Pre-show check: before recording",
@@ -6120,6 +6120,7 @@ impl App {
                 }
             });
         });
+        close |= esc_closes(&r);
         if again {
             self.precheck = None;
             self.start_precheck(then);
@@ -6157,7 +6158,7 @@ impl App {
         let mut close = false;
         let mut apply: Option<(Vec<(String, u32)>, Vec<(String, u32)>)> = None;
         let busy = engine.is_recording() || engine.is_streaming();
-        egui::Modal::new(egui::Id::unique("lipsync")).show(ctx, |ui| {
+        let r = egui::Modal::new(egui::Id::unique("lipsync")).show(ctx, |ui| {
             ui.set_width(560.0);
             ui.heading("Lip sync");
             match (&w.job, &result) {
@@ -6234,6 +6235,7 @@ impl App {
                 }
             }
         });
+        close |= esc_closes(&r);
         if start {
             if let Some(w) = self.sync.as_mut() {
                 w.job = Some(engine.measure_sync(6.0));
@@ -7574,6 +7576,12 @@ fn back_to_preview(scenes: &[Scene], old: Scene) -> Scene {
 /// or live) with Preview off, where it would otherwise edit the scene on air.
 fn edit_turns_preview_on(recording_or_live: bool, preview_on: bool) -> bool {
     recording_or_live && !preview_on
+}
+
+/// Esc closes a box like its Close or Cancel. (Not a click outside it: a
+/// stray one mustn't call off the check before going live.)
+fn esc_closes<T>(r: &egui::ModalResponse<T>) -> bool {
+    r.is_top_modal && !r.any_popup_open && r.response.ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
 }
 
 /// Whether the Preview turned on just for an edit goes back now: Edit
