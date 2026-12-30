@@ -911,7 +911,7 @@ function renderMore(s) {
   list($('ptz'), cams, c => c.source + ':' + c.name + ':' + c.presets.join('|'), c => {
     const r = el('div', 'row'); r.style.marginBottom = '8px';
     r.append(el('div', 'rowlabel', c.name));
-    c.presets.forEach((p, k) => r.append(onTap(el('button', '', p), () => act('ptz:#' + c.source + ':preset:' + (k + 1)))));
+    c.presets.forEach((p, k) => p && r.append(onTap(el('button', '', p), () => act('ptz:#' + c.source + ':preset:' + (k + 1)))));
     r.append(onTap(el('button', '', '⌂ Home'), () => act('ptz:#' + c.source + ':home')));
     // The nudges on a row of their own: they move while held.
     const nudge = el('div', 'row'); nudge.style.flexBasis = '100%';

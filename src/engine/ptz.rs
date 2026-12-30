@@ -24,7 +24,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// A move for a PTZ camera. Speeds are -1..1 (right, up and in are
-/// positive); presets count from 0.
+/// positive); presets are by number, counted from 0 (a camera's memories).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Move {
     Drive { pan: f32, tilt: f32 },
@@ -295,7 +295,8 @@ struct VirtState {
     drive: [f32; 3],
     goal: Option<Shot>,
     vel: [f32; 3],
-    presets: Vec<Shot>,
+    /// By number, counted from 0.
+    presets: Vec<(usize, Shot)>,
     max_zoom: f32,
     glide: f32,
 }
@@ -376,7 +377,7 @@ impl VirtualPtz {
         // It starts on preset 1 (where it's meant to be), not the whole picture.
         {
             let mut st = v.st.lock_ok();
-            if let Some(&first) = st.presets.first() {
+            if let Some(&(_, first)) = st.presets.first() {
                 st.pos = first;
             }
         }
@@ -386,9 +387,15 @@ impl VirtualPtz {
     /// Presets and limits from the settings.
     pub fn configure(&self, cfg: &PtzConfig) {
         let mut st = self.st.lock_ok();
-        st.presets = cfg.presets.iter().map(|p| Shot { x: p.x, y: p.y, zoom: p.zoom.max(1.0) }).collect();
+        st.presets = cfg.presets.iter().enumerate().map(|(i, p)| (cfg.preset_number(i) as usize - 1, Shot { x: p.x, y: p.y, zoom: p.zoom.max(1.0) })).collect();
         st.max_zoom = cfg.max_zoom.clamp(1.0, 4.0);
         st.glide = cfg.glide_seconds.clamp(0.1, 10.0);
+    }
+
+    /// The shot of a preset, by its number counted from 0.
+    #[cfg(test)]
+    pub fn shot_of(&self, n: usize) -> Option<Shot> {
+        self.st.lock_ok().presets.iter().find(|p| p.0 == n).map(|p| p.1)
     }
 
     pub fn position(&self) -> Shot {
@@ -436,17 +443,17 @@ impl VirtualPtz {
                 st.goal = Some(Shot::default());
             }
             Move::Recall(n) => {
-                if let Some(p) = st.presets.get(n).copied() {
+                if let Some((_, p)) = st.presets.iter().find(|p| p.0 == n).copied() {
                     st.drive = [0.0; 3];
                     st.goal = Some(p);
                 }
             }
             Move::Store(n) => {
                 let p = st.pos;
-                if n >= st.presets.len() {
-                    st.presets.resize(n + 1, Shot::default());
+                match st.presets.iter_mut().find(|s| s.0 == n) {
+                    Some(s) => s.1 = p,
+                    None => st.presets.push((n, p)),
                 }
-                st.presets[n] = p;
             }
         }
     }
@@ -631,7 +638,7 @@ mod tests {
 
     #[test]
     fn virtual_ptz_moves_and_glides_to_presets() {
-        let cfg = PtzConfig { max_zoom: 3.0, glide_seconds: 1.0, presets: vec![crate::config::PtzPreset { name: "Left".into(), x: 0.25, y: 0.4, zoom: 2.0 }], ..Default::default() };
+        let cfg = PtzConfig { max_zoom: 3.0, glide_seconds: 1.0, presets: vec![crate::config::PtzPreset { name: "Left".into(), x: 0.25, y: 0.4, zoom: 2.0, ..Default::default() }], ..Default::default() };
         let v = VirtualPtz::new(&cfg);
         // It starts on preset 1; then from the whole picture.
         assert_eq!(v.step(0.1), Shot { x: 0.25, y: 0.4, zoom: 2.0 });

@@ -62,6 +62,13 @@ and its address. Save presets there or from the **Close-ups & PTZ** panel on the
 **Home** and preset buttons. The Stream Deck, the remote, MIDI and OSC can
 recall presets and move it too.
 
+Each preset keeps its own number for good. Remove preset 2 and preset 3 is
+still preset 3, so your keys, macros and Stream Deck buttons go on recalling
+the shot they always did.
+
+If a camera hangs up (its power was cut, or its network dropped out), Cutaway
+connects to it again at the next press and that press still moves it.
+
 "PTZ" here always means a real, motorised camera. The picture taken from
 part of a wider camera is a **close-up**, and there are two kinds: one you
 aim, and one that follows people. The **Which one do I want?** card at the
@@ -71,7 +78,7 @@ that starts it (**✕** closes it for good; **Which one?** brings it back).
 A **close-up you aim** (a source type) is a camera operator inside
 another source: it pans, tilts and zooms around that picture (best from a 4K
 camera), with presets it glides to in the time you set. It records like any
-source, and starts on its first preset.
+source, and starts on the first preset in its list.
 
 Its **Record** row says how it's saved:
 
@@ -94,7 +101,8 @@ picture shows each preset as a numbered box, the shot it's on now in red.
 Drag a box to move that preset and scroll over the picture to zoom it; the
 small picture beside shows what it sends out. **＋ Preset** adds a close-up in
 the middle to drag into place. Moving a preset is saved as you go, without
-the camera stopping (a new close-up starts once you press Apply).
+the camera stopping (a new close-up starts once you press Apply). These
+presets keep their numbers too when you remove one.
 
 ## Close-ups that follow people, and backgrounds (blur, replace, cut out)
 

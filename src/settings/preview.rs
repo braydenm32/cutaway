@@ -89,7 +89,7 @@ impl SettingsUi {
             let painter = ui.painter_at(r);
             // The shot on air now (if it's running).
             if let Some(s) = live {
-                let p = PtzPreset { name: String::new(), x: s.x, y: s.y, zoom: s.zoom };
+                let p = PtzPreset { name: String::new(), x: s.x, y: s.y, zoom: s.zoom, number: 0 };
                 let b = to_screen(preset_rect(&p, pic.size, out));
                 painter.rect_stroke(b, 0.0, Stroke::new(2.0, ON_AIR()), StrokeKind::Inside);
                 painter.text(b.left_bottom() + vec2(4.0, -3.0), egui::Align2::LEFT_BOTTOM, "now", egui::FontId::proportional(TEXT_BODY), ON_AIR());
@@ -102,7 +102,7 @@ impl SettingsUi {
                     painter.rect_filled(*b, 0.0, ACCENT().gamma_multiply(0.12));
                 }
                 dashed_rect(&painter, *b, Stroke::new(if on { 2.0 } else { 1.2 }, colour));
-                painter.text(b.left_top() + vec2(4.0, 2.0), egui::Align2::LEFT_TOP, format!("{}", i + 1), egui::FontId::proportional(TEXT_BODY), colour);
+                painter.text(b.left_top() + vec2(4.0, 2.0), egui::Align2::LEFT_TOP, src.ptz.preset_number(i).to_string(), egui::FontId::proportional(TEXT_BODY), colour);
             }
             // Pick a box (the smallest under the pointer: a close-up inside a wider one).
             if resp.drag_started() || resp.clicked() {
@@ -141,10 +141,10 @@ impl SettingsUi {
             }
             // What the chosen preset sends out.
             ui.vertical(|ui| {
-                let shown = sel.map(|i| (format!("{}. {}", i + 1, presets[i].name), preset_rect(&presets[i], pic.size, out)));
+                let shown = sel.map(|i| (format!("{}. {}", src.ptz.preset_number(i), presets[i].name), preset_rect(&presets[i], pic.size, out)));
                 let (what, uv) = match (shown, live) {
                     (Some((name, uv)), _) => (name, uv),
-                    (None, Some(s)) => ("Now".to_string(), preset_rect(&PtzPreset { name: String::new(), x: s.x, y: s.y, zoom: s.zoom }, pic.size, out)),
+                    (None, Some(s)) => ("Now".to_string(), preset_rect(&PtzPreset { name: String::new(), x: s.x, y: s.y, zoom: s.zoom, number: 0 }, pic.size, out)),
                     (None, None) => ("The whole picture".to_string(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
                 };
                 let w = 190.0;
@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn preset_boxes() {
         let wide = [1920, 1080];
-        let mut p = PtzPreset { name: "Alex".into(), x: 0.25, y: 0.5, zoom: 2.0 };
+        let mut p = PtzPreset { name: "Alex".into(), x: 0.25, y: 0.5, zoom: 2.0, number: 0 };
         let r = preset_rect(&p, wide, (1920, 1080));
         assert!((r.width() - 0.5).abs() < 1e-4 && (r.height() - 0.5).abs() < 1e-4, "{r:?}");
         assert!((r.center().x - 0.25).abs() < 1e-4);

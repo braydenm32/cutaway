@@ -3418,7 +3418,7 @@ mod tests {
         (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
         cfg.output.folder = dir.clone();
         cfg.output.resolve_project = true;
-        let at = |x: f32| PtzConfig { presets: vec![PtzPreset { name: "p".into(), x, y: 0.5, zoom: 2.0 }], ..Default::default() };
+        let at = |x: f32| PtzConfig { presets: vec![PtzPreset { name: "p".into(), x, y: 0.5, zoom: 2.0, number: 0 }], ..Default::default() };
         let wide = SourceConfig { name: "Wide".into(), device: "test:smpte".into(), width: 640, height: 360, fps: 15, ..Default::default() };
         let close = |name: &str, x: f32, crop: bool| SourceConfig { name: name.into(), device: "vptz:Wide".into(), width: 320, height: 180, fps: 15, ptz: at(x), save_as_crop: crop, ..Default::default() };
         cfg.sources = vec![wide, close("Wide left", 0.25, true), close("Wide right", 0.75, false)];

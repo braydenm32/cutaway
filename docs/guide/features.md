@@ -112,12 +112,14 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   keeps the current shot as a preset, and **⌂ Home** sits on its own row,
   away from Zoom out: while that camera is on air it takes a one-second
   hold, and a close-up's **↶ Undo Home** glides back to the shot it had.
+  A preset keeps its number when you remove another one, and a camera that
+  hung up is connected to again at the next press.
   "PTZ" always means a real, motorised camera; the picture taken from part
   of a wider camera is always a "close-up".
 - **Close-ups you aim:** a camera operator inside one wide (ideally 4K) camera:
   pan, tilt and zoom around its picture, with presets it glides to. Aim
   the presets in Sources › Close-ups & PTZ by dragging boxes on the wide picture; it starts
-  on preset 1.
+  on the first preset in its list.
 - **Which one do I want?** The top of **Sources › Close-ups & PTZ** says it
   in four lines, each with the button that starts it: **Split into
   close-ups…** (two or three people share one camera), **＋ Close-up you

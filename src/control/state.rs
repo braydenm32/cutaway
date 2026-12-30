@@ -188,6 +188,7 @@ pub struct PtzState {
     pub name: String,
     /// Its source number (from 1).
     pub source: usize,
+    /// By number: the first is preset 1's name; empty where there's none.
     pub presets: Vec<String>,
 }
 

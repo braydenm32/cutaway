@@ -1412,7 +1412,7 @@ impl SettingsUi {
             let before = reused.cloned().unwrap_or_else(|| SourceConfig { record: true, ptz: crate::config::PtzConfig { max_zoom: 3.0, ..Default::default() }, ..Default::default() });
             let ptz = crate::config::PtzConfig {
                 max_zoom: before.ptz.max_zoom.max(n as f32),
-                presets: vec![crate::config::PtzPreset { name: place.to_string(), x: (k as f32 + 0.5) / n as f32, y: 0.5, zoom: n as f32 }],
+                presets: vec![crate::config::PtzPreset { name: place.to_string(), x: (k as f32 + 0.5) / n as f32, y: 0.5, zoom: n as f32, number: 1 }],
                 ..before.ptz.clone()
             };
             let close = SourceConfig {
@@ -1483,9 +1483,10 @@ fn ptz_editor(ui: &mut egui::Ui, p: &mut crate::config::PtzConfig, is_virtual: b
     ui.add_space(6.0);
     subtitle(ui, "Presets");
     let mut remove = None;
+    let numbers: Vec<u32> = (0..p.presets.len()).map(|i| p.preset_number(i)).collect();
     for (i, pr) in p.presets.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{}.", i + 1)).color(TEXT_DIM()));
+            ui.label(RichText::new(format!("{}.", numbers[i])).color(TEXT_DIM()));
             ui.add_sized([180.0, 22.0], egui::TextEdit::singleline(&mut pr.name));
             if is_virtual {
                 hint(ui, &format!("{:.0}% across, {:.0}% down, {:.1}×", pr.x * 100.0, pr.y * 100.0, pr.zoom));
@@ -1496,21 +1497,22 @@ fn ptz_editor(ui: &mut egui::Ui, p: &mut crate::config::PtzConfig, is_virtual: b
         });
     }
     if let Some(i) = remove {
-        p.presets.remove(i);
+        p.remove_preset(i);
     }
     if ui.button("＋ Preset").clicked() {
-        let name = format!("Preset {}", p.presets.len() + 1);
+        let number = p.next_preset_number();
+        let name = format!("Preset {number}");
         // A virtual camera's starts as a close-up in the middle, to drag
         // where it's wanted in the picture above.
         let zoom = if is_virtual { 2.0_f32.min(p.max_zoom.max(1.0)) } else { 1.0 };
-        p.presets.push(PtzPreset { name, zoom, ..Default::default() });
+        p.add_preset(number, PtzPreset { name, zoom, ..Default::default() });
     }
     hint(
         ui,
         if is_virtual {
-            "Drag each preset's box on the picture above (scroll to zoom), or aim a shot with the Close-ups & PTZ panel on the Show screen and right-click a preset there to Save it. It starts on preset 1; presets are recalled with a smooth move."
+            "Drag each preset's box on the picture above (scroll to zoom), or aim a shot with the Close-ups & PTZ panel on the Show screen and right-click a preset there to Save it. It starts on the first one; presets are recalled with a smooth move. Removing one leaves the others' numbers as they are, so keys and macros still go to the same shots."
         } else {
-            "Presets live in the camera, in this order (preset 1 is the camera's memory 0). Aim a shot with the Close-ups & PTZ panel on the Show screen, then right-click a preset there to save it into the camera."
+            "Presets live in the camera, under their numbers here (preset 1 is the camera's memory 0). Removing one leaves the others' numbers as they are, so keys and macros still go to the same shots. Aim a shot with the Close-ups & PTZ panel on the Show screen, then right-click a preset there to save it into the camera."
         },
     );
 }

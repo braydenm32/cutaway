@@ -2414,7 +2414,7 @@ impl App {
                 .map(|(i, s)| show::PtzState {
                     name: s.name.clone(),
                     source: i + 1,
-                    presets: s.ptz.presets.iter().enumerate().map(|(k, p)| if p.name.trim().is_empty() { format!("Preset {}", k + 1) } else { p.name.clone() }).collect(),
+                    presets: s.ptz.preset_names(),
                 })
                 .collect(),
             comments: self.chat.as_ref().map(|c| {
