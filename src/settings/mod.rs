@@ -1305,7 +1305,11 @@ impl SettingsUi {
             if ui.button("Rescan devices").clicked() {
                 devices::refresh_catalog();
             }
-            hint(ui, &format!("{} audio input(s) found", self.audio.len()));
+            hint(ui, &match self.audio.len() {
+                0 => "No sound inputs found".to_string(),
+                1 => "1 sound input found".to_string(),
+                n => format!("{n} sound inputs found"),
+            });
             ui.separator();
             // (Changes waiting for Apply first: it measures what's running.)
             let unsaved = self.unapplied();
