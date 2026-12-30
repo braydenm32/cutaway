@@ -12,7 +12,7 @@
 use super::nav::{self, Icon, AREAS};
 use super::theme::*;
 use super::hold::HoldStep;
-use super::{fmt_clock, App, REC_HOLD_SECS};
+use super::{deskkeys, fmt_clock, App, REC_HOLD_SECS};
 use crate::control::shortcuts::{Builtin, KeyCombo, DIGITS};
 use crate::control::{self, Action};
 use crate::engine::streamer::DestState;
@@ -877,6 +877,7 @@ impl App {
                 }
               });
             });
+            deskkeys::is_a_panel(ui.ctx(), egui::Popup::default_response_id(&more));
             more.on_hover_text("Markers and clips of this recording");
         } else {
             let words = fit < BarFit::NoWords;
@@ -926,6 +927,7 @@ impl App {
                     ui.separator();
                     self.marker_list(ui, &take_markers);
                 });
+                deskkeys::is_a_panel(ui.ctx(), egui::Popup::default_response_id(&list));
             });
         }
         let rec_rect = self.rec_pill(ui, &rec, roomy, slim);
@@ -1313,6 +1315,7 @@ impl App {
                 });
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
             });
+        deskkeys::is_a_panel(ui.ctx(), egui::Popup::default_response_id(&r));
         if check {
             self.start_precheck(None);
         }

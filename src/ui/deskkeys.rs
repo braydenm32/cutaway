@@ -20,13 +20,25 @@ pub(super) enum Focus {
     Menu,
 }
 
+const PANEL: &str = "desk_panel_open";
+
+/// A panel to look at (the status light's, the marker list), not a menu:
+/// the show's keys carry on while it's open.
+pub(super) fn is_a_panel(ctx: &egui::Context, popup: egui::Id) {
+    if egui::Popup::is_id_open(ctx, popup) {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PANEL), popup));
+    }
+}
+
 /// Where the keyboard is now. `seen`: what had it when this was last asked.
 /// (A number's box can't be told from a button in the first moment after a
 /// click or Tab opens it, so that moment counts as typing.)
 pub(super) fn focus(ctx: &egui::Context, seen: &mut Option<egui::Id>) -> Focus {
     let now = ctx.memory(|m| m.focused());
     let was = std::mem::replace(seen, now);
-    if egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some() {
+    // (Only one of them can be open at a time: with the panel open, no menu is.)
+    let panel = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique(PANEL))).is_some_and(|id| egui::Popup::is_id_open(ctx, id));
+    if (egui::Popup::is_any_open(ctx) && !panel) || ctx.memory(|m| m.top_modal_layer()).is_some() {
         return Focus::Menu;
     }
     match now {

@@ -483,6 +483,10 @@ pub struct SettingsUi {
     typing_command: Option<(&'static str, usize)>,
     /// A shortcut waiting for its key.
     key_capture: Option<shortcuts::KeyCapture>,
+    /// A menu or list was open as this frame began: Esc closes that, and
+    /// isn't for the page. (By the time the page is drawn, one in the bar
+    /// at the top has closed already.)
+    pub menu_open: std::cell::Cell<bool>,
     /// Speech recognition languages (asked for once).
     languages: Option<Vec<(String, String)>>,
     /// What happened when the Stream Deck plugin was opened.
@@ -640,6 +644,7 @@ impl SettingsUi {
             learning: None,
             typing_command: None,
             key_capture: None,
+            menu_open: Default::default(),
             languages: None,
             plugin_note: None,
             report_saved: None,
@@ -940,7 +945,7 @@ impl SettingsUi {
         larger.spacing.scroll = always_shown_bar();
         ctx.set_global_style(larger);
         let typing = ctx.memory(|m| m.focused().is_some());
-        let esc = self.key_capture.is_none() && !typing && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let esc = self.key_capture.is_none() && !typing && !self.menu_open.get() && !egui::Popup::is_any_open(&ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut action = SettingsAction::None;
         let size = ui.available_size();
         let body_h = (size.y - self.bar_h).max(120.0);
