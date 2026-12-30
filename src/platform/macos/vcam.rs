@@ -109,13 +109,25 @@ fn uid(device: u32) -> Option<String> {
     ok.then(|| unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().to_string())
 }
 
-/// The Cutaway camera's device and sink stream, if it's installed.
-fn find() -> Option<(u32, u32)> {
+/// Which way a stream says it goes. Apple doesn't say what a camera
+/// extension's sink answers, so this only goes in the log.
+fn direction(stream: u32) -> Option<u32> {
+    get::<u32>(stream, fourcc(b"sdir")).first().copied()
+}
+
+/// The Cutaway camera's device and its streams, if it's installed.
+fn streams() -> Option<(u32, Vec<u32>)> {
     let devices: Vec<u32> = get(SYSTEM_OBJECT, fourcc(b"dev#"));
     let device = devices.into_iter().find(|d| uid(*d).is_some_and(|u| u.eq_ignore_ascii_case(DEVICE_UID)))?;
-    let streams: Vec<u32> = get(device, fourcc(b"stm#"));
-    // The sink is the stream that takes input (direction 1); else the second.
-    let sink = streams.iter().copied().find(|s| get::<u32>(*s, fourcc(b"sdir")).first() == Some(&1)).or_else(|| streams.get(1).copied())?;
+    Some((device, get(device, fourcc(b"stm#"))))
+}
+
+/// The Cutaway camera's device and sink stream, if it's installed.
+fn find() -> Option<(u32, u32)> {
+    let (device, streams) = streams()?;
+    // The extension adds the stream video apps watch, then the sink, so the
+    // sink is the second (OBS relies on the same order).
+    let sink = streams.get(1).copied().or_else(|| streams.iter().copied().find(|s| direction(*s) == Some(1)))?;
     Some((device, sink))
 }
 
@@ -187,6 +199,10 @@ unsafe extern "C-unwind" fn altered(_stream: u32, _token: *mut c_void, _refcon: 
 
 fn open_sink() -> Result<Sink> {
     let (device, stream) = find().ok_or_else(|| anyhow!("the Cutaway camera isn't installed (Record & stream › Screens & virtual camera › Install)"))?;
+    if let Some((_, all)) = streams() {
+        let listed: Vec<String> = all.iter().map(|s| format!("{s} (direction {})", direction(*s).map_or("unknown".into(), |d| d.to_string()))).collect();
+        crate::logging::note(&format!("virtual camera: sending to stream {stream} of {}", listed.join(", ")));
+    }
     let mut queue: *mut c_void = std::ptr::null_mut();
     let st = unsafe { CMIOStreamCopyBufferQueue(stream, Some(altered), std::ptr::null_mut(), &mut queue) };
     if st != 0 || queue.is_null() {
