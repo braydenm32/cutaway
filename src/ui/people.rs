@@ -17,6 +17,17 @@ enum RowEdit {
     Who(usize, String, String),
 }
 
+/// The two gaps between a row's three boxes, and one before the scroll bar.
+const NAME_GAPS: f32 = 28.0;
+
+/// How wide the page's boxes are (a camera's name, who's in it, their role)
+/// with this much room: they share what's spare, up to long names' needs.
+fn name_widths(room: f32) -> [f32; 3] {
+    const LEAST: [f32; 3] = [160.0, 200.0, 170.0];
+    let more = ((room - NAME_GAPS) / LEAST.iter().sum::<f32>()).clamp(1.0, 1.7);
+    LEAST.map(|w| (w * more).floor())
+}
+
 impl App {
     /// The sources people can be in (not media players).
     pub(super) fn people_sources(&self) -> Vec<usize> {
@@ -45,7 +56,7 @@ impl App {
             rows.extend(self.player_sources());
         }
         let busy = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
-        let (name_w, who_w, role_w) = if wide { (160.0, 200.0, 170.0) } else { (110.0, 130.0, 110.0) };
+        let [name_w, who_w, role_w] = if wide { name_widths(ui.available_width()) } else { [110.0, 130.0, 110.0] };
         let mut edit = None;
         for (n, &i) in rows.iter().enumerate().take(max) {
             let s = &self.cfg.sources[i];
@@ -155,7 +166,8 @@ impl App {
         let rows = self.people_sources();
         let named = rows.iter().filter(|&&i| !self.cfg.sources[i].person.trim().is_empty()).count();
         egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 44.0).show(ui, |ui| {
-            ui.set_max_width(760.0);
+            let widths = name_widths(ui.available_width());
+            ui.set_max_width(760.0_f32.max(widths.iter().sum::<f32>() + NAME_GAPS));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Who's in each picture").size(TEXT_HEADING).color(TEXT_STRONG()));
@@ -181,7 +193,7 @@ impl App {
                 ui.add_space(8.0);
             }
             ui.horizontal(|ui| {
-                for (t, w) in [("CAMERA", 160.0), ("WHO'S IN IT", 200.0), ("ROLE OR HANDLE", 170.0)] {
+                for (t, w) in [("CAMERA", widths[0]), ("WHO'S IN IT", widths[1]), ("ROLE OR HANDLE", widths[2])] {
                     ui.allocate_ui_with_layout(vec2(w, 16.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.set_min_width(w);
                         ui.label(RichText::new(t).size(TEXT_SMALL).color(TEXT_DIM()));
@@ -228,5 +240,24 @@ impl App {
             let text = if typing { "Saves when you press Enter or click elsewhere" } else { "✓ Changes save as you make them" };
             ui.label(RichText::new(text).color(TEXT_DIM()));
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{name_widths, NAME_GAPS};
+
+    /// The name boxes use the page's spare width, up to a limit, and are
+    /// never wider than the page.
+    #[test]
+    fn name_boxes_share_the_spare_width() {
+        assert_eq!(name_widths(400.0), [160.0, 200.0, 170.0]);
+        assert_eq!(name_widths(3000.0), [272.0, 340.0, 289.0]);
+        for room in [558.0, 700.0, 888.0, 1168.0, 1800.0] {
+            let w = name_widths(room);
+            assert!(w.iter().sum::<f32>() + NAME_GAPS <= room, "{room}: {w:?}");
+        }
+        // "Guest, author of The Long Way Home" is about 230 wide with its margins.
+        assert!(name_widths(888.0)[2] > 240.0);
     }
 }
