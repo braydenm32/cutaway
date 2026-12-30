@@ -63,7 +63,7 @@ async function open(file, show, opts = {}) {
     async createOffer() { return {}; }
     async setLocalDescription() { this.localDescription = { sdp: "offer" }; }
     async setRemoteDescription() { later(() => this.becomes("connected"), 50); }
-    async getStats() { return new Map(); }
+    async getStats() { return new Map(b.stats || []); }
     close() { this.connectionState = "closed"; }
     becomes(s) { if (this.connectionState !== "closed") { this.connectionState = s; this.onconnectionstatechange && this.onconnectionstatechange(); } }
   }
@@ -253,6 +253,61 @@ const tests = {
     await b.press("camoff");
     await b.run(100);
     is("on again", voice(), false);
+  },
+
+  async "with the camera off nothing's said about a slow upload"() {
+    // (The browser goes on saying the picture was held back.)
+    const show = aShow(), b = await onTheShow(show);
+    b.stats = [["v", { type: "outbound-rtp", kind: "video", qualityLimitationReason: "bandwidth", packetsSent: 0, bytesSent: 0 }]];
+    const limited = async () => { await b.run(2500); return b.posts.filter((p) => p.what === "stats").pop().body.limited; };
+    is("camera on", await limited(), "bandwidth");
+    await b.press("camoff");
+    is("camera off", await limited(), "none");
+    await b.press("camoff");
+    is("on again", await limited(), "bandwidth");
+  },
+
+  async "a phone that can't get back stops after ten minutes"() {
+    const show = aShow(), b = await open("phone.html", show);
+    is("sending", [b.count("offer"), b.els.state.textContent], [1, "● Sending"]);
+    show.unreachable = true;
+    b.pc().becomes("failed");
+    await b.run(9 * 60000);
+    is("still trying", [b.els.state.textContent, b.live()], ["Reconnecting…", 1]);
+    await b.run(2 * 60000);
+    is("stopped, camera and all", [b.els.state.textContent, b.live(), b.els.go.textContent, /10 minutes/.test(b.els.msg.textContent)], ["Not connected", 0, "Start", true]);
+    show.unreachable = false;
+    const { length } = b.posts;
+    await b.run(30 * 60000);
+    is("nothing more by itself", [b.posts.length, b.live()], [length, 0]);
+    await b.press("go");
+    await b.run(3000);
+    is("Start puts it back", [b.els.state.textContent, b.live(), b.els.go.textContent], ["● Sending", 1, "Stop"]);
+    // One that never got through stops too.
+    const c = await open("phone.html", { ...aShow(), offer: () => [503, { error: "busy" }] });
+    await c.run(11 * 60000);
+    is("never through", [c.live(), c.els.go.textContent], [0, "Start"]);
+  },
+
+  async "a phone asleep for hours doesn't join when it wakes"() {
+    for (const wakes of ["the connection still looks alive", "it's seen to have dropped"]) {
+      const show = aShow(), b = await open("phone.html", show);
+      b.asleep(3 * 3600000);
+      show.you = "gone";
+      if (wakes !== "the connection still looks alive") b.pc().becomes("disconnected");
+      await b.run(60000);
+      is(wakes, [b.count("offer"), b.live(), b.els.go.textContent], [1, 0, "Start"]);
+    }
+    // Asleep for a few minutes, or still on when it wakes: it carries on.
+    for (const [ms, you] of [[5 * 60000, "gone"], [3 * 3600000, "on"]]) {
+      const show = aShow(), b = await open("phone.html", show), { offer } = show;
+      b.asleep(ms);
+      show.you = you;
+      show.offer = (o) => { show.you = "on"; return offer(o); };
+      await b.run(20000);
+      if (you === "on") { b.pc().becomes("failed"); await b.run(5000); }
+      is("back after " + ms, [b.count("offer"), b.els.state.textContent, b.live()], [2, "● Sending", 1]);
+    }
   },
 
   async "a link without https says so"() {

@@ -18,7 +18,7 @@
 //!
 //! A button that sends 1 when pressed and 0 when released works for
 //! everything: momentary commands (scene, take, marker...) ignore the 0, and
-//! a sound pad set to "while held" stops on it.
+//! a sound pad set to "while held" and a camera that's moving stop on it.
 
 use super::state::{clock, ShowState};
 use super::{fader_db, Action, PadCmd, Request};
@@ -205,6 +205,8 @@ pub fn command_for(m: &Message) -> Option<Result<Action, String>> {
         "pad" | "sound" if !target.is_empty() && number.is_some() && !target.join(":").rsplit_once(':').is_some_and(|(_, word)| PadCmd::parse(word).is_some()) => {
             format!("pad:{}:{}", target.join(":"), if number.unwrap_or(0.0) >= 0.5 { "press" } else { "release" })
         }
+        // A camera moves while the button's down.
+        "ptz" if !target.is_empty() && number.is_some_and(|n| n < 0.5) => return super::shortcuts::release_of(&format!("ptz:{}", target.join(":"))).map(Ok),
         v => {
             // Momentary: a press (or no value) runs it, a release doesn't.
             if target.is_empty() {
@@ -236,8 +238,9 @@ pub fn state_messages(s: &ShowState) -> Vec<Message> {
         msg("/cutaway/live".into(), f(s.live)),
         msg("/cutaway/auto".into(), f(s.auto)),
         msg("/cutaway/captions".into(), f(s.captions)),
-        // (Each address's own button lights: black, or not.)
-        msg("/cutaway/ftb".into(), f(s.black)),
+        // (Each address's own button lights: black, or not. Never the plain
+        // address, which switches over: a controller that repeats what it
+        // hears would bring the picture straight back up.)
         msg("/cutaway/ftb/on".into(), f(s.black)),
         msg("/cutaway/ftb/off".into(), f(!s.black)),
         msg("/cutaway/transition".into(), Arg::Str(s.transition.clone())),
@@ -468,12 +471,32 @@ mod tests {
         assert_eq!(cmd("/cutaway/ftb", one()), Some(Action::Ftb(Toggle::Toggle)));
         assert_eq!(cmd("/cutaway/ftb", zero()), None);
         assert_eq!(cmd("/cutaway/ftb", vec![]), Some(Action::Ftb(Toggle::Toggle)));
-        // Whether it's black goes back.
+        // Whether it's black goes back, on those two only.
         let says = |black: bool, addr: &str| state_messages(&ShowState { black, ..Default::default() }).into_iter().find(|m| m.addr == addr).map(|m| m.args);
-        for (addr, when) in [("/cutaway/ftb", true), ("/cutaway/ftb/on", true), ("/cutaway/ftb/off", false)] {
+        for (addr, when) in [("/cutaway/ftb/on", true), ("/cutaway/ftb/off", false)] {
             assert_eq!(says(when, addr), Some(one()), "{addr}");
             assert_eq!(says(!when, addr), Some(zero()), "{addr}");
         }
+        assert_eq!((says(true, "/cutaway/ftb"), says(false, "/cutaway/ftb")), (None, None));
+        // A controller that sends all it hears straight back changes nothing.
+        for black in [true, false] {
+            for m in state_messages(&ShowState { black, ..Default::default() }).iter().filter(|m| m.addr.contains("ftb")) {
+                let back = command_for(m).map(Result::unwrap);
+                assert!(back.is_none() || back == Some(Action::Ftb(if black { Toggle::On } else { Toggle::Off })), "{m:?} did {back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_camera_moved_over_osc_stops_when_the_button_is_let_go() {
+        let ptz = |c: &str| Action::parse(c).ok();
+        assert_eq!(cmd("/cutaway/ptz/Cam 2/left", vec![Arg::Float(1.0)]), ptz("ptz:Cam 2:left"));
+        assert_eq!(cmd("/cutaway/ptz/Cam 2/left", vec![Arg::Float(0.0)]), ptz("ptz:Cam 2:stop"));
+        assert_eq!(cmd("/cutaway/ptz/2/in/0.5", vec![Arg::Int(0)]), ptz("ptz:2:stop"));
+        // A preset and home are one press.
+        assert_eq!(cmd("/cutaway/ptz/2/preset/1", vec![Arg::Int(0)]), None);
+        assert_eq!(cmd("/cutaway/ptz/2/home", vec![Arg::Int(0)]), None);
+        assert_eq!(cmd("/cutaway/ptz/2/preset/1", vec![Arg::Int(1)]), ptz("ptz:2:preset:1"));
     }
 
     #[test]

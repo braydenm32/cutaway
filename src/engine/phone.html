@@ -58,6 +58,13 @@ const page = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => 'abcdefg
 let been = false;
 let info = { iceServers: [] }, stream = null, pc = null, connNo = null, wanted = true, retry = null, lock = null, facing = 'environment';
 
+// `heard`: when it was last known to be sending, by the clock on the wall,
+// which goes on while a phone sleeps. After ten minutes without, it stops
+// trying: a phone left in a drawer mustn't join a later show by itself.
+let heard = 0;
+const GIVE_UP = 10 * 60 * 1000;
+const tooLong = () => Date.now() - heard > GIVE_UP;
+
 const me = () => '?page=' + page + (connNo === null ? '' : '&conn=' + connNo);
 const leaveUrl = () => base + '/leave' + me();
 function say(t) { $('msg').textContent = t || ''; }
@@ -89,6 +96,7 @@ async function load() {
   let h264 = true;
   try { h264 = RTCRtpSender.getCapabilities('video').codecs.some(c => c.mimeType.toLowerCase() === 'video/h264'); } catch (e) {}
   if (!h264) { cantSend(); return; }
+  heard = Date.now();
   connect();
 }
 
@@ -148,6 +156,7 @@ function tune(sender) {
 async function connect() {
   clearTimeout(retry);
   if (!wanted || !stream) return;
+  if (tooLong()) { giveUp(); return; }
   if (pc) { try { pc.close(); } catch (e) {} pc = null; }
   connNo = null;
   pill(been ? 'Reconnecting…' : 'Connecting…', been ? 'warn' : '');
@@ -171,7 +180,7 @@ async function connect() {
     if (pc !== mine) return;
     const s = mine.connectionState;
     showAir();
-    if (s === 'connected') { say(''); tune(tr.sender); keepAwake(); }
+    if (s === 'connected') { heard = Date.now(); say(''); tune(tr.sender); keepAwake(); }
     if (s === 'disconnected') { pill('Reconnecting…', 'warn'); clearTimeout(retry); retry = setTimeout(() => { if (pc === mine && mine.connectionState !== 'connected') connect(); }, 5000); }
     if (s === 'failed') { pill('Reconnecting…', 'warn'); clearTimeout(retry); retry = setTimeout(connect, 2000); }
   };
@@ -221,6 +230,19 @@ function putOff(why) {
   $('bar').classList.remove('hide'); $('top').classList.remove('hide');
 }
 
+// Nothing from Cutaway for ten minutes: the camera goes off, and it's their
+// press that starts it again.
+function giveUp() {
+  stop();
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; $('view').srcObject = null; }
+  notYet();
+  orientation();
+  pill('Not connected', 'warn');
+  say('This phone couldn\'t get through to Cutaway for 10 minutes, so it has stopped trying and turned its camera off. Press Start to use it again.');
+  clearTimeout(hideAt);
+  $('bar').classList.remove('hide'); $('top').classList.remove('hide');
+}
+
 function wasPutOff() { try { return sessionStorage.getItem('cutaway_off_' + id); } catch (e) { return null; } }
 
 // The red light: whether this phone's picture is in the program. The show
@@ -243,6 +265,7 @@ function showAir() {
           const s = await r.json();
           // (Not about a connection that's been replaced meanwhile.)
           if (no === connNo && (s.you === 'taken' || s.you === 'hungup')) { putOff(s.you); continue; }
+          if (no === connNo && s.you === 'on') heard = Date.now();
           if (no === connNo && s.you === 'gone') { pill('Reconnecting…', 'warn'); connect(); continue; }
           if (s.seen !== airSeen || s.waitedMs > 1000) rest = 0;
           airSeen = s.seen;
@@ -261,6 +284,9 @@ let linkPrev = null, linkSaid = false;
 setInterval(async () => {
   const mine = pc;
   if (!mine || mine.connectionState !== 'connected') return;
+  // (After a long sleep it still looks connected for a moment: then only
+  // Cutaway can say that it is, in its answer about the red light.)
+  if (!tooLong()) heard = Date.now();
   try {
     const rep = await mine.getStats();
     let out = null, remote = null, pair = null;
@@ -322,7 +348,7 @@ $('go').onclick = () => {
   if (wanted) { stop(); return; }
   try { sessionStorage.removeItem('cutaway_off_' + id); } catch (e) {}
   wanted = true; say(''); $('go').textContent = 'Stop'; $('go').className = 'stop';
-  (stream && stream.getVideoTracks()[0].readyState === 'live' ? Promise.resolve() : openCamera().then(listCameras)).then(connect).catch(e => say(e.message));
+  (stream && stream.getVideoTracks()[0].readyState === 'live' ? Promise.resolve() : openCamera().then(listCameras)).then(() => { heard = Date.now(); connect(); }).catch(e => say(e.message));
 };
 $('cam').onchange = () => openCamera().catch(e => say(e.message));
 $('flip').onclick = () => {

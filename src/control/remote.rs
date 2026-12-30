@@ -1119,6 +1119,19 @@ mod tests {
         assert!(gone.contains("style.background"), "{gone}");
     }
 
+    /// As on the desk: an error is an orange red, never the red of on air.
+    #[test]
+    fn errors_on_the_phone_arent_in_the_on_air_red() {
+        let hex = |c: eframe::egui::Color32| format!("--error:#{:02x}{:02x}{:02x};", c.r(), c.g(), c.b());
+        let (dark, light) = PAGE.split_once("@media (prefers-color-scheme: light)").unwrap();
+        assert!(dark.contains(&hex(crate::ui::theme::DARK.error)));
+        assert!(light.contains(&hex(crate::ui::theme::LIGHT.error)));
+        for what in [".failtext {", ".d-failed::before {", ".segline .over {", ".segment .big.over {"] {
+            let line = PAGE.lines().find(|l| l.contains(what)).unwrap();
+            assert!(line.split(what).nth(1).unwrap().trim_start().starts_with("color:var(--error);"), "{line}");
+        }
+    }
+
     #[test]
     fn a_page_from_another_site_cant_guess_or_lock_out() {
         let (tx, _rx) = crossbeam_channel::unbounded::<Request>();

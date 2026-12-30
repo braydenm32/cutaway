@@ -273,7 +273,7 @@ impl SettingsUi {
             self.draft.keys.custom.push(CustomKey::default());
             self.key_capture = Some(KeyCapture::Custom(self.draft.keys.custom.len() - 1));
         }
-        hint(ui, "A key you pick here wins over a built-in one on the same key. Sound pads and \"Talkback (while held)\" set here work while the key is held.");
+        hint(ui, "A key you pick here wins over a built-in one on the same key. Sound pads, \"Talkback (while held)\" and camera moves (ptz:Cam 2:left) set here work while the key is held.");
 
         subtitle(ui, "Always");
         let rows: Vec<(&str, &str)> = vec![

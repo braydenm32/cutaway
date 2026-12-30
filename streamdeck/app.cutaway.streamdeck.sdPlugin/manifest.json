@@ -79,8 +79,14 @@
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Preview on",
+					"Image": "imgs/actions/preview/key"
+				},
+				{
+					"Name": "Preview off",
 					"Image": "imgs/actions/preview/key"
 				}
 			]
@@ -121,8 +127,14 @@
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Start recording",
+					"Image": "imgs/actions/record/key"
+				},
+				{
+					"Name": "Stop recording",
 					"Image": "imgs/actions/record/key"
 				}
 			]
@@ -135,8 +147,14 @@
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Go live",
+					"Image": "imgs/actions/live/key"
+				},
+				{
+					"Name": "End stream",
 					"Image": "imgs/actions/live/key"
 				}
 			]
@@ -163,8 +181,14 @@
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Show",
+					"Image": "imgs/actions/graphic/key"
+				},
+				{
+					"Name": "Hide",
 					"Image": "imgs/actions/graphic/key"
 				}
 			]
@@ -178,8 +202,14 @@
 				"Keypad",
 				"Encoder"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Turn on",
+					"Image": "imgs/actions/audio/key"
+				},
+				{
+					"Name": "Turn off",
 					"Image": "imgs/actions/audio/key"
 				}
 			],
@@ -201,8 +231,14 @@
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Turn on",
+					"Image": "imgs/actions/auto/key"
+				},
+				{
+					"Name": "Turn off",
 					"Image": "imgs/actions/auto/key"
 				}
 			]
@@ -215,8 +251,14 @@
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Turn on",
+					"Image": "imgs/actions/captions/key"
+				},
+				{
+					"Name": "Turn off",
 					"Image": "imgs/actions/captions/key"
 				}
 			]
@@ -229,8 +271,14 @@
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Turn on",
+					"Image": "imgs/actions/vcam/key"
+				},
+				{
+					"Name": "Turn off",
 					"Image": "imgs/actions/vcam/key"
 				}
 			]
@@ -285,8 +333,14 @@
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Turn on",
+					"Image": "imgs/actions/talkback/key"
+				},
+				{
+					"Name": "Turn off",
 					"Image": "imgs/actions/talkback/key"
 				}
 			]
@@ -355,8 +409,14 @@
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Fade back up",
+					"Image": "imgs/actions/ftb/key"
+				},
+				{
+					"Name": "Fade to black",
 					"Image": "imgs/actions/ftb/key"
 				}
 			]

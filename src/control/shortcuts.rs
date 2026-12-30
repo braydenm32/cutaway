@@ -422,12 +422,13 @@ impl Keymap {
     }
 }
 
-/// A command that's held, like a sound pad: press on the way down, let go
-/// on the way up.
+/// A command that's held, like a sound pad or moving a camera: press on the
+/// way down, let go on the way up.
 pub fn release_of(command: &str) -> Option<Action> {
     match Action::parse(command).ok()? {
         Action::Pad(t, super::PadCmd::Press) => Some(Action::Pad(t, super::PadCmd::Release)),
         Action::Talkback(super::Toggle::On) => Some(Action::Talkback(super::Toggle::Off)),
+        Action::Ptz(t, super::PtzCmd::Drive { .. } | super::PtzCmd::Zoom(_)) => Some(Action::Ptz(t, super::PtzCmd::Stop)),
         _ => None,
     }
 }
@@ -644,6 +645,18 @@ mod tests {
     fn held_commands_let_go() {
         assert_eq!(release_of("pad:Applause"), Some(Action::Pad(crate::control::Target::Name("Applause".into()), crate::control::PadCmd::Release)));
         assert_eq!(release_of("record"), None);
+        assert_eq!(release_of("talkback:on"), Action::parse("talkback:off").ok());
+        // A camera moves for as long as the key is down.
+        for way in ["left:0.5", "right", "up", "down:0.2", "in", "out:1", "zoomin"] {
+            for cam in ["Cam 2", "#2"] {
+                assert_eq!(release_of(&format!("ptz:{cam}:{way}")), Action::parse(&format!("ptz:{cam}:stop")).ok(), "{cam} {way}");
+            }
+        }
+        // These do one thing on the press, or go on until they're told: letting go is nothing.
+        for once in ["ptz:Cam 2:preset:1", "ptz:Cam 2:store:1", "ptz:Cam 2:home", "ptz:Cam 2:stop", "pad:1:play", "pad:1:stop", "talkback", "talkback:off", "syrinscape:1", "replay", "macro:1", "gain:Mic:-6"] {
+            assert!(Action::parse(once).is_ok(), "{once}");
+            assert_eq!(release_of(once), None, "{once}");
+        }
     }
 
     #[test]

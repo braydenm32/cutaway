@@ -772,7 +772,9 @@ async function sendStats(conn, part) {
       if (s.type === 'remote-inbound-rtp' && s.kind === 'video') remote = s;
       if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s;
     });
-    const st = { limited: out ? (out.qualityLimitationReason || 'none') : 'none', camera: part ? false : !!(have.cam && !camOff) };
+    // (With the camera off there's no picture for the upload to be too slow for.)
+    const camera = !part && !!(have.cam && !camOff);
+    const st = { limited: out && (part || camera) ? (out.qualityLimitationReason || 'none') : 'none', camera };
     // (With the camera off too, the show puts their name up.)
     if (!part) st.voice = !have.cam || camOff;
     if (out && out.framesPerSecond != null) st.fps = out.framesPerSecond;

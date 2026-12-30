@@ -84,7 +84,7 @@
   <div data-for="media">
     <div class="row"><label for="player">Player</label><div class="field"><select id="player" data-setting="player" data-list="players"></select></div></div>
     <div class="row"><label for="button">Button</label><div class="field"><select id="button" data-setting="button">
-      <option value="toggle">Play / pause</option><option value="next">Next</option><option value="restart">From the start</option><option value="previous">Previous</option>
+      <option value="toggle">Play / pause</option><option value="pause">Pause</option><option value="next">Next</option><option value="restart">From the start</option><option value="previous">Previous</option>
     </select></div></div>
   </div>
   <div data-for="pad">
@@ -100,7 +100,7 @@
       <option value="hold">Talk while held</option>
       <option value="toggle">Press on, press off</option>
     </select></div></div>
-    <div class="hint">Your talkback mic goes to the presenters' headphones and guests, never the recording or stream (Sound › Headphones &amp; talkback). In a Multi Action it turns on, and off the next time.</div>
+    <div class="hint">Your talkback mic goes to the presenters' headphones and guests, never the recording or stream (Sound › Headphones &amp; talkback).</div>
   </div>
   <div data-for="clip">
     <div class="row"><label for="cseconds">Length</label><div class="field"><input type="text" id="cseconds" data-setting="seconds" placeholder="as set in Cutaway (e.g. 30)"></div></div>
@@ -124,7 +124,7 @@
       <option value="source">Show them full screen</option>
       <option value="preview">Put them in preview</option>
     </select></div></div>
-    <div class="hint">Keeps to this guest when others come and go. Green when they're on, with the name they gave; the border shows the tally.</div>
+    <div class="hint">Pick a guest by name and the key keeps to them when others come and go. Until you do, it goes by the place in the list. Green when they're on, with the name they gave; the border shows the tally.</div>
   </div>
   <div data-for="ftb">
     <div class="hint">Fades the program's picture and sound to black, and back up (Scenes › Switching sets how long). Black with an amber edge while it's faded out.</div>
@@ -152,7 +152,7 @@
   </div>
   <div data-for="prompter">
     <div class="row"><label for="prbutton">Button</label><div class="field"><select id="prbutton" data-setting="button">
-      <option value="toggle">Roll / pause</option><option value="faster">Faster</option><option value="slower">Slower</option><option value="back">Back a paragraph</option><option value="forward">Forward a paragraph</option><option value="top">Back to the top</option>
+      <option value="toggle">Roll / pause</option><option value="pause">Pause</option><option value="faster">Faster</option><option value="slower">Slower</option><option value="back">Back a paragraph</option><option value="forward">Forward a paragraph</option><option value="top">Back to the top</option>
     </select></div></div>
   </div>
   <div data-for="comment">
@@ -166,6 +166,9 @@
     <div class="row"><label for="clabel">Label</label><div class="field"><input type="text" id="clabel" data-setting="label" placeholder="shown on the key"></div></div>
     <div class="hint">Examples: <code>scene:Interview</code>, <code>cut:3</code>, <code>graphic:Logo:on</code>, <code>mute:Guest</code>, <code>gain:Mic:-6</code>, <code>media:Clips:next</code>, <code>marker:Applause</code>, <code>pads:stop</code>, <code>rundown:3</code>. The full list is in Cutaway's manual, under Remote control: Every command.</div>
   </div>
+
+  <div class="hint" id="in-multi">In a Multi Action, choose what this step does from the list beside its title. It does that every time, and needs no hold.</div>
+  <div class="hint" id="only-starts">In a Multi Action, a button that both starts and stops only starts.</div>
 
   <!-- Connection (shared by every key). -->
   <h4>Cutaway</h4>
@@ -210,37 +213,38 @@
     });
   }
 
-  // A Guest key is for a person, not a place in the list: each choice is the
-  // spot's mark (its place only with a Cutaway too old to give one).
+  // A Guest key is for a person: each name is the spot's mark. The choice at
+  // the top is a place in the list instead: all that a key has from before
+  // names could be picked, or before one has been.
   function fillGuests(sel, items) {
-    items.forEach((g, i) => {
+    const add = (value, text) => {
       const o = document.createElement("option");
-      o.value = g.id || String(i + 1);
-      o.textContent = g.name;
+      o.value = value;
+      o.textContent = text;
       sel.appendChild(o);
-    });
-    const now = lists && lists.guest;
-    const want = now ? now.id || String(items.findIndex((g) => g.name === now.name) + 1) : "";
-    if (!now) {
-      const o = document.createElement("option");
-      o.value = "";
-      const name = settings.guestName || (settings.guest ? `Guest ${settings.guest}` : "");
-      o.textContent = lists && lists.connected ? (name ? `${name} (not in Cutaway now)` : "No guests in Cutaway yet") : name || "…";
-      sel.appendChild(o);
-    }
+      return value;
+    };
+    const now = lists && lists.guest, on = lists && lists.connected;
+    const named = settings.guestId || settings.guestName;
+    let want;
+    if (!named) want = add("", (settings.guest ? `Number ${settings.guest} in the list` : "The first guest") + (now ? ` (now ${now.name})` : on ? " (nobody now)" : ""));
+    items.forEach((g) => add(g.id ? "id " + g.id : "place " + g.place, g.name));
+    if (named && now) want = now.id ? "id " + now.id : "place " + now.place;
+    if (named && !now) want = add("", (settings.guestName || "Guest") + (on ? " (not in Cutaway now)" : ""));
     sel.value = want;
   }
 
   function chooseGuest(sel) {
-    if (!sel.value) return;
-    const g = ((lists && lists.guests) || []).find((x) => x.id && x.id === sel.value);
+    const g = ((lists && lists.guests) || []).find((x) => sel.value === (x.id ? "id " + x.id : "place " + x.place));
+    if (!g) return;
+    delete settings.guest;
     delete settings.guestId;
     delete settings.guestName;
-    delete settings.guestShow;
-    delete settings.guest;
-    if (g) Object.assign(settings, { guestId: g.id, guestName: g.name, guestShow: lists.show });
-    else settings.guest = sel.value;
-    if (lists) lists.guest = g || { id: "", name: sel.selectedOptions[0].textContent };
+    // (A Cutaway too old to say who's who: its place is all there is.)
+    if (g.id) Object.assign(settings, { guestId: g.id, guestName: g.name });
+    else settings.guest = g.place;
+    lists.guest = g;
+    fillLists();
   }
 
   function showSettings() {
@@ -251,6 +255,8 @@
       if (el.type === "checkbox") el.checked = v === undefined ? el.dataset.default === "true" : !!v;
       else if (v !== undefined) el.value = v;
     });
+    document.getElementById("in-multi").hidden = !["record", "live", "ftb", "audio", "talkback", "graphic", "preview", "auto", "captions", "vcam"].includes(kind());
+    document.getElementById("only-starts").hidden = !["pad", "media", "timer", "prompter", "comment", "replay"].includes(kind());
     fillLists();
   }
 

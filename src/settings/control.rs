@@ -279,7 +279,7 @@ impl SettingsUi {
                         ui.label(RichText::new(what).size(TEXT_BODY).color(TEXT_DIM()));
                     });
                 }
-                hint(ui, "State goes back to the address above whenever it changes: /cutaway/scene/N and /cutaway/preview/N (1 or 0), /cutaway/record, /cutaway/live, /cutaway/graphic/N, /cutaway/audio/N, /cutaway/level/N (0–1), /cutaway/tally/N, /cutaway/ftb and more (see the manual: Remote control, Stream Deck, OSC and MIDI).");
+                hint(ui, "State goes back to the address above whenever it changes: /cutaway/scene/N and /cutaway/preview/N (1 or 0), /cutaway/record, /cutaway/live, /cutaway/graphic/N, /cutaway/audio/N, /cutaway/level/N (0–1), /cutaway/tally/N, /cutaway/ftb/on and /cutaway/ftb/off, and more (see the manual: Remote control, Stream Deck, OSC and MIDI).");
             }
         });
         if !midi::available() {
@@ -353,7 +353,7 @@ impl SettingsUi {
                 m.mappings.push(MidiMapping::default());
                 self.learning = Some(m.mappings.len() - 1);
             }
-            hint(ui, "Press Learn, then the pad, key or fader. Faders (CC messages) can set an input's level. Choose what it does from the list, or type a command.");
+            hint(ui, "Press Learn, then the pad, key or fader. Faders (CC messages) can set an input's level. Choose what it does from the list, or type a command. A camera move, talkback:on and a \"while held\" sound pad stop when you let go.");
             if self.learning.is_some() {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             }
