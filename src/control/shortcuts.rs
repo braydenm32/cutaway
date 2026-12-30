@@ -150,6 +150,13 @@ pub fn numbered_combo(combo: KeyCombo, physical: Option<Key>) -> KeyCombo {
     }
 }
 
+/// What a held key is remembered by, so letting it go is noticed: its place
+/// on the keyboard, not what it types, which changes if Shift is let go
+/// first (Shift+/ goes down as "?" and comes up as "/").
+pub fn held_place(key: Key, physical: Option<Key>) -> Key {
+    physical.unwrap_or(key)
+}
+
 /// Keys egui names after the symbol they type.
 fn is_symbol(key: Key) -> bool {
     use Key::*;
@@ -567,6 +574,15 @@ mod tests {
         assert_eq!(map.find(KeyCombo::plain(Key::M)), Some(&Binding::Builtin(Builtin::Marker)));
         assert_eq!(map.find(KeyCombo::parse("Cmd+R").unwrap()), Some(&Binding::Builtin(Builtin::Record)));
         assert_eq!(map.find(KeyCombo::parse("Shift+N").unwrap()), Some(&Binding::Builtin(Builtin::PreviousSegment)));
+    #[test]
+    fn a_held_key_is_let_go_even_if_shift_went_first() {
+        // Down with Shift ("?"), Shift let go, then up ("/").
+        assert_eq!(held_place(Key::Questionmark, Some(Key::Slash)), held_place(Key::Slash, Some(Key::Slash)));
+        // Another key coming up lets nothing go; no place known: what it types.
+        assert_ne!(held_place(Key::Questionmark, Some(Key::Slash)), held_place(Key::Period, Some(Key::Period)));
+        assert_eq!(held_place(Key::B, None), Key::B);
+    }
+
 
         // Marker moved to Cmd+M, captions turned off, a key of your own on C.
         cfg.builtin.insert("marker".into(), "Cmd+M".into());
