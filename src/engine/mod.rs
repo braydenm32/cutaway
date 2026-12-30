@@ -501,9 +501,11 @@ pub struct Engine {
     take_monitor: Arc<Mutex<Option<health::TakeMonitor>>>,
     pub auto: Arc<autoswitch::AutoShared>,
     /// Headphone output: (device, source, tap id, running output).
-    monitor: Mutex<Option<(String, String, u64, Box<dyn sources::Running>)>>,
+    monitor: Mutex<Option<(String, String, u64, crate::platform::audio_play::Playing)>>,
     /// Extra outputs (presenters' headphones, mix-minus returns).
     outputs: Mutex<Vec<RunningOutput>>,
+    /// The headphones and outputs by name, for the health monitor.
+    playing: health::Outputs,
     /// Sound pads (played through the "pads" input strip).
     pub pads: Arc<pads::PadBank>,
     /// The last stretch of the recording, for instant clips.
@@ -550,7 +552,7 @@ struct RunningOutput {
     cfg: crate::config::AudioOutput,
     tap: u64,
     volume: Arc<AtomicU32>,
-    running: Box<dyn sources::Running>,
+    running: crate::platform::audio_play::Playing,
 }
 
 /// An output's feed: the mix it takes, without the inputs it leaves out
@@ -846,6 +848,7 @@ impl Engine {
         let rotations = Arc::new(rotation::Rotations::new());
         let take_monitor = Arc::new(Mutex::new(None));
         let lineup: SharedLineup = Arc::new(Mutex::new(Lineup { generation: 1, video: sources.iter().map(|s| s.input.clone()).collect(), audio: audio.iter().map(|a| a.input.clone()).collect() }));
+        let playing: health::Outputs = Default::default();
         {
             let mut monitor = health::HealthMonitor {
                 cfg: shared_cfg.clone(),
@@ -856,6 +859,8 @@ impl Engine {
                 last_frames: Vec::new(),
                 seen: 0,
                 silence: Default::default(),
+                outputs: playing.clone(),
+                outputs_down: Default::default(),
             };
             let w = watchdog::Watchdog {
                 lineup: lineup.clone(),
@@ -958,6 +963,7 @@ impl Engine {
             auto,
             monitor: Mutex::new(None),
             outputs: Mutex::new(Vec::new()),
+            playing,
             pads,
             clips: clips::ClipBuffer::new(),
             angles: Mutex::new(Vec::new()),
@@ -1245,6 +1251,21 @@ impl Engine {
 
     /// Start, change or stop the monitor output to match the settings.
     pub fn apply_monitor(&self, mix: &crate::config::MixConfig) {
+        self.change_monitor(mix);
+        self.watch_outputs();
+    }
+
+    /// Tell the health monitor what's playing where, to say so if one goes.
+    fn watch_outputs(&self) {
+        let mut v = Vec::new();
+        if let Some((.., running)) = self.monitor.lock_ok().as_ref() {
+            v.push(("Headphones".to_string(), running.watch()));
+        }
+        v.extend(self.outputs.lock_ok().iter().map(|o| (o.cfg.name.clone(), o.running.watch())));
+        *self.playing.lock_ok() = v;
+    }
+
+    fn change_monitor(&self, mix: &crate::config::MixConfig) {
         self.monitor_volume.store((10f32.powf(mix.monitor_volume_db.clamp(-60.0, 12.0) / 20.0)).to_bits(), Ordering::Relaxed);
         let mut m = self.monitor.lock_ok();
         let device = mix.monitor_device.trim().to_string();
@@ -1324,6 +1345,8 @@ impl Engine {
             }
         }
         *outs = keep;
+        drop(outs);
+        self.watch_outputs();
     }
 
     /// Talkback pressed or let go.
