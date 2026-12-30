@@ -4983,11 +4983,10 @@ impl App {
                 mesh.add_triangle(0, 2, 3);
                 p.add(mesh);
                 let label = if left { format!("‹ {count}") } else { format!("+{count} ›") };
-                let galley = p.layout_no_wrap(label, FontId::proportional(TEXT_STATE), Color32::WHITE);
+                let galley = p.layout_no_wrap(label, FontId::proportional(TEXT_STATE), TEXT_STRONG());
                 let size = galley.size() + vec2(14.0, 8.0);
                 let chip = if left { Rect::from_min_size(r.left_center() + vec2(2.0, -size.y / 2.0), size) } else { Rect::from_min_size(r.right_center() - vec2(size.x + 2.0, size.y / 2.0), size) };
-                p.rect_filled(chip, size.y / 2.0, if resp.hovered() { ACCENT() } else { Color32::from_rgb(58, 64, 78) });
-                p.galley(chip.min + vec2(7.0, 4.0), galley, Color32::WHITE);
+                column::count_chip(&p, chip, galley, resp.hovered());
                 let more = if count == 1 { "1 more scene".to_string() } else { format!("{count} more scenes") };
                 if resp.on_hover_text(more).clicked() {
                     self.bank_scroll_to = Some(if left { (x - view.width() + step).max(0.0) } else { x + view.width() - step });
@@ -5950,7 +5949,7 @@ impl App {
     /// beside it, its level, ON and tags, then the two mixes. Returns the
     /// meters' height (so the column knows what the rest takes).
     fn audio_panel(&mut self, ui: &mut egui::Ui) -> Option<f32> {
-        self.audio_heading(ui);
+        let heading = self.audio_heading(ui);
         let engine = self.engine.as_ref()?;
         let (meters, loud) = {
             let st = engine.status.lock_ok();
@@ -5987,7 +5986,7 @@ impl App {
         // has left under the names, levels, ON buttons, tags and the
         // headphone line, which always fit.
         let rest = self.column.audio_rest.unwrap_or(130.0);
-        let meter_h = (ui.available_height() - rest).clamp(column::METER_MIN, 560.0);
+        let meter_h = if self.column.short { column::METER_MIN } else { (ui.available_height() - rest).clamp(column::METER_LEAST, 560.0) };
         // STREAM only once there's somewhere to stream to (as the
         // LIVE pill and the STREAM panel): otherwise it means nothing.
         let streams = live || self.cfg.streaming.destinations.iter().any(|d| d.enabled);
@@ -5997,8 +5996,12 @@ impl App {
         let gap = ui.spacing().item_spacing.x;
         let mixes_w = STRIP_LINE + if streams { 2.0 } else { 1.0 } * (MIX_STRIP + gap);
         let (strip_w, strip_gap) = strip_fit(ui.available_width() - mixes_w - gap, strips.len(), gap);
-        ui.horizontal_top(|ui| {
-          egui::ScrollArea::horizontal().id_salt("strips").max_width((ui.available_width() - mixes_w - gap).max(STRIP_MIN)).auto_shrink([true, true]).show(ui, |ui| {
+        let mut strips_area = egui::ScrollArea::horizontal().id_salt("strips").max_width((ui.available_width() - mixes_w - gap).max(STRIP_MIN)).auto_shrink([true, true]);
+        if let Some(x) = self.column.strips_to.take() {
+            strips_area = strips_area.horizontal_scroll_offset(x);
+        }
+        let strips_at = ui.horizontal_top(|ui| {
+          let shown = strips_area.show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = strip_gap;
                 for (i, (name, desc, on, reduction)) in strips.iter().enumerate() {
@@ -6147,7 +6150,10 @@ impl App {
                         }
                     });
                 }
-        });
+                (shown.inner_rect, shown.state.clamped_offset().x)
+        }).inner;
+        let inputs: Vec<(&str, bool)> = strips.iter().map(|s| (s.0.as_str(), s.2)).collect();
+        self.strips_out_of_sight(ui, heading, strips_at.0, strips_at.1, strip_w + strip_gap, &inputs);
         if set_up_phones {
             self.go("sound/phones/phones");
         }
