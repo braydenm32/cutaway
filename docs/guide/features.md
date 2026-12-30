@@ -276,8 +276,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   seconds it shows "Saving your recording" on its own screen), then carries
   on. Don't press **Shut down anyway** there. A podcast copy isn't made then;
   Mix.wav is kept.
-- **Minimised:** a scheduled start, a macro's waits, saving your changes and
-  keeping the computer awake all carry on while the window is minimised.
+- **Minimised:** a scheduled start, a macro's waits, saving your changes,
+  uploads waiting while you're live, and keeping the computer awake all
+  carry on while the window is minimised.
 - **Desk changes are kept:** fader levels, inputs on or off, the
   transition, the right-hand column and your scene edits are saved a few
   seconds after you make them, so a crash doesn't lose them.
@@ -304,6 +305,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   sound, the timeline) and how far along it is, on the Record button. Press
   Record while it's saving and the next recording starts as soon as that's
   done (the button says **then records**); press it again to call that off.
+  Switching to another show calls it off too, and says so.
 - **Recording saved:** once it's done, a card under the Record button says how
   long the recording is, how big (the files it recorded), how many markers it has
   (click them to see them in **Record & stream › Recordings**), and either ✓ All files

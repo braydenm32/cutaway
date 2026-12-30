@@ -52,8 +52,9 @@ impl App {
             return;
         }
         let old = self.engine.take();
-        // (Still waiting for the last recording to be saved: the new engine starts it.)
-        let rec_next = old.as_ref().is_some_and(|e| e.status.lock_ok().rec_next);
+        // (Record is still waiting for the last one to be saved: kept here
+        // meanwhile, where it can be called off, and then by the new engine.)
+        self.rec_waits |= old.as_ref().is_some_and(|e| std::mem::take(&mut e.status.lock_ok().rec_next));
         let saved = self.uploads.saved.clone();
         let vcam = old.as_ref().is_some_and(|e| e.virtual_camera_on()) || self.vcam_wanted;
         self.vcam_wanted = false;
@@ -73,9 +74,6 @@ impl App {
                 std::thread::sleep(Duration::from_secs_f64(secs.clamp(0.0, 30.0)));
             }
             let r = Engine::start(&cfg, waker.clone()).map_err(|e| format!("{e:#}"));
-            if let Ok(e) = &r {
-                e.status.lock_ok().rec_next = rec_next;
-            }
             if let Err(crossbeam_channel::SendError(Ok(mut e))) = tx.send(r) {
                 // Nobody waiting (closing): don't leave it running.
                 e.shutdown();
@@ -117,6 +115,10 @@ impl App {
                 if vcam {
                     self.set_virtual_camera(true);
                 }
+                if let Some(e) = self.engine.as_ref().filter(|_| std::mem::take(&mut self.rec_waits)) {
+                    e.status.lock_ok().rec_next = true;
+                    ctx.request_repaint();
+                }
             }
             Err(e) => {
                 if self.restart_again {
@@ -127,6 +129,8 @@ impl App {
                     return;
                 }
                 self.engine_error = Some(e);
+                // (Not whenever it does start: nobody would expect it then.)
+                self.call_off_record();
             }
         }
     }
@@ -198,5 +202,147 @@ impl App {
         painter.text(egui::pos2(inner.center().x, inner.bottom()), egui::Align2::CENTER_BOTTOM, format!("{what}{dots}"), egui::FontId::monospace(TEXT_BODY), slate.accent);
         ui.allocate_rect(area, egui::Sense::hover());
         ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::*;
+    use crate::engine::{compositor, guests};
+
+    /// The app without its window, as when it's minimised: only `logic`
+    /// runs. None where nothing can start (no graphics at all).
+    struct Desk {
+        app: App,
+        ctx: egui::Context,
+        frame: eframe::Frame,
+    }
+
+    impl Desk {
+        fn new(cfg: Config) -> Option<Desk> {
+            let ctx = egui::Context::default();
+            let app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), cfg, None, None);
+            let mut d = Desk { app, ctx, frame: eframe::Frame::_new_kittest() };
+            d.until("the cameras are open", |a| a.engine.is_some() || a.engine_error.is_some());
+            if let Some(e) = &d.app.engine_error {
+                eprintln!("skipping: the engine can't start here ({e})");
+                return None;
+            }
+            Some(d)
+        }
+
+        fn logic(&mut self) {
+            eframe::App::logic(&mut self.app, &self.ctx, &mut self.frame);
+        }
+
+        fn until(&mut self, what: &str, f: impl Fn(&App) -> bool) {
+            let t0 = Instant::now();
+            while !f(&self.app) {
+                assert!(t0.elapsed() < Duration::from_secs(90), "{what}: never");
+                self.logic();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn rec_next(&self) -> bool {
+            self.app.engine.as_ref().is_some_and(|e| e.status.lock_ok().rec_next)
+        }
+
+        /// Record was pressed while the last recording is being saved.
+        fn wait_to_record(&mut self) {
+            let e = self.app.engine.as_ref().unwrap();
+            let mut st = e.status.lock_ok();
+            st.rec = RecState::Finalizing { folder: PathBuf::new(), step: "Saving".into(), done: 0.5 };
+            st.rec_next = true;
+        }
+
+        fn said(&self, text: &str) -> bool {
+            self.app.toasts.iter().any(|t| t.text.contains(text))
+        }
+    }
+
+    fn a_show() -> Config {
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.sources = vec![crate::config::SourceConfig { name: "Bars".into(), device: "test:smpte".into(), width: 320, height: 180, fps: 15, ..Default::default() }];
+        cfg.output.folder = std::env::temp_dir().join(format!("cutaway-desk-{}", std::process::id()));
+        cfg.ui.check_updates = false;
+        cfg.ui.profile = "Friday".into();
+        cfg
+    }
+
+    const CALLED_OFF: &str = "The next recording won't start by itself now";
+
+    /// Record, pressed while the last recording is saved, waits through the
+    /// cameras being opened again (a setting was changed), can be called off
+    /// meanwhile, and never follows into another show.
+    #[test]
+    fn a_waiting_record_can_be_called_off_and_stays_with_its_show() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let Some(mut d) = Desk::new(a_show()) else { return };
+        let up = |a: &App| a.engine.is_some();
+
+        // Carried over: nobody called it off.
+        d.wait_to_record();
+        d.app.start_engine();
+        assert!(d.app.engine.is_none() && d.app.record_waits(), "still waiting, with the cameras closed");
+        assert_eq!(d.app.change_waiting_record(&Toggle::On), Some(true));
+        d.until("the cameras are open again", up);
+        assert!(d.rec_next() && !d.app.rec_waits, "the new one has it now");
+
+        // Called off while they open: Record or Stop, from anywhere.
+        d.wait_to_record();
+        d.app.start_engine();
+        assert_eq!(d.app.run_action(Action::Record(Toggle::Off)), Ok("Recording won't start".into()));
+        assert!(d.said(CALLED_OFF) && !d.app.record_waits());
+        assert_eq!(d.app.change_waiting_record(&Toggle::Off), None);
+        d.until("the cameras are open again", up);
+        assert!(!d.rec_next() && !d.app.record_waits());
+
+        // Another show, which has other pictures: it's called off, and said.
+        for restarts in [false, true] {
+            d.app.toasts.clear();
+            d.wait_to_record();
+            let mut other = d.app.cfg.clone();
+            other.ui.profile = format!("{} again", other.ui.profile);
+            other.program.fps += restarts as u32 * 10;
+            let ctx = d.ctx.clone();
+            d.app.apply_settings_as(other, &ctx, true).unwrap();
+            assert_eq!(d.app.engine.is_none(), restarts);
+            d.app.toast("Switched to \"Saturday\"".into(), false);
+            assert!(!d.app.record_waits() && d.said(CALLED_OFF) && d.said("Switched to"), "restarts: {restarts}");
+            d.until("the cameras are open again", up);
+            assert!(!d.rec_next());
+        }
+        // The same show changed keeps it.
+        d.wait_to_record();
+        let (same, ctx) = (d.app.cfg.clone(), d.ctx.clone());
+        d.app.apply_settings_as(same, &ctx, true).unwrap();
+        assert!(d.rec_next());
+        d.app.engine.take().unwrap().shutdown();
+    }
+
+    /// Going live from the phone, or on time, with the window minimised:
+    /// uploads wait from then on, and carry on when it ends.
+    #[test]
+    fn uploads_wait_while_live_though_the_window_is_minimised() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let mut cfg = a_show();
+        // (Nobody answers there: it's live all the same, and keeps trying.)
+        cfg.streaming.destinations = vec![crate::config::StreamDestination { name: "Nowhere".into(), service: crate::config::Service::CustomRtmp, server: format!("rtmp://127.0.0.1:{}/live", crate::util::free_tcp_port()), key: "k".into(), enabled: true, ..Default::default() }];
+        cfg.streaming.record_when_live = false;
+        let Some(mut d) = Desk::new(cfg) else { return };
+        let paused = |a: &App| a.uploads.paused.load(std::sync::atomic::Ordering::Relaxed);
+        d.logic();
+        assert!(!paused(&d.app));
+        d.app.run_action(Action::Live(Toggle::On)).unwrap();
+        assert!(d.app.engine.as_ref().unwrap().is_streaming());
+        d.logic();
+        assert!(paused(&d.app), "the stream has the connection");
+        d.app.run_action(Action::Live(Toggle::Off)).unwrap();
+        d.until("they carry on", |a| !paused(a));
+        d.app.engine.take().unwrap().shutdown();
     }
 }
