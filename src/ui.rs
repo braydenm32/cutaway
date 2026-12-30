@@ -5502,8 +5502,6 @@ impl App {
             let g = &self.cfg.graphics[i];
             self.title_edit = Some((i, g.title.clone(), g.subtitle.clone()));
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     fn title_dialog(&mut self, ctx: &egui::Context) {

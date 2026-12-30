@@ -223,8 +223,6 @@ impl App {
         if let Some(c) = cmd {
             self.act(Action::Rundown(c));
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     /// Remote guests: who's on, and their links.
@@ -387,8 +385,6 @@ impl App {
         if let Some(name) = copied {
             self.toast(format!("Copied {name}'s link: send it to them"), false);
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     /// The line under a guest to write them a note in: Enter sends it, Esc
@@ -602,8 +598,6 @@ impl App {
             }
             resp.on_hover_text("Your mic in the presenters' (and guests') ears while held — never in the recording or stream");
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     /// Keys for the extras: F1–F12 pads, B talkback, N rundown, K clip.

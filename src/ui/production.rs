@@ -162,8 +162,6 @@ impl App {
         if let Some(i) = run {
             self.act(Action::Macro(Target::Index(i)));
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     pub(super) fn run_macro(&mut self, m: Target) -> Result<String, String> {
@@ -399,8 +397,6 @@ impl App {
                 Err(e) => self.toast(e, true),
             }
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     pub(super) fn run_replay(&mut self, cmd: ReplayCmd) -> Result<String, String> {
@@ -543,8 +539,6 @@ impl App {
             Some(None) => self.hide_comment(),
             None => {}
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 }
 
@@ -744,8 +738,6 @@ impl App {
                 self.toast(e, true);
             }
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 }
 

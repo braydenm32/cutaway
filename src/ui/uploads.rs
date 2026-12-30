@@ -651,8 +651,6 @@ impl App {
         if clear_done && ui.small_button("Clear finished").clicked() {
             self.uploads.jobs.lock_ok().retain(|j| !matches!(j.state, JobState::Done | JobState::Cancelled));
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 }
 
