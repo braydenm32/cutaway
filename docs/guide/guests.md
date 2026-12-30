@@ -28,6 +28,27 @@
    click only says so, so a slip beside **Copy link** can't drop their call).
    If they reload the page they simply rejoin.
 
+- **Their ON AIR light:** a guest's page says **ON THE SHOW** in green while
+  they're connected, and a big red **ON AIR**, with a red frame round their
+  picture, while they're in the program: their camera, a close-up of it, or
+  the screen they're sharing. It turns red as soon as you take a scene with
+  them in it, and green again once they've gone from the picture or the
+  program has faded to black. It follows what's in the program whether or not
+  you're recording or live. If the page loses touch with Cutaway it says so,
+  and to act as if they're on air until it's back. A phone camera's page gets
+  the same red light, for whoever is holding it.
+
+- **Written notes:** press **✉** beside a guest in the guests panel, type a
+  line and press **Enter** (**Esc** closes the box), or click a ready-made
+  one: "On in 2 minutes", "You're muted" or "Wrap up". It pops up large on
+  that guest's page for 12 seconds, without a sound (their mic would pick it
+  up), then stays as a small line with its time until the next one. With
+  more than one guest on, tick **All guests** to send it to everyone. A note
+  can be up to 200 characters, and only the guests you send it to get it.
+  Guests can't write back. A guest who's sharing their whole screen shares
+  the note too if their guest page is showing on it, so ask them to share one
+  window instead.
+
 - **Screen share:** tick **Screen share** beside a guest's spot and apply.
   That adds a source called "*Name*'s screen", and their page gets a
   **Share screen** button. They pick the whole screen, one window or a

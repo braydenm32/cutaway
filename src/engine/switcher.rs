@@ -340,6 +340,27 @@ impl Switcher {
         st.active.as_ref().map(|a| a.to.clone()).unwrap_or_else(|| st.current.clone())
     }
 
+    /// The identities of the sources the audience can see now (a guest's ON
+    /// AIR light): the live scene's, from the moment it's taken, and those
+    /// of the scene being left until it has gone. None while faded to black.
+    pub fn on_air_now(&self) -> Vec<u64> {
+        if self.black_level() >= 0.999 {
+            return Vec::new();
+        }
+        let mut v = self.live().sources();
+        {
+            let st = self.state.lock_ok();
+            if let Some(a) = &st.active {
+                let gone = if a.mode == TransitionMode::Stinger { a.cut } else { a.dur };
+                if Instant::now().saturating_duration_since(a.start) < gone {
+                    v.extend(a.from.sources());
+                }
+            }
+        }
+        let uids = self.uids.lock_ok();
+        v.iter().filter_map(|i| uids.get(*i).copied()).collect()
+    }
+
     pub fn in_transition(&self) -> bool {
         let st = self.state.lock_ok();
         st.active.as_ref().is_some_and(|a| Instant::now().saturating_duration_since(a.start) < a.dur)
@@ -375,6 +396,31 @@ mod tests {
         assert_eq!(sw.previous().map(|s| s.name), Some(b.name.clone()));
         sw.take_stinger(b.clone(), 1_000_000_000, 500_000_000, 0);
         assert_eq!(sw.previous().map(|s| s.name), Some(a.name));
+    }
+
+    #[test]
+    fn on_air_from_the_take_until_it_has_gone() {
+        let scenes = presets(&["A".to_string(), "B".to_string()]);
+        let (a, b) = (scenes[0].clone(), scenes[1].clone());
+        let sw = Switcher::new((1280, 720), vec![16.0 / 9.0; 2], a.clone());
+        sw.set_uids(vec![70, 80]);
+        let on = || {
+            let mut v = sw.on_air_now();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(on(), vec![70]);
+        // In preview isn't on air.
+        sw.set_preview(Some(b.clone()));
+        assert_eq!(on(), vec![70]);
+        sw.take(b.clone(), TransitionMode::Mix, 1000);
+        assert_eq!(on(), vec![70, 80], "the one coming in at once, the one leaving while it's still seen");
+        std::thread::sleep(Duration::from_millis(1100));
+        assert_eq!(on(), vec![80]);
+        sw.fade_to_black(true, 0);
+        assert!(on().is_empty(), "nobody's seen while the program is black");
+        sw.fade_to_black(false, 0);
+        assert_eq!(on(), vec![80]);
     }
 
     #[test]

@@ -1304,7 +1304,7 @@ impl App {
         self.cfg.ui.clock_12h = twelve;
         self.cfg.sync_clock_format();
         if let Some(e) = &self.engine {
-            e.graphics.update(&self.cfg.graphics);
+            e.graphics.update(&self.cfg.colored_graphics());
         }
         self.cfg_dirty = true;
     }
@@ -1487,6 +1487,9 @@ impl App {
                     row(ui, format!("{}–{}", first.label(), last.label()), "Show, Sources, Scenes, Sound, Graphics, Record, More");
                 }
                 row(ui, "Esc".into(), "Back to the Show screen (when you're not typing)");
+                for (key, what) in crate::control::shortcuts::editor_keys() {
+                    row(ui, key, what);
+                }
             });
             ui.add_space(6.0);
             ui.label(RichText::new("Change these, or add your own, in More › Remote control › Shortcuts.").size(TEXT_SMALL).color(TEXT_DIM));

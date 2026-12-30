@@ -99,6 +99,7 @@ Every place a user can go and every action they can take, each with a stable id.
 - `panel.rundown`: Rundown (panels.rs:83): ◀ (142), Next/Start (145) also N / Shift+N, ■ (150), Go to ▾ (153).
 - `menu.rundown.goto`: Go to ▾ menu (panels.rs:153).
 - `panel.guests`: Guests (panels.rs:172): ✕ (244), Copy link (254).
+- `panel.guests.note`: ✉ on a guest's row: a box to write them a note, with ready-made ones.
 - `win.guest_qr`: Guest QR window (panels.rs:251/270).
 - `panel.sound`: Sound pads (panels.rs:296): click a pad, F1–F12, ■ Stop (355), Syrinscape buttons.
 - `panel.sound.talk`: TALK, hold, or B (panels.rs:419).

@@ -277,6 +277,13 @@ rules = [
 # ---- graphics ---------------------------------------------------------------------
 # Drawn above every scene. Positions and width are fractions of the picture.
 
+# The show's own colours: titles, tickers and clocks with
+# `use_show_colors = true` are drawn in them.
+[show_colors]
+text = "#ffffff"
+background = "#101820"
+accent = "#1f74e0"          # for the titles' looks below
+
 [[graphics]]
 name = "Logo"
 kind = "image"
@@ -298,7 +305,9 @@ y = 0.78
 width = 0.4
 text_color = "#ffffff"
 box_color = "#101820"
+accent_color = "#c8102e"
 box_opacity = 0.75
+look = "box"                # box | accent_bar | two_tone | bold_banner
 # font = "/Library/Fonts/YourFont.ttf"   # default: built in
 
 # A news-style ticker: the items one per line in `title`, a label in `subtitle`.
@@ -319,6 +328,8 @@ kind = "title"
 follow = true
 auto_secs = 6               # 0: only when you press its button
 again_after_min = 10        # don't name the same person again sooner than this
+use_show_colors = true      # instead of text_color, box_color and accent_color of its own
+look = "accent_bar"
 x = 0.04
 y = 0.78
 width = 0.4
