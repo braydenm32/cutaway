@@ -1171,7 +1171,7 @@ impl SettingsUi {
                 let one = check.restarting.len() == 1;
                 ui.heading(format!("Restart {} while {what}?", if one { "this source" } else { "these sources" }));
                 ui.add_space(4.0);
-                ui.label(format!("{} {} for a moment as soon as you apply, to take the new settings.", list_names(&check.restarting), if one { "restarts" } else { "restart" }));
+                ui.label(format!("{} {} for a moment as soon as you apply, to take the new settings. On air, {} last picture stays up until {} back.", list_names(&check.restarting), if one { "restarts" } else { "restart" }, if one { "its" } else { "their" }, if one { "it's" } else { "they're" }));
                 if check.recording {
                     ui.label(if one {
                         "Its own file ends there and a new one starts straight away; the program keeps recording."
@@ -1206,8 +1206,8 @@ impl SettingsUi {
             if !check.on_air.is_empty() {
                 ui.add_space(4.0);
                 let on = list_names(&check.on_air);
-                let is = if check.on_air.len() == 1 { "is" } else { "are" };
-                ui.label(RichText::new(format!("⚠ {on} {is} on the program right now: take another scene first, or that part of the picture goes empty.")).color(AMBER()));
+                let (is, its) = if check.on_air.len() == 1 { ("is", "its") } else { ("are", "their") };
+                ui.label(RichText::new(format!("⚠ {on} {is} on the program right now: take another scene first. Otherwise {its} part of the picture goes empty, or, if nothing else is in the scene, the program cuts to the first scene that shows something.")).color(AMBER()));
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {

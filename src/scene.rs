@@ -453,6 +453,17 @@ pub fn after_emptied<'a>(was: &Scene, now: &Scene, bank: &'a [Scene]) -> Option<
     bank.iter().find(|s| !s.layers.is_empty()).or(bank.first())
 }
 
+/// The scene ⟲ Back puts on air when `last` was on before: as the bank has
+/// it now, or as it was if it isn't there any more. None: its sources went,
+/// so there's nothing left of it to show. (A blank scene that's still in the
+/// bank was meant to be blank.)
+pub fn to_go_back_to(last: Scene, bank: &[Scene]) -> Option<Scene> {
+    match bank.iter().find(|s| s.name == last.name) {
+        Some(s) => Some(s.clone()),
+        None => Some(last).filter(|s| !s.layers.is_empty()),
+    }
+}
+
 /// The defaults for sources with these names, all cameras (for tests).
 #[cfg(test)]
 pub fn presets(names: &[String]) -> Vec<Scene> {
@@ -707,6 +718,22 @@ mod tests {
         assert!(text.contains("no_graphics = true"), "{text}");
         let back: File = toml::from_str(&text).unwrap();
         assert_eq!(back.scenes[0], film);
+    }
+
+    /// Back never puts a scene on air that lost everything in it, but a scene
+    /// that's blank on purpose, or only gone from the bank, is still there.
+    #[test]
+    fn back_leaves_out_a_scene_that_lost_its_sources() {
+        let bank = presets(&["Cam 1".to_string(), "Cam 2".to_string()]);
+        let emptied = Scene { name: "Test 2".into(), ..Default::default() };
+        assert_eq!(to_go_back_to(emptied.clone(), &bank), None);
+        let mut with_blank = bank.clone();
+        with_blank.push(emptied.clone());
+        assert_eq!(to_go_back_to(emptied.clone(), &with_blank), Some(emptied), "blank, and still in the bank");
+        let gone = Scene { name: "Old".into(), ..bank[0].clone() };
+        assert_eq!(to_go_back_to(gone.clone(), &bank), Some(gone), "only its scene was removed");
+        let was = Scene { name: "Cam 2".into(), ..Default::default() };
+        assert_eq!(to_go_back_to(was, &bank), Some(bank[1].clone()), "as the bank has it now");
     }
 
     #[test]

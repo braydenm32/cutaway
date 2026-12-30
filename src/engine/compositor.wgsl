@@ -8,7 +8,7 @@
 struct U {
     rect: vec4<f32>,   // x0, y0, x1, y1 (clip space; y0 = top)
     uv: vec4<f32>,     // u0, v0, u1, v1 (u0 > u1 mirrors)
-    params: vec4<f32>, // x: alpha, y: taps per axis, z/w: footprint of one output pixel in uv units
+    params: vec4<f32>, // x: alpha, y: taps per axis, z/w: footprint of one output pixel in uv units (fs_layer: how much of it to average over)
     px: vec4<f32>,     // layer picture rect in target pixels: x0, y0, x1, y1
     style: vec4<f32>,  // corner radius, border width, shadow strength, style amount (0..1)
     style2: vec4<f32>, // shadow offset x, y, shadow blur, unused
@@ -58,13 +58,41 @@ fn yuv_to_rgb(y: f32, cb: f32, cr: f32) -> vec3<f32> {
     return clamp(vec3<f32>(yy + 1.5748 * cv, yy - 0.1873 * cu - 0.4681 * cv, yy + 1.8556 * cu), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// A source picture's Y, Cb and Cr at `uv`. Shrunk (u.params.y above 1), it's
+// averaged over `foot`, the part of it one output pixel covers, so no detail
+// is skipped: skipped detail turns jagged, and crawls as things move.
+fn sample_picture(uv: vec2<f32>, foot: vec2<f32>) -> vec3<f32> {
+    let taps = i32(u.params.y);
+    if (taps <= 1) {
+        return vec3<f32>(textureSampleLevel(tex_a, samp, uv, 0.0).r, textureSampleLevel(tex_b, samp, uv, 0.0).rg);
+    }
+    var y = 0.0;
+    let step = foot / f32(taps);
+    let origin = uv - foot * 0.5 + step * 0.5;
+    for (var j = 0; j < taps; j = j + 1) {
+        for (var i = 0; i < taps; i = i + 1) {
+            y = y + textureSampleLevel(tex_a, samp, origin + step * vec2<f32>(f32(i), f32(j)), 0.0).r;
+        }
+    }
+    // (The colour is half the size, so half as many cover it.)
+    var c = vec2<f32>(0.0);
+    let ctaps = (taps + 1) / 2;
+    let cstep = foot / f32(ctaps);
+    let corigin = uv - foot * 0.5 + cstep * 0.5;
+    for (var j = 0; j < ctaps; j = j + 1) {
+        for (var i = 0; i < ctaps; i = i + 1) {
+            c = c + textureSampleLevel(tex_b, samp, corigin + cstep * vec2<f32>(f32(i), f32(j)), 0.0).rg;
+        }
+    }
+    return vec3<f32>(y / f32(taps * taps), c / f32(ctaps * ctaps));
+}
+
 // A plain source picture: tex_a = Y plane (R8), tex_b = CbCr plane (RG8).
 // Used for the multiview thumbnails.
 @fragment
 fn fs_yuv(in: VsOut) -> @location(0) vec4<f32> {
-    let y = textureSample(tex_a, samp, in.uv).r;
-    let c = textureSample(tex_b, samp, in.uv).rg;
-    return vec4<f32>(yuv_to_rgb(y, c.r, c.g), u.params.x);
+    let c = sample_picture(in.uv, u.params.zw);
+    return vec4<f32>(yuv_to_rgb(c.x, c.y, c.z), u.params.x);
 }
 
 // Signed distance to a rounded rectangle centred on the origin.
@@ -126,9 +154,9 @@ fn fs_layer(in: VsOut) -> @location(0) vec4<f32> {
     // Picture.
     let t = (p - u.px.xy) / size;
     let uv = mix(u.uv.xy, u.uv.zw, t);
-    let yy = textureSampleLevel(tex_a, samp, uv, 0.0).r;
-    let cc = textureSampleLevel(tex_b, samp, uv, 0.0).rg;
-    var rgb = yuv_to_rgb(yy, cc.r, cc.g);
+    let yc = sample_picture(uv, (u.uv.zw - u.uv.xy) / size * u.params.zw);
+    let cc = yc.yz;
+    var rgb = yuv_to_rgb(yc.x, cc.r, cc.g);
     // Colour LUT (a camera's log to Rec.709, or a look), sampled at the
     // table's points.
     rgb = apply_lut(rgb);

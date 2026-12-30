@@ -25,7 +25,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   one that restarts (a camera plugged back in or set to another
   size), is in the program at once and gets a file of its own straight away,
   named for when it starts (`ISO_04_Cam_2 (from 00-20-14).mp4`) and placed
-  right there in the timelines and the Resolve project. (Those files have no
+  right there in the timelines and the Resolve project. A camera you change
+  while it's on air keeps its last picture on the program until its first new
+  one arrives (for up to ten seconds). (Those files have no
   sound of their own; the mix is in the program and Mix.wav.) Only the
   program's size and frame rate still need recording and streaming stopped.
   A new name (in **Sources › People & names**, between recordings) doesn't
@@ -401,6 +403,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   crop along with the frame.
 - **Transitions:** Cut, Mix (shared frames glide to their new places while
   others fade), Wipe, Push and Dip to a colour, with a direction and length.
+  Taking another scene before one has finished carries on from the picture on
+  screen at that moment, with no jump.
   CUT / MIX / ⋯ beside the scenes and **Scenes › Switching** are the same
   setting: change either and the other shows it at once. That one page
   also holds the stinger, Fade to black and instant replay, each in a part

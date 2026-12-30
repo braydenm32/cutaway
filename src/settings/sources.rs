@@ -1721,6 +1721,9 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
                 file_text(ui, shown);
                 if ui.button("Choose…").on_hover_text("A .cube file, e.g. your camera's log-to-Rec.709 LUT").clicked() {
                     if let Some(f) = rfd::FileDialog::new().add_filter("Colour look file", &["cube", "CUBE"]).pick_file() {
+                        // (Picked again: read again, here and on air.)
+                        crate::engine::compositor::look_file_chosen(&f);
+                        *lut_check = None;
                         l.lut = Some(f);
                         l.lut_strength = 1.0;
                     }
@@ -1775,6 +1778,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
                             let shown = l.background_image.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "no picture yet (blurred meanwhile)".into());
                             file_text(ui, shown);
                             if let Some(f) = super::picks::take_one(&format!("source-background-{uid}")) {
+                                crate::engine::compositor::look_file_chosen(&f);
                                 l.background_image = Some(f);
                             }
                             if ui.button("Choose…").clicked() {

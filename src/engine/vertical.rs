@@ -140,7 +140,9 @@ pub fn compose(from: Option<&[TallFrame]>, to: &[TallFrame], t: f32) -> Vec<Tall
                 for i in 0..4 {
                     rect[i] = a.rect[i] + (b.rect[i] - a.rect[i]) * e;
                 }
-                out.push(TallFrame { rect, z: order(b.source), ..*b });
+                // (Half there already, when it's from a transition cut short.)
+                let alpha = a.alpha + (b.alpha - a.alpha) * e;
+                out.push(TallFrame { rect, alpha, z: order(b.source), ..*b });
             }
             None => out.push(TallFrame { alpha: b.alpha * e, z: order(b.source), ..*b }),
         }
@@ -220,6 +222,21 @@ mod tests {
             }
         }
         let _ = Layer::at(0, 0.0, 0.0, 1.0, 1.0);
+    }
+
+    /// Cut short halfway, the next change starts from what was there.
+    #[test]
+    fn a_change_cut_short_carries_on_from_there() {
+        let frame = |source: usize| TallFrame { source, rect: FULL, focus: [0.5, 0.5], zoom: 1.0, alpha: 1.0, z: 100 };
+        let half = compose(Some(&[frame(0)]), &[frame(1)], 0.5);
+        for to in [1, 2] {
+            let next = compose(Some(&half), &[frame(to)], 0.0);
+            for f in &half {
+                let n = next.iter().find(|n| n.source == f.source).unwrap();
+                assert!((n.alpha - f.alpha).abs() < 1e-6, "to {to}: {} was {}, then {}", f.source, f.alpha, n.alpha);
+            }
+        }
+        assert_eq!(compose(Some(&half), &[frame(1)], 1.0)[0].alpha, 1.0);
     }
 
     #[test]

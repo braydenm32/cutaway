@@ -461,6 +461,8 @@ struct CompLineup {
     from: Vec<Option<usize>>,
     /// The same, for the scenes: a source that restarts keeps its place in them.
     same: Vec<Option<usize>>,
+    /// Those that restart and were showing a picture: it stays up meanwhile.
+    restarting: Vec<Option<usize>>,
     sizes: Vec<(u32, u32)>,
     slots: Vec<Arc<SourceSlot>>,
     thumbs: Vec<Arc<FrameSlot>>,
@@ -1511,6 +1513,8 @@ impl Engine {
             })
             .collect();
         let same: Vec<Option<usize>> = new.sources.iter().map(|sc| self.sources.iter().position(|h| h.uid == sc.uid)).collect();
+        // (One that was lost already has no picture worth keeping up.)
+        let restarting: Vec<Option<usize>> = same.iter().map(|j| j.filter(|&j| !self.sources[j].slot.stale(2.0))).collect();
         // A close-up or virtual camera follows its wide source when that's remade.
         loop {
             let mut again = false;
@@ -1636,6 +1640,7 @@ impl Engine {
             generation,
             from: keep.clone(),
             same,
+            restarting,
             sizes: new.sources.iter().map(|s| (s.width, s.height)).collect(),
             slots: self.sources.iter().map(|s| s.slot.clone()).collect(),
             thumbs: self.sources.iter().map(|s| s.preview.clone()).collect(),
@@ -1914,6 +1919,10 @@ impl Engine {
         let inputs: Vec<(String, Arc<InputShared>)> = self.audio.iter().map(|a| (a.name.clone(), a.shared.clone())).collect();
         let mut mode = mode;
         if mode == TransitionMode::Stinger {
+            // (Taken again while its stinger is still bringing it in: it carries on.)
+            if self.switcher.stinger_bringing(&s) {
+                return;
+            }
             match self.stinger.trigger() {
                 Some(st) => {
                     if let Some(sound) = st.sound {
@@ -2271,10 +2280,8 @@ impl CompositorLoop {
                 // between frames.
                 let lineup = self.lineup.lock_ok().take();
                 if let Some(l) = lineup {
-                    self.comp.set_lineup(&l.from, &l.sizes);
-                    for (i, why) in self.comp.set_looks(&l.looks, &l.style) {
-                        self.status.lock_ok().push(LogLevel::Warning, format!("Source {}: {why}", i + 1));
-                    }
+                    self.comp.set_lineup(&l.from, &l.restarting, &l.sizes);
+                    self.comp.set_looks(&l.looks, &l.style);
                     self.switcher.remap_sources(&l.same, l.aspects, l.uids);
                     self.slots = l.slots;
                     self.thumbs = l.thumbs;
@@ -2284,14 +2291,21 @@ impl CompositorLoop {
                     self.masks = l.masks;
                     self.lineup_done.store(l.generation, Ordering::Release);
                 }
-                {
+                let looks = {
                     let l = self.looks.lock_ok();
-                    if l.generation != self.looks_generation {
-                        self.looks_generation = l.generation;
-                        for (i, why) in self.comp.set_looks(&l.looks, &l.style) {
-                            self.status.lock_ok().push(LogLevel::Warning, format!("Source {}: {why}", i + 1));
-                        }
+                    (l.generation != self.looks_generation).then(|| (l.generation, l.looks.clone(), l.style.clone()))
+                };
+                let mut unused = Vec::new();
+                if let Some((generation, looks, style)) = looks {
+                    self.comp.set_looks(&looks, &style);
+                    // (The first picture has its colours already.)
+                    if std::mem::replace(&mut self.looks_generation, generation) == 0 {
+                        unused = self.comp.wait_for_looks(Duration::from_secs(5));
                     }
+                }
+                unused.extend(self.comp.take_loaded());
+                for (i, why) in unused {
+                    self.status.lock_ok().push(LogLevel::Warning, format!("Source {}: {why}", i + 1));
                 }
                 let pw = self.preview_width.load(Ordering::Relaxed);
                 if pw != self.comp.preview_width() {
@@ -2382,6 +2396,11 @@ impl CompositorLoop {
                 if wants.program || wants.stream.is_some() || wants.preview || wants.preview_bus || !wants.thumbs.is_empty() || wants.tall || wants.tall_preview || wants.clean {
                     self.comp.set_black(self.switcher.black_level());
                     let layout = self.switcher.layout();
+                    // A transition cut short by another: that one starts from
+                    // the picture on screen, kept before anything new goes in.
+                    if let Some(was) = layout.to_keep() {
+                        self.comp.keep_picture(was);
+                    }
                     // The vertical version follows the same scenes.
                     let mut tall_sources = Vec::new();
                     if let Some((cfg, framing)) = &self.tall_on {
@@ -2393,12 +2412,11 @@ impl CompositorLoop {
                             let one = names.iter().position(|n| n.eq_ignore_ascii_case(&l.source));
                             vertical::frames(scene, l.mode, one, aspect, framing)
                         };
-                        let (from, to, k) = self.switcher.scenes_now();
-                        let to_frames = frames_of(&to);
-                        let frames = match from {
-                            Some(f) => vertical::compose(Some(&frames_of(&f)), &to_frames, k),
-                            None => to_frames,
-                        };
+                        fn mixed(m: &switcher::SceneMix, frames_of: &dyn Fn(&crate::scene::Scene) -> Vec<vertical::TallFrame>) -> Vec<vertical::TallFrame> {
+                            let from = m.from.as_ref().map(|f| mixed(f, frames_of));
+                            vertical::compose(from.as_deref(), &frames_of(&m.to), m.t)
+                        }
+                        let frames = mixed(&self.switcher.scenes_now(), &frames_of);
                         if wants.tall || wants.tall_preview {
                             tall_sources = frames.iter().filter(|f| f.alpha > 0.001).map(|f| f.source).collect();
                         }
@@ -2566,12 +2584,17 @@ fn sources_drawn(n: usize, layout: &switcher::Layout, bus: Option<&[crate::scene
             }
         }
     };
-    match layout {
-        switcher::Layout::One(states) | switcher::Layout::Stinger { states, .. } => mark(states),
+    let mut shown = layout;
+    while let switcher::Layout::Stinger { under, .. } = shown {
+        shown = under;
+    }
+    match shown {
+        switcher::Layout::One(states) | switcher::Layout::Kept { to: states, .. } => mark(states),
         switcher::Layout::Two { from, to, .. } => {
             mark(from);
             mark(to);
         }
+        switcher::Layout::Stinger { .. } => {}
     }
     if let Some(b) = bus {
         mark(b);
@@ -2819,11 +2842,15 @@ mod tests {
             e.apply_lineup(&now);
             e.update_config(&now).unwrap();
             assert!(!Arc::ptr_eq(&before, &e.sources[0].input), "{what}: it restarts");
+            // (From the last picture on air to the first new one, with nothing
+            // of the background in between.)
+            let _ = rx.try_iter().count();
             let shows = |s: &crate::scene::Scene| s.layers.iter().map(|l| l.source).collect::<Vec<_>>();
             assert_eq!(shows(&e.switcher.live()), vec![0], "{what}: still on air");
             assert_eq!(shows(&e.switcher.preview().unwrap()), vec![0], "{what}: still in preview");
-            let back = program_luma(&rx, 1200);
-            assert!(back > 40.0, "{what}: its picture is back by itself: {on_air} then {back}");
+            std::thread::sleep(Duration::from_millis(1200));
+            let seen: Vec<f64> = rx.try_iter().map(|f| mean_luma(&f)).collect();
+            assert!(!seen.is_empty() && seen.iter().all(|l| *l > 40.0), "{what}: its last picture stays up until it's back: {on_air} then {seen:?}");
         }
         if e.start_recording().is_ok() {
             let before = e.sources[0].input.clone();
