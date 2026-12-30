@@ -36,6 +36,17 @@ pub(crate) fn lost_sound(name: &str, lost: Ns) -> Option<String> {
     })
 }
 
+/// `stem.ext`, or `stem_2.ext` and so on when that's taken.
+fn free_name(stem: &str, ext: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut name = format!("{stem}.{ext}");
+    let mut n = 2;
+    while taken(&name) {
+        name = format!("{stem}_{n}.{ext}");
+        n += 1;
+    }
+    name
+}
+
 pub fn space_problem(d: &DiskStatus) -> Option<String> {
     let left = d.seconds_left();
     if d.free < health::MIN_START_BYTES || left.is_some_and(|s| s < health::MIN_START_SECONDS) {
@@ -462,7 +473,11 @@ impl Engine {
             }
         };
         let when = fmt_duration(Duration::from_nanos(offset.max(0) as u64)).replace(':', "-");
-        let file = format!("ISO_{number:02}_{} (from {when}).{}", safe_file_name(&s.name), late.ext);
+        // (Restarted twice in a second: the part before may not be on the
+        // drive yet, as a file is made when its first picture comes.)
+        let file = free_name(&format!("ISO_{number:02}_{} (from {when})", safe_file_name(&s.name)), &late.ext, |f| {
+            take.folder.join(f).exists() || take.export_files.iter().any(|e| e.path.file_name().is_some_and(|n| n == f))
+        });
         let path = take.folder.join(&file);
         let label = format!("ISO {} ({}, from {when})", i + 1, s.name);
         let mut opts = FileOpts { starts_at: offset, ..take.opts.clone() };
@@ -1405,6 +1420,15 @@ mod tests {
         assert!(rescued.starts_with("Cutaway take (recovered)\nRecorded: ") && rescued.contains("Length: ") && rescued.contains("Repair:\n  Program.mp4: recovered"), "{rescued}");
         assert!(rescued.contains("  ISO_01_Wide.mp4  ("), "the files are listed with their sizes: {rescued}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_source_restarted_twice_in_a_second_keeps_both_parts() {
+        let stem = "ISO_02_Host (from 00-20-14)";
+        assert_eq!(free_name(stem, "mp4", |_| false), "ISO_02_Host (from 00-20-14).mp4");
+        let taken = ["ISO_02_Host (from 00-20-14).mp4", "ISO_02_Host (from 00-20-14)_2.mp4"];
+        assert_eq!(free_name(stem, "mp4", |f| taken[..1].contains(&f)), taken[1]);
+        assert_eq!(free_name(stem, "mp4", |f| taken.contains(&f)), "ISO_02_Host (from 00-20-14)_3.mp4");
     }
 
     #[test]
