@@ -129,6 +129,7 @@ pub fn copy_section(s: Section, from: &Config, into: &mut Config) {
         }
         Section::Graphics => {
             a.graphics = b.graphics.clone();
+            a.show_colors = b.show_colors.clone();
             a.rotations = b.rotations.clone();
         }
         Section::Captions => a.captions = b.captions.clone(),
@@ -578,6 +579,7 @@ impl SettingsUi {
             ([], []) if lp.graphics.len() < o.graphics.len() => "Remove a graphic".into(),
             ([], []) if graphics.len() == 1 => format!("{} graphic", graphics[0].name),
             ([], []) if lp.graphics != o.graphics => "Graphics".into(),
+            ([], []) if lp.show_colors != o.show_colors => "Show colours".into(),
             ([], []) if lp.rotations != o.rotations => "Graphics taking turns".into(),
             ([], []) if lp.captions != o.captions => "Captions settings".into(),
             ([], []) if lp.rundown != o.rundown => "Rundown".into(),
@@ -889,6 +891,28 @@ mod tests {
         let mut win2 = SettingsUi::new(win.draft.clone()).open_at(Section::Graphics);
         win2.restore_graphic("names");
         assert_eq!(win2.graphic_name().as_deref(), Some("Names"));
+    }
+
+    /// A show colour changed: saved straight away, as one Undo step with
+    /// its own name.
+    #[test]
+    fn show_colours_save_as_you_go() {
+        use crate::config::Graphic;
+        let mut applied = two();
+        applied.graphics = vec![Graphic::title("Title", "Maya", "Host"), Graphic::names("Names")];
+        applied.sync_clock_format();
+        let ctx = egui::Context::default();
+        let mut win = SettingsUi::new(applied.clone()).open_at(Section::Graphics);
+        assert!(!win.page_changed());
+        win.draft.show_colors.accent = "#d01020".into();
+        let Some(SettingsAction::Live { cfg, base, label }) = win.live_step(&ctx) else { panic!("nothing to save") };
+        assert_eq!(label, "Show colours");
+        assert_eq!(cfg.graphics, applied.graphics, "the graphics themselves don't change");
+        assert!(cfg.colored_graphics().iter().all(|g| g.accent_color == "#d01020"), "but every one follows");
+        win.applied_live(Ok(()), &cfg, &applied.with_edits(&base, &cfg));
+        assert!(win.live_step(&ctx).is_none() && !win.unapplied());
+        win.undo_page();
+        assert_eq!(win.draft.show_colors, applied.show_colors);
     }
 
     /// The More area's pages save as you go too: the rundown, a macro, the

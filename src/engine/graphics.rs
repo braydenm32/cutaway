@@ -556,11 +556,11 @@ impl Graphics {
             if alpha <= 0.001 || img.width() == 0 {
                 continue;
             }
-            let w = it.cfg.width.clamp(0.01, 1.0);
-            let h = w * cw / ch * img.height() as f32 / img.width() as f32;
+            let at = place(&it.cfg, img.dimensions(), self.canvas);
+            let w = at[2];
             // How far on it is (0 off, 1 on), for the motion.
             let k = if it.cfg.opacity > 0.001 { (alpha / it.cfg.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0) } else { 1.0 };
-            let m = motion(it.cfg.motion, k, [it.cfg.x, it.cfg.y, w, h], it.cfg.opacity.clamp(0.0, 1.0));
+            let m = motion(it.cfg.motion, k, at, it.cfg.opacity.clamp(0.0, 1.0));
             out.push(GraphicLayer { key: (i, it.version), image: img.clone(), rect: m.rect, alpha: m.alpha, stream_only: false, uv: m.uv });
             // A ticker's text slides along inside its band, right of the label.
             if let Some(strip) = &it.strip {
@@ -639,6 +639,16 @@ fn motion(kind: crate::config::Motion, k: f32, rect: [f32; 4], opacity: f32) -> 
     }
 }
 
+/// Where a graphic goes once it's on (x, y, w, h as fractions of the
+/// picture), for the size of the picture drawn for it.
+pub fn place(cfg: &Graphic, image: (u32, u32), canvas: (u32, u32)) -> [f32; 4] {
+    if cfg.kind == GraphicKind::Title && !cfg.look.is_box() {
+        return super::title_looks::place(cfg, image, canvas);
+    }
+    let w = cfg.width.clamp(0.01, 1.0);
+    [cfg.x, cfg.y, w, w * canvas.0 as f32 / canvas.1 as f32 * image.1 as f32 / image.0 as f32]
+}
+
 fn load_image(path: &Path) -> Result<RgbaImage, String> {
     if path.as_os_str().is_empty() {
         return Err("choose an image file".into());
@@ -652,13 +662,17 @@ fn load_image(path: &Path) -> Result<RgbaImage, String> {
     Ok(img)
 }
 
-fn rgb_of(s: &str, fallback: u32) -> [u8; 3] {
+pub(super) fn rgb_of(s: &str, fallback: u32) -> [u8; 3] {
     let c = parse_color(s).unwrap_or(fallback);
     [(c >> 16) as u8, (c >> 8) as u8, c as u8]
 }
 
-/// A lower-third name title: a box with the name and a smaller line under it.
+/// A lower-third name title, in its look: a box with the name and a smaller
+/// line under it, or one of the ready-made ones (`title_looks`).
 pub fn render_title(cfg: &Graphic, canvas: (u32, u32)) -> RgbaImage {
+    if !cfg.look.is_box() {
+        return super::title_looks::render(cfg, canvas);
+    }
     let (bold, regular) = fonts(&cfg.font);
     let ch = canvas.1 as f32;
     let title_px = (ch * 0.048).max(10.0);
@@ -948,6 +962,63 @@ mod tests {
         let before = g.layers(t + 2_000_000_000)[0].key;
         g.set_text(0, "Sam Lee", "Guest");
         assert_ne!(g.layers(t + 2_000_000_000)[0].key, before);
+    }
+
+    /// Changing the show's colours redraws the graphics that follow them,
+    /// on air, and only those.
+    #[test]
+    fn show_colours_reach_only_the_graphics_that_follow_them() {
+        use crate::config::{ClockKind, Config, ShowColors, TitleLook};
+        let mut cfg = Config::default();
+        cfg.graphics = vec![
+            Graphic { look: TitleLook::TwoTone, ..Graphic::title("Follows", "Maya", "Host") },
+            Graphic { use_show_colors: false, look: TitleLook::TwoTone, ..Graphic::title("Own", "Maya", "Host") },
+            Graphic::clock("Clock", ClockKind::Stopwatch, ""),
+            Graphic::ticker("Ticker", "News", "Now"),
+        ];
+        for g in &mut cfg.graphics {
+            g.fade_ms = 0;
+            g.visible = true;
+        }
+        let g = Graphics::new(&cfg.colored_graphics(), (1280, 720), Timers::new());
+        let keys = |g: &Graphics| g.layers(clock::now()).into_iter().map(|l| l.key).collect::<Vec<_>>();
+        let before = keys(&g);
+        assert_eq!(before.len(), 5, "the ticker is its band and its text");
+        cfg.show_colors = ShowColors { text: "#00ff00".into(), background: "#400040".into(), accent: "#0000ff".into() };
+        g.update(&cfg.colored_graphics());
+        let after = keys(&g);
+        let changed: Vec<bool> = before.iter().zip(&after).map(|(a, b)| a != b).collect();
+        assert_eq!(changed, [true, false, true, true, true]);
+        let has = |i: usize, c: [u8; 3]| g.layers(clock::now())[i].image.pixels().filter(|p| p.0[..3] == c).count() > 20;
+        assert!(has(0, [0, 255, 0]) && has(0, [0x40, 0, 0x40]) && has(0, [0, 0, 255]), "text, background and accent");
+        assert!(!has(1, [0, 255, 0]) && !has(1, [0, 0, 255]));
+        assert!(has(2, [0, 255, 0]) && has(2, [0x40, 0, 0x40]));
+        assert!(has(3, [0, 255, 0]) && has(3, [0x40, 0, 0x40]));
+        // Its text changed live keeps the show's colours.
+        g.set_text(0, "Sam", "Guest");
+        assert!(has(0, [0, 255, 0]) && has(0, [0, 0, 255]));
+    }
+
+    #[test]
+    fn names_follow_people_in_every_look_and_motion() {
+        use crate::config::{Motion, TitleLook};
+        for look in TitleLook::ALL {
+            for motion in Motion::ALL {
+                let g = Graphics::new(&[Graphic { look, motion, fade_ms: 1000, ..Graphic::names("Names") }], (1280, 720), Timers::new());
+                g.set_people(vec![Person { name: "Ana Diaz".into(), role: "Host".into(), guest: None }, Person { name: "Sam Lee".into(), ..Default::default() }]);
+                let t = clock::now();
+                g.follow(&[0], t, &|_| None);
+                let half = g.layers(t + 500_000_000);
+                assert!(half[0].alpha > 0.4, "{look:?} {motion:?} coming on");
+                let ana = g.layers(t + 1_000_000_000)[0].clone();
+                let img = (ana.image.width(), ana.image.height());
+                assert_eq!(ana.rect, place(&g.items.lock_ok()[0].cfg, img, (1280, 720)), "{look:?} {motion:?} lands in place");
+                g.follow(&[1], t + 1_100_000_000, &|_| None);
+                let sam = g.layers(t + 1_200_000_000)[0].clone();
+                assert!(sam.key != ana.key && sam.image.height() < ana.image.height(), "{look:?}: one line now");
+                assert_eq!(g.layers(t + 1_300_000_000)[0].key, sam.key, "no redraw while nothing changes");
+            }
+        }
     }
 
     #[test]

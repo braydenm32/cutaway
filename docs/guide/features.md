@@ -385,6 +385,18 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   right, a gentle rise, or a pop (**Comes on** in its settings, with how long
   it takes), and leaves the same way back. Title text can be changed live
   between guests.
+- **Ready-made looks for titles:** pick a title's **Look** from four small
+  samples: **Box**, **Accent bar** (a solid bar of colour down its left
+  edge), **Two-tone** (the name on one colour, the second line on another
+  under it) or **Bold banner** (large text on a band right across the
+  picture). They work for name titles too, with one line or two and with
+  any way of coming on, and a long name gets smaller to fit.
+- **Show colours, set once:** a show has three colours of its own (text,
+  background and accent) at the top of **Graphics › All graphics**. Every
+  title, ticker and clock set to **Show colours** changes with them at once,
+  on air too, and one Undo puts them all back; any of them can have **Its own
+  colours** instead. New graphics start on the show's colours; graphics from
+  before there were any keep the colours they had.
 - **Names that follow people:** give each source the name and role of
   whoever is in it (**Sources › People & names**, the one place names are
   changed, which also offers **＋ Make a name title** when there's none; a guest spot
