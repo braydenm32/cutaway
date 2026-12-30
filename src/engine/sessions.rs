@@ -798,12 +798,20 @@ mod tests {
 
     /// The same, with a project open in Resolve and the answer to give when asked.
     fn run_script_with(config_dir: &Path, picker: &str, mode: &str, open: &str, answer: &str) -> Option<Vec<String>> {
-        let lua = lua()?;
+        run_script_by(lua()?, config_dir, picker, mode, open, answer, false)
+    }
+
+    /// `windows`: with files that behave as they do there (needs LuaJIT).
+    fn run_script_by(lua: &str, config_dir: &Path, picker: &str, mode: &str, open: &str, answer: &str, windows: bool) -> Option<Vec<String>> {
         let dir = config_dir.join("script");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("script.lua"), RESOLVE_SCRIPT).unwrap();
         std::fs::write(dir.join("harness.lua"), include_str!("resolve_script_harness.lua")).unwrap();
-        let o = std::process::Command::new(lua).arg(dir.join("harness.lua")).arg(dir.join("script.lua")).arg(config_dir).arg(picker).arg(mode).arg(open).arg(answer).output().unwrap();
+        let mut c = std::process::Command::new(lua);
+        if windows {
+            c.env("CUTAWAY_TEST_WINDOWS", "1");
+        }
+        let o = c.arg(dir.join("harness.lua")).arg(dir.join("script.lua")).arg(config_dir).arg(picker).arg(mode).arg(open).arg(answer).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         Some(String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect())
     }
@@ -907,6 +915,33 @@ mod tests {
         write_build_note(&config, &folder).unwrap();
         let all = run_script(&config, "-", "inclusive").unwrap().join("\n");
         assert!(all.contains("couldn't read"), "{all}");
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    /// On Windows, Lua's own way to open a file doesn't find a name with an
+    /// accent, so the script asks Windows itself.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_resolve_script_reads_a_take_with_an_accent_in_its_folder_on_windows() {
+        let (plain, s) = take("accent");
+        let config = plain.parent().unwrap().join("config");
+        let folder = plain.with_file_name("José's Café");
+        std::fs::rename(&plain, &folder).unwrap();
+        let te = export_of(&folder);
+        for f in &te.files {
+            std::fs::write(&f.path, b"x").unwrap();
+        }
+        let videos: Vec<String> = te.files.iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into()).collect();
+        std::fs::write(folder.join(format!("{} (Resolve).lua", s.name)), s.resolve_lua(&folder, &videos, Some("Take.fcpxml"), (1920, 1080), &ResolveEdit::from_export(&te, true))).unwrap();
+        write_build_note(&config, &folder).unwrap();
+        // (Resolve's Lua is LuaJIT; any other hasn't got what this uses.)
+        if lua() != Some("luajit") {
+            return;
+        }
+        let calls = run_script_by("luajit", &config, "-", "inclusive", "-", "", true).unwrap();
+        let all = calls.join("\n");
+        assert!(all.contains("WINDOWSOPEN\t") && !all.contains("couldn't read"), "{all}");
+        assert_eq!(appends(&calls).len(), 7, "the whole edit: {all}");
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
     }
 
