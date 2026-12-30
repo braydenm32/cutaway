@@ -315,6 +315,12 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   Scenes › Scenes): keys 1–9 take the first nine, and 0 the tenth. Both
   places offer the same things in the same words: new, duplicate, remove,
   rename, reorder, the layouts, and a scene's **Audio** and **Also run…**.
+  **Also run… → Hide graphics** is for a scene that should be clean, such
+  as a full-screen video or a shared screen: while it's on air, titles,
+  logos, tickers, clocks, web pages and comments fade out with the scene
+  change, and they come back by themselves when you leave it (they stay
+  switched on, and captions stay). The Graphics panel says "Hidden while
+  … is on air" meanwhile.
   Both save as you go, with Undo. A source you add (or a close-up you split off) gets a
   full-screen scene of its own at the end of the bank, so the other scene
   buttons keep their numbers; a scene you removed stays removed. Removing a

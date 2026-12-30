@@ -5280,6 +5280,13 @@ impl App {
             return;
         }
         let Some(engine) = &self.engine else { return };
+        // The scene on air shows none of them: say so, or a title that's
+        // "on" and nowhere to be seen looks broken.
+        let live = engine.switcher.live();
+        if live.no_graphics {
+            ui.label(RichText::new(format!("Hidden while \"{}\" is on air", live.name)).size(TEXT_SMALL).color(AMBER))
+                .on_hover_text("This scene is set to hide graphics (its Also run… menu, in Edit layout or Scenes › Scenes). They come back when you leave it.");
+        }
         let mut toggle = None;
         let mut edit = None;
         let mut clock_menus = Vec::new();

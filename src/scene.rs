@@ -114,6 +114,11 @@ pub struct Scene {
     /// default puts its frames back as that layout has them).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<Preset>,
+    /// No graphics while this scene is on air (a full-screen video, a shared
+    /// screen): titles, logos, tickers, clocks, web pages and comments fade
+    /// out as it comes in and back as it's left. They stay "on" all along.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_graphics: bool,
 }
 
 impl Scene {
@@ -638,6 +643,26 @@ mod tests {
     /// The review's scratch cases: touching the sources doesn't reshuffle
     /// the bank, bring back a scene deleted on purpose, or make a second
     /// scene with a name that's taken.
+    /// "Hide graphics" is saved only when it's on, so older show files
+    /// (and scenes that never use it) read and write as before.
+    #[test]
+    fn hiding_graphics_is_saved_only_when_on() {
+        #[derive(Serialize, Deserialize)]
+        struct File {
+            scenes: Vec<Scene>,
+        }
+        let plain = Scene { name: "Cam".into(), ..Default::default() };
+        let text = toml::to_string(&File { scenes: vec![plain.clone()] }).unwrap();
+        assert!(!text.contains("no_graphics"), "{text}");
+        let back: File = toml::from_str(&text).unwrap();
+        assert!(!back.scenes[0].no_graphics);
+        let film = Scene { no_graphics: true, ..plain };
+        let text = toml::to_string(&File { scenes: vec![film.clone()] }).unwrap();
+        assert!(text.contains("no_graphics = true"), "{text}");
+        let back: File = toml::from_str(&text).unwrap();
+        assert_eq!(back.scenes[0], film);
+    }
+
     #[test]
     fn reconciling_keeps_the_bank_in_its_order() {
         use crate::config::SourceConfig;

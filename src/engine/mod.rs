@@ -2339,6 +2339,8 @@ impl CompositorLoop {
                     let leads = self.switcher.filling_now().main_sources();
                     self.graphics.follow(&leads, t, &|id| guests::hub().guest_name(id));
                     let mut graphics = self.graphics.layers(t);
+                    // A scene that shows no graphics (captions stay).
+                    graphics::fade_all(&mut graphics, self.switcher.graphics_shown());
                     if let Some((_, c)) = &*self.captions.lock_ok() {
                         graphics.extend(c.layer());
                     }
