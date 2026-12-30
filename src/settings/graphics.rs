@@ -99,9 +99,9 @@ impl SettingsUi {
                 self.sel_graphic = first;
             }
         }
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(220.0);
+        list_and_settings(ui, |ui| {
+            page_list(ui, |ui| {
+                ui.set_width(list_width());
                 for &i in &shown {
                     let g = &self.draft.graphics[i];
                     let now = info.graphics_now.iter().find(|x| x.name == g.name);
@@ -117,7 +117,7 @@ impl SettingsUi {
                     }
                     job.append(&format!("{}\n", g.name), 0.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT_STATE), if picked { ON_SELECTION() } else { TEXT_STRONG() }));
                     job.append(&sub, 0.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT_SMALL), if picked { ON_SELECTION_DIM() } else { TEXT_DIM() }));
-                    let b = egui::Button::selectable(self.sel_graphic == i, job).min_size(vec2(220.0, 40.0));
+                    let b = egui::Button::selectable(self.sel_graphic == i, job).min_size(vec2(list_width(), 40.0));
                     let r = ui.add(b);
                     let r = if on { r.on_hover_text("On screen now") } else { r };
                     if r.clicked() {
@@ -150,8 +150,8 @@ impl SettingsUi {
                     hint(
                         ui,
                         match view {
-                            GraphicsView::Timers => "No clocks or timers yet. Add one on the left: a clock, a countdown to when the show starts, or a timer you start.",
-                            _ => "No tickers or web pages yet. Add one on the left.",
+                            GraphicsView::Timers => "No clocks or timers yet. Add one with its + button: a clock, a countdown to when the show starts, or a timer you start.",
+                            _ => "No tickers or web pages yet. Add one with its + button.",
                         },
                     );
                 } else {
@@ -395,7 +395,7 @@ impl SettingsUi {
                 }
                 GraphicKind::Web => {
                     label(ui, "Address");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         ui.add(egui::TextEdit::singleline(&mut g.url).desired_width(300.0).hint_text("https://… or an HTML file"));
                         if ui.button("Choose file…").clicked() {
                             super::picks::start(ui.ctx(), &format!("graphic-page-{}", g.name), super::picks::What::File, Some(("Web pages", &["html", "htm"])));
@@ -406,7 +406,7 @@ impl SettingsUi {
                     });
                     ui.end_row();
                     label(ui, "Page size");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         ui.add(egui::DragValue::new(&mut g.page_size[0]).range(16..=3840).suffix(" wide"));
                         ui.label("×");
                         ui.add(egui::DragValue::new(&mut g.page_size[1]).range(16..=2160).suffix(" high"));
@@ -428,7 +428,7 @@ impl SettingsUi {
                 }
                 GraphicKind::Image => {
                     label(ui, "Image");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         let mut text = g.image.display().to_string();
                         if ui.add(egui::TextEdit::singleline(&mut text).desired_width(280.0)).changed() {
                             g.image = PathBuf::from(text);
@@ -457,14 +457,14 @@ impl SettingsUi {
                         label(ui, "By itself");
                         ui.vertical(|ui| {
                             let mut auto = g.auto_secs > 0;
-                            ui.horizontal(|ui| {
+                            row(ui, |ui| {
                                 if ui.tick_box(&mut auto, "comes on when someone new is on air, for").changed() {
                                     g.auto_secs = if auto { 6 } else { 0 };
                                 }
                                 ui.add_enabled(auto, egui::DragValue::new(&mut g.auto_secs).range(1..=60).suffix(" s"));
                             });
                             ui.add_enabled_ui(auto, |ui| {
-                                ui.horizontal(|ui| {
+                                row(ui, |ui| {
                                     ui.label("not again for the same person for");
                                     ui.add(egui::DragValue::new(&mut g.again_after_min).range(0..=240).suffix(" min"));
                                 });
@@ -487,7 +487,7 @@ impl SettingsUi {
                 }
                 GraphicKind::Clock => {
                     label(ui, "Displays");
-                    egui::ComboBox::from_id_salt("clock_kind").selected_text(g.clock.label()).width(240.0).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("clock_kind").selected_text(g.clock.label()).width(fit(ui, 240.0)).show_ui(ui, |ui| {
                         for k in ClockKind::ALL {
                             ui.selectable_value(&mut g.clock, k, k.label());
                         }
@@ -496,7 +496,7 @@ impl SettingsUi {
                     match g.clock {
                         ClockKind::Time => {
                             label(ui, "Format");
-                            ui.horizontal(|ui| {
+                            row(ui, |ui| {
                                 ui.tick_box(&mut g.show_seconds, "seconds");
                                 hint(ui, if twelve { "12-hour, as the show's clock (Graphics › Clocks & timers, or More › App › General)" } else { "24-hour, as the show's clock (Graphics › Clocks & timers, or More › App › General)" });
                             });
@@ -504,7 +504,7 @@ impl SettingsUi {
                         }
                         ClockKind::Until => {
                             label(ui, "Counting down to");
-                            ui.horizontal(|ui| {
+                            row(ui, |ui| {
                                 ui.add(egui::TextEdit::singleline(&mut g.until).desired_width(90.0));
                                 if crate::engine::timers::parse_time_of_day(&g.until).is_none() {
                                     ui.label(RichText::new("⚠ a time like 19:30 or 7:30 pm").color(AMBER()));
@@ -516,7 +516,7 @@ impl SettingsUi {
                         }
                         ClockKind::Countdown => {
                             label(ui, "From");
-                            ui.horizontal(|ui| {
+                            row(ui, |ui| {
                                 let mut m = g.seconds / 60;
                                 let mut sec = g.seconds % 60;
                                 let a = ui.add(egui::DragValue::new(&mut m).range(0..=599).suffix(" min"));
@@ -530,7 +530,7 @@ impl SettingsUi {
                         _ => {}
                     }
                     label(ui, "Label");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         ui.add(egui::TextEdit::singleline(&mut g.title).desired_width(180.0).hint_text("none"));
                         for l in ["Starting in", "Back in", "Time left"] {
                             if ui.small_button(l).clicked() {
@@ -543,13 +543,14 @@ impl SettingsUi {
                 }
             }
             label(ui, "Position");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.add(fine_percent(&mut g.x, 0.0..=1.0).text("across"));
+                or_below(ui);
                 ui.add(fine_percent(&mut g.y, 0.0..=1.0).text("down"));
             });
             ui.end_row();
             label(ui, "Corner");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 let w = g.width;
                 let size = if g.kind == GraphicKind::Web { Some((g.page_size[0].max(1), g.page_size[1])) } else { drawn };
                 let low = bottom_corner(size.map(|s| crate::engine::graphics::place(g, s, canvas)[3]));
@@ -571,7 +572,7 @@ impl SettingsUi {
             ui.add(fine_percent(&mut g.opacity, 0.05..=1.0));
             ui.end_row();
             label(ui, "Comes on");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 egui::ComboBox::from_id_salt("motion").selected_text(g.motion.label()).show_ui(ui, |ui| {
                     for m in crate::config::Motion::ALL {
                         ui.selectable_value(&mut g.motion, m, m.label());
@@ -852,7 +853,7 @@ fn text_style(ui: &mut egui::Ui, g: &mut Graphic, show: &ShowColors, here: bool)
     let mut go = false;
     label(ui, "Colours");
     ui.vertical(|ui| {
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             if ui.round(g.use_show_colors, "Show colours").clicked() {
                 g.use_show_colors = true;
             }
@@ -869,7 +870,7 @@ fn text_style(ui: &mut egui::Ui, g: &mut Graphic, show: &ShowColors, here: bool)
             }
         } else {
             let d = Graphic::default();
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 let accent = g.kind == GraphicKind::Title && !g.look.is_box();
                 for (txt, value, fallback) in [("text", &mut g.text_color, &d.text_color), ("box", &mut g.box_color, &d.box_color)].into_iter().chain(accent.then_some(("accent", &mut g.accent_color, &d.accent_color))) {
                     color_pick(ui, value, fallback);
@@ -881,7 +882,7 @@ fn text_style(ui: &mut egui::Ui, g: &mut Graphic, show: &ShowColors, here: bool)
     });
     ui.end_row();
     label(ui, "Font");
-    ui.horizontal(|ui| {
+    row(ui, |ui| {
         let shown = if g.font.as_os_str().is_empty() { "built in".to_string() } else { g.font.file_name().unwrap_or_default().to_string_lossy().to_string() };
         file_text(ui, shown);
         if ui.button("Choose…").clicked() {

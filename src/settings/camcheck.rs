@@ -324,7 +324,7 @@ impl SettingsUi {
             egui::Grid::new("camcheck_setup").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Match the others to");
                 let shown = self.name_of(c.reference);
-                egui::ComboBox::from_id_salt("camcheck_ref").selected_text(shown).width(200.0).show_ui(ui, |ui| {
+                dropdown(ui, "camcheck_ref", &shown, 200.0, 320.0, |ui| {
                     for &u in &c.cams {
                         ui.selectable_value(&mut c.reference, u, self.name_of(u));
                     }

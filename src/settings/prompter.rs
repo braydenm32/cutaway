@@ -23,7 +23,7 @@ impl SettingsUi {
                         ui.add(egui::TextEdit::multiline(&mut p.script).desired_width(460.0).desired_rows(rows as usize).hint_text("Paste or type the script. A blank line starts a new paragraph (◀ ▶▶ jump between them)."));
                     });
                 });
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     if let Some(f) = super::picks::take_one("prompter-script") {
                         if let Ok(t) = std::fs::read_to_string(&f) {
                             p.script = t;
@@ -54,7 +54,7 @@ impl SettingsUi {
             ui.tick_box(&mut p.mirror, "flip left to right");
             ui.end_row();
             label(ui, "Colours");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 for (txt, value, fallback) in [("text", &mut p.text_color, [255u8, 255, 255]), ("background", &mut p.background, [0, 0, 0])] {
                     let mut rgb = crate::config::parse_color(value).map(|c| [(c >> 16) as u8, (c >> 8) as u8, c as u8]).unwrap_or(fallback);
                     if ui.color_edit_button_srgb(&mut rgb).changed() {

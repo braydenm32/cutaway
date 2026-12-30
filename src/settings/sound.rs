@@ -23,7 +23,7 @@ impl SettingsUi {
     pub(super) fn pads(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         title(ui, "Sound pads", "Jingles, stings, applause and music beds on buttons, F1–F12, the Stream Deck, MIDI pads and the remote.");
         if !self.draft.audio.iter().any(|a| a.is_pads()) {
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.label(RichText::new("⚠ Pads play through a \"Sound pads\" audio input, which this show doesn't have yet.").color(AMBER()));
                 if ui.button("Add it").clicked() {
                     let mut a = pads_input();
@@ -44,7 +44,7 @@ impl SettingsUi {
                 self.draft.audio.push(pads_input());
             }
         }
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             if ui.button("＋ Add sounds…").clicked() {
                 super::picks::start(ui.ctx(), "pads-add", super::picks::What::Files, Some(("Sounds", crate::media::audiofile::EXTENSIONS)));
             }
@@ -54,7 +54,7 @@ impl SettingsUi {
         let n = self.draft.pads.len();
         let mut remove = None;
         let mut swap = None;
-        egui::Grid::new("pads").num_columns(8).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
+        wide_table(ui, "pads", |ui| egui::Grid::new("pads").num_columns(8).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
             for h in ["Key", "Name", "Sound", "Plays", "Volume", "Fade out", "Colour", ""] {
                 column_head(ui, h);
             }
@@ -97,7 +97,7 @@ impl SettingsUi {
                 }
                 ui.end_row();
             }
-        });
+        }));
         if let Some(i) = remove {
             self.draft.pads.remove(i);
         }
@@ -119,7 +119,7 @@ impl SettingsUi {
             ui.tick_box(&mut s.enabled, "on");
             ui.end_row();
             label(ui, "Your Syrinscape key");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.add(egui::TextEdit::singleline(&mut s.token).password(true).desired_width(300.0).hint_text("paste your key"));
                 ui.hyperlink_to("Get yours", "https://syrinscape.com/account/auth-token/");
             });
@@ -139,7 +139,7 @@ impl SettingsUi {
         syrin.set_token(&token);
         let st = syrin.state.lock_ok().clone();
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             if ui.add_enabled(!token.is_empty() && !st.busy, egui::Button::new("Test")).clicked() {
                 self.syrin_tested = true;
                 syrin.check();
@@ -160,7 +160,7 @@ impl SettingsUi {
         let now = &info.syrin;
         let mut run: Option<SyrinCmd> = None;
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             ui.label("Volume");
             let read = now.volume.or(st.volume);
             // (What was set here shows until Syrinscape has it.)
@@ -193,7 +193,7 @@ impl SettingsUi {
         let n = self.draft.syrinscape.buttons.len();
         let mut remove = None;
         let mut swap = None;
-        egui::Grid::new("syrin_buttons").num_columns(5).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
+        wide_table(ui, "syrin_buttons", |ui| egui::Grid::new("syrin_buttons").num_columns(5).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
             for (i, b) in self.draft.syrinscape.buttons.iter_mut().enumerate() {
                 let playing = match b.kind {
                     SyrinKind::Mood => now.mood == Some(b.id),
@@ -231,7 +231,7 @@ impl SettingsUi {
                 }
                 ui.end_row();
             }
-        });
+        }));
         if let Some(i) = remove {
             self.draft.syrinscape.buttons.remove(i);
         }
@@ -239,7 +239,7 @@ impl SettingsUi {
             self.draft.syrinscape.buttons.swap(a, b);
         }
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             ui.label("Add from a link:");
             ui.add(egui::TextEdit::singleline(&mut self.syrin_link).desired_width(300.0).hint_text("a mood or sound's remote-control link"));
             let parsed = parse_link(&self.syrin_link);
@@ -265,7 +265,7 @@ impl SettingsUi {
         ui.add_space(14.0);
         subtitle(ui, "Browse your soundsets");
         let syrin = self.syrin.as_ref().unwrap();
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             if ui.add_enabled(!token.is_empty() && !st.busy, egui::Button::new(if st.soundsets.is_some() { "Reload" } else { "Load my soundsets" })).clicked() {
                 syrin.load_soundsets();
                 self.syrin_soundset = None;
@@ -277,10 +277,10 @@ impl SettingsUi {
                 ui.label(RichText::new(format!("⚠ {e}")).color(AMBER()));
             }
             Some(Ok(sets)) => {
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     let current = self.syrin_soundset.clone();
                     let text = current.as_ref().and_then(|u| sets.iter().find(|s| &s.uuid == u)).map(|s| s.name.clone()).unwrap_or_else(|| format!("choose one of {} soundsets", sets.len()));
-                    egui::ComboBox::from_id_salt("soundset").selected_text(text).width(340.0).height(400.0).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("soundset").selected_text(text).width(fit(ui, 340.0)).height(400.0).show_ui(ui, |ui| {
                         for set in sets {
                             if ui.selectable_label(current.as_deref() == Some(set.uuid.as_str()), &set.name).clicked() {
                                 self.syrin_soundset = Some(set.uuid.clone());

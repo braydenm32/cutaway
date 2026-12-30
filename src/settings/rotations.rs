@@ -19,7 +19,7 @@ impl SettingsUi {
                     on_card(ui);
                     egui::Grid::new(("rotation", ri)).num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                         label(ui, "Group name");
-                        ui.horizontal(|ui| {
+                        row(ui, |ui| {
                             ui.add(egui::TextEdit::singleline(&mut r.name).desired_width(180.0));
                             // Start or stop it now, as its ⟳ button on the desk does.
                             match info.rotations_now.iter().find(|(name, _)| *name == r.name) {
@@ -47,7 +47,7 @@ impl SettingsUi {
                             let mut up = None;
                             let len = r.graphics.len();
                             for (gi, g) in r.graphics.iter().enumerate() {
-                                ui.horizontal(|ui| {
+                                row(ui, |ui| {
                                     ui.label(format!("{}.", gi + 1));
                                     let room = ui.available_width() - 120.0; // for the buttons
                                     if names.contains(g) {
@@ -73,7 +73,7 @@ impl SettingsUi {
                             if left.is_empty() && names.is_empty() {
                                 hint(ui, "Add a graphic on All graphics first.");
                             } else if !left.is_empty() {
-                                egui::ComboBox::from_id_salt(("rotation_add", ri)).selected_text("＋ Add a graphic").width(200.0).show_ui(ui, |ui| {
+                                egui::ComboBox::from_id_salt(("rotation_add", ri)).selected_text("＋ Add a graphic").width(fit(ui, 200.0)).show_ui(ui, |ui| {
                                     for n in left {
                                         if ui.selectable_label(false, n).clicked() {
                                             r.graphics.push(n.clone());
@@ -85,7 +85,7 @@ impl SettingsUi {
                         ui.end_row();
 
                         label(ui, "How often");
-                        ui.horizontal(|ui| {
+                        row(ui, |ui| {
                             ui.label("one every");
                             ui.add(egui::DragValue::new(&mut r.every_minutes).range(0.1..=240.0).speed(0.5).max_decimals(1).suffix(" min"));
                             ui.label("for");
@@ -94,7 +94,7 @@ impl SettingsUi {
                         ui.end_row();
 
                         label(ui, "Runs");
-                        egui::ComboBox::from_id_salt(("rotation_start", ri)).selected_text(r.start.label()).width(220.0).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt(("rotation_start", ri)).selected_text(r.start.label()).width(fit(ui, 220.0)).show_ui(ui, |ui| {
                             for s in RotationStart::ALL {
                                 ui.selectable_value(&mut r.start, s, s.label());
                             }

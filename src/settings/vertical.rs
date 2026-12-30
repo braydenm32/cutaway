@@ -18,7 +18,7 @@ impl SettingsUi {
             ui.tick_box(&mut v.enabled, "shown beside the program monitor");
             ui.end_row();
             label(ui, "Size");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 for (w, h) in [(1080u32, 1920u32), (720, 1280)] {
                     if ui.selectable_label((v.width, v.height) == (w, h), format!("{w} × {h}")).clicked() {
                         (v.width, v.height) = (w, h);
@@ -47,7 +47,7 @@ impl SettingsUi {
         ui.add_space(14.0);
         subtitle(ui, "Scenes");
         hint(ui, "Automatic: a full-screen source fills it, picture in picture keeps its inset (top right, or top left when a logo or a clock has that corner), and anything else is stacked, top to bottom.");
-        egui::Grid::new("vertical_scenes").num_columns(3).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
+        wide_table(ui, "vertical_scenes", |ui| egui::Grid::new("vertical_scenes").num_columns(3).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
             for scene in &scenes {
                 let mut l = self.draft.vertical.layout_of(&scene.name);
                 let before = l.clone();
@@ -74,12 +74,12 @@ impl SettingsUi {
                     set_layout(&mut self.draft.vertical.layouts, l);
                 }
             }
-        });
+        }));
 
         ui.add_space(14.0);
         subtitle(ui, "Framing");
         hint(ui, "Which part of each source's picture fills a tall frame: slide it to where the person sits, and zoom in for a closer shot. The vertical monitor shows it as you change it.");
-        egui::Grid::new("vertical_framing").num_columns(4).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
+        wide_table(ui, "vertical_framing", |ui| egui::Grid::new("vertical_framing").num_columns(4).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
             for n in &names {
                 let mut f = self.draft.vertical.framing_of(n);
                 let before = f.clone();
@@ -94,7 +94,7 @@ impl SettingsUi {
                     ui.add(egui::Slider::new(&mut f.y, 0.0..=1.0).show_value(false));
                     ui.label(RichText::new("down").color(TEXT_DIM()).size(TEXT_BODY));
                 });
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     ui.add(egui::Slider::new(&mut f.zoom, 1.0..=3.0).step_by(0.05).suffix("×").text("zoom"));
                     if ui.small_button("Middle").on_hover_text("Back to the middle, not zoomed").clicked() {
                         f = VerticalFraming { source: n.clone(), ..Default::default() };
@@ -105,7 +105,7 @@ impl SettingsUi {
                     set_framing(&mut self.draft.vertical.framing, f);
                 }
             }
-        });
+        }));
     }
 }
 

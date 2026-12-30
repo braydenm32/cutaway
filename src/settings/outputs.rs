@@ -18,7 +18,7 @@ impl SettingsUi {
         part(ui, "screen2", "Second screen", &state, true, |ui| {
             egui::Grid::new("display").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Show");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     ui.selectable_value(&mut d.output, DisplayOutput::Off, "Nothing");
                     ui.selectable_value(&mut d.output, DisplayOutput::Program, "The program");
                     ui.selectable_value(&mut d.output, DisplayOutput::Multiview, "The multiview");
@@ -40,7 +40,7 @@ impl SettingsUi {
                 let ours = our_display(ui.ctx(), &displays);
                 let chosen = displays.iter().position(|x| x.name == d.screen);
                 let shown = chosen.or_else(|| crate::platform::displays::pick_output(&displays, "", ours));
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     if ui.selectable_label(d.screen.is_empty(), "Automatic").on_hover_text("Another screen than the one Cutaway is on").clicked() {
                         d.screen.clear();
                     }
@@ -112,7 +112,7 @@ impl SettingsUi {
             "not installed"
         };
         part(ui, "vcam", "Virtual camera", state, true, |ui| {
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 let (text, color) = if info.vcam_on {
                     ("On: video apps can choose the \"Cutaway\" camera", GREEN())
                 } else if installed {
@@ -122,7 +122,7 @@ impl SettingsUi {
                 };
                 ui.label(RichText::new(text).color(color));
             });
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 if installed {
                     let label_text = if info.vcam_on { "Turn off" } else { "Turn on" };
                     if ui.button(label_text).clicked() {

@@ -158,7 +158,7 @@ impl SettingsUi {
                 let taken: Vec<KeyCombo> = map.taken.iter().filter(|(x, _)| *x == b).map(|(_, c)| *c).collect();
                 ui.vertical(|ui| {
                     // (A width of its own: without one the words wrap to a sliver.)
-                    ui.set_width(380.0);
+                    ui.set_width(if narrow_page() { (page_width() - 270.0).clamp(160.0, 380.0) } else { 380.0 });
                     ui.add_space(4.0); // level with the key's button
                     ui.label(b.describe());
                     for c in &taken {
@@ -203,7 +203,7 @@ impl SettingsUi {
         if self.draft.keys.custom.is_empty() {
             hint(ui, "None yet. Add one to put any command on a key: a scene, a graphic, a sound pad, a macro, a camera move… Choose it from the list, or type it.");
         }
-        egui::Grid::new("custom_keys").num_columns(3).spacing(TABLE_GAP).show(ui, |ui| {
+        wide_table(ui, "custom_keys", |ui| egui::Grid::new("custom_keys").num_columns(3).spacing(TABLE_GAP).show(ui, |ui| {
             for (i, k) in self.draft.keys.custom.iter_mut().enumerate() {
                 let waiting = self.key_capture == Some(KeyCapture::Custom(i));
                 let shown = if waiting {
@@ -248,7 +248,7 @@ impl SettingsUi {
                     ui.end_row();
                 }
             }
-        });
+        }));
         if let Some(c) = capture {
             self.key_capture = c;
         }
@@ -257,7 +257,7 @@ impl SettingsUi {
             self.key_capture = None;
             self.typing_command = None;
         }
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             if ui.button("＋ Add a shortcut").clicked() {
                 add = true;
             }
@@ -289,12 +289,12 @@ impl SettingsUi {
         egui::Grid::new("fixed_keys").num_columns(2).spacing(FORM_GAP).min_row_height(20.0).striped(true).show(ui, |ui| {
             for (k, what) in rows {
                 ui.label(RichText::new(k).monospace().strong());
-                ui.label(what);
+                cell_words(ui, what);
                 ui.end_row();
             }
             for (k, what) in crate::control::shortcuts::editor_keys() {
                 ui.label(RichText::new(k).monospace().strong());
-                ui.label(what);
+                cell_words(ui, what);
                 ui.end_row();
             }
         });

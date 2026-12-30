@@ -36,7 +36,7 @@ pub(super) fn processing_summary(p: &VoiceProcessing) -> String {
 
 /// The channel strip for one input.
 pub(super) fn processing_editor(ui: &mut egui::Ui, p: &mut VoiceProcessing) {
-    ui.horizontal(|ui| {
+    row(ui, |ui| {
         check(ui, &mut p.enabled, RichText::new("Process this input").strong());
         ui.separator();
         ui.label("Start from:");
@@ -64,7 +64,7 @@ pub(super) fn processing_editor(ui: &mut egui::Ui, p: &mut VoiceProcessing) {
     ui.add_enabled_ui(p.enabled, |ui| {
         egui::Grid::new("fx").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Low cut (rumble)");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 let mut on = p.high_pass_hz >= 20.0;
                 if tick(ui, &mut on).changed() {
                     p.high_pass_hz = if on { 80.0 } else { 0.0 };
@@ -73,7 +73,7 @@ pub(super) fn processing_editor(ui: &mut egui::Ui, p: &mut VoiceProcessing) {
             });
             ui.end_row();
             label(ui, "Noise reduction");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 tick(ui, &mut p.noise_reduction);
                 let mut pct = p.noise_amount * 100.0;
                 if ui.add_enabled(p.noise_reduction, egui::Slider::new(&mut pct, 10.0..=100.0).suffix(" %").text("fans, hum, traffic")).changed() {
@@ -82,7 +82,7 @@ pub(super) fn processing_editor(ui: &mut egui::Ui, p: &mut VoiceProcessing) {
             });
             ui.end_row();
             label(ui, "Noise gate");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 tick(ui, &mut p.gate);
                 ui.add_enabled(p.gate, egui::Slider::new(&mut p.gate_threshold_db, -80.0..=-20.0).suffix(" dB").text("opens above"));
             });
@@ -92,7 +92,7 @@ pub(super) fn processing_editor(ui: &mut egui::Ui, p: &mut VoiceProcessing) {
                 tick(ui, &mut p.eq);
                 ui.add_enabled_ui(p.eq, |ui| {
                     ui.add(egui::Slider::new(&mut p.eq_low_db, -12.0..=12.0).suffix(" dB").text("low (120 Hz)"));
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         ui.add(egui::Slider::new(&mut p.eq_mid_db, -12.0..=12.0).suffix(" dB").text("mid at"));
                         ui.add(egui::DragValue::new(&mut p.eq_mid_hz).range(200.0..=8000.0).speed(10.0).suffix(" Hz"));
                     });
@@ -111,7 +111,7 @@ pub(super) fn processing_editor(ui: &mut egui::Ui, p: &mut VoiceProcessing) {
             });
             ui.end_row();
             label(ui, "De-esser");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 tick(ui, &mut p.de_esser);
                 ui.add_enabled(p.de_esser, egui::Slider::new(&mut p.de_esser_threshold_db, -50.0..=-10.0).suffix(" dB").text("threshold"));
             });
@@ -136,13 +136,13 @@ impl SettingsUi {
         let m = &mut self.draft.mix;
         egui::Grid::new("master").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Limiter");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.tick_box(&mut m.limiter, "stop the mixes clipping, at");
                 ui.add_enabled(m.limiter, egui::DragValue::new(&mut m.limiter_ceiling_db).range(-12.0..=0.0).speed(0.1).suffix(" dB")).on_hover_text("The ceiling in dBFS (decibels full scale): 0 is the loudest digital audio can go");
             });
             ui.end_row();
             label(ui, "Stream loudness");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.tick_box(&mut m.stream_levelling, "keep the stream steady at");
                 ui.add_enabled(m.stream_levelling, egui::DragValue::new(&mut m.stream_target_lufs).range(-30.0..=-8.0).speed(0.1).suffix(" LUFS"));
             });
@@ -216,7 +216,7 @@ impl SettingsUi {
     /// dB range), with the rest of its settings a click away.
     fn levels(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         if self.draft.audio.is_empty() {
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.label(RichText::new("No microphones or other inputs yet.").color(TEXT_DIM()));
                 if ui.link("Add one in Sound › Inputs").clicked() {
                     self.pending = Some(SettingsAction::Go("sound/inputs/inputs"));
@@ -226,7 +226,8 @@ impl SettingsUi {
         }
         let talk_mic = self.draft.mix.talkback_input.trim().to_string();
         let mut edit = None;
-        egui::Grid::new("levels").num_columns(5).spacing(TABLE_GAP).show(ui, |ui| {
+        let meter_w = if stacked_page() { 80.0 } else { 180.0 };
+        wide_table(ui, "levels", |ui| egui::Grid::new("levels").num_columns(5).spacing(TABLE_GAP).show(ui, |ui| {
             for h in ["Input", "Level", "Fader", "On", ""] {
                 column_head(ui, h);
             }
@@ -236,7 +237,7 @@ impl SettingsUi {
                     ui.set_min_width(150.0);
                     ui.add(egui::Label::new(RichText::new(&a.name).strong()).truncate());
                 });
-                let (rect, _) = ui.allocate_exact_size(vec2(180.0, 10.0), egui::Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(vec2(meter_w, 10.0), egui::Sense::hover());
                 match input_level(&self.original, &info.input_meters, a.uid) {
                     Some(db) => paint_level(ui, rect, db),
                     None => {
@@ -265,7 +266,7 @@ impl SettingsUi {
                 }
                 ui.end_row();
             }
-        });
+        }));
         if let Some(i) = edit {
             self.sel_audio = i;
             self.sel_audio_picked = true;
@@ -288,7 +289,7 @@ impl SettingsUi {
             egui::Grid::new("monitor").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Output");
                 let shown = match m.monitor_device.as_str() { "" => "Off", "default" => "System output", d => d }.to_string();
-                egui::ComboBox::from_id_salt("monitor_device").selected_text(shown).width(300.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("monitor_device").selected_text(shown).width(fit(ui, 300.0)).show_ui(ui, |ui| {
                     ui.selectable_value(&mut m.monitor_device, String::new(), "Off");
                     ui.selectable_value(&mut m.monitor_device, "default".to_string(), "System output");
                     for d in &outputs {
@@ -307,7 +308,7 @@ impl SettingsUi {
                     "program" | "" => "The recording mix".to_string(),
                     other => format!("{other} (solo)"),
                 };
-                egui::ComboBox::from_id_salt("monitor_source").selected_text(label_of(&m.monitor_source)).width(300.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("monitor_source").selected_text(label_of(&m.monitor_source)).width(fit(ui, 300.0)).show_ui(ui, |ui| {
                     ui.selectable_value(&mut m.monitor_source, "program".to_string(), "The recording mix");
                     ui.selectable_value(&mut m.monitor_source, "stream".to_string(), "The stream mix");
                     for a in &inputs {
@@ -330,7 +331,7 @@ impl SettingsUi {
             egui::Grid::new("talkback").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Your mic");
                 let shown = if m.talkback_input.is_empty() { "none".to_string() } else { m.talkback_input.clone() };
-                egui::ComboBox::from_id_salt("tb_input").selected_text(shown).width(240.0).show_ui(ui, |ui| {
+                dropdown(ui, "tb_input", &shown, 240.0, 400.0, |ui| {
                     ui.selectable_value(&mut m.talkback_input, String::new(), "none");
                     for n in &inputs {
                         ui.selectable_value(&mut m.talkback_input, n.clone(), n);
@@ -373,7 +374,7 @@ impl SettingsUi {
                     on_card(ui);
                     egui::Grid::new(("out", i)).num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                         label(ui, "Name");
-                        ui.horizontal(|ui| {
+                        row(ui, |ui| {
                             ui.add(egui::TextEdit::singleline(&mut o.name).desired_width(200.0));
                             if ui.button("Remove").clicked() {
                                 remove = Some(i);
@@ -383,7 +384,7 @@ impl SettingsUi {
                         label(ui, "Device");
                         let shown = if o.device.is_empty() || o.device == "default" { "System output".to_string() } else { o.device.clone() };
                         let devs = &outputs;
-                        egui::ComboBox::from_id_salt(("out_dev", i)).selected_text(shown).width(300.0).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt(("out_dev", i)).selected_text(shown).width(fit(ui, 300.0)).show_ui(ui, |ui| {
                             ui.selectable_value(&mut o.device, "default".to_string(), "System output");
                             for d in devs {
                                 ui.selectable_value(&mut o.device, d.name.clone(), &d.name).on_hover_text(&d.summary);
@@ -396,7 +397,7 @@ impl SettingsUi {
                             ui.end_row();
                         }
                         label(ui, "Channels");
-                        ui.horizontal(|ui| {
+                        row(ui, |ui| {
                             let max = devs.iter().find(|d| d.name == o.device).map(|d| d.max_channels.max(2)).unwrap_or(2).max(o.right).max(2);
                             let mut pair = (o.left.max(1) - 1) / 2;
                             egui::ComboBox::from_id_salt(("out_ch", i)).selected_text(format!("{} and {}", o.left, o.right)).show_ui(ui, |ui| {
@@ -406,11 +407,12 @@ impl SettingsUi {
                             });
                             o.left = pair * 2 + 1;
                             o.right = pair * 2 + 2;
+                            or_below(ui);
                             ui.add(egui::Slider::new(&mut o.volume_db, -40.0..=12.0).suffix(" dB").text("volume"));
                         });
                         ui.end_row();
                         label(ui, "Mix");
-                        ui.horizontal(|ui| {
+                        row(ui, |ui| {
                             ui.selectable_value(&mut o.mix, "recording".to_string(), "the recording mix");
                             ui.selectable_value(&mut o.mix, "stream".to_string(), "the stream mix");
                         });
@@ -438,7 +440,7 @@ impl SettingsUi {
             if let Some(i) = remove {
                 self.draft.mix.outputs.remove(i);
             }
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 if ui.button("＋ Headphones").clicked() {
                     let name = unique(self.draft.mix.outputs.iter().map(|o| o.name.clone()).collect(), "Presenter headphones");
                     self.draft.mix.outputs.push(crate::config::AudioOutput { name, ..Default::default() });

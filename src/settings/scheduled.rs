@@ -104,7 +104,7 @@ impl SettingsUi {
                 ui.end_row();
                 label(ui, "Starts");
                 ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         ui.add(egui::TextEdit::singleline(&mut s.start).desired_width(160.0).hint_text("2026-10-30 19:30"));
                         if s.start.trim().is_empty() && ui.small_button("Tomorrow at this time").clicked() {
                             s.start = (chrono::Local::now() + chrono::Duration::days(1)).format("%Y-%m-%d %H:%M").to_string();
@@ -120,7 +120,7 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "Picture");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     let shown = s.thumbnail.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "none".into());
                     file_text(ui, shown);
                     if ui.button("Choose…").on_hover_text("JPEG or PNG, 1280×720 is best, up to 2 MB").clicked() {
@@ -135,7 +135,7 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "Who can watch");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     for p in YoutubePrivacy::ALL {
                         ui.round_value(&mut s.privacy, p, p.label());
                     }
@@ -263,7 +263,7 @@ impl SettingsUi {
             });
             ui.label(RichText::new("This can't be undone.").color(TEXT_DIM()));
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 let delete = ui.button(RichText::new("Delete from YouTube").color(ERROR()));
                 if delete.clicked() {
                     (yes, done) = (true, true);

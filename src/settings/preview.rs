@@ -83,7 +83,7 @@ impl SettingsUi {
         let here = self.sel_source;
         let chosen = |s: &SettingsUi| s.sel_preset.filter(|&(at, i)| at == here && i < src.ptz.presets.len()).map(|(_, i)| i);
         let sel = chosen(self).or((!src.ptz.presets.is_empty()).then_some(0));
-        ui.horizontal_top(|ui| {
+        picture_and_words(ui, |ui| {
             let (r, resp) = draw_picture(ui, pic, WIDE, Sense::click_and_drag());
             let to_screen = |f: Rect| Rect::from_min_max(r.lerp_inside(f.min.to_vec2()), r.lerp_inside(f.max.to_vec2()));
             let painter = ui.painter_at(r);
@@ -174,7 +174,7 @@ fn look_picture(ui: &mut egui::Ui, pic: &Picture, look: &SourceLook) {
         ui.add_space(8.0);
         return;
     }
-    ui.horizontal_top(|ui| {
+    picture_and_words(ui, |ui| {
         let (r, _) = draw_picture(ui, pic, 300.0, Sense::hover());
         let keep = Rect::from_min_max(r.lerp_inside(vec2(c[0], c[1])), r.lerp_inside(vec2(c[2], c[3])));
         let painter = ui.painter_at(r);
@@ -205,6 +205,16 @@ fn look_picture(ui: &mut egui::Ui, pic: &Picture, look: &SourceLook) {
     ui.add_space(8.0);
 }
 
+/// A picture and what's said about it: side by side, or the words under it
+/// where they'd be squeezed.
+fn picture_and_words(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    if ui.available_width() < 640.0 {
+        ui.vertical(add);
+    } else {
+        ui.horizontal_top(add);
+    }
+}
+
 /// Draw a picture `width` wide (its own shape); returns where.
 pub(super) fn draw_picture(ui: &mut egui::Ui, pic: &Picture, width: f32, sense: Sense) -> (Rect, egui::Response) {
     let w = width.min(ui.available_width()).max(120.0);
@@ -228,7 +238,8 @@ pub(super) fn placeholder(ui: &mut egui::Ui, text: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(w, w * 9.0 / 16.0 * 0.5), Sense::hover());
     ui.painter().rect_filled(r, CORNER_SMALL, PICTURE_BACK());
     dashed_rect(ui.painter(), r.shrink(1.0), Stroke::new(1.0, LINE()));
-    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(TEXT_BODY), DARK.text_dim);
+    let words = ui.painter().layout(text.to_string(), egui::FontId::proportional(TEXT_BODY), DARK.text_dim, w - 24.0);
+    ui.painter().galley(r.center() - words.size() / 2.0, words, DARK.text_dim);
     ui.add_space(8.0);
 }
 

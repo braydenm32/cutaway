@@ -406,7 +406,16 @@ pub trait TickBoxes {
 
 impl TickBoxes for Ui {
     fn tick_box(&mut self, on: &mut bool, text: impl Into<WidgetText>) -> Response {
-        outlined(self, |ui| ui.checkbox(on, text.into()))
+        outlined(self, |ui| {
+            // (Long words go on to another line where a narrow page ends.)
+            let was = ui.style().wrap_mode;
+            if crate::settings::narrow_page() {
+                ui.style_mut().wrap_mode = Some(eframe::egui::TextWrapMode::Wrap);
+            }
+            let r = ui.checkbox(on, text.into());
+            ui.style_mut().wrap_mode = was;
+            r
+        })
     }
     fn round(&mut self, on: bool, text: impl Into<WidgetText>) -> Response {
         outlined(self, |ui| ui.radio(on, text.into()))

@@ -5062,7 +5062,8 @@ impl App {
             // player's buttons): the dot is on the picture then, top right,
             // and what's written there stops short of it.
             let bar_room = right - bar.left() - if player_state.is_some() { 3.0 * 24.0 } else { 0.0 };
-            let dot_on_picture = (on_air || in_preview) && bar_room < 80.0 && wait == waiting::TileWait::Fine;
+            // (A bar too short even for the dot beside its "…" has it there always.)
+            let dot_on_picture = (on_air || in_preview) && bar_room < if wait == waiting::TileWait::Fine { 80.0 } else { 20.0 };
             let label_room = tile_w - if dot_on_picture && !links.contains_key(name) { 42.0 } else { 20.0 };
             // Media player transport.
             if let Some(st) = &player_state {
@@ -5072,7 +5073,10 @@ impl App {
                     painter.rect_filled(track, 0.0, Color32::from_black_alpha(160));
                     painter.rect_filled(Rect::from_min_size(track.min, vec2(tile_w * k, 4.0)), 0.0, ACCENT());
                 }
-                for (glyph, cmd, tip) in [("⏭", PlayerCmd::Next, "Next"), (if st.playing { "⏸" } else { "▶" }, PlayerCmd::TogglePause, "Play / pause"), ("⇤", PlayerCmd::Restart, "From the start")] {
+                // (As many as a small tile has room for, play and pause first;
+                // right-click has the rest.)
+                let fit = ((right - bar.left()) / 24.0).max(0.0) as usize;
+                for (glyph, cmd, tip) in [("⏭", PlayerCmd::Next, "Next"), (if st.playing { "⏸" } else { "▶" }, PlayerCmd::TogglePause, "Play / pause"), ("⇤", PlayerCmd::Restart, "From the start")].into_iter().filter(|(_, c, _)| match c { PlayerCmd::TogglePause => fit > 0, PlayerCmd::Next => fit > 1, _ => fit > 2 }) {
                     let br = Rect::from_min_size(pos2(right - 22.0, bar.top() + 1.0), vec2(22.0, label_h - 2.0));
                     let rr = ui.interact(br, ui.scope_id().with(("media", i, tip)), Sense::click());
                     painter.rect_filled(br, CORNER_SMALL, if rr.hovered() { LINE() } else { Color32::TRANSPARENT });
@@ -5679,7 +5683,8 @@ impl App {
                 right -= 18.0;
             }
             if sound {
-                painter.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, "♪", FontId::proportional(TEXT_BODY), name_color.gamma_multiply(180.0 / 255.0));
+                let y = rect.center().y + if corner_dot && missing.is_none() { 5.0 } else { 0.0 };
+                painter.text(pos2(right, y), Align2::RIGHT_CENTER, "♪", FontId::proportional(TEXT_BODY), name_color.gamma_multiply(180.0 / 255.0));
                 right -= 14.0;
             }
             name_right = right - 2.0;
@@ -6622,7 +6627,8 @@ impl App {
         entry.db.clone()
     }
 
-    fn log_panel(&mut self, ui: &mut egui::Ui) {
+    /// `room`: how tall its list can be, with the checks under it still in the window.
+    fn log_panel(&mut self, ui: &mut egui::Ui, room: f32) {
         let Some(engine) = &self.engine else { return };
         let (log, logged): (Vec<_>, u64) = {
             let st = engine.status.lock_ok();
@@ -6636,7 +6642,7 @@ impl App {
                 ui.ctx().copy_text(text.join("\n"));
             }
         });
-        egui::ScrollArea::vertical().id_salt("status_log").stick_to_bottom(true).max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("status_log").stick_to_bottom(true).max_height(room.min(360.0)).auto_shrink([false, true]).show(ui, |ui| {
             for l in log.iter().filter(|l| !self.log_warnings_only || l.level != LogLevel::Info) {
                 let color = match l.level {
                     LogLevel::Info => TEXT_DIM(),

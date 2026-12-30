@@ -376,7 +376,11 @@ impl App {
                 n => format!("The last {n} recordings · recording to"),
             };
             ui.label(RichText::new(what).color(TEXT_DIM()));
-            ui.add(egui::Label::new(RichText::new(folder.display().to_string()).color(TEXT_DIM())).truncate());
+            // (Cut short of the button after it.)
+            ui.scope(|ui| {
+                ui.set_max_width((ui.available_width() - 150.0).max(60.0));
+                ui.add(egui::Label::new(RichText::new(folder.display().to_string()).color(TEXT_DIM())).truncate());
+            });
             if folder.exists() && ui.small_button(reveal_label()).clicked() {
                 action = Some(TakeAction::Reveal(folder.clone()));
             }

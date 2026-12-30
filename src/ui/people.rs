@@ -24,7 +24,8 @@ const NAME_GAPS: f32 = 28.0;
 /// with this much room: they share what's spare, up to long names' needs.
 fn name_widths(room: f32) -> [f32; 3] {
     const LEAST: [f32; 3] = [160.0, 200.0, 170.0];
-    let more = ((room - NAME_GAPS) / LEAST.iter().sum::<f32>()).clamp(1.0, 1.7);
+    // (Under 1: a small window at a big interface size.)
+    let more = ((room - NAME_GAPS) / LEAST.iter().sum::<f32>()).clamp(0.6, 1.7);
     LEAST.map(|w| (w * more).floor())
 }
 
@@ -167,7 +168,7 @@ impl App {
         let named = rows.iter().filter(|&&i| !self.cfg.sources[i].person.trim().is_empty()).count();
         egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 44.0).show(ui, |ui| {
             let widths = name_widths(ui.available_width());
-            ui.set_max_width(760.0_f32.max(widths.iter().sum::<f32>() + NAME_GAPS));
+            ui.set_max_width(760.0_f32.max(widths.iter().sum::<f32>() + NAME_GAPS).min(ui.available_width()));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Who's in each picture").size(TEXT_HEADING).color(TEXT_STRONG()));
@@ -251,9 +252,9 @@ mod tests {
     /// never wider than the page.
     #[test]
     fn name_boxes_share_the_spare_width() {
-        assert_eq!(name_widths(400.0), [160.0, 200.0, 170.0]);
+        assert_eq!(name_widths(300.0), [96.0, 120.0, 102.0]);
         assert_eq!(name_widths(3000.0), [272.0, 340.0, 289.0]);
-        for room in [558.0, 700.0, 888.0, 1168.0, 1800.0] {
+        for room in [350.0, 558.0, 700.0, 888.0, 1168.0, 1800.0] {
             let w = name_widths(room);
             assert!(w.iter().sum::<f32>() + NAME_GAPS <= room, "{room}: {w:?}");
         }
