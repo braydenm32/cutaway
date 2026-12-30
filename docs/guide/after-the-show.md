@@ -78,7 +78,10 @@ Streaming**.
   in Record & stream › Recordings). Cutaway installs (or updates) its Resolve script,
   notes the recording for it and starts Resolve, and the card shows the one step
   left: in Resolve, **Workspace → Scripts → Cutaway - Build project from a
-  recording** (if Resolve shows its Project Manager, open any project first).
+  recording** (if Resolve shows its Project Manager, open any project first; if
+  the item isn't in the menu, close and reopen Resolve). In older versions of
+  Cutaway the item was called "Build project from a take": the new one takes
+  its place the first time you press Open in Resolve.
   Within 15 minutes of Open in Resolve the script builds that recording straight
   away; later (or run on its own) it asks for the recording's folder, starting
   at the latest recording. With a project from the same show and day already open

@@ -472,13 +472,10 @@ pub fn install_resolve_script() -> Result<PathBuf> {
 fn install_resolve_script_in(dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join(RESOLVE_SCRIPT_NAME);
-    let had = path.is_file();
     std::fs::write(&path, RESOLVE_SCRIPT).with_context(|| format!("writing {}", path.display()))?;
-    // One menu item, not two: the one with the old name goes. The first time
-    // it stays, as a Resolve that's already open may still list only that one.
-    if had {
-        let _ = std::fs::remove_file(dir.join(OLD_RESOLVE_SCRIPT_NAME));
-    }
+    // One menu item, never two: the old name ran the old script. It goes
+    // only once the new one is there, so there's always one that works.
+    let _ = std::fs::remove_file(dir.join(OLD_RESOLVE_SCRIPT_NAME));
     Ok(path)
 }
 
@@ -1040,22 +1037,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
     }
 
-    /// The script's old name in Resolve's menu goes once the new one has
-    /// been there before: never while an open Resolve may list only the old.
+    /// Resolve's menu has one Cutaway item after every install, whichever
+    /// script was there before: the old name alone, both (an older Cutaway
+    /// put its own back), or neither. Nobody else's script is touched.
     #[test]
-    fn the_resolve_scripts_old_name_goes_once_the_new_one_is_known() {
+    fn resolve_always_has_one_cutaway_script() {
         let dir = std::env::temp_dir().join(format!("cutaway-resolve-name-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (old, other) = (dir.join(OLD_RESOLVE_SCRIPT_NAME), dir.join("Someone else's.lua"));
-        std::fs::write(&old, "old").unwrap();
+        let (old, new, other) = (dir.join(OLD_RESOLVE_SCRIPT_NAME), dir.join(RESOLVE_SCRIPT_NAME), dir.join("Someone else's.lua"));
         std::fs::write(&other, "other").unwrap();
-        let new = install_resolve_script_in(&dir).unwrap();
-        assert!(new.ends_with("Cutaway - Build project from a recording.lua"));
-        assert!(old.is_file(), "the first time, both are there");
-        install_resolve_script_in(&dir).unwrap();
-        assert!(!old.exists() && other.is_file(), "then only the new one");
-        assert_eq!(std::fs::read_to_string(&new).unwrap(), RESOLVE_SCRIPT);
+        let mine = || {
+            let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|n| n.starts_with("Cutaway")).collect();
+            names.sort();
+            names
+        };
+        for (had_old, had_new) in [(false, false), (true, false), (true, true), (false, true)] {
+            for (path, had) in [(&old, had_old), (&new, had_new)] {
+                let _ = std::fs::remove_file(path);
+                if had {
+                    std::fs::write(path, "an older script").unwrap();
+                }
+            }
+            assert_eq!(install_resolve_script_in(&dir).unwrap(), new);
+            assert_eq!(mine(), ["Cutaway - Build project from a recording.lua"], "old name there: {had_old}, new name there: {had_new}");
+            assert_eq!(std::fs::read_to_string(&new).unwrap(), RESOLVE_SCRIPT);
+        }
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "other");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

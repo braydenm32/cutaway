@@ -248,7 +248,7 @@ pub(super) const RESOLVE_STEP: &str = "Workspace › Scripts › Cutaway - Build
 /// installed and noted to build this take).
 fn resolve_message(opened: bool, ready: bool, timeline: bool) -> String {
     match (opened, ready, timeline) {
-        (true, true, _) => format!("DaVinci Resolve is opening. One step left, in Resolve: {RESOLVE_STEP}. (If it shows the Project Manager, open any project first.)"),
+        (true, true, _) => format!("DaVinci Resolve is opening. One step left, in Resolve: {RESOLVE_STEP}. (If it shows the Project Manager, open any project first. If the item isn't in the menu, close and reopen Resolve.)"),
         (true, false, true) => "Opening DaVinci Resolve. Its script couldn't be set up, so bring the timeline in yourself: File › Import › Timeline… (its path is copied).".into(),
         (true, false, false) => "Opening DaVinci Resolve. This recording has no timeline (Editor timelines in Record & stream › Quality and files saves one), so its folder is copied.".into(),
         (false, _, true) => "DaVinci Resolve wasn't found. The timeline's path is copied: in Resolve, File › Import › Timeline…".into(),
