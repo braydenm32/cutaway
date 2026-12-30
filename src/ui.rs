@@ -454,6 +454,9 @@ pub struct App {
     waker: Waker,
     edit_mode: bool,
     selected_layer: Option<usize>,
+    /// The scene the picked frame is in: with another one to edit, nothing
+    /// in it is picked yet.
+    edited_scene: Option<String>,
     /// A scene button dropped in a new place in the bank: (from, before).
     bank_move: Option<(usize, usize)>,
     /// A scene's new name being typed (scene, text): it's renamed when
@@ -757,6 +760,7 @@ impl App {
             edit_mode: false,
             bank_move: None,
             selected_layer: None,
+            edited_scene: None,
             scene_name_edit: None,
             history: undo::History::default(),
             deferred_settings: Vec::new(),
@@ -1098,6 +1102,7 @@ impl App {
         if let (Some(e), false) = (&self.engine, renamed.is_empty()) {
             e.switcher.rename_scenes(&|n| renamed.iter().find(|(a, _)| a == n).map(|(_, b)| b.clone()));
         }
+        follow_rename(&mut self.edited_scene, &renamed);
         let midi = self.cfg.midi.clone();
         // (The bank's own cues too: it stands in for the saved scenes.)
         let saved = std::mem::replace(&mut self.cfg.scenes, std::mem::take(&mut self.scenes));
@@ -6841,6 +6846,7 @@ impl App {
         if let (Some(e), false) = (&self.engine, renamed.is_empty()) {
             e.switcher.rename_scenes(&|n| renamed.iter().find(|(a, _)| a == n).map(|(_, b)| b.clone()));
         }
+        follow_rename(&mut self.edited_scene, &renamed);
         // A scene deleted in Scenes › Scenes that's in preview or on air
         // goes the way Edit layout's Delete does it (review D9).
         self.follow_deleted_scenes(&old_names);
@@ -7060,6 +7066,15 @@ impl eframe::App for App {
             self.edit_opened();
         }
         self.edit_seen = self.edit_mode;
+        if self.edit_mode {
+            // Another scene came in under the edit (automatic switching, a
+            // controller): the keys mustn't carry on with one of its frames.
+            if let Some(scene) = self.edit_target() {
+                if another_scene(&mut self.edited_scene, &scene.name) {
+                    self.selected_layer = None;
+                }
+            }
+        }
         if self.settle_at.is_some_and(|t| Instant::now() >= t) {
             self.settle_at = None;
             if let Ok(me) = crate::net::self_update::Install::here() {
@@ -7574,6 +7589,22 @@ fn autosave_due(cfg_dirty: bool, scenes_dirty: bool, waited: Duration) -> bool {
     (cfg_dirty || scenes_dirty) && waited >= AUTOSAVE_AFTER
 }
 
+/// Whether `now` is another scene than the one being edited until now
+/// (`edited`, which becomes it).
+fn another_scene(edited: &mut Option<String>, now: &str) -> bool {
+    if edited.as_deref() == Some(now) {
+        return false;
+    }
+    edited.replace(now.to_string()).is_some()
+}
+
+/// The scene being edited keeps its picked frame when it's renamed.
+fn follow_rename(edited: &mut Option<String>, renamed: &[(String, String)]) {
+    if let Some((_, to)) = renamed.iter().find(|(from, _)| Some(from) == edited.as_ref()) {
+        *edited = Some(to.clone());
+    }
+}
+
 fn temp_preview_ends(temporary: bool, edit_mode: bool, away_from_show: bool) -> bool {
     temporary && (!edit_mode || away_from_show)
 }
@@ -7865,6 +7896,20 @@ mod desk_tests {
         assert_eq!(on_air_after_restore(&bank, &with_copy, "Wide 2", "Wide").map(|s| s.name.as_str()), Some("Wide"));
         // A source on air by itself is left on air.
         assert!(on_air_after_restore(&bank, &names, "Screen (full screen) 2", "Wide").is_none());
+    }
+
+    #[test]
+    fn another_scene_to_edit_has_no_frame_picked() {
+        use super::{another_scene, follow_rename};
+        let mut edited = None;
+        assert!(!another_scene(&mut edited, "Wide"), "the first one: what's picked stays");
+        assert!(!another_scene(&mut edited, "Wide"));
+        assert!(another_scene(&mut edited, "Desk"));
+        assert!(!another_scene(&mut edited, "Desk"));
+        // Renamed, it's still the same scene.
+        follow_rename(&mut edited, &[("Wide".into(), "Room".into()), ("Desk".into(), "Table".into())]);
+        assert!(!another_scene(&mut edited, "Table"));
+        assert!(another_scene(&mut edited, "Room"));
     }
 
     #[test]
