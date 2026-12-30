@@ -593,8 +593,8 @@ impl Engine {
     fn add_late_crop(&self, take: &mut recorder::Take, s: &super::SourceHandle, from: Ns) {
         let Some((ef, virt)) = crop_file(s, &take.files.export(), from) else { return };
         // Once for each file (the close-up and its wide camera may both
-        // have restarted).
-        if take.files.export().iter().any(|f| f.crop.is_some() && f.source == ef.source && f.path == ef.path) {
+        // have restarted), unless that one has ended: it was changed by itself.
+        if take.files.export().iter().any(|f| f.crop.is_some() && f.source == ef.source && f.path == ef.path && f.length.is_none()) {
             return;
         }
         let first = ef.crop.as_ref().and_then(|c| c.keys.first()).map(|k| k.1).unwrap_or([0.0, 0.0, 1.0, 1.0]);
