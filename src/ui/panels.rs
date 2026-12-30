@@ -150,11 +150,14 @@ impl App {
             match st.index {
                 Some(i) => {
                     let (left, over) = left_text(st.elapsed, st.planned);
+                    // (The time first, from the right: the name gets what's left.)
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{}/{}", i + 1, st.count)).color(TEXT_DIM()).monospace());
-                        ui.add(egui::Label::new(RichText::new(&st.name).strong().size(TEXT_HEADING).color(TEXT_STRONG())).truncate());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(RichText::new(left).monospace().size(TEXT_TITLE).strong().color(if over { ERROR() } else { TEXT_STRONG() }));
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(format!("{}/{}", i + 1, st.count)).color(TEXT_DIM()).monospace());
+                                ui.add(egui::Label::new(RichText::new(&st.name).strong().size(TEXT_HEADING).color(TEXT_STRONG())).truncate());
+                            });
                         });
                     });
                     if st.planned > 0.0 {
@@ -165,7 +168,6 @@ impl App {
                     }
                     ui.horizontal(|ui| {
                         let next = st.next.clone().map(|n| format!("Next: {n}")).unwrap_or_else(|| "Last segment".into());
-                        ui.add(egui::Label::new(RichText::new(next).color(TEXT_DIM()).size(TEXT_BODY)).truncate());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let d = st.drift.round() as i64;
                             let (text, color) = if d.abs() < 5 {
@@ -176,6 +178,9 @@ impl App {
                                 (format!("{} under", crate::engine::timers::fmt_span(Duration::from_secs((-d) as u64), false)), TEXT_DIM())
                             };
                             ui.label(RichText::new(text).color(color).size(TEXT_BODY)).on_hover_text(format!("Show running {}", crate::engine::timers::fmt_span(Duration::from_secs_f64(st.show), false)));
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.add(egui::Label::new(RichText::new(next).color(TEXT_DIM()).size(TEXT_BODY)).truncate());
+                            });
                         });
                     });
                     if let Some(notes) = segs.get(i).map(|s| s.notes.trim().to_string()).filter(|n| !n.is_empty()) {
