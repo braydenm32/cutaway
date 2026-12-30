@@ -419,6 +419,17 @@ impl YoutubeEvent {
         !self.at_start.lock_ok().id.is_empty() || jobs.iter().any(|j| !j.is_finished())
     }
 
+    /// The show that's on has an event.
+    pub fn on_show(&self) -> bool {
+        !self.at_start.lock_ok().id.is_empty()
+    }
+
+    /// Closing: what may still be open on YouTube, of the shows that were on.
+    pub fn left_on_air(&self) -> Option<String> {
+        let names: Vec<String> = self.open.all().iter().filter(|e| e.stopped || (e.trouble && self.uses(&e.id) > 0)).map(|e| e.name()).collect();
+        (!names.is_empty()).then(|| names.join(" and "))
+    }
+
     /// Wait for the event to be ended, up to `most`. Whether that's done.
     pub fn wait_ended(&self, most: Duration) -> bool {
         let until = Instant::now() + most;
@@ -493,6 +504,39 @@ pub mod tests {
         assert_eq!(ends(&log), 1);
         assert_eq!(e.take_news(), [EventNews { id: "ev1".into(), over: true, say: None, log: Some("The YouTube event \"Show 12\" has ended".into()) }]);
         assert!(!e.busy() && open.all().is_empty());
+    }
+
+    /// Quitting: an event that couldn't be ended is named before the window
+    /// goes. One that has ended isn't, nor another show's.
+    #[test]
+    fn what_may_still_be_open_is_known_at_quitting() {
+        for (answers, picture, left) in [(false, "inactive", true), (true, "active", true), (true, "inactive", false)] {
+            let (port, log, _) = fake_channel(serde_json::json!({"items": []}), &["live"], channel(&[picture], &[]));
+            let open = OpenEvents::default();
+            open.made("sun", "Sunday", "");
+            open.told("sun", false);
+            let e = event(if answers { port } else { nobody() }, open, Patience { lag: Duration::from_millis(60), ..quick() });
+            let cfg = show(Service::Youtube);
+            assert!(!e.on_show() && e.left_on_air().is_none());
+            e.going_live(&cfg, &waker());
+            assert!(e.on_show());
+            e.stopped(&cfg, &waker());
+            assert!(!e.on_show());
+            e.closing();
+            assert!(e.wait_ended(LONG));
+            assert_eq!(e.left_on_air(), left.then(|| "the YouTube event \"Show 12\"".into()), "{answers} {picture}");
+            assert_eq!(ends(&log), !left as usize);
+        }
+        // One from last time, with Cutaway closed again before it could be
+        // sure nobody else has it: nothing went wrong, and it's still open.
+        let (port, log, _) = fake_event(serde_json::json!({"items": []}), &["live"]);
+        let open = OpenEvents::default();
+        open.stopped("ev1", "Show 12", "");
+        let e = event(port, open, Patience { quiet: Duration::from_secs(600), ..quick() });
+        e.left_open(&show(Service::Youtube), &waker());
+        e.closing();
+        assert!(e.wait_ended(LONG));
+        assert!(e.left_on_air().is_some() && ends(&log) == 0 && e.take_news().is_empty());
     }
 
     /// Live again within moments: the event carries on.
@@ -733,13 +777,13 @@ pub mod tests {
             let e = event(port, open.clone(), quick());
             e.left_open(&cfg, &waker());
             e.going_live(&cfg, &waker());
-            assert!(!e.busy());
+            assert!(!e.busy() && !e.on_show());
             if arrived {
                 e.stopped(&cfg, &waker());
             } else {
                 e.never_arrived(&cfg, &waker());
             }
-            assert!(!e.busy() && e.ending.lock_ok().is_empty() && open.all().is_empty() && e.take_news().is_empty());
+            assert!(!e.busy() && e.ending.lock_ok().is_empty() && open.all().is_empty() && e.take_news().is_empty() && e.left_on_air().is_none());
             // (Nothing else holds on to it: no thread was started.)
             assert_eq!(Arc::strong_count(&e), 1);
         }

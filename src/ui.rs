@@ -610,6 +610,8 @@ pub struct App {
     youtube: Arc<crate::engine::youtube_event::YoutubeEvent>,
     /// Closing, once YouTube knows (see `leaving`).
     leaving: Option<leaving::Leaving>,
+    /// The show that's on (or was, a pass ago) has a YouTube event.
+    event_on: bool,
     /// The scheduled start this session already went live for.
     scheduled_done: Option<String>,
     /// Slow motion ticked in the Replay button's menu.
@@ -761,6 +763,7 @@ impl App {
             google_jobs: std::rc::Rc::new(std::cell::RefCell::new(crate::settings::GoogleJobs::new(open_events.clone()))),
             youtube: Arc::new(crate::engine::youtube_event::YoutubeEvent::new(open_events)),
             leaving: None,
+            event_on: false,
             scheduled_done: None,
             replay_slow: false,
             qr_for: None,

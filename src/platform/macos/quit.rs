@@ -15,7 +15,12 @@ use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSUInteger};
 
 /// `-[NSApplicationDelegate applicationShouldTerminate:]`.
 unsafe extern "C-unwind" fn should_terminate(_this: *mut AnyObject, _cmd: Sel, _sender: *mut AnyObject) -> NSUInteger {
-    if crate::platform::quit::on_quit(system_quit()) {
+    let system = system_quit();
+    if system {
+        // (That isn't someone stopping the show.)
+        crate::platform::quit::LOGGING_OUT.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    if crate::platform::quit::on_quit(system) {
         NSApplicationTerminateReply::TerminateNow.0
     } else {
         NSApplicationTerminateReply::TerminateCancel.0

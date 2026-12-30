@@ -1969,8 +1969,8 @@ impl Engine {
         (self.waker)();
         let (status, waker) = (self.status.clone(), self.waker.clone());
         let (event, cfg) = (self.youtube_event.clone(), self.config());
-        // (Windows shutting down isn't someone stopping the show.)
-        let asked = !crate::platform::quit::SESSION.is_ending();
+        // (The computer shutting down isn't someone stopping the show.)
+        let asked = !(crate::platform::quit::SESSION.is_ending() || crate::platform::quit::LOGGING_OUT.load(Ordering::SeqCst));
         let handle = std::thread::spawn(move || {
             let since = status.lock_ok().stream.live_clock_from();
             session.stop();
