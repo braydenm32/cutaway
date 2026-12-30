@@ -239,7 +239,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Sources, "Camera's address") => "The camera's IP address on your network (a port is optional), and its VISCA number: 1 unless cameras are daisy-chained.",
         (Sources, "Speed") => "How fast pans, tilts and zooms move from the Close-ups & PTZ panel on the Show screen, Stream Deck dials and the remote. In the panel, Save here ▾ keeps the current shot as a preset, and ⌂ Home (on its own row, away from Zoom out) needs a one-second hold while that camera is on air.",
         (Sources, "Mounted upside down") => "Flips the directions for a camera hung upside down, so left on the panel still moves the picture left.",
-        (Sources, "Follow") => "Who the close-up keeps in shot: everyone, the closest person, or whoever's on the left, in the middle or on the right.",
+        (Sources, "Follow") => "Who the close-up keeps in shot: everyone, the closest person, or whoever's on the left, in the middle or on the right. Once it has been on air it stays with that person, wherever they go. If it can't tell who's who it holds still, then widens, and name titles leave the name off until it's sure.",
         (Sources, "Shot") => "How tight it frames them: close-up is tightest, wide keeps more of the room.",
         (Sources, "Moves take") => "How long each move to keep people in the picture glides for. Longer is calmer, like a patient camera operator; shorter keeps up with people who move a lot.",
         (Sources, "Loop") => "After the last file, start again from the first.",

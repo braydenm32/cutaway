@@ -899,6 +899,25 @@ impl Engine {
                         r.tick(&rots, &g, live, recording, Instant::now());
                     })
                 }, {
+                    // A close-up that follows someone stays with them once
+                    // it has been on air in this show.
+                    let (lineup, st, sw) = (lineup.clone(), status.clone(), switcher.clone());
+                    Box::new(move || {
+                        let rolling = {
+                            let s = st.lock_ok();
+                            s.stream.since.is_some() || matches!(s.rec, RecState::Recording { .. })
+                        };
+                        let on_air = sw.on_air_now();
+                        let video = lineup.lock_ok().video.clone();
+                        for (f, uid) in video.iter().filter_map(|v| Some((v.framing()?, v.uid()))) {
+                            if !rolling {
+                                f.keep.store(false, Ordering::Relaxed);
+                            } else if on_air.contains(&uid) {
+                                f.keep.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    })
+                }, {
                     let (lineup, st) = (lineup.clone(), status.clone());
                     Box::new(move || {
                         // Media files a player skipped.
@@ -1482,6 +1501,12 @@ impl Engine {
                 if o.framing != s.framing && o.device == s.device {
                     if let Some(f) = h.input.framing() {
                         *f.cfg.lock_ok() = s.framing.clone();
+                    }
+                }
+                // (A new name for who's in it: whoever it follows now is meant.)
+                if o.person != s.person && o.device == s.device {
+                    if let Some(f) = h.input.framing() {
+                        f.renames.fetch_add(1, Ordering::Relaxed);
                     }
                 }
             }
@@ -2482,7 +2507,9 @@ impl CompositorLoop {
                     }
                     // Name titles that follow the program name whoever fills it
                     // (mid-mix, the new scene's people from halfway).
-                    let leads = self.switcher.filling_now().main_sources();
+                    // Not a close-up whose person isn't in it.
+                    let mut leads = self.switcher.filling_now().main_sources();
+                    leads.retain(|i| self.slots.get(*i).is_none_or(|s| s.named.load(Ordering::Relaxed)));
                     self.graphics.follow(&leads, t, &|id| guests::hub().guest_name(id));
                     let mut graphics = self.graphics.layers(t);
                     // A scene that shows no graphics (captions stay).

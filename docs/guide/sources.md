@@ -112,8 +112,23 @@ that follows the person on the left, from the same camera.*
   **NOT FOLLOWING** if this computer can't find people).
   - Best from a 4K camera: a 1080p close-up cut from 4K stays sharp. **Zoom
     limit** caps how far a smaller picture is enlarged.
-  - Small movements are ignored, so the shot holds steady; when someone
-    leaves, the shot waits a moment and then widens.
+  - Small movements are ignored, so the shot holds steady. When its person
+    looks away, the shot holds still for three seconds and then widens until
+    they're back. If they walk out of the picture it widens sooner.
+  - **It stays with its person.** Until the show starts, "the person on the
+    left" is whoever sits there, so people can swap chairs. Once the close-up
+    has been on air in a recording or a stream, it keeps to that person
+    wherever they go, even if two people cross. It tells them apart by where
+    they are and the colours they're wearing, and never works out who anyone
+    is. When it can't tell, because two people dressed alike walked past each
+    other, it holds still or widens instead of guessing.
+  - **Names are only shown when it's sure.** A name title that follows people
+    leaves this close-up's name off while its person is out of the picture, or
+    while someone else might be in it. The tile then says **looking for
+    them**.
+  - **To give it to someone else** during the show, choose who it follows
+    again from **⋯** on its tile, even if it's the same choice: it picks from
+    who's there now.
   - The close-up uses the wide camera's frame rate and delay, and is
     recorded to its own file.
 - **Blur or replace the background, no green screen:** in a source's

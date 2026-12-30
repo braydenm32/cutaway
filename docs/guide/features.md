@@ -91,7 +91,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
 - **Close-ups that follow people:** a close-up of part of one wide (ideally
   4K) camera that follows the people in it — everyone, the closest person, or
   whoever is on the left, in the middle or on the right — and glides to a
-  new shot like a camera operator. It's a source like any other: switch
+  new shot like a camera operator. Once it has been on air it stays with its
+  person, even when two people cross, and leaves their name off if it isn't
+  sure who's in it. It's a source like any other: switch
   it, record it, key it. Its tile says **FOLLOWING** and who (on a small
   tile just **FOLLOWING**); **AUTO** only ever means auto-switching.
 - **Background removal without a green screen:** cut the people out of any

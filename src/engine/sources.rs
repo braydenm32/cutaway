@@ -79,6 +79,10 @@ pub struct SourceSlot {
     /// Frames delivered, repeats included (the health check's frame rate).
     arrivals: AtomicU64,
     last_arrival: Mutex<Option<Instant>>,
+    /// Whoever it's named after is in its picture, as far as can be told
+    /// (always, except for a close-up that follows one person and has lost
+    /// them): name titles leave its name out otherwise.
+    pub named: AtomicBool,
 }
 
 impl SourceSlot {
@@ -93,6 +97,7 @@ impl SourceSlot {
             serial: AtomicU64::new(0),
             arrivals: AtomicU64::new(0),
             last_arrival: Mutex::new(None),
+            named: AtomicBool::new(true),
         })
     }
 

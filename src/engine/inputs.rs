@@ -75,6 +75,10 @@ impl VideoInput {
         self.name.lock_ok().clone()
     }
 
+    pub fn uid(&self) -> u64 {
+        self.cfg.uid
+    }
+
     /// Renamed while it runs (the engine does this for the kinds that carry
     /// on through a rename: `sources::keeps_running_when_renamed`).
     pub fn set_name(&self, name: &str) {
