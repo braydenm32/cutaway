@@ -3247,7 +3247,7 @@ mod tests {
         assert_eq!(e.sources.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Bars", "Snow", "Flat"]);
         assert_eq!(e.audio.len(), 2);
         assert!(notes.iter().any(|n| n.starts_with("Dark: removed")), "{notes:?}");
-        assert!(notes.iter().any(|n| n.starts_with("Flat: recorded to its own file from now (ISO_04_Flat (from 00-00-0")), "{notes:?}");
+        assert!(notes.iter().any(|n| n == "Flat: its own file starts with its first picture"), "{notes:?}");
         assert!(notes.iter().any(|n| n.starts_with("Tone 2")), "{notes:?}");
         // Still the bars on air, now number 1.
         assert_eq!(e.switcher.live().layers.iter().map(|l| l.source).collect::<Vec<_>>(), vec![0]);
