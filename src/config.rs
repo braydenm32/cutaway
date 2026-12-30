@@ -1712,6 +1712,26 @@ fn secret_in_address(address: &str) -> Option<SecretInAddress> {
     (!found.value.trim().is_empty()).then_some(found)
 }
 
+/// Why a settings file can't be read: which line, and what kind of mistake.
+/// Never what's written there, which can be a stream key or the PIN: this
+/// goes on screen, in the log and in problem reports.
+pub fn misread(e: &toml::de::Error, text: &str, path: &Path) -> anyhow::Error {
+    let line = e.span().map_or(1, |s| text.as_bytes()[..s.start.min(text.len())].iter().filter(|b| **b == b'\n').count() + 1);
+    let said = e.message();
+    let what = if said.starts_with("invalid type") {
+        "the wrong kind of value there (text needs quotes round it, numbers and true or false don't)"
+    } else if said.starts_with("unknown variant") || said.starts_with("invalid value") || said.starts_with("invalid length") {
+        "a value there that this version of Cutaway doesn't know"
+    } else if said.starts_with("duplicate") {
+        "something there is in the file twice"
+    } else if said.starts_with("missing field") {
+        "something is missing there"
+    } else {
+        "a quote, a bracket or an = may be missing there"
+    };
+    anyhow::anyhow!("line {line} of {} isn't right: {what}", path.file_name().unwrap_or_default().to_string_lossy())
+}
+
 /// The passwords in a settings file's text that can't be read as settings (a
 /// quote or a bracket is missing, say), and where: whatever follows `key =`
 /// and the like, and the ones inside addresses. In order.
@@ -3140,8 +3160,7 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading {}", path.display()))?;
-        let mut cfg: Config =
-            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let mut cfg: Config = toml::from_str(&text).map_err(|e| misread(&e, &text, path))?;
         for line in cfg.mend_sizes() {
             eprintln!("{}: {line}", path.display());
         }
@@ -3195,7 +3214,7 @@ impl Config {
             return Ok(false);
         }
         let in_the_open = |text: &str| -> Result<bool> {
-            let mut c: Config = toml::from_str(text)?;
+            let mut c: Config = toml::from_str(text).map_err(|e| misread(&e, text, path))?;
             Ok(c.with_secrets(|f| f.iter().any(|(_, v)| !v.trim().is_empty() && !crate::secrets::missing(v))))
         };
         if !in_the_open(&std::fs::read_to_string(path)?)? {
@@ -3256,7 +3275,7 @@ impl Config {
     /// that's worth a look before using it, in plain words.
     pub fn load_import(path: &Path) -> Result<(Self, Vec<String>)> {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let mut cfg: Config = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let mut cfg: Config = toml::from_str(&text).map_err(|e| misread(&e, &text, path))?;
         for line in cfg.mend_sizes() {
             eprintln!("{}: {line}", path.display());
         }
@@ -4398,6 +4417,32 @@ mod tests {
         assert_eq!(Config::load(&path).unwrap(), cfg);
         assert!(!Config::secure_file(&path).unwrap(), "only once");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A slip in a settings file typed by hand is said by its line and what
+    /// kind it is, never by what's written there: that goes in the log and in
+    /// problem reports, and can be a stream key or the PIN.
+    #[test]
+    fn a_mistake_in_a_settings_file_is_said_without_its_words() {
+        let path = temp_dir("mistake").join("Sunday show.toml");
+        for (typed, kind) in [
+            ("[streaming]\nyoutube_api_key = hunter2-secret", "a quote"),
+            ("[streaming]\nyoutube_api_key = \"hunter2-secret", "a quote"),
+            ("[remote]\npin = 0xhunter2", "a quote"),
+            ("[remote]\npin = 482913", "wrong kind of value"),
+            ("[program]\nfps = \"hunter2 482913\"", "wrong kind of value"),
+            ("[captions]\nplace = \"hunter2\"", "doesn't know"),
+            ("[remote]\nport = 482913", "doesn't know"),
+            ("[ui]\nhunter2 = 1\nhunter2 = 2", "twice"),
+        ] {
+            std::fs::write(&path, format!("# Mine\n\n{typed}\n")).unwrap();
+            for e in [Config::load(&path).unwrap_err(), Config::load_import(&path).unwrap_err()] {
+                let said = format!("{e:#} {e:?} {}", e.root_cause());
+                assert!(!said.contains("hunter2") && !said.contains("482913"), "{said}");
+                let line = if kind == "twice" { 5 } else { 4 };
+                assert!(said.starts_with(&format!("line {line} of Sunday show.toml isn't right: ")) && said.contains(kind), "{typed}: {said}");
+            }
+        }
     }
 
     /// The copy kept of a settings file that can't be opened has no passwords
