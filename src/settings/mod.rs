@@ -2149,7 +2149,7 @@ impl SettingsUi {
             label(ui, "Settings file");
             ui.horizontal(|ui| match &info.config_path {
                 Some(p) => {
-                    ui.label(RichText::new(p.display().to_string()).monospace().color(TEXT_DIM));
+                    path_text(ui, p);
                     if ui.small_button("Show").clicked() {
                         crate::logging::reveal_file(p);
                     }
@@ -2159,7 +2159,7 @@ impl SettingsUi {
             ui.end_row();
             label(ui, "Log file");
             ui.horizontal(|ui| {
-                ui.label(RichText::new(crate::logging::path().display().to_string()).monospace().color(TEXT_DIM));
+                path_text(ui, &crate::logging::path());
                 if ui.small_button("Show").clicked() {
                     crate::logging::reveal();
                 }
@@ -2197,8 +2197,10 @@ impl SettingsUi {
             });
             ui.end_row();
             for (k, v) in &info.engine_facts {
-                label(ui, k);
-                ui.label(v);
+                // (Some are named after a source.)
+                let name = shorten(ui, k, egui::TextStyle::Body.resolve(ui.style()), 300.0);
+                ui.scope(|ui| label(ui, &name)).response.on_hover_text(k);
+                ui.add(egui::Label::new(v).wrap());
                 ui.end_row();
             }
         });
@@ -2309,6 +2311,16 @@ pub(super) fn input_advanced_changed(a: &AudioConfig, max: u32) -> Vec<&'static 
         out.push("One file per channel");
     }
     out
+}
+
+/// A file's place on Diagnostics, on more lines when it's long, with room
+/// for the button after it.
+fn path_text(ui: &mut egui::Ui, path: &std::path::Path) {
+    let text = RichText::new(path.display().to_string()).monospace().color(TEXT_DIM);
+    ui.scope(|ui| {
+        ui.set_max_width((ui.available_width() - 70.0).max(100.0));
+        ui.add(egui::Label::new(text).wrap());
+    });
 }
 
 /// `text` cut with … where it's wider than `width`, for a name that would
