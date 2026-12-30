@@ -436,6 +436,18 @@ pub fn reconcile(sources: &[crate::config::SourceConfig], scenes: &[Scene], blan
     out
 }
 
+/// What goes on air (or in preview) after the sources changed: `was` showed
+/// something and lost all of it (it's `now`), so the first scene of the bank
+/// that shows something takes its place. None: it stays. (A scene that was
+/// blank all along was meant to be, and one that lost some of its pictures
+/// is still showing the rest.)
+pub fn after_emptied<'a>(was: &Scene, now: &Scene, bank: &'a [Scene]) -> Option<&'a Scene> {
+    if was.layers.is_empty() || !now.layers.is_empty() {
+        return None;
+    }
+    bank.iter().find(|s| !s.layers.is_empty()).or(bank.first())
+}
+
 /// The defaults for sources with these names, all cameras (for tests).
 #[cfg(test)]
 pub fn presets(names: &[String]) -> Vec<Scene> {

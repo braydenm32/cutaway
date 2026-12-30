@@ -6788,6 +6788,7 @@ impl App {
             }
         }
         let mut notes = Vec::new();
+        let shown = self.engine.as_ref().map(|e| (e.switcher.live(), e.switcher.preview()));
         if !restart {
             if let Some(e) = self.engine.as_mut() {
                 e.check_config(&new).map_err(|e| format!("{e:#}"))?;
@@ -6828,6 +6829,9 @@ impl App {
             self.reconcile_scenes(&new_uids, &blank);
             if let Some(e) = &self.engine {
                 e.set_scenes(&self.cfg.scenes);
+            }
+            if let (Some((live, preview)), false) = (shown, restart) {
+                self.leave_emptied_scenes(&live, preview.as_ref());
             }
         }
         ctx.set_zoom_factor(self.cfg.ui.scale.clamp(0.5, 3.0));
@@ -6871,6 +6875,22 @@ impl App {
         self.scenes = scenes;
         self.cfg.scenes = self.scenes.clone();
         self.scenes_moved(&before);
+    }
+
+    /// Sources went (`live` and `preview`: what was showing before): a scene
+    /// on air that lost everything in it is replaced by the first that shows
+    /// something, Preview on or off, rather than leaving the program blank.
+    /// The one in preview the same.
+    fn leave_emptied_scenes(&mut self, live: &Scene, preview: Option<&Scene>) {
+        let Some(e) = &self.engine else { return };
+        if let (Some(was), Some(now)) = (preview, e.switcher.preview()) {
+            if let Some(s) = crate::scene::after_emptied(was, &now, &self.scenes) {
+                e.switcher.set_preview(Some(s.clone()));
+            }
+        }
+        if let Some(s) = crate::scene::after_emptied(live, &e.switcher.live(), &self.scenes).cloned() {
+            self.take_scene(&s, true);
+        }
     }
 }
 

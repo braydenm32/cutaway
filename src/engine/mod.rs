@@ -2728,6 +2728,40 @@ mod tests {
         }
     }
 
+    /// The source on air is removed: the scene that lost everything gives
+    /// way to one that shows something, whatever the bank calls it now.
+    #[test]
+    fn removing_the_source_on_air_moves_to_another_scene() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let Some((cfg, mut e, rx)) = small_engine(vec![small("Bars", "test:smpte"), small("Snow", "test:snow")]) else { return };
+        let mut bank = cfg.effective_scenes();
+        bank.insert(0, crate::scene::new_scene(None, &bank));
+        e.take_scene(&bank[2], TransitionMode::Cut, 0);
+        assert!(program_luma(&rx, 800) > 20.0);
+        // Snow goes, and another comes in its place.
+        let mut now = cfg.clone();
+        now.sources[1] = small("Camera 1", "test:gradient");
+        now.assign_uids();
+        let was = e.switcher.live();
+        e.apply_lineup(&now);
+        e.update_config(&now).unwrap();
+        for s in &mut bank {
+            s.remap_sources(&|old| (old == 0).then_some(0));
+        }
+        let bank = crate::scene::reconcile(&now.sources, &bank, &["New scene".to_string()], &|i| i == 1);
+        let next = crate::scene::after_emptied(&was, &e.switcher.live(), &bank).cloned();
+        let next = next.expect("the scene on air lost everything");
+        assert_eq!(next.name, "Bars", "the first that shows something");
+        e.take_scene(&next, TransitionMode::Cut, 0);
+        assert!(program_luma(&rx, 600) > 40.0);
+        // A scene that lost one of its pictures, or was blank all along, stays.
+        let two = bank.iter().find(|s| s.name == "Bars").map(|s| crate::scene::Scene { layers: vec![s.layers[0], crate::scene::Layer::at(1, 0.5, 0.5, 0.5, 0.5)], ..s.clone() }).unwrap();
+        assert!(crate::scene::after_emptied(&two, &bank[1], &bank).is_none());
+        assert!(crate::scene::after_emptied(&bank[0], &bank[0], &bank).is_none());
+        e.shutdown();
+    }
+
     }
 
     fn tiny() -> Frame {
