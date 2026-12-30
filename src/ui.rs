@@ -3834,23 +3834,43 @@ impl App {
             let selected = self.selected_layer == Some(i);
             let color = if selected { AMBER() } else { ACCENT() };
             painter.rect_stroke(r, 0.0, Stroke::new(if selected { 2.5 } else { 1.5 }, color), StrokeKind::Inside);
+            // What's written on a frame stays on it, and off the frames in
+            // front of it: the name is cut with …, and a small frame leaves
+            // out FILL (the bar above says it too).
             let name = names.get(l.source).cloned().unwrap_or_else(|| format!("Source {}", l.source + 1));
-            let tag = painter.text(r.min + vec2(6.0, 5.0), Align2::LEFT_TOP, &name, FontId::proportional(TEXT_BODY), Color32::WHITE);
-            painter.rect_filled(tag.expand(3.0), 2.0, Color32::from_black_alpha(150));
-            painter.text(r.min + vec2(6.0, 5.0), Align2::LEFT_TOP, &name, FontId::proportional(TEXT_BODY), Color32::WHITE);
-            let corner = Rect::from_min_max(r.right_bottom() - vec2(handle, handle), r.right_bottom());
-            painter.rect_filled(corner, 2.0, color);
-            if l.crops() {
+            let front: Vec<Rect> = scene.layers[i + 1..].iter().map(to_screen).collect();
+            let seen = r.intersect(rect);
+            let line = Rect::from_min_max(r.min + vec2(3.0, 2.0), pos2(seen.right() - 3.0, r.top() + 24.0));
+            let mut name_to = seen.right() - 6.0;
+            for f in front.iter().filter(|f| f.intersects(line)) {
+                name_to = name_to.min(f.left() - 6.0);
+            }
+            let tag_font = FontId::proportional(TEXT_SMALL);
+            let tag = l.crops().then(|| {
                 let text = match (l.fill, l.zoom > 1.0001) {
                     (true, true) => format!("FILL · {:.1}×", l.zoom),
                     (true, false) => "FILL".to_string(),
                     _ => format!("{:.1}×", l.zoom),
                 };
-                let at = pos2(r.right() - 6.0, r.top() + 5.0);
-                let tag = painter.text(at, Align2::RIGHT_TOP, &text, FontId::proportional(TEXT_SMALL), Color32::WHITE);
-                painter.rect_filled(tag.expand(3.0), 2.0, Color32::from_black_alpha(150));
-                painter.text(at, Align2::RIGHT_TOP, &text, FontId::proportional(TEXT_SMALL), Color32::WHITE);
+                painter.layout_no_wrap(text, tag_font.clone(), Color32::WHITE)
+            });
+            let tag = tag.map(|g| (Rect::from_min_size(pos2(r.right() - 6.0 - g.size().x, r.top() + 5.0), g.size()), g)).filter(|(at, _)| name_to >= at.right() && at.left() - 12.0 - (r.left() + 6.0) >= 110.0);
+            if let Some((at, _)) = &tag {
+                name_to = at.left() - 12.0;
             }
+            if name_to - (r.left() + 6.0) >= 14.0 {
+                let shown = crate::settings::shorten(ui, &name, FontId::proportional(TEXT_BODY), name_to - (r.left() + 6.0));
+                let g = painter.layout_no_wrap(shown, FontId::proportional(TEXT_BODY), Color32::WHITE);
+                let at = Rect::from_min_size(r.min + vec2(6.0, 5.0), g.size());
+                painter.rect_filled(at.expand(3.0), 2.0, Color32::from_black_alpha(150));
+                painter.galley(at.min, g, Color32::WHITE);
+            }
+            if let Some((at, g)) = tag {
+                painter.rect_filled(at.expand(3.0), 2.0, Color32::from_black_alpha(150));
+                painter.galley(at.min, g, Color32::WHITE);
+            }
+            let corner = Rect::from_min_max(r.right_bottom() - vec2(handle, handle), r.right_bottom());
+            painter.rect_filled(corner, 2.0, color);
         }
         // Where it snapped, right across the monitor. (Drawn on the desk's
         // monitor only: the program itself never has them.)
