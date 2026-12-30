@@ -5038,10 +5038,8 @@ impl App {
             Confirm::EndStream => ("End the live stream?".to_string(), "Viewers on every destination will see the broadcast end.".to_string(), "End stream"),
             Confirm::StopRecording => ("Stop recording?".to_string(), "The files for this recording will be finished and saved.".to_string(), "Stop recording"),
             Confirm::SwitchShow(n) => {
-                let keep = match self.unnamed_setup_name() {
-                    Some(m) => format!("This setup isn't a show yet, so Cutaway first saves it as \"{m}\" (rename it in More › Shows)."),
-                    None => "The current show keeps its changes.".to_string(),
-                };
+                let waiting = self.settings.as_ref().and_then(|w| w.waiting_for_apply());
+                let keep = switch_keeps(self.unnamed_setup_name().as_deref(), waiting.as_deref());
                 (format!("Switch to \"{n}\"?"), format!("Sources, scenes, audio and everything else change to that show's setup. {keep}"), "Switch")
             }
             Confirm::Quit => {
@@ -7212,6 +7210,17 @@ impl Toast {
     }
 }
 
+/// What the switch-show question says becomes of this show: one that isn't
+/// saved yet is first saved as `unnamed`; what's `waiting` for Apply is lost.
+fn switch_keeps(unnamed: Option<&str>, waiting: Option<&str>) -> String {
+    let saved = unnamed.map(|m| format!("This setup isn't a show yet, so Cutaway first saves it as \"{m}\" (rename it in More › Shows)."));
+    let lost = waiting.map(|w| format!("Some changes are still waiting for Apply ({w}): switching leaves them out. Cancel, then press Apply on the bar at the bottom, to keep them."));
+    match (saved, lost) {
+        (Some(s), Some(l)) => format!("{s} {l}"),
+        (Some(s), None) => s,
+        (None, Some(l)) => l,
+        (None, None) => "The current show keeps its changes.".into(),
+    }
 }
 
 /// What the quit confirmation says, for what's running.
@@ -7955,6 +7964,16 @@ mod desk_tests {
         assert_eq!(check_afresh(Some(Some(Then::Record)), Then::Record), Ok(false), "already on its way");
         assert!(check_afresh(Some(Some(Then::Live)), Then::Record).unwrap_err().contains("going live"));
         assert!(check_afresh(Some(Some(Then::Record)), Then::Live).unwrap_err().contains("recording"));
+    }
+
+    #[test]
+    fn switching_shows_says_what_it_leaves_out() {
+        use super::switch_keeps;
+        assert_eq!(switch_keeps(None, None), "The current show keeps its changes.");
+        let waiting = switch_keeps(None, Some("adds Cam 5"));
+        assert!(waiting.contains("(adds Cam 5): switching leaves them out") && !waiting.contains("keeps its changes"), "{waiting}");
+        let both = switch_keeps(Some("My setup"), Some("adds Cam 5"));
+        assert!(both.contains("saves it as \"My setup\"") && both.contains("leaves them out"), "{both}");
     }
 
     #[test]
