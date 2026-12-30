@@ -2,6 +2,36 @@
 
 # Show tools and sound
 
+## Titles: looks and show colours
+
+- **Show colours:** at the top of **Graphics › All graphics**, set your
+  show's **text**, **background** and **accent** colours once. Every title,
+  ticker and clock that uses them changes straight away, on air too, as one
+  Undo step.
+- **Which graphics use them:** pick a title, ticker or clock and choose
+  **Show colours** or **Its own colours** beside **Colours**. New ones start
+  on Show colours. Graphics from a show made before there were any stay on
+  their own colours, exactly as they were, until you change them over.
+  Tickers and clocks use the text and background colours; the accent is for
+  titles.
+- **A title's look:** pick a title, then one of the samples beside **Look**:
+  - **Box:** the name over the second line in a plain box.
+  - **Accent bar:** the box with a solid bar in the accent colour down its
+    left edge.
+  - **Two-tone:** the name on a band of the accent colour, the second line
+    on the background colour under it. With no second line it's one band. If
+    your text colour can't be read on the accent (white on yellow), the name
+    takes the background colour.
+  - **Bold banner:** large text on a band right across the picture, at the
+    title's height. **Position** (across) moves its text; **Width** doesn't
+    change it.
+- **Box opacity** (under **Colours**) is how solid the background is, in
+  every look. Raise it if a name is hard to read over a bright picture.
+- **Long names** make the title smaller so they fit, and a very long one
+  ends in "…" (a title in the Box look only gets smaller). Except for Box, a
+  title set too close to the picture's edge is moved in, so nothing is cut
+  off.
+
 ## Replay, macros, ticker, comments and the teleprompter
 
 - **Instant replay:** while recording, a **Replay** button appears beside
@@ -31,7 +61,9 @@
   hidden in the background, so one of them needs to be installed: every
   Windows PC has Edge. A page's sound isn't heard.
 - **Viewer comments:** **More › Show tools › Viewer comments:** your Twitch channel
-  (no sign-in needed) and/or a YouTube live video with a YouTube API key.
+  (no sign-in needed) and/or a YouTube live video, which needs a YouTube API
+  key (free; it goes in the [YouTube and Google sign-in](after-the-show.md#youtube-and-google-sign-in)
+  card on **Record & stream › Upload**, and this page says whether it's there).
   Comments appear in the Show screen's **Comments** panel; click one to put
   it on screen (styled in those settings), or **Show next**. The Comments panel
   appears on **Show** once you've set a Twitch channel or a YouTube stream

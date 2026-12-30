@@ -9,11 +9,28 @@ use crate::control::rundown::RundownCmd;
 use crate::control::{Action, TimerCmd};
 use crate::settings::Section;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// "4:59", or "-0:12" when over.
 /// What's carried while a panel's heading is dragged.
 pub(super) struct PanelDrag(pub &'static str);
+
+/// A note to a remote guest being written, under their row in the Guests panel.
+#[derive(Default)]
+pub(super) struct NoteBox {
+    /// Their link's id.
+    id: String,
+    text: String,
+    /// To every guest who's on, not only this one.
+    all: bool,
+    /// The cursor goes in it (when it's just opened).
+    fresh: bool,
+    /// When it was opened.
+    since: Option<Instant>,
+}
+
+/// Notes to a guest that go with one click.
+const READY_NOTES: &[&str] = &["On in 2 minutes", "You're muted", "Wrap up"];
 
 pub(super) fn left_text(elapsed: f64, planned: f64) -> (String, bool) {
     use crate::engine::timers::fmt_span;
@@ -239,11 +256,17 @@ impl App {
         let mut kick_hint = None;
         let mut copied = None;
         let mut qr = None;
+        // Notes go to people: not to a phone camera or a shared screen.
+        let people: Vec<(String, String)> = guests
+            .iter()
+            .filter(|g| g.since.is_some() && !g.camera && !g.screen)
+            .map(|g| (g.id.clone(), if g.guest_name.is_empty() { g.source.clone() } else { g.guest_name.clone() }))
+            .collect();
         for g in &guests {
+            let person = people.iter().find(|p| p.0 == g.id);
             ui.horizontal(|ui| {
                 let (dot, color) = if g.connected { ("●", GREEN()) } else if g.connecting { ("●", AMBER()) } else { ("○", TEXT_DIM()) };
                 ui.label(RichText::new(dot).color(color));
-                ui.label(RichText::new(&g.source).strong());
                 let mut detail = if g.screen {
                     if g.connected { "sharing" } else if g.connecting { "starting…" } else { "not sharing" }.to_string()
                 } else if g.connected && g.camera {
@@ -261,20 +284,6 @@ impl App {
                 if let Some(b) = &g.backup {
                     let mb = format!("{:.0} MB", b.bytes as f64 / 1e6);
                     detail.push_str(&if b.done { format!(" · backup ✓ {mb}") } else if b.recording { format!(" · backup {mb}") } else { format!(" · backup coming {mb}") });
-                }
-                if let Some((q, note)) = &g.link {
-                    let (rect, r) = ui.allocate_exact_size(vec2(16.0, 12.0), Sense::hover());
-                    super::waiting::link_bars(ui.painter(), rect, *q);
-                    let word = match q {
-                        crate::engine::guests::LinkQuality::Good => "Connection good".to_string(),
-                        crate::engine::guests::LinkQuality::Weak => format!("Weak connection: {note}"),
-                        crate::engine::guests::LinkQuality::Poor => format!("Poor connection: {note}. Their picture may freeze on air."),
-                    };
-                    r.on_hover_text(word);
-                }
-                let r = ui.add(egui::Label::new(RichText::new(detail).color(TEXT_DIM()).size(TEXT_BODY)).truncate());
-                if let Some(b) = &g.backup {
-                    r.on_hover_text(format!("Their backup recording: {}", b.file.display()));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if g.connected || g.connecting {
@@ -303,8 +312,40 @@ impl App {
                             copied = Some(g.source.clone());
                         }
                     }
+                    if let Some((id, who)) = person {
+                        let open = self.guest_note.as_ref().is_some_and(|n| n.id == *id);
+                        if ui.add(egui::Button::new("✉").small().selected(open)).on_hover_text(format!("Write {who} a note: it pops up on their page")).clicked() {
+                            self.guest_note = (!open).then(|| NoteBox { id: id.clone(), fresh: true, since: Some(Instant::now()), ..Default::default() });
+                        }
+                    }
+                    // Who it is gets what's left beside the buttons.
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        // (The bars keep their place after a long name.)
+                        let bars = if g.link.is_some() { 16.0 + ui.spacing().item_spacing.x } else { 0.0 };
+                        ui.scope(|ui| {
+                            ui.set_max_width((ui.available_width() - bars).max(24.0));
+                            ui.add(egui::Label::new(RichText::new(&g.source).strong()).truncate());
+                        });
+                        if let Some((q, note)) = &g.link {
+                            let (rect, r) = ui.allocate_exact_size(vec2(16.0, 12.0), Sense::hover());
+                            super::waiting::link_bars(ui.painter(), rect, *q);
+                            let word = match q {
+                                crate::engine::guests::LinkQuality::Good => "Connection good".to_string(),
+                                crate::engine::guests::LinkQuality::Weak => format!("Weak connection: {note}"),
+                                crate::engine::guests::LinkQuality::Poor => format!("Poor connection: {note}. Their picture may freeze on air."),
+                            };
+                            r.on_hover_text(word);
+                        }
+                        let r = ui.add(egui::Label::new(RichText::new(detail).color(TEXT_DIM()).size(TEXT_BODY)).truncate());
+                        if let Some(b) = &g.backup {
+                            r.on_hover_text(format!("Their backup recording: {}", b.file.display()));
+                        }
+                    });
                 });
             });
+            if self.guest_note.as_ref().is_some_and(|n| n.id == g.id) {
+                self.note_box(ui, g, &people);
+            }
         }
         if let Some(id) = qr {
             self.qr_for = if self.qr_for.as_deref() == Some(id.as_str()) { None } else { Some(id) };
@@ -340,6 +381,80 @@ impl App {
         }
         ui.add_space(4.0);
         ui.separator();
+    }
+
+    /// The line under a guest to write them a note in: Enter sends it, Esc
+    /// closes it, and a ready-made one goes with a click. (`people`: every
+    /// guest who's on, as (link id, name).)
+    fn note_box(&mut self, ui: &mut egui::Ui, guest: &crate::engine::guests::GuestInfo, people: &[(String, String)]) {
+        let Some(mut note) = self.guest_note.take() else { return };
+        // They've left: there's nobody to write to. (Kept through a moment's
+        // trouble with their connection.)
+        if !guest.connected && !guest.connecting {
+            return;
+        }
+        let who = if guest.guest_name.is_empty() { guest.source.clone() } else { guest.guest_name.clone() };
+        let mut send = None;
+        let mut close = false;
+        let opened = note.fresh;
+        let shown = ui.push_id("guest_note", |ui| {
+            // (The others may have left since it was ticked.)
+            note.all &= people.len() > 1;
+            let to = if note.all { "all guests".to_string() } else { who.clone() };
+            let hint = format!("Note to {to}: Enter sends");
+            let field = ui.add(egui::TextEdit::singleline(&mut note.text).char_limit(crate::engine::guests::NOTE_MAX).hint_text(hint).desired_width(f32::INFINITY));
+            if std::mem::take(&mut note.fresh) {
+                field.request_focus();
+            }
+            let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+            let here = field.has_focus() || field.lost_focus();
+            if here && esc {
+                close = true;
+            } else if field.lost_focus() && enter {
+                if note.text.trim().is_empty() {
+                    field.request_focus();
+                } else {
+                    send = Some(note.text.clone());
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                // (Not the second click of a double-click on ✉, which can
+                // land here once the panel has scrolled.)
+                let settled = note.since.is_none_or(|t| t.elapsed() > Duration::from_millis(600));
+                for ready in READY_NOTES {
+                    if ui.small_button(*ready).on_hover_text(format!("Send this to {to} now")).clicked() && settled {
+                        send = Some(ready.to_string());
+                    }
+                }
+                if people.len() > 1 {
+                    let all = ui.checkbox(&mut note.all, "All guests").on_hover_text("Send it to every guest who's on");
+                    // (Back to typing, so Enter still sends.)
+                    note.fresh |= all.changed();
+                }
+            });
+        });
+        if opened {
+            // (In a short window it can open below what's in view, or under
+            // the line that says what's below.)
+            let mut rect = shown.response.rect;
+            rect.max.y += 30.0;
+            ui.scroll_to_rect(rect, None);
+        }
+        if let Some(text) = send {
+            let hub = crate::engine::guests::hub();
+            let sent: Vec<&str> = people.iter().filter(|(id, _)| note.all || *id == note.id).filter(|(id, _)| hub.send_note(id, &text)).map(|p| p.1.as_str()).collect();
+            close = !sent.is_empty();
+            match sent.as_slice() {
+                // (Still there to send once they're back.)
+                [] => self.toast(format!("The note didn't go: {who} isn't connected"), true),
+                [one] => self.toast(format!("Note sent to {one}"), false),
+                all => self.toast(format!("Note sent to {} guests", all.len()), false),
+            }
+        }
+        if !close {
+            self.guest_note = Some(note);
+        }
     }
 
     /// Sound pads, Syrinscape buttons and the talkback button.

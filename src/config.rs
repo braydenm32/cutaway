@@ -25,6 +25,10 @@ pub struct Config {
     pub auto_switch: AutoSwitchConfig,
     /// Logos, titles and other overlays above every scene.
     pub graphics: Vec<Graphic>,
+    /// The show's own colours, for the titles, tickers and clocks that
+    /// follow them.
+    #[serde(skip_serializing_if = "ShowColors::is_default")]
+    pub show_colors: ShowColors,
     pub display: DisplayConfig,
     pub remote: RemoteConfig,
     pub midi: MidiConfig,
@@ -2135,6 +2139,81 @@ impl Motion {
     }
 }
 
+/// How a title is drawn.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TitleLook {
+    /// A box, with a thin line in the text colour down its left edge.
+    #[default]
+    Box,
+    /// The box with a solid bar in the accent colour down its left edge.
+    AccentBar,
+    /// The name on a band of the accent colour, the second line on a band
+    /// of the background colour under it.
+    TwoTone,
+    /// Large text on a band right across the picture.
+    BoldBanner,
+}
+
+impl TitleLook {
+    pub const ALL: [TitleLook; 4] = [TitleLook::Box, TitleLook::AccentBar, TitleLook::TwoTone, TitleLook::BoldBanner];
+
+    pub fn is_box(&self) -> bool {
+        *self == TitleLook::Box
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TitleLook::Box => "Box",
+            TitleLook::AccentBar => "Accent bar",
+            TitleLook::TwoTone => "Two-tone",
+            TitleLook::BoldBanner => "Bold banner",
+        }
+    }
+
+    /// What it looks like, in a line.
+    pub fn tip(self) -> &'static str {
+        match self {
+            TitleLook::Box => "The name over the second line in a box, with a thin line in the text colour",
+            TitleLook::AccentBar => "The box, with a solid bar in the accent colour down its left edge",
+            TitleLook::TwoTone => "The name on a band of the accent colour, the second line on the background colour under it",
+            TitleLook::BoldBanner => "Large text on a band right across the picture, whatever the title's width",
+        }
+    }
+}
+
+/// The accent colour a show, and a graphic with its own colours, starts
+/// with: a blue that white text reads well on.
+const ACCENT_COLOR: &str = "#1f74e0";
+
+fn is_accent_color(s: &str) -> bool {
+    s == ACCENT_COLOR
+}
+
+/// A show's own colours, set once for every graphic that follows them.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ShowColors {
+    pub text: String,
+    pub background: String,
+    pub accent: String,
+}
+
+impl Default for ShowColors {
+    /// (Text and background as a new graphic's own, so a new title looks
+    /// the same either way.)
+    fn default() -> Self {
+        let g = Graphic::default();
+        ShowColors { text: g.text_color, background: g.box_color, accent: g.accent_color }
+    }
+}
+
+impl ShowColors {
+    pub fn is_default(&self) -> bool {
+        *self == ShowColors::default()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Graphic {
@@ -2158,6 +2237,17 @@ pub struct Graphic {
     pub visible: bool,
     pub text_color: String,
     pub box_color: String,
+    /// Titles: the third colour, for the looks that use one.
+    #[serde(skip_serializing_if = "is_accent_color")]
+    pub accent_color: String,
+    /// Titles, tickers and clocks: drawn in the show's colours
+    /// (`Config::show_colors`) instead of the three above. Off in shows
+    /// from before there were any, so they keep the colours they had.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub use_show_colors: bool,
+    /// Titles: how they're drawn.
+    #[serde(skip_serializing_if = "TitleLook::is_box")]
+    pub look: TitleLook,
     pub box_opacity: f32,
     /// Font file for titles ("" = built-in).
     pub font: PathBuf,
@@ -2221,6 +2311,9 @@ impl Default for Graphic {
             visible: false,
             text_color: "#ffffff".into(),
             box_color: "#101820".into(),
+            accent_color: ACCENT_COLOR.into(),
+            use_show_colors: false,
+            look: TitleLook::Box,
             box_opacity: 0.75,
             font: PathBuf::new(),
             clock: ClockKind::Time,
@@ -2239,16 +2332,48 @@ impl Default for Graphic {
 }
 
 impl Graphic {
+    /// Whether this kind is drawn in text and box colours, so it can
+    /// follow the show's.
+    pub fn has_colors(&self) -> bool {
+        matches!(self.kind, GraphicKind::Title | GraphicKind::Ticker | GraphicKind::Clock)
+    }
+
+    /// Whether it's drawn in the show's colours.
+    pub fn follows_show_colors(&self) -> bool {
+        self.use_show_colors && self.has_colors()
+    }
+
+    /// This graphic as it's drawn: in the show's colours, if it follows them.
+    pub fn colored(&self, show: &ShowColors) -> Graphic {
+        let mut g = self.clone();
+        if g.follows_show_colors() {
+            g.text_color = show.text.clone();
+            g.box_color = show.background.clone();
+            g.accent_color = show.accent.clone();
+        }
+        g
+    }
+
+    /// Changed from the show's colours to its own: it starts from the
+    /// show's, unless it has had colours of its own before.
+    pub fn start_own_colors(&mut self, show: &ShowColors) {
+        let d = ShowColors::default();
+        if self.text_color == d.text && self.box_color == d.background && self.accent_color == d.accent {
+            (self.text_color, self.box_color, self.accent_color) = (show.text.clone(), show.background.clone(), show.accent.clone());
+        }
+        self.use_show_colors = false;
+    }
+
     pub fn title(name: &str, title: &str, subtitle: &str) -> Graphic {
-        Graphic { name: name.into(), kind: GraphicKind::Title, title: title.into(), subtitle: subtitle.into(), x: 0.05, y: 0.76, width: 0.36, ..Default::default() }
+        Graphic { name: name.into(), kind: GraphicKind::Title, title: title.into(), subtitle: subtitle.into(), x: 0.05, y: 0.76, width: 0.36, use_show_colors: true, ..Default::default() }
     }
 
     pub fn clock(name: &str, clock: ClockKind, label: &str) -> Graphic {
-        Graphic { name: name.into(), kind: GraphicKind::Clock, clock, title: label.into(), x: 0.80, y: 0.05, width: 0.15, ..Default::default() }
+        Graphic { name: name.into(), kind: GraphicKind::Clock, clock, title: label.into(), x: 0.80, y: 0.05, width: 0.15, use_show_colors: true, ..Default::default() }
     }
 
     pub fn ticker(name: &str, text: &str, label: &str) -> Graphic {
-        Graphic { name: name.into(), kind: GraphicKind::Ticker, title: text.into(), subtitle: label.into(), x: 0.0, y: 0.92, width: 1.0, box_opacity: 0.85, ..Default::default() }
+        Graphic { name: name.into(), kind: GraphicKind::Ticker, title: text.into(), subtitle: label.into(), x: 0.0, y: 0.92, width: 1.0, box_opacity: 0.85, use_show_colors: true, ..Default::default() }
     }
 
     /// A name title that names whoever is on air, coming on by itself for
@@ -2746,6 +2871,12 @@ impl Config {
             }
         }
         self.sync_clock_format();
+    }
+
+    /// The graphics as they're drawn: the ones that follow the show's
+    /// colours in those colours.
+    pub fn colored_graphics(&self) -> Vec<Graphic> {
+        self.graphics.iter().map(|g| g.colored(&self.show_colors)).collect()
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -3369,6 +3500,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A show from before looks and show colours keeps the colours its
+    /// graphics had, in the box; saving it adds nothing it didn't have.
+    #[test]
+    fn graphics_in_old_shows_keep_their_own_colours() {
+        let old = "[[graphics]]\nname = \"Host\"\nkind = \"title\"\ntitle = \"Maya\"\ntext_color = \"#ffee00\"\nbox_color = \"#330000\"\n";
+        let mut cfg: Config = toml::from_str(old).unwrap();
+        let g = &cfg.graphics[0];
+        assert!(!g.use_show_colors && g.look == TitleLook::Box);
+        assert_eq!(cfg.show_colors, ShowColors::default());
+        cfg.show_colors.text = "#00ff00".into();
+        assert_eq!(cfg.colored_graphics(), cfg.graphics, "show colours aren't theirs");
+        cfg.show_colors = ShowColors::default();
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        for new in ["show_colors", "accent_color", "look = \"box\""] {
+            assert!(!text.contains(new), "{new}");
+        }
+        assert_eq!(toml::from_str::<Config>(&text).unwrap().graphics, cfg.graphics);
+    }
+
+    #[test]
+    fn looks_and_show_colours_are_saved() {
+        let mut cfg = Config::default();
+        cfg.show_colors = ShowColors { text: "#111111".into(), background: "#eeeeee".into(), accent: "#d01020".into() };
+        cfg.graphics = TitleLook::ALL.iter().map(|&look| Graphic { look, ..Graphic::title(look.label(), "Maya", "Host") }).collect();
+        cfg.graphics.push(Graphic { accent_color: "#00aa55".into(), use_show_colors: false, ..Graphic::title("Own", "Sam", "") });
+        cfg.graphics.push(Graphic { use_show_colors: true, ..Graphic::default() });
+        let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert_eq!((&back.show_colors, &back.graphics), (&cfg.show_colors, &cfg.graphics));
+        let drawn = back.colored_graphics();
+        assert_eq!((drawn[1].text_color.as_str(), drawn[1].box_color.as_str(), drawn[1].accent_color.as_str()), ("#111111", "#eeeeee", "#d01020"));
+        assert_eq!(drawn[4], cfg.graphics[4], "its own colours");
+        assert_eq!(drawn[5], cfg.graphics[5], "a logo has no colours to follow");
+    }
+
+    /// Changed over to its own colours, a graphic looks the same until one
+    /// is changed; colours it had before come back.
+    #[test]
+    fn its_own_colours_start_from_the_shows() {
+        let show = ShowColors { text: "#111111".into(), background: "#eeeeee".into(), accent: "#d01020".into() };
+        let mut g = Graphic::title("Title", "Maya", "Host");
+        let before = g.colored(&show);
+        g.start_own_colors(&show);
+        assert_eq!(g, Graphic { use_show_colors: false, ..before });
+        g.box_color = "#003366".into();
+        g.use_show_colors = true;
+        assert_eq!(g.colored(&show).box_color, "#eeeeee");
+        g.start_own_colors(&show);
+        assert_eq!(g.box_color, "#003366");
+    }
+
     #[test]
     fn example_file_is_valid() {
         let text = include_str!("../cutaway.example.toml");
@@ -3388,6 +3569,7 @@ mod tests {
         assert_eq!(cfg.sources[1].ptz.presets.len(), 1);
         assert_eq!(cfg.graphics[2].kind, GraphicKind::Ticker);
         assert!(cfg.graphics[3].follow && cfg.graphics[3].auto_secs == 6);
+        assert!(cfg.graphics[3].use_show_colors && cfg.graphics[3].look == TitleLook::AccentBar && !cfg.show_colors.accent.is_empty());
         assert_eq!(cfg.sources[3].person, "Your Name");
         assert!(cfg.streaming.adaptive_bitrate && cfg.streaming.destinations[3].vertical);
         assert_eq!(cfg.vertical.layouts[0].mode, VerticalMode::Stack);

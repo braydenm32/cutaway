@@ -18,7 +18,7 @@ Cutaway and follow its first-show guide.
 | [Network, phone and PTZ cameras](sources.md) | Network sources, phone cameras, PTZ cameras, close-ups and backgrounds, checking your cameras match |
 | [Remote guests](guests.md) | Inviting guests from a browser, their backup recordings, strict networks |
 | [Remote control, Stream Deck, OSC and MIDI](control.md) | The phone remote, the Stream Deck plugin, OSC, MIDI and the command list |
-| [Show tools and sound](show-tools.md) | Replay, macros, the ticker, viewer comments, the teleprompter, sound pads, Syrinscape, talkback, your DAW, captions, the vertical version |
+| [Show tools and sound](show-tools.md) | Title looks and show colours, replay, macros, the ticker, viewer comments, the teleprompter, sound pads, Syrinscape, talkback, your DAW, captions, the vertical version |
 | [After the show](after-the-show.md) | Uploads to YouTube and Google Drive, and editing in DaVinci Resolve, Premiere Pro, Final Cut and REAPER |
 | [Performance](performance.md) | 4K and many sources: what a computer can carry |
 | [Privacy](privacy.md) | What Cutaway keeps and sends, recording guests, and removing your settings and keys |

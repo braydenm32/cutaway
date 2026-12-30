@@ -2,7 +2,7 @@
 //! with its YouTube event (a page to share before you go live) and going
 //! live by itself at the start time.
 
-use super::upload::{client_of, GoogleSignIn};
+use super::upload::{client_of, google_line, google_missing, google_ready, GoogleFor};
 use super::*;
 use crate::config::{Service, StreamDestination, YoutubePrivacy};
 use crate::net::google::Auth;
@@ -75,7 +75,7 @@ impl SettingsUi {
         let open = !self.draft.schedule.youtube_id.is_empty() || self.draft.schedule.go_live;
         let mut schedule = false;
         let mut cancel_event = false;
-        let mut allow = false;
+        let mut to_card = false;
         let busy = self.schedule_job.is_some();
         part(ui, "scheduled", "Scheduled stream", &state, open, |ui| {
             hint(ui, "Set the next show up ahead: its YouTube page (to share before you go live) with the title, description and picture, and Cutaway can go live by itself when it's time.");
@@ -132,21 +132,12 @@ impl SettingsUi {
 
             ui.add_space(6.0);
             let u = &self.draft.upload;
-            let has = |g: &str| u.granted.iter().any(|x| x == g);
+            to_card = google_line(ui, u, GoogleFor::Live, self.google.is_some(), None);
             ui.horizontal_wrapped(|ui| {
                 if busy {
                     ui.spinner();
                     ui.label(RichText::new("Talking to YouTube…").color(TEXT_DIM()));
-                } else if u.client_id.trim().is_empty() || u.client_secret.trim().is_empty() {
-                    hint(ui, "To make the YouTube page, set up your Google sign-in first (Record & stream › Upload, \"Setting up your Google sign-in\").");
-                } else if self.google.is_some() {
-                    ui.spinner();
-                    ui.label(RichText::new("Finish signing in in your browser…").color(TEXT_DIM()));
-                } else if !u.signed_in() || !has("live") {
-                    if ui.button("Allow Cutaway to schedule YouTube streams").on_hover_text("Signs in with Google again, asking to manage your YouTube live streams").clicked() {
-                        allow = true;
-                    }
-                } else {
+                } else if google_ready(u, GoogleFor::Live) && self.google.is_none() {
                     let s = &self.draft.schedule;
                     let ready = !s.title.trim().is_empty() && s.start_time().is_some();
                     let text = if s.youtube_id.is_empty() { "Schedule on YouTube" } else { "Update on YouTube" };
@@ -170,11 +161,9 @@ impl SettingsUi {
             }
         });
 
-        if allow {
-            match GoogleSignIn::start(ui.ctx(), &self.draft.upload, true) {
-                Ok(g) => self.google = Some(g),
-                Err(e) => self.message = Some((format!("Can't sign in: {e}"), true)),
-            }
+        if to_card {
+            let setting = google_missing(&self.draft.upload, GoogleFor::Live);
+            self.show_google_card(setting);
         }
         if schedule {
             let s = &self.draft.schedule;

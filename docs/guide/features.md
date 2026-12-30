@@ -22,12 +22,16 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   inputs while recording or live: only what changed opens or closes, and the
   rest never blinks. Removing one while recording or streaming asks first; its
   own file in that recording ends there (timelines know). One added mid-recording, or
-  one that restarts (a camera plugged back in, renamed or set to another
+  one that restarts (a camera plugged back in or set to another
   size), is in the program at once and gets a file of its own straight away,
   named for when it starts (`ISO_04_Cam_2 (from 00-20-14).mp4`) and placed
   right there in the timelines and the Resolve project. (Those files have no
   sound of their own; the mix is in the program and Mix.wav.) Only the
   program's size and frame rate still need recording and streaming stopped.
+  A new name (in **Sources › People & names**, between recordings) doesn't
+  restart a camera, a screen or a close-up at all: it keeps running, and
+  close-ups cut from it stay where they are aimed. A player, a network or
+  NDI source, a guest or a phone still restarts for a moment.
 - **Network sources.** Take a feed from another computer, a phone app or an
   encoder over the network:
   - **RTMP in:** Cutaway runs its own RTMP server (`rtmp-in:1935/key`); point
@@ -45,7 +49,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   hear the show without their own voice (mix-minus, plus talkback) and can
   watch the program. A guest can share their screen too (the whole screen,
   one window or a browser tab), arriving as a source of its own while their
-  camera stays on. Signal bars warn you when a guest's connection is
+  camera stays on. Their page shows a red **ON AIR** light while they're in
+  the program, and you can write them a note that pops up on it ("On in 2
+  minutes"). Signal bars warn you when a guest's connection is
   struggling, before their picture freezes. Cutaway reaches them through a
   free Cloudflare tunnel, so there's no router setup, or through Tailscale
   Funnel for links that stay the same from one show to the next (see
@@ -309,6 +315,12 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   Scenes › Scenes): keys 1–9 take the first nine, and 0 the tenth. Both
   places offer the same things in the same words: new, duplicate, remove,
   rename, reorder, the layouts, and a scene's **Audio** and **Also run…**.
+  **Also run… → Hide graphics** is for a scene that should be clean, such
+  as a full-screen video or a shared screen: while it's on air, titles,
+  logos, tickers, clocks, web pages and comments fade out with the scene
+  change, and they come back by themselves when you leave it (they stay
+  switched on, and captions stay). The Graphics panel says "Hidden while
+  … is on air" meanwhile.
   Both save as you go, with Undo. A source you add (or a close-up you split off) gets a
   full-screen scene of its own at the end of the bank, so the other scene
   buttons keep their numbers; a scene you removed stays removed. Removing a
@@ -340,17 +352,26 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   list in Scenes › Scenes, and at the end of **＋ New scene** in Edit layout)
   adds a scene for each layout your show has none for, at the
   end, and leaves your other scenes as they are.
-- **Fine moves and swapping sources.** In Edit layout, the arrow keys move
-  the picked frame a pixel at a time (Shift: ten), or its picture inside it
-  with **✥ Move picture** on or Option/Alt held. Right-click a frame (or
-  **Swap for ▾**) to show another source in the same place and size, such as
+- **Lining frames up.** In Edit layout, a frame snaps to the edges and centres
+  of the picture and of the other frames as you move or resize it, with a line
+  showing what it's lined up with (only on your monitor; hold ⌘, or Ctrl on
+  Windows, to not snap). Or type its exact place and size in pixels: **X**,
+  **Y**, **W** and **H**.
+- **Fine moves and swapping sources.** In Edit layout, Tab picks the next
+  frame, the arrow keys move the picked one a pixel at a time (Shift: ten),
+  ⌘ + arrows (Ctrl on Windows) make it bigger or smaller, and with **✥ Move
+  picture** on or Option/Alt held the arrows move its picture inside it. Drag
+  a source from the multiview onto a frame, right-click it, or use **Swap for
+  ▾**, to show another source in the same place and size, such as
   Cam 3 left where Cam 2 left was; one already in the scene trades places.
 - **Fill, crop and zoom per scene.** Each frame in a scene can show the whole
   picture (fit) or fill the frame, cropped to its shape, so a camera in a tall
   half-screen box has no black bars. Zoom in (scroll over the frame, up to
   4×) and move the picture inside its frame (**✥ Move picture**, or
   Option/Alt-drag, or the arrow keys), so the same
-  camera can be a close-up in one scene and wide in another. Mixes glide the
+  camera can be a close-up in one scene and wide in another. Or have it framed
+  the same everywhere: **Use this framing in every scene** (right-click the
+  frame) copies its zoom and framing to the other scenes that show it. Mixes glide the
   crop along with the frame.
 - **Transitions:** Cut, Mix (shared frames glide to their new places while
   others fade), Wipe, Push and Dip to a colour, with a direction and length.
@@ -385,6 +406,18 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   right, a gentle rise, or a pop (**Comes on** in its settings, with how long
   it takes), and leaves the same way back. Title text can be changed live
   between guests.
+- **Ready-made looks for titles:** pick a title's **Look** from four small
+  samples: **Box**, **Accent bar** (a solid bar of colour down its left
+  edge), **Two-tone** (the name on one colour, the second line on another
+  under it) or **Bold banner** (large text on a band right across the
+  picture). They work for name titles too, with one line or two and with
+  any way of coming on, and a long name gets smaller to fit.
+- **Show colours, set once:** a show has three colours of its own (text,
+  background and accent) at the top of **Graphics › All graphics**. Every
+  title, ticker and clock set to **Show colours** changes with them at once,
+  on air too, and one Undo puts them all back; any of them can have **Its own
+  colours** instead. New graphics start on the show's colours; graphics from
+  before there were any keep the colours they had.
 - **Names that follow people:** give each source the name and role of
   whoever is in it (**Sources › People & names**, the one place names are
   changed, which also offers **＋ Make a name title** when there's none; a guest spot
@@ -577,6 +610,10 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   picture, start time) as a YouTube event you can share before you go live,
   and Cutaway can go live by itself at the start time. See
   [Scheduling a stream](running-a-show.md#scheduling-a-stream).
+- **One YouTube and Google sign-in:** uploads, scheduled streams and YouTube
+  chat are all set up in one card, at the top of **Record & stream ›
+  Upload**; the pages that use it say whether it's ready and link there. See
+  [YouTube and Google sign-in](after-the-show.md#youtube-and-google-sign-in).
 - **Vertical streams:** send the 9:16 version to YouTube Shorts, TikTok or
   anywhere else, while the other destinations get the program.
 - **NDI output:** the program (with its sound), and optionally every source,
@@ -661,6 +698,10 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   or your shows is sent anywhere you didn't set up. **More › App ›
   Diagnostics → Remove my settings and keys…** removes everything Cutaway
   keeps on the computer (recordings stay). See [Privacy](privacy.md).
+- **Help after a crash:** in a version with a support email address, Cutaway
+  notices that it closed unexpectedly and offers, once, to start an email with
+  a problem report for you to attach. It never sends anything itself. See
+  [Getting help](first-hour.md#getting-help).
 - **Pre-show check:** one button checks every source for a picture, every
   input for sound, the disk, and that every stream server answers. It also
   starts every encoder the show needs at the same time (program, each

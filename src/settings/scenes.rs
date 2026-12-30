@@ -107,9 +107,19 @@ pub(crate) fn scene_audio_menu(ui: &mut egui::Ui, scene: &mut Scene, inputs: &[S
 /// from `suggestions` (command, what it's called). True when changed.
 pub(crate) fn scene_cues_menu(ui: &mut egui::Ui, scene: &mut Scene, suggestions: &[(String, String)]) -> bool {
     let mut changed = false;
-    let n_cues = scene.cues.len();
+    // (What's set in this menu: its cues, and no graphics.)
+    let n_cues = scene.cues.len() + scene.no_graphics as usize;
     ui.menu_button(if n_cues > 0 { format!("Also run ({n_cues})") } else { "Also run…".into() }, |ui| {
         ui.set_min_width(300.0);
+        ui.label(RichText::new("While this scene is on air:").strong());
+        if ui
+            .checkbox(&mut scene.no_graphics, "Hide graphics")
+            .on_hover_text("For a full-screen video or a shared screen: titles, logos, tickers, clocks, web pages and comments fade out as this scene comes in, and come back by themselves when you leave it. They stay switched on all along, and captions stay.")
+            .changed()
+        {
+            changed = true;
+        }
+        ui.separator();
         ui.label(RichText::new("When this scene is taken, also:").strong());
         let label_of = |c: &str| suggestions.iter().find(|(cmd, _)| cmd.eq_ignore_ascii_case(c)).map(|(_, l)| l.clone()).or_else(|| crate::control::Action::parse(c).ok().map(|a| a.describe())).unwrap_or_else(|| c.to_string());
         let mut remove = None;
@@ -140,7 +150,7 @@ pub(crate) fn scene_cues_menu(ui: &mut egui::Ui, scene: &mut Scene, suggestions:
         ui.label(RichText::new("e.g. start a Syrinscape mood, play a pad, show a title. Pick from ＋ Add; ✕ takes one off. Several run in order.").size(TEXT_SMALL).color(TEXT_DIM()));
     })
     .response
-    .on_hover_text("Also run when this scene is taken: show a title, play a pad, start a mood…");
+    .on_hover_text("Also run when this scene is taken: show a title, play a pad, start a mood… And whether graphics show over this scene");
     changed
 }
 

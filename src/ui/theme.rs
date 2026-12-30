@@ -100,6 +100,10 @@ palette! {
     accent ACCENT,
     /// A filled accent button, under white text.
     accent_fill ACCENT_FILL,
+    /// Edit layout's guide lines, where a frame snaps: a colour nothing
+    /// else on the monitors has (they're drawn over the pictures, so it's
+    /// the same in every look).
+    guide GUIDE,
     /// "On air" for streaming, so it reads differently from recording red.
     live LIVE,
     /// GOING LIVE pulses between these; the GO LIVE button's edge.
@@ -179,6 +183,7 @@ pub const DARK: Palette = Palette {
     accent: rgb(90, 160, 255),
     // ACCENT at 55%, as the "＋ Make a name title" buttons always were.
     accent_fill: Color32::from_rgba_premultiplied(50, 88, 140, 140),
+    guide: rgb(255, 72, 224),
     live: rgb(214, 40, 120),
     live_dim: rgb(60, 24, 44),
     live_glow: rgb(150, 30, 90),
@@ -207,6 +212,7 @@ pub const CHARCOAL: Palette = Palette {
     take_hover: rgb(86, 136, 212),
     accent: rgb(122, 170, 236),
     accent_fill: Color32::from_rgba_premultiplied(67, 94, 130, 140),
+    guide: rgb(255, 72, 224),
     ..DARK
 };
 
@@ -244,6 +250,7 @@ pub const LIGHT: Palette = Palette {
     green_bright: rgb(58, 196, 112),
     accent: rgb(28, 104, 214),
     accent_fill: rgb(28, 104, 214),
+    guide: rgb(255, 72, 224),
     live: rgb(204, 30, 110),
     live_dim: rgb(150, 40, 96),
     live_glow: rgb(204, 30, 110),
@@ -328,7 +335,7 @@ mod tests {
             (d.on_air, (232, 52, 64)), (d.on_air_dim, (120, 30, 38)), (d.rec_live, (204, 38, 48)), (d.rec_dot, (255, 64, 64)), (d.rec_edge, (255, 110, 110)),
             (d.take, (52, 112, 204)), (d.take_hover, (76, 136, 228)), (d.neutral_hover, (60, 66, 80)), (d.off, (58, 62, 74)),
             (d.amber, (245, 166, 35)), (d.amber_dim, (110, 72, 16)), (d.amber_bright, (245, 166, 35)),
-            (d.green, (58, 196, 112)), (d.green_dim, (28, 96, 58)), (d.green_bright, (58, 196, 112)), (d.accent, (90, 160, 255)),
+            (d.green, (58, 196, 112)), (d.green_dim, (28, 96, 58)), (d.green_bright, (58, 196, 112)), (d.accent, (90, 160, 255)), (d.guide, (255, 72, 224)),
             (d.live, (214, 40, 120)), (d.live_dim, (60, 24, 44)), (d.live_glow, (150, 30, 90)), (d.live_edge, (110, 30, 70)), (d.live_soft, (230, 120, 170)), (d.live_trouble, (170, 90, 20)),
         ];
         for (i, (now, (r, g, b))) in was.into_iter().enumerate() {

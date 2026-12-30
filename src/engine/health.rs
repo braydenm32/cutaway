@@ -560,7 +560,7 @@ impl HealthMonitor {
             let dt = last.0.elapsed().as_secs_f32().max(0.1);
             let fps = (frames.saturating_sub(last.1)) as f32 / dt;
             *last = (Instant::now(), frames);
-            health.sources.push(SourceHealth { name: s.cfg.name.clone(), fps, expected_fps: s.cfg.fps, alive: s.alive(), measured: !fresh });
+            health.sources.push(SourceHealth { name: s.name(), fps, expected_fps: s.cfg.fps, alive: s.alive(), measured: !fresh });
         }
         for a in &audio {
             // Sound from a media player or network input comes and goes.

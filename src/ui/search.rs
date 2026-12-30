@@ -77,6 +77,8 @@ const OLD_NAMES: &[(&str, &str, &str)] = &[
     ("camera controls", "Close-ups & PTZ panel", "show/switch/column"),
     // (Not an old name: what people type for the names a name title shows.)
     ("name title, name titles, lower third", "Who's in each picture", "sources/people/who"),
+    // (The card at the top of Upload, by its name and by what's done there.)
+    ("youtube and google sign-in, sign in with google, setting up your google sign-in, allow cutaway to schedule youtube streams, oauth", "YouTube and Google sign-in", "record/upload/upload"),
 ];
 
 const SETTING_HOME: &[(Section, &str, &str)] = &[
@@ -224,9 +226,10 @@ fn on_shell(part: &str) -> &'static str {
     }
 }
 
-/// Routes that are questions or parts of the old window, not places to go.
+/// Routes that are questions or parts of the old window, not places to go
+/// (and help by email while there's no address to write to).
 fn searchable(id: &str) -> bool {
-    !(id.starts_with("dlg.confirm.") || id.starts_with("set.modal.") || id.starts_with("set.frame."))
+    !((id == "win.help.email" && crate::crash::support_address().is_none()) || id.starts_with("dlg.confirm.") || id.starts_with("set.modal.") || id.starts_with("set.frame."))
 }
 
 /// Where a route (routes.rs) is now: the section it's in, its visible twin
@@ -672,6 +675,14 @@ mod tests {
         assert_eq!((app.2, target_at(app.0, app.1, 0)), (0, Some(Target::Help)));
     }
 
+    /// Hiding graphics over a scene is in the scene's Also run… menu:
+    /// found by what the help says.
+    #[test]
+    fn hiding_graphics_is_found() {
+        let hits = search("hide graphics", 40);
+        assert!(hits.iter().any(|h| h.title == "Sound and cues" && h.place.starts_with("Scenes")), "{:?}", hits.iter().map(|h| (&h.title, &h.place)).collect::<Vec<_>>());
+    }
+
     #[test]
     fn desk_actions_are_found() {
         let first = |q: &str| search(q, 20).into_iter().find(|h| h.setting.is_none() && h.title.to_lowercase().contains(&q.to_lowercase())).unwrap_or_else(|| panic!("{q}: nothing"));
@@ -805,6 +816,13 @@ mod tests {
         assert!(finds("auto-framed", "Close-up that follows people"));
         assert!(finds("auto-framing", "Close-up that follows people"));
         assert!(finds("camera controls", "Close-ups & PTZ panel"));
+        // The Google details are all on Upload, whatever they're looked for by.
+        for q in ["google sign-in", "sign in with google", "youtube sign-in", "schedule youtube streams"] {
+            assert!(finds(q, "YouTube and Google sign-in"), "{q}");
+        }
+        for q in ["youtube api key", "google app id", "client secret"] {
+            assert_eq!(search(q, 8)[0].place, "Record & stream › Upload", "{q}");
+        }
         // A sample, by hand.
         assert_eq!(breadcrumb(setting_at(Section::Sources, "Follow").0), "Sources › Close-ups & PTZ › Close-ups that follow people");
         assert_eq!(setting_at(Section::Mixing, "Ducking").1, Some("mix_duck"));

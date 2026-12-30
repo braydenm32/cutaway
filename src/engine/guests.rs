@@ -20,6 +20,11 @@
 //! ("guest-screen:ID", ID being their link): the page opens a second,
 //! picture-only connection for it, so their camera stays on too.
 //!
+//! While they're on, the page keeps asking how things are ("/state", which
+//! answers as soon as something changes): whether their picture is in the
+//! program (their ON AIR light), the note you last wrote them, and whether
+//! the show is recording.
+//!
 //! Backup recordings: while the show records, each guest's browser also
 //! records them as captured and uploads it in pieces into the take's
 //! Guests folder, so a bad connection doesn't spoil the recording.
@@ -45,7 +50,7 @@ use rtc::peer_connection::transport::RTCIceServer;
 use rtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
 use rtc::rtp::codec::h264::H264Packet;
 use rtc::rtp_transceiver::rtp_sender::{RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -68,6 +73,12 @@ const STUN: [&str; 2] = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.co
 /// The program as guests see it.
 const RETURN_SIZE: (u32, u32) = (640, 360);
 const RETURN_FPS: u32 = 15;
+/// The longest note to a guest, in letters.
+pub const NOTE_MAX: usize = 200;
+/// How long a page's question waits for news before it's answered anyway
+/// (and asked again), and how often it's looked at meanwhile.
+const STATE_WAIT: Duration = Duration::from_secs(10);
+const STATE_STEP: Duration = Duration::from_millis(100);
 
 /// What the window shows about a guest.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -248,6 +259,8 @@ pub struct EngineLink {
     pub inputs: Vec<(String, usize)>,
     pub status: Arc<Mutex<Status>>,
     pub waker: Waker,
+    /// The hub ids of the spots whose picture is in the program now.
+    pub on_air: Arc<dyn Fn() -> HashSet<String> + Send + Sync>,
 }
 
 /// A guest source while the engine runs.
@@ -273,6 +286,8 @@ struct Conn {
     /// Stops the return-audio thread.
     stop: Arc<AtomicBool>,
     link: Option<LinkState>,
+    /// The last note written to them, and its number.
+    note: Option<(u64, String)>,
 }
 
 struct Server {
@@ -378,16 +393,39 @@ pub fn screen_key(id: &str) -> String {
     format!("{id}.screen")
 }
 
+/// The hub id of a guest, phone or guest-screen spot.
+fn spot_id(s: &SourceConfig) -> Option<String> {
+    match (s.guest_screen_id(), s.link_id()) {
+        (Some(of), _) => Some(screen_key(of)),
+        (None, Some((id, _))) => Some(id.to_string()),
+        (None, None) => None,
+    }
+}
+
 /// The hub ids of every guest, phone and guest-screen spot in `sources`.
-fn spot_ids(sources: &[SourceConfig]) -> std::collections::HashSet<String> {
-    sources
-        .iter()
-        .filter_map(|s| match (s.guest_screen_id(), s.link_id()) {
-            (Some(of), _) => Some(screen_key(of)),
-            (None, Some((id, _))) => Some(id.to_string()),
-            (None, None) => None,
-        })
-        .collect()
+fn spot_ids(sources: &[SourceConfig]) -> HashSet<String> {
+    sources.iter().filter_map(spot_id).collect()
+}
+
+/// The hub ids of the spots the audience can see, from the identities of
+/// the sources on air. A close-up cut from a guest's picture shows them too.
+pub fn spots_on_air(on_air: &[u64], sources: &[SourceConfig]) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    for s in sources.iter().filter(|s| on_air.contains(&s.uid)) {
+        // (A close-up can be cut from another close-up, once.)
+        let mut shown = Some(s);
+        for _ in 0..3 {
+            let Some(s) = shown else { break };
+            ids.extend(spot_id(s));
+            shown = s.cut_from().and_then(|from| sources.iter().find(|p| p.name.trim().eq_ignore_ascii_case(from.trim())));
+        }
+    }
+    ids
+}
+
+/// A note as it's sent: one line, no longer than a guest can take in.
+pub fn note_text(text: &str) -> String {
+    text.split(|c: char| c.is_control() || c.is_whitespace()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").chars().take(NOTE_MAX).collect()
 }
 
 /// A new link id: 12 random letters and digits.
@@ -655,21 +693,70 @@ impl GuestHub {
         })
     }
 
-    /// What the guest's page needs to know while they're on: whether the
-    /// show is recording (and so whether to record a backup).
-    fn state_json(&self, id: &str) -> Option<String> {
+    /// Write a note to a guest, which pops up on their page (and nowhere
+    /// else). False if they haven't joined, or there's nothing in it.
+    /// (Pages ask for these themselves, so one gets through even while the
+    /// guest's picture is having trouble.)
+    pub fn send_note(&self, id: &str, text: &str) -> bool {
+        let text = note_text(text);
+        let mut inner = self.inner.lock_ok();
+        // (A phone camera or a shared screen has nobody reading it.)
+        if text.is_empty() || !inner.slots.get(id).is_some_and(|s| !s.camera && !s.screen) {
+            return false;
+        }
+        let Some(c) = inner.conns.get_mut(id).filter(|c| c.since.is_some()) else { return false };
+        c.note = Some((self.gens.fetch_add(1, Ordering::Relaxed), text));
+        true
+    }
+
+    /// What the guest's page needs to know while they're on: whether their
+    /// picture (or the screen they're sharing) is in the program, the last
+    /// note to them, and whether the show is recording (and so whether to
+    /// record a backup). With it, a mark that changes when any of it does,
+    /// and whether they've joined.
+    fn state_of(&self, id: &str) -> Option<(serde_json::Value, String, bool)> {
+        // (Asked with the hub let go: it takes the switcher's lock.)
+        let ask = self.inner.lock_ok().engine.as_ref().map(|e| e.on_air.clone());
+        let seen = ask.map(|f| f()).unwrap_or_default();
         let mut inner = self.inner.lock_ok();
         if !inner.cfg.enabled {
             return None;
         }
         let camera = inner.slots.get(id)?.camera;
+        // (Still on through a moment's trouble with their connection: their
+        // last picture is up there, and they can be back any second.)
+        let shown = |key: &str| seen.contains(key) && inner.conns.get(key).is_some_and(|c| c.since.is_some());
+        let on_air = shown(id) || shown(&screen_key(id));
+        let joined = inner.conns.contains_key(id);
+        let note = inner.conns.get(id).and_then(|c| c.note.clone());
         let backup = inner.cfg.backup && !camera;
         let rec = if backup { Self::recording(&mut inner) } else { None };
-        Some(match rec {
+        let mark = format!("{}.{}.{}", on_air as u8, note.as_ref().map_or(0, |n| n.0), rec.as_ref().map_or("", |r| r.0.as_str()));
+        let mut v = match rec {
             Some((take, _, elapsed)) => serde_json::json!({ "backup": true, "recording": true, "take": take, "elapsedMs": elapsed.as_millis() as u64 }),
             None => serde_json::json!({ "backup": backup, "recording": false }),
+        };
+        v["onAir"] = on_air.into();
+        if let Some((n, text)) = note {
+            v["note"] = serde_json::json!({ "n": n, "text": text });
         }
-        .to_string())
+        Some((v, mark, joined))
+    }
+
+    /// The answer to a page asking how things are. A page that says what it
+    /// has `seen` hears back as soon as that changes, so a light turns red
+    /// or a note appears at once without it asking many times a second.
+    fn state_json(&self, id: &str, seen: Option<&str>) -> Option<String> {
+        let asked = Instant::now();
+        loop {
+            let (mut v, mark, joined) = self.state_of(id)?;
+            if seen != Some(mark.as_str()) || !joined || asked.elapsed() >= STATE_WAIT {
+                v["seen"] = mark.into();
+                v["waitedMs"] = (asked.elapsed().as_millis() as u64).into();
+                return Some(v.to_string());
+            }
+            std::thread::sleep(STATE_STEP);
+        }
     }
 
     /// A piece of a guest's backup recording. `at_ms`: when (after the
@@ -1022,7 +1109,7 @@ impl GuestHub {
             vtx
         });
         let name = guest_name.trim().chars().take(40).collect::<String>();
-        self.inner.lock_ok().conns.insert(id, Conn { gen, pc, guest_name: name, connected: false, since: None, video_out, stop, link: None });
+        self.inner.lock_ok().conns.insert(id, Conn { gen, pc, guest_name: name, connected: false, since: None, video_out, stop, link: None, note: None });
         if return_video {
             self.ensure_program_feed();
         }
@@ -1527,7 +1614,7 @@ fn handle(mut conn: TcpStream, hub: &Arc<GuestHub>) -> std::io::Result<()> {
             let camera = hub.with_slot(&id, |s| s.camera).unwrap_or(false);
             respond(&mut conn, "200 OK", "text/html; charset=utf-8", if camera { PHONE_PAGE } else { PAGE }.as_bytes())
         }
-        ("GET", Some("state")) => match hub.state_json(&id) {
+        ("GET", Some("state")) => match hub.state_json(&id, query.get("seen").copied()) {
             Some(j) => respond(&mut conn, "200 OK", "application/json", j.as_bytes()),
             None => respond(&mut conn, "404 Not Found", "text/plain", b"this link isn't active"),
         },
@@ -2134,27 +2221,152 @@ mod tests {
         assert!(i.current(t0 + Duration::from_secs(40)).is_none(), "old news counts for nothing");
     }
 
+    /// Nobody at the other end of a guest's connection (for tests of what
+    /// their page is told).
+    struct Quiet;
+    #[async_trait::async_trait]
+    impl PeerConnectionEventHandler for Quiet {}
+
+    /// Put a joined guest (or phone, or shared screen) on a spot.
+    fn joined(h: &GuestHub, rt: &tokio::runtime::Runtime, key: &str, name: &str) {
+        let pc: Arc<dyn PeerConnection> = Arc::new(rt.block_on(PeerConnectionBuilder::new().with_handler(Arc::new(Quiet)).with_udp_addrs(vec!["127.0.0.1:0"]).build()).unwrap());
+        let gen = h.gens.fetch_add(1, Ordering::Relaxed);
+        h.inner.lock_ok().conns.insert(key.to_string(), Conn { gen, pc, guest_name: name.into(), connected: false, since: None, video_out: None, stop: Arc::new(AtomicBool::new(false)), link: None, note: None });
+        h.connection_changed(key, gen, RTCPeerConnectionState::Connected);
+    }
+
+    /// What a page hears when it asks how things are (having `seen` a mark).
+    fn page_state(port: u16, id: &str, seen: &str) -> serde_json::Value {
+        let q = if seen.is_empty() { String::new() } else { format!("?seen={seen}") };
+        serde_json::from_str(get(port, &format!("/g/{id}/state{q}")).split("\r\n\r\n").nth(1).unwrap()).unwrap()
+    }
+
+    /// The ON AIR light and written notes: each guest's page hears about
+    /// its own picture and its own notes, and as soon as they change.
+    #[test]
+    fn a_guest_hears_when_theyre_on_air_and_reads_their_own_notes() {
+        let _turn = turn();
+        let port = crate::util::free_tcp_port();
+        let src = |name: &str, device: &str| SourceConfig { name: name.into(), device: device.into(), width: 320, height: 180, fps: 30, ..Default::default() };
+        let spots = [src("Guest M", "guest:airmaya"), src("Guest M's screen", "guest-screen:airmaya"), src("Guest S", "guest:airsal"), src("Phone A", "phone:airphone")];
+        let running: Vec<_> = spots.iter().map(|s| start_source(s, SourceSlot::new(0, 0, 0), AudioHub::new()).unwrap()).collect();
+        let mut cfg = guests_on(port, false);
+        let h = hub();
+        // What's in the program, as the engine would say.
+        let program: Arc<Mutex<HashSet<String>>> = Default::default();
+        let p2 = program.clone();
+        h.attach_engine(EngineLink {
+            mix_taps: Arc::new(Mutex::new(Vec::new())),
+            video_taps: Arc::new(Mutex::new(VideoTaps::default())),
+            inputs: Vec::new(),
+            status: Arc::new(Mutex::new(Status::default())),
+            waker: Arc::new(|| {}),
+            on_air: Arc::new(move || p2.lock_ok().clone()),
+        });
+        let show = |ids: &[String]| *program.lock_ok() = ids.iter().cloned().collect();
+        let on_air = |id: &str| page_state(port, id, "")["onAir"] == true;
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+
+        // Their empty spot in the program isn't them.
+        show(&["airmaya".into()]);
+        assert!(!on_air("airmaya"), "nobody has joined");
+        assert!(!h.send_note("airmaya", "Hello"), "nobody to read it");
+        joined(&h, &rt, "airmaya", "Maya");
+        joined(&h, &rt, "airsal", "Sal");
+        joined(&h, &rt, "airphone", "");
+        assert!(on_air("airmaya") && !on_air("airsal") && !on_air("airphone"));
+        // The page that's waiting hears at once that they're off.
+        let seen = page_state(port, "airmaya", "")["seen"].as_str().unwrap().to_string();
+        let asked = Instant::now();
+        let waiting = std::thread::spawn(move || page_state(port, "airmaya", &seen));
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!waiting.is_finished(), "nothing new yet");
+        show(&["airphone".into()]);
+        assert_eq!(waiting.join().unwrap()["onAir"], false);
+        assert!(asked.elapsed() < STATE_WAIT / 2, "as it happened, not when the wait ran out");
+        assert!(on_air("airphone"), "a phone camera has the light too");
+        // Their screen in the program is them too, once they're sharing it.
+        show(&[screen_key("airmaya")]);
+        assert!(!on_air("airmaya"));
+        joined(&h, &rt, &screen_key("airmaya"), "Maya");
+        assert!(on_air("airmaya") && !on_air("airsal"));
+
+        // A note reaches the guest it's for, and nobody else.
+        assert!(page_state(port, "airmaya", "")["note"].is_null());
+        assert!(h.send_note("airmaya", "  On in 2 minutes <b>&\n look up "));
+        let first = page_state(port, "airmaya", "")["note"].clone();
+        assert_eq!(first["text"], "On in 2 minutes <b>& look up", "one line, and otherwise as written");
+        assert!(page_state(port, "airsal", "")["note"].is_null());
+        assert!(page_state(port, "airphone", "")["note"].is_null());
+        assert!(!get(port, "/g/airsal/info").contains("On in 2"));
+        // The same words again are a new note.
+        assert!(h.send_note("airmaya", "On in 2 minutes <b>& look up"));
+        assert_ne!(page_state(port, "airmaya", "")["note"]["n"], first["n"]);
+        // No longer than a guest can take in, and nothing from nothing.
+        assert!(h.send_note("airsal", &"é".repeat(500)));
+        assert_eq!(page_state(port, "airsal", "")["note"]["text"].as_str().unwrap().chars().count(), NOTE_MAX);
+        assert!(!h.send_note("airsal", " \n "));
+        assert!(!h.send_note("airphone", "Hello") && !h.send_note(&screen_key("airmaya"), "Hello"), "nobody's reading those");
+        // Whoever opens the link next doesn't get the last person's notes.
+        h.kick("airmaya");
+        joined(&h, &rt, "airmaya", "Someone else");
+        assert!(page_state(port, "airmaya", "")["note"].is_null());
+
+        h.detach_engine();
+        assert!(!on_air("airmaya"), "no show, not on air");
+        cfg.guests.enabled = false;
+        h.apply(&cfg, Arc::new(|| {}));
+        drop(running);
+    }
+
+    /// From the sources on air to the guests seen in them.
+    #[test]
+    fn a_close_up_of_a_guest_puts_them_on_air() {
+        let s = |uid: u64, name: &str, device: &str| SourceConfig { uid, name: name.into(), device: device.into(), ..Default::default() };
+        let all = [s(1, "Guest 1", "guest:abc"), s(2, "Guest 1's screen", "guest-screen:abc"), s(3, "Tight", "vptz:guest 1"), s(4, "Tighter", "frame:Tight"), s(5, "Cam", "test"), s(6, "Phone", "phone:def")];
+        let on = |uids: &[u64]| {
+            let mut v: Vec<String> = spots_on_air(uids, &all).into_iter().collect();
+            v.sort();
+            v
+        };
+        assert!(on(&[]).is_empty() && on(&[5]).is_empty());
+        assert_eq!(on(&[1]), vec!["abc"]);
+        assert_eq!(on(&[3]), vec!["abc"]);
+        assert_eq!(on(&[4, 5]), vec!["abc"]);
+        assert_eq!(on(&[2, 6]), vec![screen_key("abc"), "def".to_string()]);
+    }
+
+    /// A note is put in the page as plain text, never as page code.
+    #[test]
+    fn the_guest_page_shows_notes_as_plain_text() {
+        let note = PAGE.split("function showNote(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(note.contains("$('notetext').textContent = n.text;") && note.contains("$('lastnote').textContent = "));
+        for bad in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"] {
+            assert!(!note.contains(bad), "{bad}");
+        }
+        // Nothing else in the page touches the note, and the only innerHTML empties a list.
+        assert_eq!(PAGE.matches("s.note").count(), 1);
+        assert_eq!(PAGE.matches("innerHTML").count(), PAGE.matches("innerHTML = '';").count());
+    }
+
     /// A guest whose connection just stops (their Wi-Fi drops, the laptop
     /// sleeps): WebRTC says "disconnected" first. That used to leave the
     /// hub locked for good, freezing the desk, every other guest and the
     /// recording controls. And a link that comes back isn't a second join.
     #[test]
     fn a_guest_dropping_out_leaves_the_hub_working() {
-        struct Quiet;
-        #[async_trait::async_trait]
-        impl PeerConnectionEventHandler for Quiet {}
         let _turn = turn();
         let id = "droptester";
         let src = SourceConfig { name: "Guest D".into(), device: format!("guest:{id}"), width: 320, height: 180, fps: 30, ..Default::default() };
         let running = start_source(&src, SourceSlot::new(0, 0, 0), AudioHub::new()).unwrap();
         let h = hub();
         let status = Arc::new(Mutex::new(Status::default()));
-        h.attach_engine(EngineLink { mix_taps: Arc::new(Mutex::new(Vec::new())), video_taps: Arc::new(Mutex::new(VideoTaps::default())), inputs: Vec::new(), status: status.clone(), waker: Arc::new(|| {}) });
+        h.attach_engine(EngineLink { mix_taps: Arc::new(Mutex::new(Vec::new())), video_taps: Arc::new(Mutex::new(VideoTaps::default())), inputs: Vec::new(), status: status.clone(), waker: Arc::new(|| {}), on_air: Arc::new(HashSet::new) });
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
         let pc: Arc<dyn PeerConnection> = Arc::new(rt.block_on(PeerConnectionBuilder::new().with_handler(Arc::new(Quiet)).with_udp_addrs(vec!["127.0.0.1:0"]).build()).unwrap());
         let gen = h.gens.fetch_add(1, Ordering::Relaxed);
         let stop = Arc::new(AtomicBool::new(false));
-        h.inner.lock_ok().conns.insert(id.to_string(), Conn { gen, pc, guest_name: "Dana".into(), connected: false, since: None, video_out: None, stop, link: None });
+        h.inner.lock_ok().conns.insert(id.to_string(), Conn { gen, pc, guest_name: "Dana".into(), connected: false, since: None, video_out: None, stop, link: None, note: None });
 
         // Each change on its own thread: one that never finishes is the freeze.
         let change = |state: RTCPeerConnectionState| {
@@ -2197,7 +2409,7 @@ mod tests {
         let mut cfg = guests_on(port, true);
         let h = hub();
         let status = Arc::new(Mutex::new(Status::default()));
-        h.attach_engine(EngineLink { mix_taps: Arc::new(Mutex::new(Vec::new())), video_taps: Arc::new(Mutex::new(VideoTaps::default())), inputs: Vec::new(), status: status.clone(), waker: Arc::new(|| {}) });
+        h.attach_engine(EngineLink { mix_taps: Arc::new(Mutex::new(Vec::new())), video_taps: Arc::new(Mutex::new(VideoTaps::default())), inputs: Vec::new(), status: status.clone(), waker: Arc::new(|| {}), on_air: Arc::new(HashSet::new) });
 
         let state = |who: &str| -> serde_json::Value { serde_json::from_str(get(port, &format!("/g/{who}/state")).split("\r\n\r\n").nth(1).unwrap()).unwrap() };
         assert_eq!(state(id)["recording"], false, "not recording yet");

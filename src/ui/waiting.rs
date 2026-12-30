@@ -7,6 +7,7 @@ use crate::engine::FrameSlot;
 use crate::recovery::RescueState;
 use crate::util::LockExt;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, RichText, Stroke};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -255,6 +256,207 @@ impl App {
     }
 }
 
+/// The card after Cutaway closed unexpectedly: what's been done about it.
+#[derive(Default)]
+pub(super) struct CrashCard {
+    /// A report made for the email (or to look at), beside the log.
+    made: Option<PathBuf>,
+    step: CrashStep,
+}
+
+#[derive(Default, PartialEq)]
+enum CrashStep {
+    #[default]
+    Ask,
+    /// The mail app was opened, to attach this.
+    Emailed(PathBuf),
+    /// Saved where they chose.
+    Saved(PathBuf),
+}
+
+/// Whether the crash card may show: on Show, over the program monitor, and
+/// never while recording or live, editing a layout, or with the rescue card
+/// or the first-show guide up. It waits rather than goes away.
+fn crash_card_fits(on_show: bool, engine_up: bool, on_air: bool, editing: bool, rescuing: bool, guide: bool) -> bool {
+    on_show && engine_up && !on_air && !editing && !rescuing && !guide
+}
+
+impl App {
+    /// "Cutaway closed unexpectedly last time": offers to write an email
+    /// about it, or save a report. Nothing is sent from here.
+    pub(super) fn crash_card(&mut self, ctx: &egui::Context) {
+        let Some(card) = &self.crash_card else { return };
+        let Some(to) = crate::crash::support_address() else { return };
+        let on_air = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
+        if !crash_card_fits(self.on_show(), self.engine.is_some(), on_air, self.edit_mode, self.rescue.is_some(), self.guide_open && !self.guide_folded) {
+            return;
+        }
+        #[derive(PartialEq)]
+        enum Do {
+            Email,
+            Save,
+            Look,
+            Show(PathBuf),
+            EmailThis(PathBuf),
+            Close,
+        }
+        let mut act: Option<Do> = None;
+        let files = crate::crash::file_manager();
+        let width = (self.desk.width() - 60.0).clamp(300.0, 520.0);
+        let big = |text: &str| egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(legacy(ACCENT().gamma_multiply(0.6), ACCENT_FILL())).min_size(vec2(0.0, 28.0));
+        let plain = |text: &str| egui::Button::new(text.to_string()).min_size(vec2(0.0, 28.0));
+        egui::Area::new(egui::Id::unique("crash_card")).order(egui::Order::Foreground).pivot(Align2::CENTER_TOP).fixed_pos(pos2(self.desk.center().x, self.desk.top() + 10.0)).show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(PANEL())
+                .stroke(Stroke::new(1.0, LINE()))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(18))
+                .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(120) })
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    let title = |ui: &mut egui::Ui, text: &str| {
+                        ui.add(egui::Label::new(RichText::new(text).size(TEXT_HEADING).color(TEXT_STRONG())).wrap());
+                        ui.add_space(4.0);
+                    };
+                    let dim = |ui: &mut egui::Ui, text: &str| {
+                        ui.add(egui::Label::new(RichText::new(text).color(TEXT_DIM())).wrap());
+                    };
+                    match &card.step {
+                        CrashStep::Ask => {
+                            title(ui, "Cutaway closed unexpectedly last time");
+                            dim(ui, "A report helps get it fixed. Cutaway doesn't send anything itself. The report is one .zip with:");
+                            ui.add_space(4.0);
+                            for line in crate::report::CONTENTS {
+                                dim(ui, &format!("• {line}"));
+                            }
+                            ui.add_space(4.0);
+                            dim(ui, crate::report::LEFT_OUT);
+                            if ui.link("See what's in it").on_hover_text(format!("Makes the report and shows it in {files}, to open and look through")).clicked() {
+                                act = Some(Do::Look);
+                            }
+                            ui.add_space(8.0);
+                            dim(ui, &format!("Email a report opens a new message to {to} in your mail app and shows the .zip in {files}, for you to attach."));
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.add(big("Email a report")).clicked() {
+                                    act = Some(Do::Email);
+                                }
+                                if ui.add(plain("Save a report")).on_hover_text("Choose where to keep the .zip, to send later or another way").clicked() {
+                                    act = Some(Do::Save);
+                                }
+                                if ui.add(plain("Not now")).clicked() {
+                                    act = Some(Do::Close);
+                                }
+                            });
+                        }
+                        CrashStep::Emailed(path) => {
+                            title(ui, "Attach the report, then send");
+                            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                            dim(ui, &format!("Your mail app has a new message to {to}. It can't pick the file up by itself: drag \"{name}\" into it from {files}, then send it. Nothing has been sent yet."));
+                            ui.add_space(4.0);
+                            dim(ui, "No message opened? Write to that address and attach the file.");
+                            ui.add_space(10.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.add(big("Done")).clicked() {
+                                    act = Some(Do::Close);
+                                }
+                                if ui.add(plain(super::takes::reveal_label())).clicked() {
+                                    act = Some(Do::Show(path.clone()));
+                                }
+                                if ui.add(plain("Copy the address")).clicked() {
+                                    ui.ctx().copy_text(to.to_string());
+                                }
+                            });
+                        }
+                        CrashStep::Saved(path) => {
+                            title(ui, "Report saved");
+                            ui.add(egui::Label::new(RichText::new(path.display().to_string()).monospace().size(TEXT_SMALL).color(TEXT_DIM())).truncate());
+                            ui.add_space(10.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.add(big("Email it")).on_hover_text(super::EMAIL_IT.replace("{to}", to)).clicked() {
+                                    act = Some(Do::EmailThis(path.clone()));
+                                }
+                                if ui.add(plain(super::takes::reveal_label())).clicked() {
+                                    act = Some(Do::Show(path.clone()));
+                                }
+                                if ui.add(plain("Done")).clicked() {
+                                    act = Some(Do::Close);
+                                }
+                            });
+                        }
+                    }
+                });
+        });
+        match act {
+            None => {}
+            Some(Do::Close) => self.crash_card = None,
+            Some(Do::Show(path)) => crate::logging::reveal_file(&path),
+            Some(Do::Look) => {
+                if let Some(path) = self.crash_report() {
+                    crate::logging::reveal_file(&path);
+                }
+            }
+            Some(Do::Email) => {
+                if let Some(path) = self.crash_report() {
+                    self.email_crash(path);
+                }
+            }
+            Some(Do::EmailThis(path)) => self.email_crash(path),
+            Some(Do::Save) => {
+                let Some(path) = rfd::FileDialog::new().add_filter("Zip", &["zip"]).set_file_name(crate::report::file_name()).save_file() else { return };
+                if self.make_report(&path) {
+                    crate::logging::reveal_file(&path);
+                    if let Some(c) = &mut self.crash_card {
+                        c.step = CrashStep::Saved(path);
+                    }
+                }
+            }
+        }
+    }
+
+    fn email_crash(&mut self, path: PathBuf) {
+        self.write_email(crate::crash::Mail::Crash, Some(&path));
+        if let Some(c) = &mut self.crash_card {
+            c.step = CrashStep::Emailed(path);
+        }
+    }
+
+    /// The report for the card, made the first time it's needed.
+    fn crash_report(&mut self) -> Option<PathBuf> {
+        if let Some(path) = self.crash_card.as_ref().and_then(|c| c.made.clone()).filter(|p| p.exists()) {
+            return Some(path);
+        }
+        let path = match crate::report::kept_path() {
+            Ok(p) => p,
+            Err(e) => {
+                self.toast(format!("Couldn't save the report: {e:#}"), true);
+                return None;
+            }
+        };
+        if !self.make_report(&path) {
+            return None;
+        }
+        if let Some(c) = &mut self.crash_card {
+            c.made = Some(path.clone());
+        }
+        Some(path)
+    }
+
+    /// Writes the same report as More › App › Diagnostics (true: it did).
+    fn make_report(&mut self, path: &std::path::Path) -> bool {
+        let facts = self.settings_context(true).engine_facts;
+        let found = crate::devices::catalog_now();
+        let devices: Vec<String> = found.video.iter().map(|d| format!("Video: {} {}", d.name, d.summary)).chain(found.audio.iter().map(|d| format!("Audio: {} {}", d.name, d.summary))).collect();
+        match self.write_report(path, &facts, &devices) {
+            Ok(()) => true,
+            Err(e) => {
+                self.toast(format!("Couldn't save the report: {e:#}"), true);
+                false
+            }
+        }
+    }
+}
+
 /// A strip of film running under a splicer; once done, it stops with a tick.
 fn film_strip(painter: &egui::Painter, area: Rect, t: f32, done: bool) {
     let painter = painter.with_clip_rect(area);
@@ -296,6 +498,17 @@ fn film_strip(painter: &egui::Painter, area: Rect, t: f32, done: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_crash_card_never_covers_a_show() {
+        assert!(crash_card_fits(true, true, false, false, false, false));
+        assert!(!crash_card_fits(true, true, true, false, false, false), "recording or live");
+        assert!(!crash_card_fits(false, true, false, false, false, false), "another page");
+        assert!(!crash_card_fits(true, false, false, false, false, false), "the engine is starting or failed");
+        assert!(!crash_card_fits(true, true, false, true, false, false), "Edit layout");
+        assert!(!crash_card_fits(true, true, false, false, true, false), "a recording is being rescued");
+        assert!(!crash_card_fits(true, true, false, false, false, true), "the first-show guide");
+    }
 
     #[test]
     fn tiles_wait_before_they_give_up() {

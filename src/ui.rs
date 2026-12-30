@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 mod panels;
 mod column;
+mod frames;
 mod guide;
 mod people;
 mod production;
@@ -232,7 +233,7 @@ fn first_window_size(inner: egui::Vec2, screen: egui::Vec2) -> egui::Vec2 {
     inner.min(room).max(egui::Vec2::from(MIN_WINDOW))
 }
 
-pub fn run(cfg: Config, save_path: Option<PathBuf>, self_test: bool, made_pin: bool, first_run: bool, rescue: Option<crate::recovery::Care>) -> anyhow::Result<()> {
+pub fn run(cfg: Config, save_path: Option<PathBuf>, self_test: bool, made_pin: bool, first_run: bool, rescue: Option<crate::recovery::Care>, crashed: bool) -> anyhow::Result<()> {
     // The window's size and place, remembered per computer beside the
     // settings (eframe puts it back on a screen that's still there).
     let window_file = crate::config::default_config_path().parent().map(|d| d.join("Main window.ron"));
@@ -268,6 +269,7 @@ pub fn run(cfg: Config, save_path: Option<PathBuf>, self_test: bool, made_pin: b
             // (GUIDE=folded: folded down, as after one of its buttons.)
             app.guide_folded = std::env::var("CUTAWAY_UI_TEST_GUIDE").is_ok_and(|v| v == "folded");
             app.fit_window = !remembered;
+            app.crash_card = crashed.then(waiting::CrashCard::default);
             if made_pin {
                 // Said after any update news, so neither hides the other.
                 let pin = format!("The remote now needs a PIN: {} (More › Remote control › Phone remote)", app.cfg.remote.pin);
@@ -284,12 +286,22 @@ pub fn run(cfg: Config, save_path: Option<PathBuf>, self_test: bool, made_pin: b
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
+/// What Email it does, beside a problem report that was saved.
+pub(crate) const EMAIL_IT: &str = "Opens a new message to {to} in your mail app and shows the file for you to attach. Nothing is sent until you send it.";
+
 struct Drag {
     layer: usize,
     resize: bool,
     /// Moving the picture inside its frame (Alt/Option held) rather than
     /// the frame.
     pan: bool,
+    /// The scene and the frame as they were when it began: where the frame
+    /// goes is worked out from there, so it never sticks to a line it snaps
+    /// to, however slowly it's dragged.
+    scene: String,
+    start: Layer,
+    /// How far it's been dragged, in points on the monitor.
+    by: egui::Vec2,
 }
 
 #[derive(PartialEq, Clone)]
@@ -383,6 +395,9 @@ pub struct App {
     /// Edit layout's Move picture tool: a drag moves the picture inside
     /// its frame (as Alt/Option-drag does).
     pan_tool: bool,
+    /// What letting go of the source being dragged onto a frame would do
+    /// ("Show Cam 4 here"), while it's over one.
+    drop_says: Option<String>,
     settings: Option<SettingsUi>,
     confirm: Option<Confirm>,
     /// The REC button: when the hold to stop began, whether this press
@@ -473,6 +488,8 @@ pub struct App {
     replay_slow: bool,
     /// A phone camera's QR code on show: its link id.
     qr_for: Option<String>,
+    /// The box open to write a guest a note, if one is.
+    guest_note: Option<panels::NoteBox>,
     /// A newer Cutaway, once GitHub has said so (More › App › Updates & about).
     update: Arc<std::sync::Mutex<Option<crate::net::update::Release>>>,
     /// The logo at the top of the rail; clicking it opens About.
@@ -551,6 +568,13 @@ pub struct App {
     held_keys: Vec<(Key, Action)>,
     /// Takes left unfinished by a crash, being rescued.
     rescue: Option<waiting::Rescue>,
+    /// Cutaway closed unexpectedly last time: the card asking about a
+    /// report, until it's answered.
+    crash_card: Option<waiting::CrashCard>,
+    /// Where the program monitor is drawn on Show (that card sits over it).
+    desk: egui::Rect,
+    /// A problem report saved from the engine's error screen.
+    report_saved: Option<PathBuf>,
     /// Scripted actions for automated screenshots (hidden --ui-test flag).
     self_test: Option<(Instant, u8)>,
     /// The guest link as last seen, to say when it changes or fails
@@ -581,6 +605,9 @@ impl App {
         let rescue = rescue.map(|care| waiting::Rescue::new(crate::recovery::start_rescue(&crate::recovery::folders(&cfg), care, waker.clone())));
         let mut app = App {
             rescue,
+            crash_card: None,
+            desk: egui::Rect::NOTHING,
+            report_saved: None,
             syrinscape,
             rundown: Default::default(),
             queued: Vec::new(),
@@ -600,6 +627,7 @@ impl App {
             scheduled_done: None,
             replay_slow: false,
             qr_for: None,
+            guest_note: None,
             update: Arc::new(std::sync::Mutex::new(None)),
             logo: logo_texture(&cc.egui_ctx),
             settle_at: None,
@@ -658,6 +686,7 @@ impl App {
             quiet_save: false,
             drag: None,
             pan_tool: false,
+            drop_says: None,
             settings: None,
             confirm: None,
             rec_hold: hold::Hold::default(),
@@ -1337,6 +1366,7 @@ impl App {
             e.set_scenes(&self.scenes);
         }
         self.selected_layer = None;
+        self.drag = None;
         Ok(())
     }
 
@@ -2392,7 +2422,9 @@ impl App {
         if ctx.egui_wants_keyboard_input() || self.search_open() || self.settings.as_ref().is_some_and(|s| s.busy()) || self.title_edit.is_some() || self.marker_name.is_some() || self.confirm.is_some() || self.precheck.is_some() || self.sync.is_some() {
             return;
         }
-        // Edit layout: the arrow keys move the frame that's picked.
+        // Edit layout: Tab picks the next frame, the arrow keys move and size
+        // the one that's picked.
+        self.edit_tab(ctx, &mut from_output);
         self.edit_nudge(ctx, &mut from_output);
         let downs: Vec<(KeyCombo, Option<Key>, bool)> = ctx.input(|i| {
             i.events
@@ -2428,7 +2460,8 @@ impl App {
                 }
                 Some(_) => {}
                 // ⌘1–⌘7 to the areas, Esc back to Show (unless given to something else).
-                None if !repeat && self.shell_key(combo, egui::Popup::is_any_open(ctx)) => {}
+                // (Esc in one of a frame's boxes only gives up what was typed.)
+                None if !repeat && self.shell_key(combo, egui::Popup::is_any_open(ctx) || typing_a_measure(ctx)) => {}
                 // (By the key's place: Shift+1 types "!".)
                 None if !repeat => self.numbered_key(shortcuts::numbered_combo(combo, physical)),
                 None => {}
@@ -2436,10 +2469,40 @@ impl App {
         }
     }
 
+    /// Edit layout: Tab picks the next frame of the scene, Shift+Tab the one
+    /// before, without the mouse. (Not while typing in a box or with a menu
+    /// open: there Tab does what it always does.)
+    fn edit_tab(&mut self, ctx: &egui::Context, from_output: &mut Vec<egui::Event>) {
+        if !self.edit_mode || !self.on_show() || egui::Popup::is_any_open(ctx) {
+            return;
+        }
+        let Some(scene) = self.edit_target().filter(|s| !s.layers.is_empty()) else { return };
+        let mut presses = Vec::new();
+        let mut take = |e: &egui::Event| match e {
+            egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. } if modifiers.is_none() || modifiers.shift_only() => {
+                presses.push(modifiers.shift);
+                false
+            }
+            _ => true,
+        };
+        ctx.input_mut(|inp| inp.events.retain(&mut take));
+        from_output.retain(&mut take);
+        if presses.is_empty() {
+            return;
+        }
+        for back in presses {
+            self.selected_layer = frames::next_frame(&scene.layers, self.selected_layer, back);
+        }
+        // (egui saw the key first, and would go to the next button with it.)
+        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        ctx.request_repaint();
+    }
+
     /// Edit layout with a frame picked: the arrow keys move it a pixel of
-    /// the program at a time (Shift: ten), and with ✥ Move picture on or
-    /// Alt/Option held they move its picture inside it instead. The keys are
-    /// taken here, so whatever else they do waits until the editing's done.
+    /// the program at a time (Shift: ten), with ⌘/Ctrl they make it bigger or
+    /// smaller by as much, and with ✥ Move picture on or Alt/Option held
+    /// they move its picture inside it instead. The keys are taken here, so
+    /// whatever else they do waits until the editing's done.
     /// (`from_output`: keys typed on the second screen; its arrows are taken too.)
     fn edit_nudge(&mut self, ctx: &egui::Context, from_output: &mut Vec<egui::Event>) {
         if !self.edit_mode || !self.on_show() {
@@ -2450,7 +2513,7 @@ impl App {
         let is_arrow = |k: &Key| matches!(k, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown);
         let mut v = Vec::new();
         let mut take = |e: &egui::Event| match e {
-            egui::Event::Key { key, pressed: true, modifiers, .. } if is_arrow(key) && !modifiers.command && !modifiers.ctrl => {
+            egui::Event::Key { key, pressed: true, modifiers, .. } if is_arrow(key) && if modifiers.command { !modifiers.alt } else { !modifiers.ctrl } => {
                 v.push((*key, *modifiers));
                 false
             }
@@ -2467,7 +2530,7 @@ impl App {
         let source = scene.layers[i].source;
         let name = engine.sources.get(source).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {}", source + 1));
         let aspect = engine.sources.get(source).map(|s| s.size.0 as f32 / s.size.1.max(1) as f32).map(|a| self.cfg.sources.get(source).map(|c| c.look.cropped_aspect(a)).unwrap_or(a)).unwrap_or(16.0 / 9.0);
-        let mut pan = false;
+        let mut what = "Move";
         for (key, m) in presses {
             let step = if m.shift { 10.0 } else { 1.0 };
             let (dx, dy) = match key {
@@ -2477,15 +2540,20 @@ impl App {
                 _ => (0.0, step),
             };
             let l = &mut scene.layers[i];
-            if self.pan_tool || m.alt {
-                pan = true;
+            let (part_x, part_y) = (dx / canvas.0.max(1) as f32, dy / canvas.1.max(1) as f32);
+            if m.command {
+                what = "Resize";
+                l.resize(part_x, part_y);
+            } else if self.pan_tool || m.alt {
+                what = "Move the picture of";
                 l.pan(dx, dy, canvas, aspect);
             } else {
-                l.nudge(dx / canvas.0.max(1) as f32, dy / canvas.1.max(1) as f32);
+                what = "Move";
+                l.nudge(part_x, part_y);
             }
         }
         // (Presses close together are one step to undo.)
-        self.remember(undo::Kind::Scenes, if pan { format!("Move the picture of {name}") } else { format!("Move {name}") });
+        self.remember(undo::Kind::Scenes, format!("{what} {name}"));
         self.apply_edit(scene);
         ctx.request_repaint();
     }
@@ -2754,6 +2822,14 @@ impl App {
             if let Some((w, h)) = std::env::var("CUTAWAY_UI_TEST_WINDOW").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)))) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(w, h)));
             }
+        }
+        if step == 0 && std::env::var_os("CUTAWAY_UI_TEST_CRASH").is_some_and(|v| v != "record") {
+            // The "closed unexpectedly" card: nothing recorded, so it shows (=record: it waits).
+            self.self_test = None;
+            if let Ok(place) = std::env::var("CUTAWAY_UI_TEST_AREA") {
+                self.go(&place);
+            }
+            return;
         }
         if step == 0 && self.scenes.len() < 12 {
             // More scenes than fit, some with long names (CUTAWAY_UI_TEST_SCENES=16).
@@ -3245,15 +3321,27 @@ impl App {
             .map(|d| format!("Video: {} {}", d.name, d.summary))
             .chain(crate::devices::list(crate::devices::Kind::Audio).iter().map(|d| format!("Audio: {} {}", d.name, d.summary)))
             .collect();
-        let mut cfg = self.cfg.clone();
-        cfg.scenes = self.scenes.clone();
-        let report = crate::report::Report { cfg: &cfg, facts: &facts, devices: &devices, log: crate::logging::path() };
-        match report.write(&path) {
+        match self.write_report(&path, &facts, &devices) {
             Ok(()) => {
                 crate::logging::reveal_file(&path);
+                self.report_saved = Some(path.clone());
                 self.toast(format!("Saved {}. Send it by email or attach it to your message.", path.display()), false)
             }
             Err(e) => self.toast(format!("Couldn't save the report: {e:#}"), true),
+        }
+    }
+
+    fn write_report(&self, path: &std::path::Path, facts: &[(String, String)], devices: &[String]) -> anyhow::Result<()> {
+        let mut cfg = self.cfg.clone();
+        cfg.scenes = self.scenes.clone();
+        crate::report::Report { cfg: &cfg, facts, devices, log: crate::logging::path() }.write(path)
+    }
+
+    /// Opens a new message to the support address in the person's own mail
+    /// app, showing `report` to attach. Says so if that didn't work.
+    fn write_email(&mut self, what: crate::crash::Mail, report: Option<&std::path::Path>) {
+        if let Err(e) = crate::crash::write_email(what, report) {
+            self.toast(e, true);
         }
     }
 
@@ -3287,6 +3375,13 @@ impl App {
                 }
                 if ui.button("Save a problem report…").on_hover_text("One .zip with the log, your settings and devices, to send when asking for help").clicked() {
                     self.save_problem_report();
+                }
+                if let (Some(saved), Some(to)) = (self.report_saved.clone(), crate::crash::support_address()) {
+                    ui.add_space(6.0);
+                    ui.label("Report saved");
+                    if ui.button("Email it").on_hover_text(EMAIL_IT.replace("{to}", to)).clicked() {
+                        self.write_email(crate::crash::Mail::Problem, Some(&saved));
+                    }
                 }
             });
             return;
@@ -3578,16 +3673,34 @@ impl App {
         if let Some(i) = self.selected_layer.filter(|&i| i < scene.layers.len()) {
             let current = scene.layers[i].source;
             let mut to = None;
+            let mut share = false;
             resp.context_menu(|ui| {
                 ui.label(RichText::new("Swap for").strong());
                 swap_list(ui, &scene, current, &names, &mut to);
+                ui.separator();
+                share = framing_button(ui, frames::others_showing(&self.scenes, &scene.name, current));
             });
+            if share {
+                self.share_framing(&scene.name, scene.layers[i]);
+            }
             if let Some(to) = to {
                 let from = names.get(current).cloned().unwrap_or_default();
                 self.remember(undo::Kind::Scenes, format!("Swap {from} for {}", names.get(to).cloned().unwrap_or_default()));
                 if scene.set_source(i, to) {
                     self.apply_edit(scene.clone());
                 }
+            }
+        }
+        // A source dragged here from the multiview goes in the frame it's
+        // dropped on, as Swap for does it.
+        let over = ctx.pointer_interact_pos().and_then(|p| hit_at(&scene.layers, p));
+        let drop_on = resp.dnd_hover_payload::<SourceDrag>().and_then(|d| Some((over?, d.0))).filter(|(at, s)| *s < names.len() && scene.layers[*at].source != *s);
+        if resp.dnd_release_payload::<SourceDrag>().is_some() {
+            if let Some((at, to)) = drop_on {
+                self.remember(undo::Kind::Scenes, format!("Swap {} for {}", names.get(scene.layers[at].source).cloned().unwrap_or_default(), names[to]));
+                scene.set_source(at, to);
+                self.selected_layer = Some(at);
+                self.apply_edit(scene.clone());
             }
         }
         if resp.drag_started() || resp.clicked() {
@@ -3606,7 +3719,7 @@ impl App {
                 self.selected_layer = hit.map(|h| h.0);
                 if resp.drag_started() {
                     let pan = self.pan_tool || ui.input(|i| i.modifiers.alt);
-                    self.drag = hit.map(|(layer, resize)| Drag { layer, resize: resize && !pan, pan });
+                    self.drag = hit.map(|(layer, resize)| Drag { layer, resize: resize && !pan, pan, scene: scene.name.clone(), start: scene.layers[layer], by: egui::Vec2::ZERO });
                     if let Some(d) = &self.drag {
                         let name = scene.layers.get(d.layer).and_then(|l| names.get(l.source)).cloned().unwrap_or_default();
                         let label = if d.pan { format!("Move the picture of {name}") } else if d.resize { format!("Resize {name}") } else { format!("Move {name}") };
@@ -3615,25 +3728,28 @@ impl App {
                 }
             }
         }
-        if let Some(d) = &self.drag {
+        // The lines the frame being dragged has snapped to.
+        let mut guides = frames::Lines::default();
+        // (Another scene to edit, or another source in the frame, ends it.)
+        self.drag.take_if(|d| d.scene != scene.name || scene.layers.get(d.layer).is_none_or(|l| l.source != d.start.source));
+        if let Some(d) = &mut self.drag {
             if resp.dragged() {
                 let delta = resp.drag_delta();
-                let (dx, dy) = (delta.x / rect.width(), delta.y / rect.height());
-                let keep_aspect = ui.input(|i| i.modifiers.shift);
-                if let Some(l) = scene.layers.get_mut(d.layer) {
-                    if d.pan {
-                        // The picture follows the pointer.
-                        let aspect = aspects.get(l.source).copied().unwrap_or(16.0 / 9.0);
-                        let k = canvas.0 as f32 / rect.width().max(1.0);
-                        l.pan(delta.x * k, delta.y * k, canvas, aspect);
-                    } else if d.resize {
-                        let aspect = l.w / l.h.max(1e-4);
-                        l.w = (l.w + dx).clamp(0.05, 1.5);
-                        l.h = if keep_aspect { l.w / aspect } else { (l.h + dy).clamp(0.05, 1.5) };
-                    } else {
-                        l.x = snap(l.x + dx, l.w);
-                        l.y = snap(l.y + dy, l.h);
-                    }
+                d.by += delta;
+                let by = [d.by.x / rect.width().max(1.0), d.by.y / rect.height().max(1.0)];
+                let (keep_shape, free) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+                // (⌘/Ctrl held: exactly where it's put.)
+                let lines = if free || d.pan { frames::Lines::default() } else { frames::snap_lines(&scene.layers, d.layer) };
+                let l = &mut scene.layers[d.layer];
+                if d.pan {
+                    // The picture follows the pointer.
+                    let aspect = aspects.get(l.source).copied().unwrap_or(16.0 / 9.0);
+                    let k = canvas.0 as f32 / rect.width().max(1.0);
+                    l.pan(delta.x * k, delta.y * k, canvas, aspect);
+                } else {
+                    let (to, on) = if d.resize { frames::resized(&d.start, by, keep_shape, &lines) } else { frames::moved(&d.start, by, &lines) };
+                    (l.x, l.y, l.w, l.h) = (to.x, to.y, to.w, to.h);
+                    guides = on;
                 }
                 self.apply_edit(scene.clone());
             }
@@ -3664,6 +3780,28 @@ impl App {
                 painter.text(at, Align2::RIGHT_TOP, &text, FontId::proportional(TEXT_SMALL), Color32::WHITE);
             }
         }
+        // Where it snapped, right across the monitor. (Drawn on the desk's
+        // monitor only: the program itself never has them.)
+        for (width, color) in [(4.0, Color32::from_black_alpha(140)), (2.0, GUIDE())] {
+            for x in &guides.x {
+                let x = rect.left() + x * rect.width();
+                painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(width, color));
+            }
+            for y in &guides.y {
+                let y = rect.top() + y * rect.height();
+                painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(width, color));
+            }
+        }
+        // A source held over a frame: the frame lights up, and the name by
+        // the pointer says what letting go does.
+        self.drop_says = None;
+        if let Some((at, to)) = drop_on.filter(|_| egui::DragAndDrop::has_payload_of_type::<SourceDrag>(&ctx)) {
+            let r = to_screen(&scene.layers[at]).intersect(rect);
+            painter.rect_filled(r, 0.0, ACCENT().gamma_multiply(0.45));
+            painter.rect_stroke(r, 0.0, Stroke::new(4.0, Color32::WHITE), StrokeKind::Inside);
+            let there = names.get(scene.layers[at].source).map(String::as_str).unwrap_or("this one");
+            self.drop_says = Some(if scene.layer_for(to).is_some() { format!("{} ⇄ {there}", names[to]) } else { format!("Show {} here", names[to]) });
+        }
         if resp.hovered() {
             let panning = self.drag.as_ref().is_some_and(|d| d.pan) || (self.drag.is_none() && (self.pan_tool || ui.input(|i| i.modifiers.alt)));
             ctx.set_cursor_icon(if panning {
@@ -3674,6 +3812,25 @@ impl App {
                 egui::CursorIcon::Grab
             });
         }
+    }
+
+    /// "Use this framing in every scene": the picture in `frame` (of the
+    /// scene called `edited`) is fitted or filled, zoomed and centred the
+    /// same way wherever else its source shows. One step to undo. What's on
+    /// air stays as it is until it's taken again.
+    fn share_framing(&mut self, edited: &str, frame: Layer) {
+        let name = self.cfg.sources.get(frame.source).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {}", frame.source + 1));
+        let mut scenes = self.scenes.clone();
+        let n = frames::share_framing(&mut scenes, edited, &frame);
+        if n == 0 {
+            let none = frames::others_showing(&self.scenes, edited, frame.source) == 0;
+            self.toast(if none { format!("No other scene shows {name}") } else { format!("{name} is framed like this in every scene already") }, false);
+            return;
+        }
+        self.remember(undo::Kind::Scenes, format!("Use the framing of {name} in every scene"));
+        self.scenes = scenes;
+        self.scenes_dirty = true;
+        self.toast(format!("{name} is framed like this in {n} other scene{} now", if n == 1 { "" } else { "s" }), false);
     }
 
     /// The scene Edit layout works on: the one in preview with Preview on
@@ -3717,6 +3874,11 @@ impl App {
         let mut new_scene: Option<Scene> = None;
         // A frame given another source (its own undo step).
         let mut swapped = false;
+        // A frame placed or sized by typing (what the undo step is called),
+        // and one whose framing goes to the other scenes.
+        let mut measured_as: Option<String> = None;
+        let mut share: Option<Layer> = None;
+        let canvas = engine.info.canvas;
         // ＋ New scene: blank or from a layout (or every layout the show
         // has no scene for, at once).
         let mut fresh: Vec<Scene> = Vec::new();
@@ -3886,10 +4048,11 @@ impl App {
         // What the mouse does on the picture (scroll and double-click have
         // no button of their own).
         let alt = if cfg!(target_os = "macos") { "Option" } else { "Alt" };
+        let cmd = if cfg!(target_os = "macos") { "⌘ " } else { "Ctrl+" };
         let hint = if self.pan_tool {
             "✥ Move picture is on: drag inside a frame or use the arrow keys to move its picture · scroll to zoom · click ✥ again to move frames".to_string()
         } else {
-            format!("Drag a frame to move it, or arrow keys for a pixel (Shift: 10) · corner to resize (Shift keeps shape) · scroll to zoom · double-click to fit or fill · right-click to swap the source · ✥ or {alt}-drag moves the picture · Esc when done")
+            format!("Drag a frame to move it, or arrow keys for a pixel (Shift: 10) · corner to resize (Shift keeps shape), or {cmd}arrows · Tab for the next frame · {cmd}drag doesn't snap · scroll to zoom · double-click to fit or fill · right-click, or drag a source onto it, to swap the source · ✥ or {alt}-drag moves the picture · Esc when done")
         };
         // One line, always as tall: FRAME with Add source, and beside it
         // Remove and the rest when a frame is selected, then what the mouse
@@ -3938,12 +4101,35 @@ impl App {
                             swapped = true;
                         }
                     }
+                    // Its exact place and size: beside the buttons where
+                    // they fit, else under ⋯.
+                    let source = scene.layers[at].source;
+                    let name = names.get(source).cloned().unwrap_or_else(|| format!("Source {}", source + 1));
+                    let inline = ui.available_width() >= MEASURES_FROM;
+                    if inline {
+                        measured_as = measure_boxes(ui, (&old_name, at), &mut scene.layers[at], &name, canvas);
+                    }
+                    let more = ui.button("⋯");
+                    let mut pressed = false;
+                    egui::Popup::menu(&more).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                        if !inline {
+                            ui.label(RichText::new("Place and size, in pixels").strong());
+                            ui.horizontal(|ui| measured_as = measure_boxes(ui, (&old_name, at), &mut scene.layers[at], &name, canvas));
+                            ui.separator();
+                        }
+                        pressed = framing_button(ui, frames::others_showing(&self.scenes, &old_name, source));
+                    });
+                    more.on_hover_text(if inline { "Use this frame's framing in the other scenes" } else { "This frame's exact place and size, and its framing in the other scenes" });
+                    share = pressed.then(|| scene.layers[at]);
+                    changed |= measured_as.is_some();
                 }
                 ui.add_space(6.0);
             } else {
                 ui.add_space(6.0);
             }
-            ui.add(egui::Label::new(RichText::new(hint.clone()).color(TEXT_DIM()).size(TEXT_SMALL)).truncate()).on_hover_text(hint);
+            // (With no room for its first words: a "?" to hover.)
+            let short = if ui.available_width() < 40.0 { "?" } else { hint.as_str() };
+            ui.add(egui::Label::new(RichText::new(short).color(TEXT_DIM()).size(TEXT_SMALL)).truncate()).on_hover_text(&hint);
         });
         if let Some(n) = rename_clash {
             self.toast(format!("There's already a scene called {n}"), true);
@@ -3989,6 +4175,8 @@ impl App {
                 format!("Duplicate scene {old_name}")
             } else if scene.name != old_name {
                 format!("Rename scene {old_name}")
+            } else if let Some(label) = measured_as {
+                label
             } else {
                 format!("Edit scene {old_name}")
             };
@@ -4008,6 +4196,9 @@ impl App {
             self.show_edit(s);
         }
         self.scenes_moved(&before);
+        if let Some(frame) = share {
+            self.share_framing(&old_name, frame);
+        }
         let ctx = ui.ctx().clone();
         if let Some(cut) = take_clicked {
             self.take_preview(cut);
@@ -4087,7 +4278,15 @@ impl App {
             let y = area.top() + r as f32 * (tile_h + label_h + gap);
             let pic = Rect::from_min_size(pos2(x, y), vec2(tile_w, tile_h));
             let full = Rect::from_min_size(pic.min, vec2(tile_w, tile_h + label_h));
-            let resp = ui.interact(full, ui.scope_id().with(("tile", i)), Sense::click());
+            // In Edit layout a tile can be dragged onto a frame, to show it
+            // there (clicks do what they always do).
+            let resp = ui.interact(full, ui.scope_id().with(("tile", i)), if self.edit_mode { Sense::click_and_drag() } else { Sense::click() });
+            if self.edit_mode {
+                resp.dnd_set_drag_payload(SourceDrag(i));
+                if resp.dragged() {
+                    drag_chip(ui, "source_drag", self.drop_says.as_deref().unwrap_or(name));
+                }
+            }
             let painter = ui.painter_at(full.expand(4.0));
             painter.rect_filled(pic, 3.0, Color32::BLACK);
             if let Some(tex) = self.texture(&ctx, &format!("src{i}"), slot) {
@@ -4242,6 +4441,7 @@ impl App {
             } else {
                 base.to_string()
             };
+            let tip = if self.edit_mode { format!("{tip}\nDrag it onto a frame to show it there.") } else { tip };
             resp.on_hover_text(tip);
         }
         if menu_hit || put_on_air.is_some() {
@@ -4599,14 +4799,7 @@ impl App {
         if self.edit_mode {
             resp.dnd_set_drag_payload(BankDrag(i));
             if resp.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                if let Some(p) = ui.ctx().pointer_interact_pos() {
-                    let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("bank_drag")));
-                    let galley = layer.layout_no_wrap(s.name.clone(), FontId::proportional(TEXT_BODY), Color32::WHITE);
-                    let r = Rect::from_min_size(p + vec2(10.0, -30.0), galley.size() + vec2(16.0, 10.0));
-                    layer.rect_filled(r, 5.0, ACCENT());
-                    layer.galley(r.min + vec2(8.0, 5.0), galley, Color32::WHITE);
-                }
+                drag_chip(ui, "bank_drag", &s.name);
             }
             let after = ui.ctx().pointer_interact_pos().is_some_and(|p| p.x > rect.center().x);
             if resp.dnd_hover_payload::<BankDrag>().is_some_and(|d| d.0 != i) {
@@ -5029,6 +5222,13 @@ impl App {
             return;
         }
         let Some(engine) = &self.engine else { return };
+        // The scene on air shows none of them: say so, or a title that's
+        // "on" and nowhere to be seen looks broken.
+        let live = engine.switcher.live();
+        if live.no_graphics {
+            ui.label(RichText::new(format!("Hidden while \"{}\" is on air", live.name)).size(TEXT_SMALL).color(AMBER()))
+                .on_hover_text("This scene is set to hide graphics (its Also run… menu, in Edit layout or Scenes › Scenes). They come back when you leave it.");
+        }
         let mut toggle = None;
         let mut edit = None;
         let mut clock_menus = Vec::new();
@@ -6669,6 +6869,7 @@ impl App {
         self.precheck_dialog(ctx);
         self.sync_dialog(ctx);
         self.rescue_card(ctx);
+        self.crash_card(ctx);
         self.toasts(ctx);
         // Warnings the engine wants seen (disk filling up, backup drive full).
         let alerts = self.engine.as_ref().map(|e| std::mem::take(&mut e.status.lock_ok().alerts)).unwrap_or_default();
@@ -6833,7 +7034,10 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(PANEL()).inner_margin(egui::Margin::symmetric(12, 6)))
             .show(ui, |ui| self.right_column(ui));
         self.column_edge(&ctx, column.response.rect);
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG()).inner_margin(egui::Margin::same(14))).show(ui, |ui| self.monitors(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG()).inner_margin(egui::Margin::same(14))).show(ui, |ui| {
+            self.desk = ui.max_rect();
+            self.monitors(ui)
+        });
 
         self.over_the_window(&ctx);
     }
@@ -6875,6 +7079,8 @@ impl eframe::App for App {
         if let Some(h) = crate::engine::guests::started_hub() {
             h.shutdown();
         }
+        // Closed as it should: nothing to ask about at the next start.
+        crate::crash::closed_cleanly();
         // An update that's ready and told to go in: the helper takes over
         // once Cutaway has closed.
         if crate::forget::wanted() {
@@ -7043,21 +7249,77 @@ fn swap_list(ui: &mut egui::Ui, scene: &Scene, current: usize, names: &[String],
     }
 }
 
-fn snap(v: f32, size: f32) -> f32 {
-    let targets = [0.0, 0.5, 1.0];
-    let threshold = 0.012;
-    for t in targets {
-        if (v - t).abs() < threshold {
-            return t;
-        }
-        if (v + size - t).abs() < threshold {
-            return t - size;
-        }
-        if (v + size / 2.0 - t).abs() < threshold {
-            return t - size / 2.0;
-        }
+/// The room to the right of FRAME's buttons from which the boxes for a
+/// frame's place and size go beside them (and what the mouse does still has
+/// some); with less they're under ⋯.
+const MEASURES_FROM: f32 = 380.0;
+
+/// Where measure_boxes notes when one of them was last being typed in.
+const MEASURE_TYPED: &str = "frame_measure_typed";
+
+/// Whether one of a frame's place and size boxes was being typed in just
+/// before this frame. (Esc has taken the keyboard from it by the time the
+/// keys are looked at.)
+fn typing_a_measure(ctx: &egui::Context) -> bool {
+    let last: Option<u64> = ctx.data(|d| d.get_temp(egui::Id::unique(MEASURE_TYPED)));
+    last.is_some_and(|p| p + 1 >= ctx.cumulative_pass_nr())
+}
+
+/// X, Y, W and H: a frame's place and size in pixels of the program, to type
+/// (or drag across). A box takes what's typed on Enter or when you leave it,
+/// so each is one step to undo: what that step is called, when one changed.
+fn measure_boxes(ui: &mut egui::Ui, id: (&str, usize), l: &mut Layer, name: &str, canvas: (u32, u32)) -> Option<String> {
+    let mut step = None;
+    // Esc gives up what's typed (egui would take it a moment later).
+    let (pass, esc) = (ui.ctx().cumulative_pass_nr(), egui::Id::unique("frame_measure_esc"));
+    if ui.input(|i| i.key_pressed(Key::Escape)) && typing_a_measure(ui.ctx()) {
+        ui.data_mut(|d| d.insert_temp(esc, pass));
     }
-    v.clamp(-size + 0.02, 0.98)
+    let given_up = ui.data(|d| d.get_temp::<u64>(esc)).is_some_and(|p| pass <= p + 2);
+    ui.push_id(id, |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().interact_size.x = 62.0;
+        for m in frames::Measure::ALL {
+            let was = m.of(l, canvas);
+            let mut v = was;
+            let r = ui.add(egui::DragValue::new(&mut v).prefix(format!("{} ", m.label())).update_while_editing(false)).on_hover_text(format!("{}, in pixels of the {} × {} program. Click to type it, or drag.", m.describe(), canvas.0, canvas.1));
+            if r.has_focus() {
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique(MEASURE_TYPED), pass));
+            }
+            if v != was && !given_up {
+                m.set(l, v, canvas);
+                // (Dragged, it's one step for the lot; typed, one each.)
+                step = Some(if r.dragged() { format!("Change {} of {name}", m.label()) } else { format!("Set {} of {name} to {}", m.label(), m.of(l, canvas)) });
+            }
+        }
+    });
+    step
+}
+
+/// "Use this framing in every scene", in a frame's menus: `others` is how
+/// many other scenes show its source. True when pressed.
+fn framing_button(ui: &mut egui::Ui, others: usize) -> bool {
+    let pressed = ui
+        .add_enabled(others > 0, egui::Button::new("Use this framing in every scene"))
+        .on_hover_text(format!("Fit or fill, zoom and move this source's picture the same way in the {others} other scene{} showing it. The frames there stay the size they are, where they are.", if others == 1 { "" } else { "s" }))
+        .on_disabled_hover_text("No other scene shows this source")
+        .clicked();
+    if pressed {
+        ui.close();
+    }
+    pressed
+}
+
+/// What's being dragged (or what letting go does), beside the pointer.
+fn drag_chip(ui: &egui::Ui, id: &str, name: &str) {
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    if let Some(p) = ui.ctx().pointer_interact_pos() {
+        let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with(id)));
+        let galley = layer.layout_no_wrap(name.to_string(), FontId::proportional(TEXT_BODY), Color32::WHITE);
+        let r = Rect::from_min_size(p + vec2(10.0, -30.0), galley.size() + vec2(16.0, 10.0));
+        layer.rect_filled(r, 5.0, ACCENT());
+        layer.galley(r.min + vec2(8.0, 5.0), galley, Color32::WHITE);
+    }
 }
 
 /// The full-screen icon of video players: four corners pointing out (go
@@ -7107,6 +7369,10 @@ fn full_screen_icon(p: &egui::Painter, r: Rect, enter: bool, color: Color32) {
 
 /// A scene button being dragged in the bank (its place).
 struct BankDrag(usize);
+
+/// A source being dragged from the multiview onto a frame in Edit layout
+/// (its place in the list of sources).
+struct SourceDrag(usize);
 
 /// Where a scene dragged from `from` and dropped before place `to` (0..=n)
 /// ends up in a list of `n`: None if it doesn't move.

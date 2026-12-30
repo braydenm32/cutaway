@@ -19,8 +19,9 @@
   people is done right in the guide, with the same rows as **Sources ›
   People & names** that behave the same way: who's in each picture and their
   role are saved as you type, and a camera's new name when you press Enter or
-  click elsewhere (it restarts that camera for a moment, so it waits while
-  you're recording or live). The step also offers **＋ Make a name title**
+  click elsewhere (a camera, screen or close-up keeps running as it's
+  renamed; a player, a network or NDI source, a guest or a phone restarts
+  for a moment; renaming waits while you're recording or live). The step also offers **＋ Make a name title**
   (with nobody named yet it takes you straight on to **Sources › People &
   names**, so the first name box is the next click) and
   **Close-ups…** (a close-up of each person from one camera). The cameras
@@ -146,7 +147,8 @@
 - **Problem report:** **More › App › Diagnostics → Save a problem report…**
   saves one .zip to send: the log, the last recording's note, your settings and
   the devices found. Stream keys, passwords and tokens are taken out, even
-  where they appear in the log.
+  where they appear in the log. After a crash Cutaway can offer to start an
+  email with one: see [Getting help](first-hour.md#getting-help).
 - **Now, under the status light,** shows each source's frame rate
   ("measuring…" for the first second after the cameras start, rather than a
   false 0), each file being recorded (frames written, repeated, dropped,

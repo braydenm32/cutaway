@@ -207,6 +207,11 @@ impl SettingsUi {
                 ui.label(what);
                 ui.end_row();
             }
+            for (k, what) in crate::control::shortcuts::editor_keys() {
+                ui.label(RichText::new(k).monospace().strong());
+                ui.label(what);
+                ui.end_row();
+            }
         });
         if cfg!(target_os = "macos") {
             hint(ui, MAC_FN_KEYS);

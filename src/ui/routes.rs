@@ -128,6 +128,8 @@ pub const ROUTES: &[Route] = &[
     m("edit.frame.fitfill", "Fit in frame or fill frame", &[Mouse]),
     m("edit.frame.zoom", "Zoom", &[Mouse]),
     m("edit.frame.reset", "Reset picture", &[Mouse]),
+    m("edit.frame.measures", "Frame position and size in pixels", &[Mouse]),
+    m("edit.frame.framing", "Use this framing in every scene", &[Mouse]),
     m("edit.scene.name", "Scene name", &[Mouse]),
     m("menu.edit.audio", "Scene audio", &[Mouse]),
     m("menu.edit.cues", "Scene cues", &[Mouse]),
@@ -161,6 +163,7 @@ pub const ROUTES: &[Route] = &[
     m("panel.rundown", "Rundown", &[Mouse]),
     m("menu.rundown.goto", "Go to a segment", &[Mouse]),
     m("panel.guests", "Guests", &[Mouse]),
+    m("panel.guests.note", "Write a guest a note", &[Mouse]),
     m("win.guest_qr", "Guest link QR code", &[Mouse]),
     m("panel.sound", "Sound pads", &[Mouse]),
     m("panel.sound.talk", "Talkback", &[Mouse]),
@@ -184,6 +187,9 @@ pub const ROUTES: &[Route] = &[
     // ---- windows and dialogs
     m("dlg.sync", "Measure lip sync", &[Mouse]),
     m("dlg.confirm.quit", "Quit while recording?", &[Mouse]),
+    // (Only while there's a support address: src/crash.rs.)
+    m("dlg.confirm.crash", "Cutaway closed unexpectedly last time", &[Mouse]),
+    m("win.help.email", "Get help by email", &[Mouse]),
     m("win.guide", "First-show guide", &[Mouse]),
     // ---- the Settings window
     m("set.frame.titlebar", "Settings title bar", &[Mouse]),
