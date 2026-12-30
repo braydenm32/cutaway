@@ -417,12 +417,13 @@ pub fn missing_defaults(sources: &[crate::config::SourceConfig], existing: &[Sce
 /// source new in this change (`is_new`) gets a full-screen scene of its own
 /// at the end of the bank, named so it clashes with none. Nothing else
 /// moves, and a full-screen scene the user deleted doesn't come back.
-pub fn reconcile(sources: &[crate::config::SourceConfig], scenes: &[Scene], is_new: &dyn Fn(usize) -> bool) -> Vec<Scene> {
+/// Scenes that were blank before the change (`blank`, by name) stay.
+pub fn reconcile(sources: &[crate::config::SourceConfig], scenes: &[Scene], blank: &[String], is_new: &dyn Fn(usize) -> bool) -> Vec<Scene> {
     let mut out: Vec<Scene> = Vec::new();
     for s in scenes {
         let mut s = s.clone();
         s.retain_sources(sources.len());
-        if !s.layers.is_empty() {
+        if !s.layers.is_empty() || blank.contains(&s.name) {
             out.push(s);
         }
     }
@@ -690,7 +691,7 @@ mod tests {
         for sc in &mut moved {
             sc.remap_sources(&|old| Some(if old >= 2 { old + 2 } else { old }));
         }
-        let after = reconcile(&split, &moved, &|i| i == 2 || i == 3);
+        let after = reconcile(&split, &moved, &[], &|i| i == 2 || i == 3);
         let mut want = names(&bank);
         want.extend(["Cam 2 left".to_string(), "Cam 2 right".to_string()]);
         assert_eq!(names(&after), want);
@@ -702,12 +703,12 @@ mod tests {
         let deleted: Vec<Scene> = bank.iter().filter(|s| s.name != "Cam 2").cloned().collect();
         let mut renamed = show.clone();
         renamed[3].name = "MacBook".into();
-        assert_eq!(names(&reconcile(&renamed, &deleted, &|_| false)), names(&deleted));
+        assert_eq!(names(&reconcile(&renamed, &deleted, &[], &|_| false)), names(&deleted));
 
         // "Screen" with a picture-in-picture: no second "Screen".
         let mut pip = bank.clone();
         pip[4].layers.push(Layer::at(0, 0.7, 0.7, 0.25, 0.25));
-        let after = reconcile(&show, &pip, &|_| false);
+        let after = reconcile(&show, &pip, &[], &|_| false);
         assert_eq!(after.iter().filter(|s| s.name == "Screen").count(), 1);
         assert_eq!(names(&after), names(&pip));
 
@@ -715,13 +716,32 @@ mod tests {
         // a name of its own, at the end.
         let mut more = show.clone();
         more.push(src("2 cameras"));
-        let after = reconcile(&more, &bank, &|i| i == 5);
+        let after = reconcile(&more, &bank, &[], &|i| i == 5);
         assert_eq!(after.len(), bank.len() + 1);
         assert_eq!(after.last().unwrap().name, "2 cameras 2");
         assert_eq!(after.last().unwrap().layers[0].source, 5);
         // Scenes left with nothing in them go.
-        let gone = reconcile(&show[..1], &bank, &|_| false);
+        let gone = reconcile(&show[..1], &bank, &[], &|_| false);
         assert!(gone.iter().all(|s| !s.layers.is_empty() && s.layers.iter().all(|l| l.source == 0)));
+    }
+
+    /// A blank scene (for a title, a sound change) isn't one that lost its
+    /// pictures: it stays when the sources change.
+    #[test]
+    fn a_blank_scene_stays_when_the_sources_change() {
+        use crate::config::SourceConfig;
+        let src = |n: &str| SourceConfig { name: n.into(), device: "test".into(), ..Default::default() };
+        let mut bank = defaults(&[src("Cam 1"), src("Cam 2")]);
+        bank.insert(1, new_scene(None, &bank));
+        bank[1].name = "Be right back".into();
+        // Cam 2 goes: its own scene goes with it, the blank one doesn't.
+        for s in &mut bank {
+            s.remap_sources(&|old| (old == 0).then_some(0));
+        }
+        let after = reconcile(&[src("Cam 1")], &bank, &["Be right back".to_string()], &|_| false);
+        let names: Vec<&str> = after.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"Be right back"), "{names:?}");
+        assert!(names.contains(&"Cam 1") && !names.contains(&"Cam 2"), "{names:?}");
     }
 
     /// A small picture over a big one stays over it for the whole mix,
