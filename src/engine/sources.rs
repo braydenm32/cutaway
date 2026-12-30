@@ -204,6 +204,13 @@ impl SourceSlot {
     pub fn stale(&self, secs: f32) -> bool {
         self.last_arrival.lock_ok().map(|t| t.elapsed().as_secs_f32() > secs).unwrap_or(true)
     }
+
+    /// As it restarts, its last picture is kept up on air: not one that was
+    /// lost already, but one that's still opening after the restart before
+    /// (a capture card takes seconds) is.
+    pub fn worth_holding(&self) -> bool {
+        self.frames() == 0 || !self.stale(2.0)
+    }
 }
 
 /// Generated test picture at the configured size and rate.
@@ -479,6 +486,18 @@ mod tests {
 
     fn frame(pts: Ns, v: u8) -> VideoFrame {
         VideoFrame::new_nv12(4, 2, pts, vec![v; 8], vec![128; 4], 0)
+    }
+
+    /// A camera changed again while it's still opening after the change
+    /// before keeps its picture on air; one that was lost doesn't.
+    #[test]
+    fn whose_last_picture_is_kept_up() {
+        let s = SourceSlot::new(0, 0, 50_000_000);
+        assert!(s.worth_holding(), "still opening");
+        s.push(frame(0, 1));
+        assert!(s.worth_holding());
+        *s.last_arrival.lock_ok() = Instant::now().checked_sub(std::time::Duration::from_secs(3));
+        assert_eq!(s.worth_holding(), Instant::now().checked_sub(std::time::Duration::from_secs(3)).is_none());
     }
 
     /// A repeated still picture keeps its serial (nothing to upload again)

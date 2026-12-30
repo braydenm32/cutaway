@@ -919,8 +919,11 @@ impl Engine {
                         }
                     })
                 }, {
-                    let (lineup, st) = (lineup.clone(), status.clone());
+                    let (lineup, st, hub) = (lineup.clone(), status.clone(), hub.clone());
                     Box::new(move || {
+                        for said in hub.take_notes() {
+                            st.lock_ok().push(LogLevel::Warning, said);
+                        }
                         // Media files a player skipped.
                         let video = lineup.lock_ok().video.clone();
                         for v in video {
@@ -1564,7 +1567,7 @@ impl Engine {
             .collect();
         let same: Vec<Option<usize>> = new.sources.iter().map(|sc| self.sources.iter().position(|h| h.uid == sc.uid)).collect();
         // (One that was lost already has no picture worth keeping up.)
-        let restarting: Vec<Option<usize>> = same.iter().map(|j| j.filter(|&j| !self.sources[j].slot.stale(2.0))).collect();
+        let restarting: Vec<Option<usize>> = same.iter().map(|j| j.filter(|&j| self.sources[j].slot.worth_holding())).collect();
         // A close-up or virtual camera follows its wide source when that's remade.
         loop {
             let mut again = false;
