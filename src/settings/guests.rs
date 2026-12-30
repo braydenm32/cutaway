@@ -92,6 +92,8 @@ impl SettingsUi {
         if g.enabled {
             ui.add_space(4.0);
             match &info.guest_reach {
+                // (Your own address isn't checked from outside, so no tick.)
+                TunnelState::Up(a) if g.access == GuestAccess::Custom => ui.label(RichText::new(format!("Guests' links use {a}")).color(TEXT_DIM())),
                 TunnelState::Up(a) => ui.label(RichText::new(format!("✓ Guests can reach {a}")).color(GREEN())),
                 TunnelState::Starting(s) => ui.label(RichText::new(s).color(TEXT_DIM())),
                 TunnelState::Failed(e) => ui.label(RichText::new(format!("⚠ {e}")).color(AMBER())),
