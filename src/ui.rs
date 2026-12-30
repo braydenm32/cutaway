@@ -2780,11 +2780,13 @@ impl App {
         if (s.go_live || !s.youtube_id.is_empty()) && left.num_seconds() > 0 && left.num_minutes() < 60 {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
+        // (Used already: in this session, or just before Cutaway was closed.)
+        let done = self.scheduled_done.as_deref() == Some(s.start.as_str()) || self.cfg.ui.went_live_for == s.start;
         // (Woken in time for it, even minimised: nothing else may ask.)
-        if s.go_live && left.num_seconds() > 0 && self.scheduled_done.as_deref() != Some(s.start.as_str()) {
+        if s.go_live && left.num_seconds() > 0 && !done {
             ctx.request_repaint_after(Duration::from_secs(left.num_seconds().clamp(1, 30) as u64));
         }
-        if !s.go_live || left.num_seconds() > 0 || self.scheduled_done.as_deref() == Some(s.start.as_str()) {
+        if !s.go_live || left.num_seconds() > 0 || done {
             return;
         }
         if left.num_minutes() < -10 {
@@ -2796,8 +2798,11 @@ impl App {
             ctx.request_repaint_after(Duration::from_secs(1));
             return;
         };
-        self.scheduled_done = Some(s.start.clone());
+        let start = s.start.clone();
+        self.scheduled_done = Some(start.clone());
         if e.is_streaming() {
+            self.cfg.ui.went_live_for = start;
+            self.cfg_dirty = true;
             return;
         }
         if !self.cfg.streaming.destinations.iter().any(|d| d.enabled) {
@@ -2806,6 +2811,12 @@ impl App {
         }
         self.toast("Going live: it's the scheduled start time".into(), false);
         self.start_stream_now();
+        // Kept in the settings too, so closing Cutaway and opening it again
+        // soon after doesn't go live a second time.
+        if self.engine.as_ref().is_some_and(|e| e.is_streaming()) {
+            self.cfg.ui.went_live_for = start;
+            self.cfg_dirty = true;
+        }
     }
 
     /// The header line before a scheduled stream (within a day).
