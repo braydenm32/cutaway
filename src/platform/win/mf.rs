@@ -397,6 +397,21 @@ impl Transform {
     }
 }
 
+impl Drop for Transform {
+    /// A graphics card's encoder is shut down before it's let go of (once it
+    /// has handed over its last frames, or when it's given up), as Windows' cameras are: some
+    /// drivers may otherwise keep its place on the card. Only asynchronous
+    /// transforms have to offer this, and nothing uses it afterwards.
+    fn drop(&mut self) {
+        if self.events.is_some() {
+            if let Ok(s) = self.mft.cast::<IMFShutdown>() {
+                // SAFETY: plain call on a valid transform, its last.
+                let _ = unsafe { s.Shutdown() };
+            }
+        }
+    }
+}
+
 // ---- video encoding ---------------------------------------------------------------------
 
 pub struct MfVideoEncoder {
