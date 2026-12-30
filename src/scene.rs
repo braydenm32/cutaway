@@ -577,9 +577,40 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// Whether two frames (x, y, w, h) overlap (touching edges don't).
+fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    let within = |k: usize| a[k] + 1e-3 < b[k] + b[k + 2] && b[k] + 1e-3 < a[k] + a[k + 2];
+    within(0) && within(1)
+}
+
+/// Where `source` is drawn (higher: on top) while one arrangement mixes into
+/// another; each is its sources and their frames, bottom first. Sources in
+/// both are stacked as in the new one; one that leaves fades out under them
+/// and a new one fades in over them. But an inset stays on top of its big
+/// picture all the way: one that leaves from over a picture that stays is
+/// still drawn over it, and new ones come in under a picture that stays if
+/// that's where they end up.
+pub fn mix_order(from: &[(usize, [f32; 4])], to: &[(usize, [f32; 4])], source: usize) -> u32 {
+    let place = |all: &[(usize, [f32; 4])], s: usize| all.iter().position(|f| f.0 == s);
+    let stays = |f: &(usize, [f32; 4])| place(from, f.0).is_some();
+    let z = match (place(from, source), place(to, source)) {
+        (None, None) => 0,
+        (Some(ia), None) => {
+            let over = from[..ia].iter().filter(|f| overlap(f.1, from[ia].1)).filter_map(|f| place(to, f.0)).max();
+            over.map_or(0, |ib| 1000 * (ib + 1) + 1) + ia
+        }
+        (Some(_), Some(ib)) => 1000 * (ib + 1),
+        (None, Some(ib)) => {
+            let under = to.iter().enumerate().any(|(i, n)| !stays(n) && to[i + 1..].iter().any(|f| stays(f) && overlap(f.1, n.1)));
+            if under { 1000 * (ib + 1) } else { 1_000_000 + ib }
+        }
+    };
+    z as u32
+}
+
 /// Compositor state for every source while going from `from` to `to`,
 /// `t` in 0..=1. Shared sources glide between positions; sources only in
-/// `from` fade out; sources only in `to` fade in on top.
+/// `from` fade out; sources only in `to` fade in (stacked by `mix_order`).
 /// With `from = None` (or t >= 1) this is simply the `to` scene.
 pub fn compose(
     from: Option<&Scene>,
@@ -590,6 +621,8 @@ pub fn compose(
 ) -> Vec<PadState> {
     let e = ease(t);
     let done = from.is_none() || t >= 1.0;
+    let frames = |s: &Scene| s.layers.iter().map(|l| (l.source, [l.x, l.y, l.w, l.h])).collect::<Vec<_>>();
+    let mixing = from.filter(|_| !done).map(|f| (frames(f), frames(to)));
     aspects
         .iter()
         .enumerate()
@@ -597,21 +630,21 @@ pub fn compose(
             let a = if done { None } else { from.and_then(|f| f.layer_for(s)) };
             let b = to.layer_for(s);
             let px = |l: &Layer| place(l, canvas, aspect);
-            let ((rect, crop), alpha, z) = match (a, b) {
+            let ((rect, crop), alpha) = match (a, b) {
                 (None, None) => return PadState::HIDDEN,
-                (None, Some((ib, lb))) => {
-                    let alpha = if done { 1.0 } else { e };
-                    let z = if done { 100 + ib } else { 200 + ib };
-                    (px(lb), alpha, z)
-                }
-                (Some((ia, la)), None) => (px(la), 1.0 - e, 10 + ia),
-                (Some((_, la)), Some((ib, lb))) => {
+                (None, Some((_, lb))) => (px(lb), if done { 1.0 } else { e }),
+                (Some((_, la)), None) => (px(la), 1.0 - e),
+                (Some((_, la)), Some((_, lb))) => {
                     // The frame glides, and the picture's crop with it.
                     let ((ra, ca), (rb, cb)) = (px(la), px(lb));
                     let r = (lerp(ra.0, rb.0, e), lerp(ra.1, rb.1, e), lerp(ra.2, rb.2, e), lerp(ra.3, rb.3, e));
                     let c = [lerp(ca[0], cb[0], e), lerp(ca[1], cb[1], e), lerp(ca[2], cb[2], e), lerp(ca[3], cb[3], e)];
-                    ((r, c), 1.0, 100 + ib)
+                    ((r, c), 1.0)
                 }
+            };
+            let z = match &mixing {
+                Some((f, t)) => mix_order(f, t, s),
+                None => b.map_or(0, |(ib, _)| ib as u32),
             };
             let (x, y, w, h) = rect;
             let (x0, y0) = (x.round() as i32, y.round() as i32);
@@ -622,7 +655,7 @@ pub fn compose(
                 w: (x1 - x0).max(2),
                 h: (y1 - y0).max(2),
                 alpha: alpha as f64,
-                zorder: z as u32 + 1,
+                zorder: z + 1,
                 crop,
             }
         })
@@ -689,6 +722,39 @@ mod tests {
         // Scenes left with nothing in them go.
         let gone = reconcile(&show[..1], &bank, &|_| false);
         assert!(gone.iter().all(|s| !s.layers.is_empty() && s.layers.iter().all(|l| l.source == 0)));
+    }
+
+    /// A small picture over a big one stays over it for the whole mix,
+    /// leaving or staying: it never vanishes on the first frame or pops in
+    /// on the last (A9, X6-2). Side by side, the old order stays.
+    #[test]
+    fn an_inset_stays_on_top_through_a_mix() {
+        let aspects = [16.0 / 9.0; 3];
+        let inset = |s| Layer::at(s, 0.70, 0.68, 0.27, 0.27);
+        let full = |s| Layer::at(s, 0.0, 0.0, 1.0, 1.0);
+        let scene = |layers: Vec<Layer>| Scene { name: "s".into(), layers, ..Default::default() };
+        let z = |from: &Scene, to: &Scene, t: f32| compose(Some(from), to, t, CANVAS, &aspects).iter().map(|p| p.zorder).collect::<Vec<_>>();
+        let pip = scene(vec![full(0), inset(1)]);
+        for t in [0.02, 0.5, 0.98] {
+            // Its inset leaves, over the picture that stays.
+            let v = z(&pip, &scene(vec![full(0)]), t);
+            assert!(v[1] > v[0], "leaving, at {t}: {v:?}");
+            // The full picture becomes the inset over a new one.
+            let v = z(&scene(vec![full(1)]), &pip, t);
+            assert!(v[1] > v[0], "becoming the inset, at {t}: {v:?}");
+            // The inset is swapped for another: the new one over the old, both over the big one.
+            let v = z(&pip, &scene(vec![full(0), inset(2)]), t);
+            assert!(v[2] > v[1] && v[1] > v[0], "swapped, at {t}: {v:?}");
+            // Under another that stays, it leaves under it.
+            let v = z(&scene(vec![full(0), inset(1), inset(2)]), &scene(vec![full(0), inset(2)]), t);
+            assert!(v[2] > v[1] && v[1] > v[0], "leaving from the middle, at {t}: {v:?}");
+        }
+        // Side by side: the one that leaves goes underneath, a new one comes in on top.
+        let sbs = presets(&names(2)).into_iter().find(|s| s.name == "2 cameras").unwrap();
+        let v = z(&sbs, &scene(vec![full(0)]), 0.5);
+        assert!(v[1] < v[0], "{v:?}");
+        let v = z(&scene(vec![full(1)]), &sbs, 0.5);
+        assert!(v[0] > v[1], "{v:?}");
     }
 
     #[test]
