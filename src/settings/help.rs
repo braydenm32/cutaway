@@ -379,7 +379,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Captions, "Speech model") => "Windows only: the speech model, downloaded once from Hugging Face (OpenAI's Whisper, open-source). Fast suits any recent computer; Accurate makes fewer mistakes but needs a strong processor.",
         (Captions, "Show on") => "On the stream only, the recording stays clean and gets caption files instead (import the .srt into your editor or YouTube). Or put them on both.",
         (Captions, "When Cutaway starts") => "Whether captions are showing when Cutaway starts. The CC button and the C key turn them on and off.",
-        (Captions, "Look") => "Text size, how many lines show at once, and whether they sit at the bottom or the top. In a new show they move out of the way of a title, ticker or comment, but never into the middle of the picture, where faces are.",
+        (Captions, "Look") => "Text size, how many lines show at once, and whether they sit at the bottom or the top. In a new show they never cover a title, ticker or comment, nor the middle of the picture, where faces are: they go just above it, on one line if that's what fits, or beside it.",
         (Captions, "Transcript") => "Saves what was said with every recording: Transcript.txt, and Captions.srt and Captions.vtt for an editor or YouTube.",
 
         // ---- Switching

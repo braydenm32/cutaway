@@ -146,9 +146,10 @@ Cutaway records from audio *inputs*, so route the DAW's output to one:
   asks for **Speech Recognition** permission; on Windows, press
   **Download** for the speech model (once). Captions appear on the stream,
   and on the recording too if you choose (**Show on**). **CC** (or `C`)
-  shows and hides them during the show. In a new show they move out of the
-  way of a title, a ticker or a comment, but never into the middle of the
-  picture, where faces are: with no room for that they stay where they are.
+  shows and hides them during the show. In a new show they never cover a
+  title, a ticker or a comment, nor the middle of the picture, where faces
+  are: they go just above it, on one line if that's what fits, or beside it
+  when there's no room above.
   (Shows saved before this keep their captions and comments where they are.)
   - Recognition runs on your computer. On a Mac, if a language isn't
     installed, the page says so: turn on Dictation for it in System Settings
