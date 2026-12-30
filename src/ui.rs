@@ -7303,6 +7303,10 @@ impl eframe::App for App {
                 e.stop_podcast();
             }
             e.shutdown();
+            // What was still to go up is kept for the next start.
+            if !crate::forget::wanted() {
+                self.uploads.keep_saved(&self.cfg, &e);
+            }
         }
         if let Some(h) = crate::engine::guests::started_hub() {
             h.shutdown();

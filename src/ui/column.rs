@@ -66,7 +66,7 @@ impl App {
             "ptz" => engine.is_some() && self.cfg.sources.iter().any(|s| s.has_ptz()),
             "rundown" => !self.cfg.rundown.segments.is_empty(),
             "guests" => self.cfg.guests.enabled && !crate::engine::guests::hub().guests().is_empty(),
-            "uploads" => !self.uploads.jobs.lock_ok().is_empty() || self.uploads.offer.is_some() || self.uploads.unfinished() > 0,
+            "uploads" => !self.uploads.jobs.lock_ok().is_empty() || self.uploads.offer.is_some() || self.uploads.unfinished() > 0 || self.uploads.held() > 0,
             "macros" => !self.cfg.macros.is_empty(),
             "prompter" => !self.prompter.script.trim().is_empty(),
             _ => false,

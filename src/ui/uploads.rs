@@ -88,13 +88,14 @@ fn unfinished(jobs: &[Job]) -> Vec<SavedJob> {
         .collect()
 }
 
-/// Keep the unfinished jobs (and those waiting for Carry on) in `file`;
-/// none left, no file.
-fn save_queue(file: &Path, jobs: &[Job], resume: &[Job]) {
+/// Keep the unfinished jobs (and those waiting for Carry on, or for the
+/// show to end) in `file`; none left, no file.
+fn save_queue(file: &Path, jobs: &[Job], resume: &[Job], held: &[Job]) {
     static WRITING: Mutex<()> = Mutex::new(());
     let _w = WRITING.lock_ok();
     let mut q = SavedQueue { jobs: unfinished(resume) };
     q.jobs.extend(unfinished(jobs));
+    q.jobs.extend(unfinished(held));
     if q.jobs.is_empty() {
         let _ = std::fs::remove_file(file);
         return;
@@ -144,14 +145,22 @@ pub struct Uploads {
     /// Where the queue is kept (None: not kept, as in the demo).
     file: Option<PathBuf>,
     running: Arc<AtomicBool>,
-    /// The last take seen, so each is offered once.
-    seen: Option<PathBuf>,
+    /// Set while live: an upload waits, so the stream has the connection.
+    paused: Arc<AtomicBool>,
+    /// Takes saved by an engine that's been replaced (its settings changed).
+    pub saved: Arc<Mutex<Vec<TakeReport>>>,
     /// A saved take waiting for its Upload button.
     pub offer: Option<TakeReport>,
     /// Takes to send by themselves once nothing is recording or streaming:
     /// an upload would take the live stream's connection.
     after_show: Vec<TakeReport>,
+    /// Their uploads as kept in the file, so quitting before the show ends
+    /// doesn't forget them. (Not among `jobs`: those are started at once.)
+    held: Arc<Mutex<Vec<Job>>>,
 }
+
+/// On an upload's bar while live.
+const PAUSED: &str = "Paused while you're live";
 
 fn client_of(u: &UploadConfig) -> Client {
     Client { id: u.client_id.trim().to_string(), secret: u.client_secret.trim().to_string(), ep: Endpoints::default() }
@@ -265,8 +274,16 @@ fn jobs_for(cfg: &Config, report: &TakeReport) -> (Vec<Job>, Vec<String>) {
     (jobs, problems)
 }
 
-/// One job, start to finish (or from where it got to).
-fn run(job: &Job, update: &dyn Fn(u64, u64), note: &dyn Fn(Note)) -> Result<String, String> {
+/// Waits while uploads are paused (until it's cancelled).
+fn wait_while_paused(paused: &AtomicBool, cancel: &AtomicBool) {
+    while paused.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// One job, start to finish (or from where it got to). `paused` holds it
+/// between one piece and the next.
+fn run(job: &Job, paused: &AtomicBool, update: &dyn Fn(u64, u64), note: &dyn Fn(Note)) -> Result<String, String> {
     let mut auth = Auth::new(job.client.clone(), job.refresh.clone());
     let cancel = &job.cancel;
     let mut last = Instant::now();
@@ -277,6 +294,10 @@ fn run(job: &Job, update: &dyn Fn(u64, u64), note: &dyn Fn(Note)) -> Result<Stri
                 if last.elapsed() > Duration::from_millis(300) || s == t {
                     last = Instant::now();
                     update(s, t);
+                }
+                // (Not after the last piece: it's all there.)
+                if s < t {
+                    wait_while_paused(paused, cancel);
                 }
             };
             let earlier = job.session.as_ref().filter(|s| &s.0 == file).map(|s| s.1.as_str());
@@ -310,12 +331,16 @@ fn run(job: &Job, update: &dyn Fn(u64, u64), note: &dyn Fn(Note)) -> Result<Stri
                 let parent = folders[path].clone();
                 let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
                 let meta = serde_json::json!({ "name": name, "parents": [parent] });
-                let mut progress = |s: u64, _t: u64| {
+                let mut progress = |s: u64, t: u64| {
                     if last.elapsed() > Duration::from_millis(300) {
                         last = Instant::now();
                         update(done + s, total);
                     }
+                    if s < t {
+                        wait_while_paused(paused, cancel);
+                    }
                 };
+                wait_while_paused(paused, cancel);
                 let earlier = job.session.as_ref().filter(|s| &s.0 == file).map(|s| s.1.as_str());
                 google::resumable_from(&mut auth, &job.client.ep.drive_upload, &meta, file, google::mime(file), google::CHUNK, &mut progress, cancel, earlier, &mut |url| note(Note::Session(file.clone(), url.to_string())))
                     .map_err(|e| format!("{name}: {e:#}"))?;
@@ -331,9 +356,11 @@ fn run(job: &Job, update: &dyn Fn(u64, u64), note: &dyn Fn(Note)) -> Result<Stri
 impl Uploads {
     /// An automatic upload: now, or (`busy`: recording or streaming) when
     /// the show ends.
-    fn send_when_free(&mut self, report: TakeReport, busy: bool) -> Option<TakeReport> {
+    fn send_when_free(&mut self, cfg: &Config, report: TakeReport, busy: bool) -> Option<TakeReport> {
         if busy {
+            self.held.lock_ok().extend(jobs_for(cfg, &report).0);
             self.after_show.push(report);
+            self.persist();
             None
         } else {
             Some(report)
@@ -345,7 +372,35 @@ impl Uploads {
         if busy {
             Vec::new()
         } else {
+            // (Out of the file once they're in the queue.)
+            self.held.lock_ok().clear();
             std::mem::take(&mut self.after_show)
+        }
+    }
+
+    /// How many takes are waiting for the show to end.
+    pub fn held(&self) -> usize {
+        self.after_show.len()
+    }
+
+    /// Every take saved since the last look, with its podcast.
+    fn newly_saved(&self, engine: &Engine) -> Vec<TakeReport> {
+        let mut all = std::mem::take(&mut *self.saved.lock_ok());
+        all.append(&mut engine.status.lock_ok().saved_takes);
+        all
+    }
+
+    /// Closing: what an automatic upload hadn't started on is kept, to be
+    /// offered at the next start.
+    pub fn keep_saved(&mut self, cfg: &Config, engine: &Engine) {
+        self.keep(cfg, self.newly_saved(engine));
+    }
+
+    fn keep(&mut self, cfg: &Config, saved: Vec<TakeReport>) {
+        if cfg.upload.ready() && cfg.upload.automatic {
+            for r in saved {
+                self.send_when_free(cfg, r, true);
+            }
         }
     }
 
@@ -360,7 +415,8 @@ impl Uploads {
         if let Some(f) = &self.file {
             let jobs = self.jobs.lock_ok().clone();
             let resume = self.resume.lock_ok().clone();
-            save_queue(f, &jobs, &resume);
+            let held = self.held.lock_ok().clone();
+            save_queue(f, &jobs, &resume, &held);
         }
     }
 
@@ -383,11 +439,13 @@ impl Uploads {
             return;
         }
         let (list, running) = (self.jobs.clone(), self.running.clone());
-        let (resume, file) = (self.resume.clone(), self.file.clone());
+        let (resume, held, file) = (self.resume.clone(), self.held.clone(), self.file.clone());
+        let paused = self.paused.clone();
         let persist = move |l: &[Job]| {
             if let Some(f) = &file {
                 let r = resume.lock_ok().clone();
-                save_queue(f, l, &r);
+                let h = held.lock_ok().clone();
+                save_queue(f, l, &r, &h);
             }
         };
         let spawned = std::thread::Builder::new().name("uploads".into()).spawn(move || {
@@ -428,7 +486,8 @@ impl Uploads {
                     }
                     persist(&l);
                 };
-                let result = run(&job, &update, &note);
+                wait_while_paused(&paused, &job.cancel);
+                let result = run(&job, &paused, &update, &note);
                 let (level, text) = match &result {
                     Ok(link) => (crate::engine::LogLevel::Info, format!("Uploaded {} to {}: {link}", job.take, job.label)),
                     Err(_) if job.cancel.load(Ordering::Relaxed) => (crate::engine::LogLevel::Info, format!("Upload of {} to {} cancelled", job.take, job.label)),
@@ -463,32 +522,35 @@ impl Uploads {
 impl App {
     /// A take was just saved: offer it, or send it.
     pub(super) fn tick_uploads(&mut self) {
-        let Some(engine) = &self.engine else { return };
-        let busy = engine.is_recording() || engine.is_streaming();
-        for r in self.uploads.released(busy) {
-            self.upload_take(r);
-        }
-        let Some(engine) = &self.engine else { return };
-        let report = {
-            let st = engine.status.lock_ok();
-            match &st.last_take {
-                // (Once its podcast is made, so that goes up too.)
-                Some(r) if self.uploads.seen.as_ref() != Some(&r.folder) && !r.podcast_pending => r.clone(),
-                _ => return,
-            }
+        let Some(engine) = &self.engine else {
+            self.uploads.paused.store(false, Ordering::Relaxed);
+            return;
         };
-        self.uploads.seen = Some(report.folder.clone());
+        // The stream needs the connection: an upload waits, and carries on
+        // from the same place once it has ended.
+        self.uploads.paused.store(engine.is_streaming(), Ordering::Relaxed);
+        let busy = engine.is_recording() || engine.is_streaming() || engine.status.lock_ok().rec_next;
+        let saved = self.uploads.newly_saved(engine);
+        let held = self.uploads.released(busy);
+        if !held.is_empty() {
+            for r in held {
+                self.upload_take(r);
+            }
+            self.uploads.persist();
+        }
         if !self.cfg.upload.ready() {
             return;
         }
-        if self.cfg.upload.automatic {
-            // Not during a show (a take stopped while still streaming, or
-            // before the next one): the stream needs the connection.
-            if let Some(r) = self.uploads.send_when_free(report, busy) {
-                self.upload_take(r);
+        for report in saved {
+            if self.cfg.upload.automatic {
+                // Not during a show (a take stopped while still streaming, or
+                // before the next one): the stream needs the connection.
+                if let Some(r) = self.uploads.send_when_free(&self.cfg, report, busy) {
+                    self.upload_take(r);
+                }
+            } else {
+                self.uploads.offer = Some(report);
             }
-        } else {
-            self.uploads.offer = Some(report);
         }
     }
 
@@ -508,7 +570,8 @@ impl App {
         let jobs = self.uploads.jobs.lock_ok().clone();
         let offer = self.uploads.offer.clone();
         let left = self.uploads.unfinished();
-        let held = self.uploads.after_show.len();
+        let held = self.uploads.held();
+        let paused = self.uploads.paused.load(Ordering::Relaxed);
         if jobs.is_empty() && offer.is_none() && left == 0 && held == 0 {
             return;
         }
@@ -592,7 +655,7 @@ impl App {
             });
             ui.horizontal(|ui| match &j.state {
                 JobState::Waiting => {
-                    ui.label(RichText::new("waiting").size(TEXT_SMALL).color(TEXT_DIM()));
+                    ui.label(RichText::new(if paused { "waits until you're off air" } else { "waiting" }).size(TEXT_SMALL).color(TEXT_DIM()));
                     if ui.small_button("✕").on_hover_text("Don't upload it").clicked() {
                         j.cancel.store(true, Ordering::Relaxed);
                         if let Some(x) = self.uploads.jobs.lock_ok().iter_mut().find(|x| x.id == j.id && x.state == JobState::Waiting) {
@@ -604,8 +667,11 @@ impl App {
                 JobState::Uploading => {
                     let f = if j.total > 0 { j.sent as f32 / j.total as f32 } else { 0.0 };
                     // Before its first progress it isn't "0% of 0 KB": it's starting.
-                    let text = if j.total > 0 { format!("{:.0}% of {}", f * 100.0, crate::util::human_size(j.total)) } else { "Starting…".to_string() };
-                    ui.add(egui::ProgressBar::new(f).desired_width(ui.available_width() - 40.0).text(text));
+                    let text = if paused { PAUSED.to_string() } else if j.total > 0 { format!("{:.0}% of {}", f * 100.0, crate::util::human_size(j.total)) } else { "Starting…".to_string() };
+                    let bar = ui.add(egui::ProgressBar::new(f).desired_width(ui.available_width() - 40.0).text(text));
+                    if paused {
+                        bar.on_hover_text("It carries on from here when the stream ends, so it doesn't take the stream's connection.");
+                    }
                     if ui.small_button("✕").on_hover_text("Stop this upload").clicked() {
                         j.cancel.store(true, Ordering::Relaxed);
                     }
@@ -681,12 +747,13 @@ mod tests {
     #[test]
     fn automatic_uploads_wait_for_the_show_to_end() {
         let mut u = Uploads::default();
+        let cfg = Config::default();
         let r = |n: &str| TakeReport { folder: PathBuf::from(n), ..Default::default() };
         // Nothing on: straight away.
-        assert!(u.send_when_free(r("a"), false).is_some());
+        assert!(u.send_when_free(&cfg, r("a"), false).is_some());
         // Still streaming (or recording the next take): held back.
-        assert!(u.send_when_free(r("b"), true).is_none());
-        assert!(u.send_when_free(r("c"), true).is_none());
+        assert!(u.send_when_free(&cfg, r("b"), true).is_none());
+        assert!(u.send_when_free(&cfg, r("c"), true).is_none());
         assert!(u.released(true).is_empty());
         let out: Vec<PathBuf> = u.released(false).into_iter().map(|r| r.folder).collect();
         assert_eq!(out, vec![PathBuf::from("b"), PathBuf::from("c")]);
@@ -761,7 +828,7 @@ mod tests {
         let finished = Job { id: new_id(), state: JobState::Done, ..jobs[0].clone() };
         jobs.push(finished);
         let file = dir.parent().unwrap().join("uploads.json");
-        save_queue(&file, &jobs, &[]);
+        save_queue(&file, &jobs, &[], &[]);
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(!text.contains("secret"), "no sign-in in the file: {text}");
         let back = load_queue(&file);
@@ -784,6 +851,96 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
+    fn wait_for(what: &str, f: impl Fn() -> bool) {
+        let t0 = Instant::now();
+        while !f() {
+            assert!(t0.elapsed() < Duration::from_secs(60), "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Quitting before the show ends (or while a second recording runs)
+    /// leaves the automatic uploads to be offered at the next start.
+    #[test]
+    fn automatic_uploads_held_for_the_show_outlive_a_quit() {
+        let root = std::env::temp_dir().join(format!("cutaway-upheld-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (first, second) = (take(&root.join("Take_1")), take(&root.join("Take_2")));
+        let mut cfg = Config::default();
+        cfg.upload = UploadConfig { client_id: "id".into(), client_secret: "secret".into(), refresh_token: "r1".into(), granted: vec!["youtube".into()], youtube: true, automatic: true, ..Default::default() };
+        assert!(cfg.upload.ready());
+        let file = root.join("uploads.json");
+        let mut u = Uploads::default();
+        u.load(file.clone());
+        assert!(u.send_when_free(&cfg, first, true).is_none());
+        let takes = |f: &Path| load_queue(f).iter().map(|j| (j.take.clone(), j.state.clone())).collect::<Vec<_>>();
+        assert_eq!(takes(&file), vec![("Take_1".to_string(), JobState::Waiting)], "kept as soon as it's held");
+        assert!(u.jobs.lock_ok().is_empty(), "and not in the queue, which would start it");
+        // The one still being saved as Cutaway closes.
+        u.keep(&cfg, vec![second.clone()]);
+        assert_eq!(takes(&file).len(), 2);
+        let mut next = Uploads::default();
+        next.load(file.clone());
+        assert_eq!(next.unfinished(), 2, "offered at the next start");
+        // The show ended instead: they're sent, and the file lets go of them.
+        assert_eq!(u.released(false).len(), 2);
+        u.persist();
+        assert!(!file.exists() && u.held() == 0);
+        // Not automatic: only what you ask for.
+        cfg.upload.automatic = false;
+        u.keep(&cfg, vec![second]);
+        assert!(!file.exists() && u.held() == 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Going live holds an upload between two pieces, and it carries on
+    /// from there afterwards.
+    #[test]
+    fn an_upload_pauses_while_live_and_carries_on() {
+        let g = crate::net::google::tests::fake_google(0);
+        let dir = std::env::temp_dir().join(format!("cutaway-uppause-{}", std::process::id())).join("Take_5");
+        let mut report = take(&dir);
+        let big = google::CHUNK + 500_000;
+        std::fs::write(dir.join("Program.mp4"), vec![7u8; big]).unwrap();
+        report.files[0].1 = big as u64;
+        let mut cfg = Config::default();
+        cfg.upload = UploadConfig { refresh_token: "r1".into(), granted: vec!["drive".into()], drive: true, drive_files: DriveFiles::Program, ..Default::default() };
+        let mut job = jobs_for(&cfg, &report).0.remove(0);
+        job.client = crate::net::google::tests::client(g.port);
+        let sent = || g.files.lock_ok().values().map(|f| f.len()).sum::<usize>();
+
+        // Live already: it doesn't begin.
+        let mut up = Uploads::default();
+        up.paused.store(true, Ordering::Relaxed);
+        up.add(vec![job.clone()], None, Arc::new(|| {}));
+        wait_for("the worker takes it", || up.jobs.lock_ok()[0].state == JobState::Uploading);
+        assert!(g.log.lock_ok().is_empty(), "nothing asked of Google while live");
+        // Called off while it waits.
+        up.jobs.lock_ok()[0].cancel.store(true, Ordering::Relaxed);
+        wait_for("it's let go", || up.jobs.lock_ok()[0].state == JobState::Cancelled);
+
+        // Live just as it starts, and again after the first piece.
+        let job = Job { id: new_id(), cancel: Default::default(), ..job };
+        g.log.lock_ok().clear();
+        let paused = Arc::new(AtomicBool::new(false));
+        let p2 = paused.clone();
+        let going = std::thread::spawn(move || {
+            let live = || p2.store(true, Ordering::Relaxed);
+            run(&job, &p2, &|sent, _| if sent == google::CHUNK as u64 { live() }, &|n| if let Note::Session(..) = n { live() })
+        });
+        for so_far in [0, google::CHUNK] {
+            wait_for("it's paused", || paused.load(Ordering::Relaxed) && sent() == so_far);
+            // (Longer than progress goes unsaid, too.)
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(sent() == so_far && !going.is_finished(), "no more while live");
+            paused.store(false, Ordering::Relaxed);
+        }
+        going.join().unwrap().unwrap();
+        assert_eq!(sent(), big, "all of it, once");
+        assert_eq!(g.log.lock_ok().iter().filter(|l| l.starts_with("PUT")).count(), 2, "from where it was, not from the start");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
     /// Carried on after a restart: the Drive files already sent aren't sent again.
     #[test]
     fn carries_on_without_sending_files_twice() {
@@ -798,7 +955,7 @@ mod tests {
         let Work::Drive { files, .. } = &job.work else { panic!() };
         job.done = files.iter().take(2).map(|f| f.0.clone()).collect();
         let notes = Mutex::new(0);
-        run(&job, &|_, _| {}, &|n| if let Note::FileDone(_) = n { *notes.lock_ok() += 1 }).unwrap();
+        run(&job, &AtomicBool::new(false), &|_, _| {}, &|n| if let Note::FileDone(_) = n { *notes.lock_ok() += 1 }).unwrap();
         assert_eq!(g.files.lock_ok().len(), 3, "the other three");
         assert_eq!(*notes.lock_ok(), 3);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
@@ -852,7 +1009,7 @@ mod tests {
         let mut job = jobs.remove(0);
         job.client = crate::net::google::tests::client(g.port);
         let seen = Mutex::new(Vec::new());
-        let link = run(&job, &|s, t| seen.lock_ok().push((s, t)), &|_| {}).unwrap();
+        let link = run(&job, &AtomicBool::new(false), &|s, t| seen.lock_ok().push((s, t)), &|_| {}).unwrap();
         assert_eq!(link, "https://drive.google.com/drive/folders/folder2", "the recording's folder, inside Cutaway's");
         // Every file went up whole, into the right folder.
         let files = g.files.lock_ok();

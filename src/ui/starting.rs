@@ -52,6 +52,9 @@ impl App {
             return;
         }
         let old = self.engine.take();
+        // (Still waiting for the last recording to be saved: the new engine starts it.)
+        let rec_next = old.as_ref().is_some_and(|e| e.status.lock_ok().rec_next);
+        let saved = self.uploads.saved.clone();
         let vcam = old.as_ref().is_some_and(|e| e.virtual_camera_on()) || self.vcam_wanted;
         self.vcam_wanted = false;
         self.textures.clear();
@@ -63,12 +66,16 @@ impl App {
             // The old one lets go of the cameras first.
             if let Some(mut e) = old {
                 e.shutdown();
+                saved.lock_ok().append(&mut e.status.lock_ok().saved_takes);
             }
             // (Screenshots of this screen: hold it a moment.)
             if let Some(secs) = std::env::var("CUTAWAY_UI_TEST_SLOW_START").ok().and_then(|v| v.parse::<f64>().ok()) {
                 std::thread::sleep(Duration::from_secs_f64(secs.clamp(0.0, 30.0)));
             }
             let r = Engine::start(&cfg, waker.clone()).map_err(|e| format!("{e:#}"));
+            if let Ok(e) = &r {
+                e.status.lock_ok().rec_next = rec_next;
+            }
             if let Err(crossbeam_channel::SendError(Ok(mut e))) = tx.send(r) {
                 // Nobody waiting (closing): don't leave it running.
                 e.shutdown();
