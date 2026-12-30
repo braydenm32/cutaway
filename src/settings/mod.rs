@@ -424,7 +424,7 @@ pub struct SettingsUi {
     /// The problem report just saved from Diagnostics, to email.
     report_saved: Option<PathBuf>,
     pending: Option<SettingsAction>,
-    previews: std::collections::HashMap<String, (u64, egui::TextureHandle)>,
+    previews: std::collections::HashMap<String, (u64, egui::TextureHandle, (u32, u32))>,
     /// Syrinscape: a connection for testing and browsing, what was opened.
     syrin: Option<crate::control::syrinscape::Syrinscape>,
     syrin_tested: bool,

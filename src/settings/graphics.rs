@@ -618,7 +618,7 @@ impl SettingsUi {
                     h.finish()
                 }).unwrap_or(0);
                 let key = format!("gfx{}", self.sel_graphic);
-                let fresh = self.previews.get(&key).is_none_or(|(f, _)| *f != fp);
+                let fresh = self.previews.get(&key).is_none_or(|p| p.0 != fp);
                 if fresh {
                     let img = match g.kind {
                         GraphicKind::Title => Some(crate::engine::graphics::render_title(g, canvas)),
@@ -642,9 +642,9 @@ impl SettingsUi {
                     };
                     match img {
                         Some(img) => {
-                            let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+                            let ci = preview_picture(&img);
                             let tex = ui.ctx().load_texture(&key, ci, egui::TextureOptions::LINEAR);
-                            self.previews.insert(key.clone(), (fp, tex));
+                            self.previews.insert(key.clone(), (fp, tex, img.dimensions()));
                         }
                         None => {
                             self.previews.remove(&key);
@@ -654,9 +654,9 @@ impl SettingsUi {
                 let pw = if ui.available_width() > 760.0 { 320.0 } else { 260.0 };
                 let (rect, _) = ui.allocate_exact_size(vec2(pw, pw * canvas.1 as f32 / canvas.0.max(1) as f32), egui::Sense::hover());
                 ui.painter().rect_filled(rect, 3.0, Color32::from_rgb(40, 46, 56));
-                if let Some((_, tex)) = self.previews.get(&key) {
+                if let Some((_, tex, size)) = self.previews.get(&key) {
                     // (Where the program puts it.)
-                    let [x, y, w, h] = crate::engine::graphics::place(g, (tex.size()[0] as u32, tex.size()[1] as u32), canvas);
+                    let [x, y, w, h] = crate::engine::graphics::place(g, *size, canvas);
                     let r = egui::Rect::from_min_size(rect.min + vec2(x, y) * rect.size(), vec2(w, h) * rect.size());
                     ui.painter().with_clip_rect(rect).image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::from_white_alpha((g.opacity * 255.0) as u8));
                 } else if g.kind == GraphicKind::Image {
@@ -717,6 +717,20 @@ impl SettingsUi {
             });
         });
     }
+}
+
+/// A graphic's picture for its preview: at most 960 pixels on a side,
+/// which is plenty for how small it's shown. (The window closes the app
+/// when it's given one over 8,192.)
+fn preview_picture(img: &image::RgbaImage) -> egui::ColorImage {
+    let full = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+    let (w, h) = crate::engine::graphics::fit_within(img.dimensions(), 960);
+    if (w, h) == img.dimensions() {
+        return full;
+    }
+    let Some(full) = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(img.width(), img.height(), full.as_raw()) else { return full };
+    let small = image::imageops::resize(&full, w, h, image::imageops::FilterType::Triangle);
+    egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], small.as_raw())
 }
 
 /// A colour's button: click it to change the colour (kept as "#rrggbb").
@@ -850,4 +864,28 @@ fn text_style(ui: &mut egui::Ui, g: &mut Graphic, show: &ShowColors, here: bool)
     });
     ui.end_row();
     go
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window can't show a picture over 8,192 pixels on a side: it
+    /// closes the app (audit B1). Previews are small whatever they show.
+    #[test]
+    fn a_preview_is_never_too_big_to_show() {
+        for (w, h, want) in [(9000, 600, [960, 64]), (300, 9000, [32, 960]), (20_000, 1, [960, 1]), (960, 40, [960, 40])] {
+            assert_eq!(preview_picture(&image::RgbaImage::new(w, h)).size, want, "{w}x{h}");
+        }
+        // A sentence pasted into a title's name, in 4K.
+        let name = "Author, speaker and professor of modern history at the University of Melbourne ".repeat(4);
+        let title = crate::engine::graphics::render_title(&Graphic::title("t", &name, ""), (3840, 2160));
+        assert!(title.width() > 4000, "{}", title.width());
+        assert_eq!(preview_picture(&title).size[0], 960);
+        // Its colours stay (see-through white next to clear stays white).
+        let mut half = image::RgbaImage::new(1920, 100);
+        half.enumerate_pixels_mut().filter(|(x, ..)| *x < 961).for_each(|(_, _, p)| *p = image::Rgba([255, 255, 255, 255]));
+        let edge = preview_picture(&half).pixels[480];
+        assert!(edge.a() > 60 && edge.r() == edge.a(), "{edge:?}");
+    }
 }

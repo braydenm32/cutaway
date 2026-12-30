@@ -666,18 +666,38 @@ fn load_image(path: &Path) -> Result<RgbaImage, String> {
         return Err("choose an image file".into());
     }
     let img = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut img = img.to_rgba8();
     // Keep GPU textures reasonable.
-    if img.width() > 4096 || img.height() > 4096 {
-        img = image::imageops::resize(&img, img.width().min(4096), img.height().min(4096), image::imageops::FilterType::Triangle);
+    Ok(shrunk(img.to_rgba8(), 4096))
+}
+
+/// A picture made smaller, all round, if a side is over `max`.
+fn shrunk(img: RgbaImage, max: u32) -> RgbaImage {
+    let (w, h) = fit_within(img.dimensions(), max);
+    if (w, h) == img.dimensions() {
+        return img;
     }
-    Ok(img)
+    image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle)
+}
+
+/// A picture's size with its longer side at most `max`, the same shape.
+pub fn fit_within((w, h): (u32, u32), max: u32) -> (u32, u32) {
+    let k = max as f64 / w.max(h).max(1) as f64;
+    if k >= 1.0 {
+        return (w, h);
+    }
+    let side = |v: u32| ((v as f64 * k).round() as u32).clamp(1, max);
+    (side(w), side(h))
 }
 
 pub(super) fn rgb_of(s: &str, fallback: u32) -> [u8; 3] {
     let c = parse_color(s).unwrap_or(fallback);
     [(c >> 16) as u8, (c >> 8) as u8, c as u8]
 }
+
+/// The widest a title or clock is drawn. Its words are on one line, however
+/// long, and the graphics card can't take a picture much wider: the whole
+/// program would stop. (It's shown at its set width either way.)
+const WIDEST: u32 = 8192;
 
 /// A lower-third name title, in its look: a box with the name and a smaller
 /// line under it, or one of the ready-made ones (`title_looks`).
@@ -715,7 +735,7 @@ pub fn render_title(cfg: &Graphic, canvas: (u32, u32)) -> RgbaImage {
         let dim = [((text_rgb[0] as u16 * 3 + box_rgb[0] as u16) / 4) as u8, ((text_rgb[1] as u16 * 3 + box_rgb[1] as u16) / 4) as u8, ((text_rgb[2] as u16 * 3 + box_rgb[2] as u16) / 4) as u8];
         draw_text(&mut img, &regular, sub_px, x, pad + title_px * 1.05 + sub_px * 0.25 + sub_ascent, &cfg.subtitle, dim);
     }
-    img
+    shrunk(img, WIDEST)
 }
 
 /// A clock: an optional label over the time, in a box like a title's.
@@ -746,7 +766,7 @@ pub fn render_clock(cfg: &Graphic, text: &str, over: bool, canvas: (u32, u32)) -
     let ascent = bold.as_scaled(PxScale::from(time_px)).ascent();
     let x = (w as f32 - text_width(&bold, time_px, text)) / 2.0;
     draw_text(&mut img, &bold, time_px, x, pad + label_h + ascent * 0.92, text, text_rgb);
-    img
+    shrunk(img, WIDEST)
 }
 
 /// Text sizes of a ticker band.
@@ -896,6 +916,32 @@ mod tests {
         assert_eq!(together(&[p("Maya Chen", "Host"), p("Sam Lee", "")]), Some(p("Maya Chen & Sam Lee", "")));
         assert_eq!(together(&[p("A", ""), p("B", ""), p("C", "")]), Some(p("A, B & C", "")));
         assert_eq!(together(&[p("A", ""), p("B", ""), p("C", ""), p("D", "")]), None);
+
+    /// A picture too big for the graphics card is made smaller all round
+    /// (audit B12).
+    #[test]
+    fn big_logos_keep_their_shape() {
+        let dir = std::env::temp_dir().join(format!("cutaway-logo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (w, h, want) in [(6000, 1500, (4096, 1024)), (300, 6000, (205, 4096)), (9000, 1, (4096, 1)), (4096, 200, (4096, 200))] {
+            let p = dir.join(format!("{w}x{h}.png"));
+            RgbaImage::new(w, h).save(&p).unwrap();
+            assert_eq!(load_image(&p).unwrap().dimensions(), want, "{w}x{h}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A page of text pasted into a title at 4K is still something the
+    /// graphics card can take (audit B1).
+    #[test]
+    fn a_very_long_title_isnt_too_wide_to_draw() {
+        let words = "Author, speaker and professor of modern history ".repeat(9);
+        let canvas = (3840, 2160);
+        let img = render_title(&Graphic::title("T", &words, "Guest"), canvas);
+        assert_eq!(img.width(), 8192);
+        let img = render_clock(&Graphic::clock("C", crate::config::ClockKind::Time, &words), "19:30", false, canvas);
+        assert!(img.width() <= 8192, "{}", img.width());
+    }
     }
 
     #[test]
