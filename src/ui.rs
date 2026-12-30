@@ -511,6 +511,8 @@ pub struct App {
     guest_note: Option<panels::NoteBox>,
     /// A newer Cutaway, once GitHub has said so (More › App › Updates & about).
     update: Arc<std::sync::Mutex<Option<crate::net::update::Release>>>,
+    /// How asking GitHub went.
+    update_checked: Arc<std::sync::Mutex<crate::net::update::Checked>>,
     /// The logo at the top of the rail; clicking it opens About.
     logo: egui::TextureHandle,
     /// When this (just updated) version counts as started properly.
@@ -648,6 +650,7 @@ impl App {
             qr_for: None,
             guest_note: None,
             update: Arc::new(std::sync::Mutex::new(None)),
+            update_checked: Default::default(),
             logo: logo_texture(&cc.egui_ctx),
             settle_at: None,
             uploads: Default::default(),
@@ -804,7 +807,9 @@ impl App {
             }
         }
         if app.cfg.ui.check_updates {
-            let (slot, waker) = (app.update.clone(), app.waker.clone());
+            use crate::net::update::Checked;
+            let (slot, checked, waker) = (app.update.clone(), app.update_checked.clone(), app.waker.clone());
+            *checked.lock_ok() = Checked::Checking;
             let (auto, skip) = (app.cfg.ui.auto_update, app.cfg.ui.skip_version.clone());
             let _ = std::thread::Builder::new().name("update check".into()).spawn(move || {
                 // Not in the way of starting up.
@@ -816,11 +821,15 @@ impl App {
                             crate::net::self_update::start(r.clone(), crate::net::self_update::Finish::OnQuit, waker.clone());
                         }
                         *slot.lock_ok() = Some(r);
-                        waker();
+                        *checked.lock_ok() = Checked::Yes;
                     }
-                    Ok(None) => {}
-                    Err(e) => eprintln!("update check: {e:#}"),
+                    Ok(None) => *checked.lock_ok() = Checked::Yes,
+                    Err(e) => {
+                        *checked.lock_ok() = Checked::Failed;
+                        eprintln!("update check: {e:#}");
+                    }
                 }
+                waker();
             });
         }
         app

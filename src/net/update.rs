@@ -27,6 +27,29 @@ pub struct Release {
     pub assets: Vec<Asset>,
 }
 
+/// How this run's check went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Checked {
+    /// Not looked: checks were off when Cutaway started.
+    #[default]
+    No,
+    Checking,
+    Failed,
+    Yes,
+}
+
+/// What More › App › Updates & about says while no newer version is known
+/// (`on`: checks are on now).
+pub fn nothing_newer(checked: Checked, on: bool) -> &'static str {
+    match (checked, on) {
+        (Checked::Yes, _) => "You have the newest version Cutaway knows about.",
+        (Checked::Checking, _) => "Checking for a newer version…",
+        (_, false) => "Checks for a newer version are off. Turn them on in More › App › General.",
+        (Checked::Failed, true) => "Couldn't check for a newer version. Cutaway tries again the next time it starts.",
+        (Checked::No, true) => "Cutaway checks for a newer version the next time it starts.",
+    }
+}
+
 /// A file attached to a release.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asset {
@@ -154,6 +177,19 @@ pub fn check(current: &str) -> Result<Option<Release>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "You have the newest version" is only said once GitHub has been asked.
+    #[test]
+    fn newest_version_only_when_it_was_checked() {
+        for on in [true, false] {
+            assert!(nothing_newer(Checked::Yes, on).contains("newest version"));
+            for c in [Checked::No, Checked::Checking, Checked::Failed] {
+                assert!(!nothing_newer(c, on).contains("newest version"), "{c:?}");
+            }
+        }
+        assert!(nothing_newer(Checked::Failed, true).starts_with("Couldn't check"));
+        assert!(nothing_newer(Checked::No, false).contains("are off"));
+    }
 
     #[test]
     fn compares_versions() {
