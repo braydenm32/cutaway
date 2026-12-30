@@ -188,7 +188,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   the timelines. One you restart while recording carries on at once in a new
   file, which shows its last picture until it's back.
 - **If an encoder stops mid-recording** (the graphics card's encoder reports
-  an error, say), recording carries on by itself: that file ends there and plays up to that
+  an error, say, or gives nothing back for 10 seconds), recording carries on by itself: that file ends there and plays up to that
   moment, and the rest goes into a new one named for when it starts
   (`Program (from 00-12-03).mp4`). Usually nothing is missing between them. A
   message says so once, `Take.txt` lists the files and any gap, and the
