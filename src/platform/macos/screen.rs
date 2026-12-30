@@ -18,7 +18,7 @@ use objc2_core_media::{CMSampleBuffer, CMTime, CMTimeFlags};
 use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol};
 use crate::platform::capture::{self, CaptureTarget, ScreenTarget, TargetKind, Thumb};
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo};
+use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, kCGColorSpaceSRGB};
 use objc2_screen_capture_kit::{SCContentFilter, SCDisplay, SCRunningApplication, SCShareableContent, SCScreenshotManager, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamOutput, SCStreamOutputType, SCWindow};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -268,6 +268,9 @@ pub fn open_screen(target: &ScreenTarget, w: u32, h: u32, fps: u32, sink: FrameS
     unsafe {
         config.setMinimumFrameInterval(CMTime { value: 1, timescale: fps.max(1) as i32, flags: CMTimeFlags::Valid, epoch: 0 });
         config.setPixelFormat(NV12_VIDEO_RANGE);
+        // Otherwise the picture comes in the display's own colours, which on a
+        // MacBook are wider than video's and would look dull.
+        config.setColorSpaceName(kCGColorSpaceSRGB);
         config.setQueueDepth(8);
         config.setShowsCursor(true);
     }
