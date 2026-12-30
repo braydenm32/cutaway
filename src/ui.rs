@@ -378,10 +378,23 @@ enum Confirm {
     DeleteScene(String),
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Then {
     Record,
     Live,
+}
+
+/// Whether a controller's Record or Go live (`want`) starts its own pre-show
+/// check: not when the one on screen (`open`: what it starts, if anything)
+/// is for the same thing. One with nothing to start makes way; one that's
+/// for the other thing is left to finish.
+fn check_afresh(open: Option<Option<Then>>, want: Then) -> Result<bool, String> {
+    match open.flatten() {
+        None => Ok(true),
+        Some(then) if then == want => Ok(false),
+        Some(Then::Record) => Err("the check before recording is open on the computer: start or cancel that first".into()),
+        Some(Then::Live) => Err("the check before going live is open on the computer: start or cancel that first".into()),
+    }
 }
 
 struct Precheck {
@@ -1864,7 +1877,7 @@ impl App {
                 let want = toggle(&t, now);
                 if want && !now && self.cfg.ui.check_before_start {
                     // Controllers get the same pre-show check as the button.
-                    if self.precheck.is_none() {
+                    if check_afresh(self.precheck.as_ref().map(|p| p.then), Then::Record)? {
                         self.start_precheck(Some(Then::Record));
                     }
                     return Ok("Running the pre-show check on the computer".into());
@@ -1884,7 +1897,7 @@ impl App {
                 let now = self.engine.as_ref().is_some_and(|e| e.is_streaming());
                 let want = toggle(&t, now);
                 if want && !now && self.cfg.ui.check_before_start && self.cfg.streaming.destinations.iter().any(|d| d.enabled) {
-                    if self.precheck.is_none() {
+                    if check_afresh(self.precheck.as_ref().map(|p| p.then), Then::Live)? {
                         self.start_precheck(Some(Then::Live));
                     }
                     return Ok("Running the pre-show check on the computer".into());
@@ -7852,6 +7865,16 @@ mod desk_tests {
         assert_eq!(on_air_after_restore(&bank, &with_copy, "Wide 2", "Wide").map(|s| s.name.as_str()), Some("Wide"));
         // A source on air by itself is left on air.
         assert!(on_air_after_restore(&bank, &names, "Screen (full screen) 2", "Wide").is_none());
+    }
+
+    #[test]
+    fn a_controllers_record_makes_way_for_its_own_check() {
+        use super::{check_afresh, Then};
+        assert_eq!(check_afresh(None, Then::Record), Ok(true));
+        assert_eq!(check_afresh(Some(None), Then::Record), Ok(true), "a check with nothing to start is replaced");
+        assert_eq!(check_afresh(Some(Some(Then::Record)), Then::Record), Ok(false), "already on its way");
+        assert!(check_afresh(Some(Some(Then::Live)), Then::Record).unwrap_err().contains("going live"));
+        assert!(check_afresh(Some(Some(Then::Record)), Then::Live).unwrap_err().contains("recording"));
     }
 
     #[test]
