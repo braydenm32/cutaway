@@ -2530,6 +2530,36 @@ mod tests {
         assert!(high - low < 60, "the tile: {low} to {high}");
     }
 
+    /// What was cropped off a source doesn't show as a faint line at the edge
+    /// of a small frame of it: white outside the crop, black inside, on black.
+    #[test]
+    fn a_small_frame_has_none_of_what_was_cropped_off() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (640, 360), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        let (w, h) = (1280u32, 720u32);
+        c.add_source(w, h);
+        let y: Vec<u8> = (0..w * h).map(|p| if (128..w - 128).contains(&(p % w)) && (72..h - 72).contains(&(p / w)) { 16 } else { 235 }).collect();
+        c.upload(0, &VideoFrame::new_nv12(w, h, 0, y, vec![128; (w * h / 2) as usize], 1));
+        for mirror in [false, true] {
+            let look = SourceLook { crop_left: 10.0, crop_right: 10.0, crop_top: 10.0, crop_bottom: 10.0, mirror, ..Default::default() };
+            c.set_looks(&[look], &FrameStyle { corner_radius: 0.0, border_width: 0.0, shadow: 0.0, ..Default::default() });
+            for (w, h) in [(480, 270), (425, 239), (400, 225), (330, 186), (300, 169), (247, 139), (128, 72)] {
+                let tile = PadState { x: 40, y: 30, w, h, alpha: 1.0, zorder: 1, crop: PadState::WHOLE };
+                let r = c.render(&Layout::One(vec![tile]), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+                let brightest = r.program.unwrap().pixels.with_planes(|p| p.y.iter().copied().max().unwrap());
+                println!("{w}x{h}: {brightest}");
+                assert!(brightest < 24, "{w}x{h}, mirrored {mirror}: a line of what was cropped off, {brightest}");
+            }
+        }
+    }
+
     /// The taps for a picture shrunk by more and more never thin out so far
     /// that detail is skipped, never blur more than they need to, and change
     /// little by little, so a frame gliding to a small one doesn't change in a
