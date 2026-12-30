@@ -3405,6 +3405,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A real recording that loses its main drive and then its Program
+    /// encoder: both of the Program's files are whole on the backup drive,
+    /// and so is everything made from them.
+    #[test]
+    fn a_recording_carries_on_when_its_main_drive_and_then_an_encoder_fail() {
+        use crate::config::{AudioConfig, SourceConfig};
+        use encode::bad_encoder::{self, Bad};
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let root = std::env::temp_dir().join(format!("cutaway-drive-encoder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        (cfg.output.folder, cfg.output.backup_folder) = (root.join("main"), Some(root.join("backup")));
+        cfg.output.program_bitrate_kbps = 927;
+        cfg.output.export_timelines = true;
+        cfg.podcast.enabled = false;
+        cfg.sources = vec![SourceConfig { name: "Bars".into(), device: "test:smpte".into(), width: 320, height: 180, fps: 15, ..Default::default() }];
+        cfg.audio = vec![AudioConfig { name: "Tone".into(), device: "test".into(), ..Default::default() }];
+        cfg.assign_uids();
+        let mut e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return;
+            }
+        };
+        bad_encoder::set(927, Bad { takes_with_it: 2, ..Default::default() });
+        let main = match e.start_recording() {
+            Ok(f) => f,
+            Err(err) => {
+                eprintln!("skipping: {err:#}");
+                return;
+            }
+        };
+        let backup = root.join("backup").join(main.file_name().unwrap());
+        let t0 = Instant::now();
+        let until = |what: &str, f: &dyn Fn() -> bool| {
+            while !f() {
+                assert!(t0.elapsed() < Duration::from_secs(90), "{what}: never");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        until("something is on the main drive", &|| std::fs::metadata(main.join("Program.mp4")).is_ok_and(|m| m.len() > 5000));
+        crate::media::mirror::bad_drive::pull(&main);
+        until("it moved", &|| matches!(&e.status.lock_ok().rec, RecState::Recording { folder, .. } if *folder == backup));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(bad_encoder::started(927), 1);
+        bad_encoder::fail_now(927);
+        until("the encoder started again", &|| bad_encoder::started(927) == 2);
+        std::thread::sleep(Duration::from_millis(1500));
+        e.stop_recording();
+        e.wait_finalized();
+        let report = e.status.lock_ok().last_take.clone().expect("a recording");
+        assert_eq!(report.folder, backup, "{:?}", report.problems);
+        assert!(report.problems[0].contains("complete recording is on the backup drive"), "{:?}", report.problems);
+        let name = |p: &std::path::Path| p.file_name().unwrap().to_string_lossy().to_string();
+        let program: Vec<PathBuf> = report.files.iter().map(|f| f.0.clone()).filter(|p| name(p).starts_with("Program")).collect();
+        assert!(program.len() == 2 && report.files.iter().all(|f| f.0.starts_with(&backup) && f.1 > 0), "{:?}", report.files);
+        let both: f64 = program.iter().map(|p| crate::media::mp4::duration_secs(p).unwrap()).sum();
+        assert!((both - report.duration.as_secs_f64()).abs() < 0.4, "{both:.2} s of {:?}", report.duration);
+        let note = std::fs::read_to_string(backup.join("Take.txt")).unwrap();
+        let x = std::fs::read_to_string(backup.join(format!("{}.fcpxml", name(&backup)))).unwrap();
+        for p in &program {
+            assert!(note.contains(&format!("  {}  (", name(p))), "{note}");
+            assert!(x.contains(&name(p).replace(' ', "%20").replace('(', "%28").replace(')', "%29")), "{} in {x}", name(p));
+        }
+        assert!(crate::recovery::folders(&cfg).iter().all(|f| crate::recovery::find_unfinished(f, crate::recovery::Care::Holding).is_empty()));
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A camera that's only renamed (between recordings) keeps running, and
     /// so does a close-up cut from it: the same pictures carry on, under the
     /// new name everywhere. During a recording it starts again, as before.

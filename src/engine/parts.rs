@@ -1122,6 +1122,64 @@ mod tests {
         assert!(rig.alerts().is_empty());
     }
 
+    /// The main drive goes, and later the encoder fails too: the new file is
+    /// made on the backup drive, and nothing is missing between the two
+    /// there. Whether the main drive's folder is still there to make a file
+    /// in, as when the drive is back, or gone with it.
+    #[test]
+    fn an_encoder_that_fails_after_the_main_drive_has_carries_on_in_the_backup() {
+        for (kbps, folder_stays) in [(925, true), (926, false)] {
+            let rig = Rig::new(&format!("both-fail-{folder_stays}"));
+            let (take, backup) = (rig.dir.join("take"), rig.dir.join("backup"));
+            bad_encoder::set(kbps, Bad { fails_after: vec![60], takes_with_it: 3, ..Default::default() });
+            let t0 = clock::now() - 20 * NS_PER_SEC;
+            let t1 = Arc::new(AtomicI64::new(t0 + slot(120)));
+            let (cfg, sound) = mix(&rig, t0, &t1, 128, clicks(t0, 5.3, &[1.0, 3.5]));
+            let (mut e, stats) = rig.encoding(rig.program(Some(cfg)), kbps);
+            for k in 0..40 {
+                e.frame(&picture(k, slot(k)), slot(k), true);
+            }
+            // (Something of it is on the main drive before that goes.)
+            let begun = Instant::now();
+            let size = |d: &Path, f: &str| std::fs::metadata(d.join(f)).map_or(0, |m| m.len());
+            while size(&take, "Program.mp4") < 2000 {
+                assert!(begun.elapsed() < Duration::from_secs(60));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            crate::media::mirror::bad_drive::pull(&take);
+            if !folder_stays {
+                std::fs::rename(&take, rig.dir.join("gone")).unwrap();
+            }
+            for k in 40..120 {
+                e.frame(&picture(k, slot(k)), slot(k), true);
+            }
+            assert!(!stats.failed.load(Ordering::Relaxed), "recording again");
+            e.finish(None).unwrap();
+            sound.join().unwrap().unwrap();
+            rig.files.sound.close();
+            for (label, w) in rig.files.take_writers() {
+                let w = w.join().unwrap().unwrap_or_else(|e| panic!("{label}: {e:#}"));
+                assert!(w.problem.is_none(), "{label}: {:?}", w.problem);
+            }
+            assert_eq!(bad_encoder::started(kbps), 2);
+            let second = "Program (from 00-00-02).mp4";
+            assert_eq!((pictures(&backup.join("Program.mp4")), pictures(&backup.join(second))), (57, 63));
+            for (file, from, click) in [("Program.mp4", 0, 1.0), (second, 57, 3.5)] {
+                let Some(heard) = sound_of(&backup.join(file)) else { continue };
+                let loud = heard.iter().position(|v| v.abs() > 0.2).unwrap_or_else(|| panic!("{file}: no click"));
+                assert!((loud as f64 / 48_000.0 - (click - secs(slot(from)))).abs() < 0.003, "{file}: its click is at {loud}");
+            }
+            // Both are all there: nothing says otherwise.
+            let drives = &rig.files.opts.drives;
+            assert!(drives.main_stopped().is_some() && !drives.both_stopped() && drives.stopped_files().is_empty());
+            assert!(drives.short_backups().is_empty() && drives.unmended().is_empty());
+            let ended = drives.ended();
+            assert!(ended.len() == 2 && ended.iter().all(|f| f.copy.is_some()), "{ended:?}");
+            assert_eq!(rig.files.export().iter().map(|f| (name_of(&f.path), f.start)).collect::<Vec<_>>(), [("Program.mp4".to_string(), 0), (second.to_string(), slot(57))]);
+            assert!(rig.status.lock_ok().rec_failed.is_none());
+        }
+    }
+
     /// The proxy goes with its picture: a file for each of its files. One
     /// that fails alone stops nothing.
     #[test]
