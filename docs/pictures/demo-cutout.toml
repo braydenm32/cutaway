@@ -1,0 +1,100 @@
+# The show in the picture of background removal and a close-up that follows
+# people (docs/pictures/retake.sh runs it): the same made-up studio as
+# demo-show.toml, with Ada cut out over the slides.
+
+[output]
+folder = "Recordings"
+
+[program]
+width = 1920
+height = 1080
+fps = 10
+background_color = "#1d383f"
+preview_width = 1920
+multiview_width = 960
+
+[[sources]]
+name = "Slides"
+device = "screen"
+width = 1920
+height = 1080
+fps = 10
+
+[[sources]]
+name = "Ada"
+device = "Desk camera 1"
+width = 1280
+height = 720
+fps = 10
+person = "Ada Nwosu"
+[sources.look]
+remove_background = true
+cutout_quality = "best"
+
+[[sources]]
+name = "Wide"
+device = "Wide camera"
+width = 1920
+height = 1080
+fps = 10
+
+[[sources]]
+name = "Marisol"
+device = "frame:Wide"
+width = 1280
+height = 720
+person = "Marisol Duarte"
+[sources.framing]
+follow = "right"
+shot = "close_up"
+max_zoom = 4.0
+
+[[scenes]]
+name = "Ada over the slides"
+layers = [
+  { source = 0, x = 0.0, y = 0.0, w = 1.0, h = 1.0 },
+  { source = 1, x = 0.40, y = 0.28, w = 0.72, h = 0.72 },
+]
+
+[[scenes]]
+name = "Wide"
+layers = [{ source = 2, x = 0.0, y = 0.0, w = 1.0, h = 1.0 }]
+
+[[audio]]
+name = "Ada"
+device = "Studio mixer"
+channels = 4
+program_left = 1
+program_right = 1
+
+[show_colors]
+text = "#fbf3e2"
+background = "#1d383f"
+accent = "#e0a32e"
+
+[[graphics]]
+name = "Logo"
+kind = "image"
+image = "sources/logo.png"
+x = 0.875
+y = 0.04
+width = 0.1
+visible = true
+
+[[graphics]]
+name = "Names"
+kind = "title"
+follow = true
+use_show_colors = true
+look = "accent_bar"
+x = 0.04
+y = 0.75
+width = 0.34
+
+[remote]
+enabled = true
+port = 18790
+
+[ui]
+profile = "Morning"
+check_updates = false

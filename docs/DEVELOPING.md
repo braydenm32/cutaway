@@ -68,6 +68,7 @@ something asked for it in the last few seconds.
 | `src/platform/macos/` | AVFoundation, ScreenCaptureKit, VideoToolbox, AudioToolbox, CoreMediaIO, Speech, Vision |
 | `src/platform/win/` | Media Foundation capture, encoders and decoders, Windows Graphics Capture, the virtual camera |
 | `src/platform/audio_*.rs` | Audio devices on both (CoreAudio; WASAPI and ASIO) |
+| `src/platform/pretend.rs` | Pretend cameras, mixer and screen for the manual's pictures (Linux) |
 | `src/platform/whisper.rs`, `onnx.rs` | Captions with Whisper; finding people with ONNX Runtime (Windows) |
 | `assets/logo/` | The logo, and `make_logo.py`, which draws it and every app icon made from it (Mac, Windows, the window, the phone remote, the Stream Deck plugin) |
 | `windows/` | The Windows build script, icon, and the virtual camera source (`windows/vcam`, a Media Foundation media source DLL) |
@@ -98,6 +99,37 @@ cargo check --target aarch64-apple-darwin                               # macOS
 cargo check --target x86_64-pc-windows-msvc --no-default-features        # Windows (without whisper.cpp's C++ build)
 cargo check --target x86_64-pc-windows-msvc --manifest-path windows/vcam/Cargo.toml
 ```
+
+## The manual's pictures
+
+The pictures of Cutaway in the README and the manual come from a made-up show
+in `docs/pictures/`, and one command retakes them all. On Linux:
+
+```sh
+cargo build --release && docs/pictures/retake.sh
+```
+
+It takes a few minutes. It opens the app on a display of its own, joins as the
+guest from a real browser, goes live to a second Cutaway on the same computer,
+and writes each picture in `docs/`, so `git diff --stat` shows what changed.
+Look at every picture afterwards: it says so if something was amiss when it
+took one. Name some to retake only those (`show`, `light`, `charcoal`,
+`streaming`, `check`, `phone`, `keys`, `cutout`). The top of `retake.sh` says
+what it needs installed and what else it can be told: on a busy computer,
+`HURRY=1` as root puts it ahead of everything else.
+
+| File in `docs/pictures/` | What it is |
+|---|---|
+| `demo-show.toml`, `demo-cutout.toml` | The show, and a small one for the picture of cut-outs and close-ups. No real names, keys or addresses go in them |
+| `sources/` | What the cameras, the screen and the guest show, drawn by `draw.mjs` (`node docs/pictures/draw.mjs`) |
+| `sink.toml` | The second Cutaway it goes live to |
+| `guest.mjs`, `phone.mjs`, `keys.mjs` | The guest's browser, the phone remote, and the Stream Deck keys (from the real plugin) |
+
+The cameras, mixer and screen are pretend ones (`src/platform/pretend.rs`),
+in Linux builds only and only while `CUTAWAY_UI_TEST_STUDIO` is set, so
+nothing of the computer that runs it gets into a picture. The free disk space
+and the guest's connection are made up too. The pictures show the inside
+of the window, without the title bar that a Mac or Windows adds.
 
 ## Pinned downloads
 
