@@ -72,6 +72,16 @@ pub fn parse_url(url: &str) -> Result<SrtUrl> {
     Ok(SrtUrl { host: host.to_string(), port, stream_id, latency_ms, passphrase })
 }
 
+/// What to say when the SRT library fails a call without a reason of its own
+/// (a listener that never answers is one: it gives up after 3 seconds).
+pub fn wordless_failure(kind: std::io::ErrorKind, u: &SrtUrl) -> anyhow::Error {
+    match kind {
+        std::io::ErrorKind::TimedOut => anyhow!("no SRT listener answered at {}:{}", u.host, u.port),
+        std::io::ErrorKind::ConnectionRefused => anyhow!("{}:{} refused the SRT connection (is the listener running?)", u.host, u.port),
+        kind => anyhow!("SRT connection to {}:{} failed ({kind:?})", u.host, u.port),
+    }
+}
+
 /// Room for pictures waiting to go out, in bytes.
 const SEND_BUFFER: u64 = 12_000_000;
 
@@ -109,10 +119,7 @@ impl SrtSender {
             Ok(Err(e)) => {
                 let detail = e.to_string();
                 if detail.trim().is_empty() {
-                    match e.kind() {
-                        std::io::ErrorKind::ConnectionRefused => bail!("{}:{} refused the SRT connection (is the listener running?)", u.host, u.port),
-                        kind => bail!("SRT connection to {}:{} failed ({kind:?})", u.host, u.port),
-                    }
+                    return Err(wordless_failure(e.kind(), &u));
                 }
                 bail!("SRT connection to {}:{} failed: {detail}", u.host, u.port)
             }
@@ -192,6 +199,16 @@ mod tests {
         s.close();
         let got = rt.block_on(listener).unwrap();
         assert!(got * 100 >= sent * 95, "{got} of {sent} bytes arrived");
+    }
+
+    /// Nothing at the other end (something holds the port but never
+    /// answers): said in words the app explains as "Can't reach…".
+    #[test]
+    fn no_answer_says_so() {
+        let quiet = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = quiet.local_addr().unwrap().port();
+        let e = SrtSender::connect(&format!("srt://127.0.0.1:{port}"), Duration::from_secs(10)).err().expect("nobody answers");
+        assert_eq!(e.to_string(), format!("no SRT listener answered at 127.0.0.1:{port}"));
     }
 
     /// With a passphrase, the sender with the same one gets in; one with
