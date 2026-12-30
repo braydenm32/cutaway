@@ -526,7 +526,7 @@ pub struct Engine {
     pub youtube_event: Arc<YoutubeEvent>,
     /// Set when Cutaway quits: a podcast copy being made stops (quitting
     /// doesn't wait for it).
-    podcast_stop: Arc<AtomicBool>,
+    pub podcast_stop: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
     waker: Waker,
@@ -2176,6 +2176,19 @@ impl Engine {
         }
     }
 
+    /// As if a recording were being saved, until `done` hears something.
+    #[cfg(test)]
+    pub fn save_until(&self, done: crossbeam_channel::Receiver<()>, take: recorder::TakeReport) {
+        let status = self.status.clone();
+        status.lock_ok().rec = RecState::Finalizing { folder: take.folder.clone(), step: "Saving".into(), done: 0.5, left_mb: 0 };
+        self.finalizers.lock_ok().push(std::thread::spawn(move || {
+            let _ = done.recv();
+            let mut st = status.lock_ok();
+            st.rec = RecState::Idle;
+            st.saved_takes.push(take);
+        }));
+    }
+
     pub(crate) fn describe_setup(&self) -> String {
         let mut s = String::new();
         s += &format!("Program: {}x{} @ {} fps, drawn by {}\n", self.info.canvas.0, self.info.canvas.1, self.info.fps, self.info.compositor);
@@ -2204,17 +2217,23 @@ impl Engine {
         s
     }
 
+    /// The recording and the stream stopped, and the recording saved. The
+    /// cameras stay open: closing one can hang, and nothing's lost by then.
+    pub fn stop_and_save(&self) {
+        self.stop_stream();
+        if self.is_recording() {
+            self.stop_recording();
+        }
+        self.wait_finalized();
+    }
+
     /// Stop everything. Finishes an active recording and stream first. (Not
     /// the scheduled YouTube event: whoever holds it waits for that.)
     pub fn shutdown(&mut self) {
         if self.stop.load(Ordering::Relaxed) {
             return;
         }
-        self.stop_stream();
-        if self.is_recording() {
-            self.stop_recording();
-        }
-        self.wait_finalized();
+        self.stop_and_save();
         guests::hub().detach_engine();
         if let Some((_, outs)) = self.ndi_out.lock_ok().take() {
             self.stop_ndi_outputs(outs);

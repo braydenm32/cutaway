@@ -154,6 +154,19 @@ impl VideoInput {
         drop(old);
     }
 
+    /// As if its driver did `f` when it's told to close.
+    #[cfg(test)]
+    pub fn on_close(&self, f: impl FnOnce() + Send + 'static) {
+        struct Driver<F: FnOnce() + Send + 'static>(Option<F>, #[allow(dead_code)] Option<Box<dyn Running>>);
+        impl<F: FnOnce() + Send + 'static> Drop for Driver<F> {
+            fn drop(&mut self) {
+                self.0.take().unwrap()();
+            }
+        }
+        let mut running = self.running.lock_ok();
+        *running = Some(Box::new(Driver(Some(f), running.take())));
+    }
+
     pub fn is_open(&self) -> bool {
         self.running.lock_ok().is_some()
     }

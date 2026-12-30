@@ -11,6 +11,8 @@ use crate::platform::quit::SESSION;
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The same with no window to say it in (a Mac logging out).
 const AT_EXIT: Duration = Duration::from_secs(8);
+/// How long cameras, sound devices and controllers get to close, last of all.
+pub(super) const LET_GO: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(super) struct Leaving {
@@ -52,6 +54,20 @@ impl Leaving {
     }
 }
 
+/// Let go of `what` on a thread of its own, and wait `most` for that. False:
+/// it's stuck (a driver, say), and goes when Cutaway does.
+pub(super) fn let_go<T: Send + 'static>(what: T, most: Duration) -> bool {
+    let Ok(closing) = std::thread::Builder::new().name("closing".into()).spawn(move || drop(what)) else { return true };
+    let until = Instant::now() + most;
+    while !closing.is_finished() {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
 impl App {
     /// There's something YouTube still has to be told.
     pub(super) fn youtube_waits(&self) -> bool {
@@ -85,6 +101,9 @@ impl App {
             }
             e.status.lock_ok().rec_next = false;
         }
+        // (The same while the cameras are being opened again.)
+        self.stop_old_podcast();
+        self.rec_waits = false;
         true
     }
 
@@ -102,8 +121,8 @@ impl App {
                     e.stop_recording();
                     saving = true;
                 }
-                saving |= e.status.lock_ok().stream.stopping;
             }
+            saving |= self.show_status().is_some_and(|st| st.lock_ok().stream.stopping);
             // (In case it never gets to the end of this.)
             if self.cfg_dirty || self.scenes_dirty {
                 self.save_config();
@@ -132,7 +151,7 @@ impl App {
         let can_quit = l.safe.is_some_and(|t| t.elapsed() > Duration::from_secs(1));
         let (title, body) = step.words();
         // (How far it has got, when a slow drive holds it up.)
-        let slow = self.engine.as_ref().and_then(|e| match &e.status.lock_ok().rec {
+        let slow = self.show_status().and_then(|st| match &st.lock_ok().rec {
             rec @ RecState::Finalizing { left_mb: 1.., .. } => rec.saving_line(None),
             _ => None,
         });

@@ -5,9 +5,11 @@
 use crate::util::LockExt;
 use super::theme::*;
 use super::App;
-use crate::engine::Engine;
+use crate::engine::{Engine, Status};
 use crossbeam_channel::{bounded, Receiver};
 use eframe::egui::{self, vec2, Color32, Stroke};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// What a floor manager might say while the cameras come up.
@@ -39,9 +41,60 @@ pub(super) struct Starting {
     sources: usize,
     /// Turn the virtual camera on once it's running.
     pub vcam: bool,
+    /// The one before it.
+    old: Option<Old>,
+}
+
+/// The engine before, which may still be saving its recording.
+struct Old {
+    status: Arc<Mutex<Status>>,
+    podcast_stop: Arc<AtomicBool>,
+    /// Its recording is saved and its stream has ended: only its cameras are
+    /// still to close.
+    saved: Arc<AtomicBool>,
+}
+
+impl Starting {
+    /// The last recording is still being saved, or its stream ended.
+    fn old_still_saving(&self) -> bool {
+        self.old.as_ref().is_some_and(|o| !o.saved.load(Ordering::SeqCst))
+    }
+
+    /// The engine, once it has started. Waits for the last recording to be
+    /// saved, however long that takes, and then `most` for the cameras.
+    fn wait(&self, most: Duration) -> Option<Engine> {
+        let mut until = Instant::now() + most;
+        loop {
+            match self.rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(started) => return started.ok(),
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return None,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+            }
+            if self.old_still_saving() {
+                until = Instant::now() + most;
+            } else if Instant::now() >= until {
+                return None;
+            }
+        }
+    }
 }
 
 impl App {
+    /// How the recording and the stream are doing: from the engine or, while
+    /// the cameras are being opened again, from the one before for as long as
+    /// it's still saving.
+    pub(super) fn show_status(&self) -> Option<&Arc<Mutex<Status>>> {
+        let old = || self.starting.as_ref().filter(|s| s.old_still_saving())?.old.as_ref();
+        self.engine.as_ref().map(|e| &e.status).or_else(|| old().map(|o| &o.status))
+    }
+
+    /// Quitting: a podcast copy the engine before is making stops.
+    pub(super) fn stop_old_podcast(&self) {
+        if let Some(o) = self.starting.as_ref().and_then(|s| s.old.as_ref()) {
+            o.podcast_stop.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// (Re)start the engine in the background. The window carries on; the
     /// monitors say what's happening until it's ready.
     pub(super) fn start_engine(&mut self) {
@@ -63,11 +116,18 @@ impl App {
         self.engine_error = None;
         let (cfg, waker) = (self.cfg.clone(), self.waker.clone());
         let (tx, rx) = bounded(1);
+        let before = old.as_ref().map(|e| Old { status: e.status.clone(), podcast_stop: e.podcast_stop.clone(), saved: Default::default() });
+        let old_saved = before.as_ref().map(|o| o.saved.clone());
         let spawned = std::thread::Builder::new().name("starting".into()).spawn(move || {
             // The old one lets go of the cameras first.
             if let Some(mut e) = old {
-                e.shutdown();
+                e.stop_and_save();
                 saved.lock_ok().append(&mut e.status.lock_ok().saved_takes);
+                // (Quitting waits for this, but not for a camera that hangs.)
+                if let Some(s) = old_saved {
+                    s.store(true, Ordering::SeqCst);
+                }
+                e.shutdown();
             }
             // (Screenshots of this screen: hold it a moment.)
             if let Some(secs) = std::env::var("CUTAWAY_UI_TEST_SLOW_START").ok().and_then(|v| v.parse::<f64>().ok()) {
@@ -81,7 +141,7 @@ impl App {
             waker();
         });
         match spawned {
-            Ok(_) => self.starting = Some(Starting { rx, since: Instant::now(), line: pick(), sources: self.cfg.sources.len(), vcam }),
+            Ok(_) => self.starting = Some(Starting { rx, since: Instant::now(), line: pick(), sources: self.cfg.sources.len(), vcam, old: before }),
             Err(e) => self.engine_error = Some(format!("couldn't start ({e})")),
         }
     }
@@ -136,14 +196,13 @@ impl App {
         }
     }
 
-    /// Wait (a while) for an engine that's starting, so closing the app
-    /// stops it properly.
+    /// Quitting: wait (a while) for an engine that's starting, so closing the
+    /// app stops it properly. The last recording is always saved first.
     pub(super) fn finish_starting(&mut self) {
-        if let Some(s) = self.starting.take() {
-            if let Ok(Ok(mut e)) = s.rx.recv_timeout(Duration::from_secs(15)) {
-                e.youtube_event = self.youtube.clone();
-                self.engine = Some(e);
-            }
+        self.stop_old_podcast();
+        if let Some(mut e) = self.starting.take().and_then(|s| s.wait(Duration::from_secs(15))) {
+            e.youtube_event = self.youtube.clone();
+            self.engine = Some(e);
         }
     }
 
@@ -212,7 +271,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use crate::engine::{compositor, guests};
+    use crate::engine::{compositor, guests, recorder::TakeReport};
 
     /// The app without its window, as when it's minimised: only `logic`
     /// runs. None where nothing can start (no graphics at all).
@@ -325,6 +384,172 @@ mod tests {
         d.app.apply_settings_as(same, &ctx, true).unwrap();
         assert!(d.rec_next());
         d.app.engine.take().unwrap().shutdown();
+    }
+
+    /// A camera that never closes, until the test is over. (A minute at most,
+    /// so a test that fails doesn't hang.)
+    fn stuck(over: crossbeam_channel::Receiver<()>) {
+        let _ = over.recv_timeout(Duration::from_secs(60));
+    }
+
+    /// Quit while the cameras are being opened again and the last recording is
+    /// still being saved: it asks first, and however long the saving takes,
+    /// it's waited for. A camera that hangs isn't, and nor is a podcast copy.
+    #[test]
+    fn quitting_waits_for_a_recording_saved_while_the_cameras_reopen() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let Some(mut d) = Desk::new(a_show()) else { return };
+        let (save, saving) = crossbeam_channel::bounded(1);
+        let (_over, hangs) = crossbeam_channel::bounded(0);
+        let (status, stops) = {
+            let e = d.app.engine.as_ref().unwrap();
+            e.save_until(saving, TakeReport { folder: "Take_1".into(), ..Default::default() });
+            e.sources[0].input.on_close(move || stuck(hangs));
+            (e.status.clone(), e.podcast_stop.clone())
+        };
+        d.app.start_engine();
+        assert!(d.app.engine.is_none() && d.app.saving());
+        assert_eq!(d.app.busy().as_deref(), Some("saving the last recording (50%)"));
+
+        // The window's close button asks.
+        let mut closing = egui::RawInput::default();
+        closing.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        let ctx = d.ctx.clone();
+        ctx.begin_pass(closing);
+        d.app.close_guard(&ctx);
+        let _ = ctx.end_pass();
+        // (Windows' own tests may have a shutdown under way: that never asks.)
+        assert!(d.app.confirm == Some(Confirm::Quit) || cfg!(windows));
+
+        // Quit, with YouTube still to be told something.
+        d.app.google_jobs.borrow_mut().ask_nothing();
+        d.app.rec_waits = true;
+        assert!(d.app.stays_for_youtube() || cfg!(windows));
+        assert!((stops.load(std::sync::atomic::Ordering::Relaxed) && !d.app.rec_waits) || cfg!(windows), "no podcast copy, and no new recording");
+        d.app.leaving = None;
+
+        // With no patience at all for the cameras, it still waits.
+        let slow = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            save.send(()).unwrap();
+        });
+        assert!(d.app.starting.as_ref().unwrap().wait(Duration::ZERO).is_none(), "the camera is stuck");
+        assert!(matches!(status.lock_ok().rec, RecState::Idle), "saved before Cutaway goes on");
+        assert_eq!(d.app.uploads.saved.lock_ok().len(), 1, "and what was to go up is known, whatever the camera does");
+        assert!(!d.app.saving() && d.app.busy().is_none());
+        slow.join().unwrap();
+        drop(_over);
+        d.until("the cameras are open again", |a| a.engine.is_some());
+        d.app.engine.take().unwrap().shutdown();
+    }
+
+    /// A take of one file in `dir`.
+    #[cfg(not(windows))]
+    fn a_take(dir: &std::path::Path) -> TakeReport {
+        let _ = std::fs::remove_dir_all(dir);
+        let folder = dir.join("Take_2026-12-30_19-00-00");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("Program.mp4");
+        std::fs::write(&file, "x").unwrap();
+        TakeReport { folder, files: vec![(file, 1)], ..Default::default() }
+    }
+
+    #[cfg(not(windows))]
+    fn uploading() -> crate::config::UploadConfig {
+        crate::config::UploadConfig { refresh_token: "r1".into(), granted: vec!["drive".into()], drive: true, automatic: true, ..Default::default() }
+    }
+
+    #[cfg(not(windows))]
+    fn has(file: &std::path::Path, text: &str) -> bool {
+        std::fs::read_to_string(file).is_ok_and(|t| t.contains(text))
+    }
+
+    /// The whole way out, while the cameras are being opened again: the
+    /// settings are written while the last recording is still being saved, and
+    /// its upload is kept though the cameras never start.
+    #[cfg(not(windows))]
+    #[test]
+    fn quitting_while_the_cameras_reopen_keeps_the_settings_and_the_upload() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let mut cfg = a_show();
+        cfg.upload = uploading();
+        let Some(mut d) = Desk::new(cfg) else { return };
+        let dir = std::env::temp_dir().join(format!("cutaway-reopen-{}", std::process::id()));
+        let take = a_take(&dir);
+        let (settings, queue) = (dir.join("cutaway.toml"), dir.join("uploads.json"));
+        d.app.save_path = Some(settings.clone());
+        d.app.uploads.load(queue.clone());
+        let (save, saving) = crossbeam_channel::bounded(1);
+        let stops = {
+            let e = d.app.engine.as_ref().unwrap();
+            e.save_until(saving, take);
+            e.podcast_stop.clone()
+        };
+        // (Too small to start.)
+        let width = std::mem::replace(&mut d.app.cfg.program.width, 0);
+        d.app.start_engine();
+        d.app.cfg.program.width = width;
+        d.app.cfg.schedule.title = "Changed just before quitting".into();
+        d.app.cfg_dirty = true;
+        // A slow drive: done only once the settings are on disk.
+        let slow = std::thread::spawn(move || {
+            let t0 = Instant::now();
+            while !has(&settings, "Changed just before quitting") && t0.elapsed() < Duration::from_secs(60) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            save.send(()).unwrap();
+            has(&settings, "Changed just before quitting")
+        });
+        eframe::App::on_exit(&mut d.app);
+        assert!(slow.join().unwrap(), "the settings don't wait for the recording");
+        assert!(has(&queue, "Program.mp4") && stops.load(std::sync::atomic::Ordering::Relaxed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Quit with a camera whose driver never lets go: by then the settings and
+    /// the uploads still to go are on disk, Windows may carry on, and Cutaway
+    /// closes all the same. (Not on Windows: its own test of a shutdown shares
+    /// `SESSION` with this one.)
+    #[cfg(not(windows))]
+    #[test]
+    fn a_stuck_camera_loses_nothing_and_never_keeps_cutaway_open() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let mut cfg = a_show();
+        cfg.upload = uploading();
+        let Some(mut d) = Desk::new(cfg) else { return };
+        let dir = std::env::temp_dir().join(format!("cutaway-stuck-{}", std::process::id()));
+        let take = a_take(&dir);
+        let (settings, queue) = (dir.join("cutaway.toml"), dir.join("uploads.json"));
+        d.app.save_path = Some(settings.clone());
+        d.app.uploads.load(queue.clone());
+        d.app.cfg.schedule.title = "Changed just before quitting".into();
+        d.app.cfg_dirty = true;
+
+        let (over, hangs) = crossbeam_channel::bounded(0);
+        let (tell, told) = crossbeam_channel::bounded(1);
+        let camera = {
+            let e = d.app.engine.as_ref().unwrap();
+            e.status.lock_ok().saved_takes.push(take);
+            e.sources[0].input.on_close(move || {
+                let _ = tell.send((has(&settings, "Changed just before quitting"), has(&queue, "Program.mp4"), crate::platform::quit::SESSION.is_saved()));
+                stuck(hangs);
+            });
+            Arc::downgrade(&e.sources[0].input)
+        };
+        crate::platform::quit::SESSION.begin_again();
+        eframe::App::on_exit(&mut d.app);
+        assert_eq!(told.try_recv(), Ok((true, true, true)), "settings, uploads and Windows, all before the camera closes");
+        assert!(camera.strong_count() > 0, "closed, with the camera still stuck");
+        drop(over);
+        let t0 = Instant::now();
+        while camera.strong_count() > 0 {
+            assert!(t0.elapsed() < Duration::from_secs(60), "the engine never went");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Undoing "Switch to…" while YouTube is still being asked about this
