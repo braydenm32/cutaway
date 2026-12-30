@@ -227,7 +227,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   file that has left the main drive doesn't go back to it during that
   recording, even if you plug it in again. A file on a full drive that can't
   be repaired yet is kept, and repaired when you next open Cutaway with some
-  space there. Starting a recording still needs the main drive to be there,
+  space there. If the backup drive stopped answering too, Cutaway looks at its
+  copy when you next open it with that drive connected, and uses it if it's
+  the longer one. Starting a recording still needs the main drive to be there,
   and a main drive that hangs without giving an error can't be told from a
   slow one.
 - **A file that can't be saved on either drive** stops on its own while the

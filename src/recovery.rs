@@ -67,7 +67,7 @@ pub struct Unfinished {
 }
 
 /// A take's media files: its own folder and its Proxies folder.
-fn media_in(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn media_in(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for d in [dir.to_path_buf(), dir.join("Proxies")] {
         let Ok(rd) = fs::read_dir(&d) else { continue };
