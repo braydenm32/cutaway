@@ -608,6 +608,76 @@ impl Action {
     }
 }
 
+/// Every command the show keeps (macros, MIDI mappings, your own keys, the
+/// rundown's and the scenes' cues), each with where it is: its owner's name
+/// (and which of those with that name), and its place there.
+fn commands(cfg: &mut Config) -> Vec<(String, &mut String)> {
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    let mut nth = |kind: &str, name: &str| {
+        let owner = format!("{kind} {name}");
+        let n = seen.entry(owner.clone()).or_default();
+        *n += 1;
+        format!("{owner} #{n}")
+    };
+    let mut out = Vec::new();
+    for m in &mut cfg.macros {
+        let owner = nth("macro", &m.name);
+        out.extend(m.commands.iter_mut().enumerate().map(|(i, c)| (format!("{owner} {i}"), c)));
+    }
+    for m in &mut cfg.midi.mappings {
+        out.push((nth("midi", &m.message), &mut m.action));
+    }
+    for k in &mut cfg.keys.custom {
+        out.push((nth("key", &k.key), &mut k.command));
+    }
+    for s in &mut cfg.rundown.segments {
+        let owner = nth("segment", &s.name);
+        out.extend(s.cues.iter_mut().enumerate().map(|(i, c)| (format!("{owner} {i}"), c)));
+    }
+    for s in &mut cfg.scenes {
+        let owner = nth("scene", &s.name);
+        out.extend(s.cues.iter_mut().enumerate().map(|(i, c)| (format!("{owner} {i}"), c)));
+    }
+    out
+}
+
+/// Sources renamed since `old` (told by their identity): the commands that
+/// name one (`media:Clips:play`, `ptz:Cam 2:home`…) and the replay's camera
+/// go on meaning the same one.
+pub fn follow_sources(cfg: &mut Config, old: &Config) {
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    // (All worked out from the old names, so two can swap.)
+    let renamed: Vec<(String, String)> = old
+        .sources
+        .iter()
+        .filter_map(|o| cfg.sources.iter().find(|s| s.uid == o.uid && s.uid != 0 && !same(&s.name, &o.name)).map(|s| (o.name.trim().to_string(), s.name.trim().to_string())))
+        .collect();
+    if renamed.is_empty() {
+        return;
+    }
+    let new_name = |n: &str| renamed.iter().find(|(o, _)| same(o, n)).map(|(_, new)| new.as_str());
+    for (_, c) in commands(cfg) {
+        let Some((verb, rest)) = c.split_once(':') else { continue };
+        let to = match verb.trim().to_lowercase().as_str() {
+            "source" | "camera" | "preview-source" | "previewsource" => new_name(rest).map(String::from),
+            "media" | "player" => rest.rsplit_once(':').and_then(|(n, cmd)| Some(format!("{}:{cmd}", new_name(n)?))),
+            // (The name, then what to do; a name can have a colon in it.)
+            "ptz" => rest.match_indices(':').find_map(|(i, _)| Some(format!("{}{}", new_name(&rest[..i])?, &rest[i..]))),
+            "replay" => {
+                let parts: Vec<&str> = rest.split(':').collect();
+                parts.iter().any(|p| new_name(p).is_some()).then(|| parts.iter().map(|p| new_name(p).unwrap_or(p)).collect::<Vec<_>>().join(":"))
+            }
+            _ => None,
+        };
+        if let Some(to) = to {
+            *c = format!("{verb}:{to}");
+        }
+    }
+    if let Some(n) = new_name(&cfg.replay.angle) {
+        cfg.replay.angle = n.to_string();
+    }
+}
+
 /// Scenes were moved, renamed or deleted (`before` → `after`, by name):
 /// what the show keeps that picks a scene goes on picking the same one.
 /// Commands saved in macros, MIDI mappings, your own keys and cues that
@@ -635,21 +705,7 @@ pub fn follow_scenes(cfg: &mut Config, before: &[String], after: &[String]) -> b
             changed = true;
         }
     };
-    for m in &mut cfg.macros {
-        m.commands.iter_mut().for_each(&mut fix);
-    }
-    for m in &mut cfg.midi.mappings {
-        fix(&mut m.action);
-    }
-    for k in &mut cfg.keys.custom {
-        fix(&mut k.command);
-    }
-    for s in &mut cfg.rundown.segments {
-        s.cues.iter_mut().for_each(&mut fix);
-    }
-    for s in &mut cfg.scenes {
-        s.cues.iter_mut().for_each(&mut fix);
-    }
+    commands(cfg).into_iter().for_each(|(_, c)| fix(c));
     let mut rename = |n: &mut String| {
         if let Some(x) = new_name(n) {
             *n = x;
@@ -668,6 +724,35 @@ pub fn follow_scenes(cfg: &mut Config, before: &[String], after: &[String]) -> b
     }
     for l in &mut cfg.vertical.layouts {
         rename(&mut l.scene);
+    }
+    changed
+}
+
+/// An Undo or Redo step put the scenes back from `now` to `then` (by name):
+/// the commands that followed the scenes when the step was made (numbers
+/// that moved up when a scene was removed, say) are put back as they were
+/// in it. By their numbers alone that can't be told: `scene:2` may have
+/// meant the scene that was removed or the one that took its place. One
+/// edited since keeps its edit. `was`: the settings just before the undo;
+/// `step`: the step's own. True if anything changed.
+pub fn unfollow_scenes(cfg: &mut Config, was: &Config, step: &Config, now: &[String], then: &[String]) -> bool {
+    if now == then {
+        return false;
+    }
+    let list = |c: &mut Config| commands(c).into_iter().map(|(at, c)| (at, c.clone())).collect::<Vec<_>>();
+    let (mut was, mut step) = (was.clone(), step.clone());
+    let kept = list(&mut step);
+    // What each of them became when the change was made.
+    follow_scenes(&mut step, then, now);
+    let became = list(&mut step);
+    let was: std::collections::HashMap<String, String> = list(&mut was).into_iter().collect();
+    let back: std::collections::HashMap<String, String> = kept.into_iter().zip(became).filter(|((at, _), (_, b))| was.get(at) == Some(b)).map(|(k, _)| k).collect();
+    let mut changed = false;
+    for (at, c) in commands(cfg) {
+        if let Some(b) = back.get(&at).filter(|b| *b != c) {
+            *c = b.clone();
+            changed = true;
+        }
     }
     changed
 }
@@ -970,6 +1055,76 @@ mod tests {
         assert!(follow_scenes(&mut cfg, &renamed, &names(&["Presenter", "7", "Wide"])));
         assert_eq!(cfg.keys.custom[0].command, "cut:2");
         assert_eq!(cfg.midi.mappings[0].action, "scene:3");
+    }
+
+    /// Remove a scene, undo it, redo it, undo it: what picked it by number
+    /// picks it again, and what picked its neighbour still does.
+    #[test]
+    fn undoing_a_removed_scene_puts_its_keys_and_macros_back_on_it() {
+        use crate::config::{CustomKey, Macro, MidiMapping, Segment};
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (all, without) = (names(&["Wide", "Host", "Guest"]), names(&["Wide", "Guest"]));
+        let mut cfg = Config::default();
+        // (Two macros with the same name are told apart.)
+        for c in ["scene:2", "scene:3"] {
+            cfg.macros.push(Macro { name: "Macro".into(), commands: vec!["wait:1".into(), c.into()], ..Default::default() });
+        }
+        cfg.midi.mappings.push(MidiMapping { message: "note 36".into(), action: "preview:2".into() });
+        cfg.keys.custom.push(CustomKey { key: "G".into(), command: "cut:3".into() });
+        cfg.keys.custom.push(CustomKey { key: "H".into(), command: "scene:2".into() });
+        cfg.rundown.segments.push(Segment { name: "Intro".into(), cues: vec!["take:2".into()], ..Default::default() });
+        let step = cfg.clone();
+        follow_scenes(&mut cfg, &all, &without);
+        assert_eq!(cfg.keys.custom[0].command, "cut:2", "Guest moved up");
+        // One is changed by hand before the undo: it isn't put back.
+        cfg.keys.custom[1].command = "scene:1".into();
+        let removed = cfg.clone();
+        let mut undone = removed.clone();
+        follow_scenes(&mut undone, &without, &all);
+        assert!(unfollow_scenes(&mut undone, &removed, &step, &without, &all));
+        assert_eq!((&undone.macros, &undone.midi, &undone.rundown), (&step.macros, &step.midi, &step.rundown));
+        assert_eq!(undone.keys.custom[0].command, "cut:3");
+        assert_eq!(undone.keys.custom[1].command, "scene:1", "the edit stays");
+        // Redo, with the settings as they were just before the undo.
+        let mut redone = undone.clone();
+        follow_scenes(&mut redone, &all, &without);
+        unfollow_scenes(&mut redone, &undone, &removed, &all, &without);
+        assert_eq!((&redone.macros, &redone.midi, &redone.keys), (&removed.macros, &removed.midi, &removed.keys));
+        // Nothing moved: nothing's touched.
+        assert!(!unfollow_scenes(&mut redone, &undone, &step, &all, &all));
+    }
+
+    #[test]
+    fn commands_follow_a_renamed_media_player() {
+        use crate::config::{CustomKey, Macro, MidiMapping, SourceConfig};
+        let mut old = Config::default();
+        old.sources = vec![SourceConfig { uid: 1, name: "Clips".into(), device: "media".into(), ..Default::default() }, SourceConfig { uid: 2, name: "Cam: 2".into(), ..Default::default() }];
+        old.macros.push(Macro { name: "Break".into(), commands: ["media:clips:play", "player: Clips :next", "source:Clips", "media:1:pause", "scene:Clips", "marker:Clips"].map(String::from).to_vec(), ..Default::default() });
+        old.midi.mappings.push(MidiMapping { message: "note 1".into(), action: "ptz:Cam: 2:preset:Wide".into() });
+        old.keys.custom.push(CustomKey { key: "G".into(), command: "replay:8:slow:Clips".into() });
+        old.scenes = vec![crate::scene::Scene { name: "Break".into(), cues: vec!["media:Clips:restart".into()], ..Default::default() }];
+        old.replay.angle = "clips".into();
+        let mut new = old.clone();
+        new.rename_source(0, "Films").unwrap();
+        new.rename_source(1, "Stage").unwrap();
+        follow_sources(&mut new, &old);
+        // (Its number, a scene or a marker that happen to say the same stay.)
+        assert_eq!(new.macros[0].commands, ["media:Films:play", "player:Films:next", "source:Films", "media:1:pause", "scene:Clips", "marker:Clips"]);
+        assert_eq!(new.midi.mappings[0].action, "ptz:Stage:preset:Wide");
+        assert_eq!(new.keys.custom[0].command, "replay:8:slow:Films");
+        assert_eq!(new.scenes[0].cues, ["media:Films:restart"]);
+        assert_eq!(new.replay.angle, "Films");
+        // Undone, they go back.
+        let mut back = new.clone();
+        back.rename_source(0, "Clips").unwrap();
+        follow_sources(&mut back, &new);
+        assert_eq!(back.scenes[0].cues, ["media:Clips:restart"]);
+        // Another show's sources have other identities: nothing follows.
+        let mut other = old.clone();
+        (other.sources[0].uid, other.sources[0].name) = (7, "Else".into());
+        let was = other.clone();
+        follow_sources(&mut other, &old);
+        assert_eq!(other, was);
     }
 
     #[test]

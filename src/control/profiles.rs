@@ -6,41 +6,41 @@ use crate::util::{safe_file_name, LockExt};
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
 
+/// What is known of a file: its time and size when it was read, and the
+/// show's name in it.
+type Known = std::collections::HashMap<PathBuf, ((Option<std::time::SystemTime>, u64), String)>;
+static KNOWN: std::sync::LazyLock<std::sync::Mutex<Known>> = std::sync::LazyLock::new(Default::default);
+
 /// The saved shows: (name, file). The real name is inside each file (file
 /// names are made safe, so two names can share a safe form).
-/// Files are only read again when they change (menus list the shows on
+/// A file is only read again when it changes (menus list the shows on
 /// every frame they're open).
 fn entries(dir: &Path) -> Vec<(String, PathBuf)> {
-    type Files = Vec<(PathBuf, Option<std::time::SystemTime>, u64)>;
-    static CACHE: std::sync::Mutex<Option<(PathBuf, Files, Vec<(String, PathBuf)>)>> = std::sync::Mutex::new(None);
     let Ok(d) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut files: Files = d
+    let mut files: Vec<(PathBuf, (Option<std::time::SystemTime>, u64))> = d
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
         .map(|e| {
             let m = e.metadata().ok();
-            (e.path(), m.as_ref().and_then(|m| m.modified().ok()), m.map_or(0, |m| m.len()))
+            (e.path(), (m.as_ref().and_then(|m| m.modified().ok()), m.map_or(0, |m| m.len())))
         })
         .collect();
     files.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut cache = CACHE.lock_ok();
-    if let Some((d, f, e)) = cache.as_ref() {
-        if d == dir && *f == files {
-            return e.clone();
-        }
-    }
-    let found: Vec<(String, PathBuf)> = files
-        .iter()
-        .filter_map(|(p, _, _)| {
-            let named = Config::load(p).ok().map(|c| c.ui.profile).filter(|n| !n.trim().is_empty());
+    let mut known = KNOWN.lock_ok();
+    known.retain(|p, _| p.parent() != Some(dir) || files.iter().any(|(f, _)| f == p));
+    files
+        .into_iter()
+        .filter_map(|(p, stamp)| {
+            if let Some((_, name)) = known.get(&p).filter(|(s, _)| *s == stamp) {
+                return Some((name.clone(), p));
+            }
+            let named = Config::load(&p).ok().map(|c| c.ui.profile).filter(|n| !n.trim().is_empty());
             let name = named.or_else(|| p.file_stem().map(|s| s.to_string_lossy().to_string()))?;
-            Some((name, p.clone()))
+            known.insert(p.clone(), (stamp, name.clone()));
+            Some((name, p))
         })
-        .collect();
-    *cache = Some((dir.to_path_buf(), files, found.clone()));
-    found
+        .collect()
 }
-
 
 /// The file the show `name` is saved in.
 fn find(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -64,15 +64,31 @@ pub fn list(dir: &Path) -> Vec<String> {
     v
 }
 
-/// Save `cfg` as profile `name` (replacing one with that name).
+/// `base` as a name for a new show, or "base 2" and so on when it's taken.
+pub fn free_name(dir: &Path, base: &str) -> String {
+    let taken = list(dir);
+    (1..).map(|i| if i == 1 { base.to_string() } else { format!("{base} {i}") }).find(|n| !taken.iter().any(|t| t.trim().eq_ignore_ascii_case(n))).expect("a free name")
+}
+
+/// Save `cfg` as profile `name` (replacing one with that name). The remote's
+/// PIN and the devices are the computer's: they don't go in a show's file.
 pub fn save(dir: &Path, name: &str, cfg: &Config) -> Result<()> {
+    let mut c = cfg.clone();
+    crate::computer::leave_out(&mut c);
+    write(dir, name, c)
+}
+
+fn write(dir: &Path, name: &str, mut c: Config) -> Result<()> {
     if name.trim().is_empty() {
         bail!("give the show a name");
     }
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let mut c = cfg.clone();
     c.ui.profile = name.trim().to_string();
-    c.save(&find(dir, name).unwrap_or_else(|| new_file(dir, name)))
+    let file = find(dir, name).unwrap_or_else(|| new_file(dir, name));
+    let saved = c.save(&file);
+    // (Read again next time, even if its time and size are what they were.)
+    KNOWN.lock_ok().remove(&file);
+    saved
 }
 
 pub fn load(dir: &Path, name: &str) -> Result<Config> {
@@ -101,8 +117,9 @@ pub fn rename(dir: &Path, from: &str, to: &str) -> Result<()> {
     // must then stay (removing it as "the old one" would delete the show).
     let same_file = find(dir, to).as_ref() == Some(&old);
     // A new file first (even when both names have the same safe form), then
-    // the old one goes.
-    save(dir, to, &c)?;
+    // the old one goes. (All that was in it stays, also what an older
+    // Cutaway kept there.)
+    write(dir, to, c)?;
     if same_file {
         return Ok(());
     }
@@ -139,6 +156,18 @@ mod tests {
     }
 
     #[test]
+    fn a_new_show_never_takes_a_name_in_use() {
+        let dir = std::env::temp_dir().join(format!("cutaway-profiles-free-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(free_name(&dir, "Friday"), "Friday", "no shows yet");
+        save(&dir, "friday", &Config::default()).unwrap();
+        assert_eq!(free_name(&dir, "Friday"), "Friday 2");
+        save(&dir, "Friday 2", &Config::default()).unwrap();
+        assert_eq!(free_name(&dir, "Friday"), "Friday 3");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn correcting_only_the_capitals_of_a_name_keeps_the_show() {
         let dir = std::env::temp_dir().join(format!("cutaway-profiles-capitals-{}", std::process::id()));
         let mut cfg = Config::default();
@@ -150,6 +179,13 @@ mod tests {
         assert_eq!(list(&dir), vec!["FRIDAY NIGHT".to_string(), "Sunday".to_string()]);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "still one file each");
         assert_eq!(load(&dir, "FRIDAY NIGHT").unwrap().program.fps, 25, "with everything in it");
+        // Even when the disk stamps both with the same time (some keep time coarsely).
+        let file = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| !p.ends_with("Sunday.toml")).unwrap();
+        let time = std::fs::metadata(&file).unwrap().modified().unwrap();
+        rename(&dir, "FRIDAY NIGHT", "Friday Night").unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
+        assert_eq!(list(&dir), vec!["Friday Night".to_string(), "Sunday".to_string()]);
+        rename(&dir, "Friday Night", "FRIDAY NIGHT").unwrap();
         // Another show's name is refused in any capitals, and nothing's lost.
         assert!(rename(&dir, "FRIDAY NIGHT", "sunday").is_err());
         assert_eq!(list(&dir).len(), 2);

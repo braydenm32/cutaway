@@ -73,6 +73,7 @@ something asked for it in the last few seconds.
 | `windows/` | The Windows build script, icon, and the virtual camera source (`windows/vcam`, a Media Foundation media source DLL) |
 | `models/` | The two small models for finding people on Windows, with their licenses |
 | `macos/virtualcam/` | The camera extension (Swift) and its signing script |
+| `src/config.rs`, `src/computer.rs`, `src/secrets.rs` | Every setting, and saving in the background; what stays with the computer whichever show is open (`this-computer.toml`); keys and passwords in the Keychain |
 | `src/ui.rs`, `src/ui/`, `src/settings/` | The director interface: the rail of areas, the desk, and the settings pages (which save as you go, `src/settings/live.rs`) |
 | `streamdeck/` | The Stream Deck plugin (no dependencies), its icons and its test |
 

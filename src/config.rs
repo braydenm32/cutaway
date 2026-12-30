@@ -2854,6 +2854,8 @@ impl Config {
             }
         }
         cfg.held_secrets.clear();
+        // (An older export has the remote and the devices of the computer it came from.)
+        crate::computer::leave_out(&mut cfg);
         let mut notes = Vec::new();
         for d in &mut cfg.streaming.destinations {
             let host = d.server.split("://").nth(1).unwrap_or(&d.server).split(['/', '?']).next().unwrap_or("").to_string();
@@ -2865,9 +2867,6 @@ impl Config {
             notes.push(format!("Shows a web page: {}", crate::util::truncate_str(g.url.trim(), 120)));
         }
         notes.push(format!("Records to {}", cfg.output.folder.display()));
-        if cfg.remote.enabled {
-            notes.push("Turns on the phone remote".into());
-        }
         if cfg.guests.enabled {
             notes.push("Lets guests join by link".into());
         }
@@ -2905,9 +2904,12 @@ impl Config {
         c
     }
 
-    /// Write the settings with keys and passwords left out (exports).
+    /// Write the settings with keys and passwords left out, and this
+    /// computer's own (exports).
     pub fn save_without_secrets(&self, path: &Path) -> Result<()> {
-        self.without_secrets().write_file(path)
+        let mut c = self.without_secrets();
+        crate::computer::leave_out(&mut c);
+        c.write_file(path)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -3206,7 +3208,7 @@ fn merge_lists(b: &[serde_json::Value], e: &[serde_json::Value], l: &[serde_json
 /// or a full disk mid-write can't leave half a settings file. It holds
 /// stream keys and tokens (when the Keychain can't be used): on Mac only
 /// this user may read it.
-fn write_settings_text(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn write_settings_text(path: &Path, text: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -3230,86 +3232,194 @@ fn write_settings_text(path: &Path, text: &str) -> Result<()> {
     .with_context(|| format!("writing {}", path.display()))
 }
 
+/// One save: everything it writes comes from the settings as they were
+/// when it was asked for.
 struct SaveJob {
     path: PathBuf,
-    text: String,
-    /// The show's own copy: the profiles folder, and the settings to store.
-    profile: Option<(PathBuf, Box<Config>)>,
-    /// What the show's own copy counts as sent for once it is written.
-    key: Option<(String, u64)>,
+    cfg: Config,
+    computer: crate::computer::Computer,
+    /// Say on screen if it can't be saved (rather than only in the log).
+    tell: bool,
 }
 
-/// Writes the settings file on one background thread, in the order asked,
-/// so a slow drive never holds up the desk. Asking is quick (the text is
-/// made by the caller); `wait` is for a save that must come last.
-pub struct Saver {
-    tx: crossbeam_channel::Sender<SaveJob>,
-    busy: std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
-    failed: std::sync::Arc<std::sync::Mutex<Option<String>>>,
-    /// The settings text the show's own copy was last sent for (with its name).
-    last_profile: std::sync::Arc<std::sync::Mutex<Option<(String, u64)>>>,
+#[derive(Default)]
+struct SaverState {
+    /// Still to be written, oldest first (nearly always one at most: a
+    /// newer save of the same show takes the place of the one waiting).
+    waiting: std::collections::VecDeque<SaveJob>,
+    /// When the oldest and the newest of those were asked for.
+    since: Option<(std::time::Instant, std::time::Instant)>,
+    writing: bool,
+    /// The pointer is down: more of the same is likely on its way.
+    held: bool,
+    /// Someone's waiting for it to be on disk: write now.
+    hurry: bool,
+    /// The app is going: the thread ends once everything's written.
+    ending: bool,
+    failed: Option<(String, bool)>,
+    /// How many saves reached the disk.
+    written: usize,
 }
+
+/// Writes the settings on one background thread, so a slow drive never
+/// holds up the desk: the settings file, the open show's own file and this
+/// computer's settings. A moment after the last change, not at each one (a
+/// slider being dragged asks four times a second), and not while the pointer
+/// is still down, unless that goes on for long. `wait` returns once
+/// everything asked for is on disk: when quitting, and before anything else
+/// writes, renames or deletes a show's file.
+pub struct Saver {
+    shared: std::sync::Arc<(std::sync::Mutex<SaverState>, std::sync::Condvar)>,
+}
+
+/// How long after the last change it's written...
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
+/// ...and at the latest, while changes keep coming.
+const LATEST: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl Saver {
     pub fn new() -> Self {
-        let (tx, rx) = crossbeam_channel::unbounded::<SaveJob>();
-        let busy: std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)> = Default::default();
-        let failed: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
-        let last_profile: std::sync::Arc<std::sync::Mutex<Option<(String, u64)>>> = Default::default();
-        let (b2, f2, l2) = (busy.clone(), failed.clone(), last_profile.clone());
-        let _ = std::thread::Builder::new().name("save-settings".into()).spawn(move || {
-            for job in rx {
-                match write_settings_text(&job.path, &job.text) {
-                    Ok(()) => {
-                        if let Some((dir, cfg)) = &job.profile {
-                            // (Counted as sent only once it is on disk.)
-                            if crate::control::profiles::save(dir, &cfg.ui.profile, cfg).is_ok() {
-                                *l2.lock().unwrap_or_else(|p| p.into_inner()) = job.key.clone();
-                            }
-                        }
+        Self::after(SETTLE, LATEST)
+    }
+
+    fn after(settle: std::time::Duration, latest: std::time::Duration) -> Self {
+        let saver = Saver { shared: Default::default() };
+        let shared = saver.shared.clone();
+        let thread = std::thread::Builder::new().name("save-settings".into()).spawn(move || {
+            let (state, changed) = &*shared;
+            // The text last written, and whose it was.
+            let mut last: Option<(PathBuf, String)> = None;
+            let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
+            loop {
+                let Some((first, newest)) = s.since else {
+                    if s.ending {
+                        return;
                     }
-                    Err(e) => *f2.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!("{e:#}")),
+                    s = changed.wait(s).unwrap_or_else(|p| p.into_inner());
+                    continue;
+                };
+                let due = if s.held { first + latest } else { (newest + settle).min(first + latest) };
+                let left = due.saturating_duration_since(std::time::Instant::now());
+                if !s.hurry && !s.ending && !left.is_zero() {
+                    s = changed.wait_timeout(s, left).unwrap_or_else(|p| p.into_inner()).0;
+                    continue;
                 }
-                let (n, cv) = &*b2;
-                *n.lock().unwrap_or_else(|p| p.into_inner()) -= 1;
-                cv.notify_all();
+                let jobs = std::mem::take(&mut s.waiting);
+                (s.since, s.writing) = (None, true);
+                drop(s);
+                for job in &jobs {
+                    let r = crate::util::guard("Saving the settings", || job.write(&mut last));
+                    let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
+                    match r {
+                        Ok(()) => s.written += 1,
+                        Err(e) => s.failed = Some((format!("{e:#}"), job.tell)),
+                    }
+                }
+                s = state.lock().unwrap_or_else(|p| p.into_inner());
+                s.writing = false;
+                changed.notify_all();
             }
         });
-        Saver { tx, busy, failed, last_profile }
+        if thread.is_err() {
+            // (No thread to be had: `queue` writes by itself.)
+            saver.lock().ending = true;
+        }
+        saver
     }
 
-    /// Queue `text` for `path`. `profile`: the show's own copy to keep in
-    /// step, written only when this text is not the one it was last sent for.
-    pub fn queue(&self, path: &Path, text: String, profile: Option<(PathBuf, &Config)>) {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        text.hash(&mut h);
-        let key = profile.as_ref().map(|(_, c)| (c.ui.profile.clone(), h.finish()));
-        let unsent = key.is_some() && *self.last_profile.lock().unwrap_or_else(|p| p.into_inner()) != key;
-        let profile = match profile {
-            Some((dir, cfg)) if unsent => Some((dir, Box::new(cfg.clone()))),
-            _ => None,
-        };
-        let key = if profile.is_some() { key } else { None };
-        *self.busy.0.lock().unwrap_or_else(|p| p.into_inner()) += 1;
-        if self.tx.send(SaveJob { path: path.to_path_buf(), text, profile, key }).is_err() {
-            *self.busy.0.lock().unwrap_or_else(|p| p.into_inner()) -= 1;
+    fn lock(&self) -> std::sync::MutexGuard<'_, SaverState> {
+        self.shared.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Have `cfg` written to `path` (and to its show's file) in a moment.
+    pub fn queue(&self, path: &Path, cfg: Config, computer: &crate::computer::Computer, tell: bool) {
+        let mut job = SaveJob { path: path.to_path_buf(), cfg, computer: computer.clone(), tell };
+        let mut s = self.lock();
+        if s.ending {
+            if let Err(e) = job.write(&mut None) {
+                s.failed = Some((format!("{e:#}"), tell));
+            } else {
+                s.written += 1;
+            }
+            return;
+        }
+        // Newer settings of the same show: the ones waiting needn't be written.
+        if let Some(old) = s.waiting.pop_back_if(|o| o.path == job.path && o.cfg.ui.profile == job.cfg.ui.profile) {
+            job.tell |= old.tell;
+        }
+        s.waiting.push_back(job);
+        let now = std::time::Instant::now();
+        s.since = Some((s.since.map_or(now, |(first, _)| first), now));
+        self.shared.1.notify_all();
+    }
+
+    /// Whether the pointer is down (told every frame).
+    pub fn hold(&self, down: bool) {
+        let mut s = self.lock();
+        if s.held != down {
+            s.held = down;
+            self.shared.1.notify_all();
         }
     }
 
-    /// Wait until everything queued is on disk (before a save done right
-    /// here, so an older one can't land after it, and when quitting).
+    /// Wait until everything queued is on disk.
     pub fn wait(&self) {
-        let (n, cv) = &*self.busy;
-        let mut g = n.lock().unwrap_or_else(|p| p.into_inner());
-        while *g > 0 {
-            g = cv.wait(g).unwrap_or_else(|p| p.into_inner());
+        let mut s = self.lock();
+        while s.since.is_some() || s.writing {
+            s.hurry = true;
+            self.shared.1.notify_all();
+            s = self.shared.1.wait(s).unwrap_or_else(|p| p.into_inner());
         }
+        s.hurry = false;
     }
 
-    /// Why a background save failed, once.
-    pub fn take_failure(&self) -> Option<String> {
-        self.failed.lock().unwrap_or_else(|p| p.into_inner()).take()
+    /// Something isn't on disk yet.
+    pub fn busy(&self) -> bool {
+        let s = self.lock();
+        s.since.is_some() || s.writing
+    }
+
+    /// Why a save failed, once, and whether to say so on screen.
+    pub fn take_failure(&self) -> Option<(String, bool)> {
+        self.lock().failed.take()
+    }
+}
+
+impl Drop for Saver {
+    fn drop(&mut self) {
+        self.lock().ending = true;
+        self.shared.1.notify_all();
+    }
+}
+
+impl SaveJob {
+    fn write(&self, last: &mut Option<(PathBuf, String)>) -> Result<()> {
+        // (One that can't be written doesn't keep the other from it.)
+        let here = self.computer.save(&self.path);
+        self.write_settings(last)?;
+        here
+    }
+
+    /// `last`: the text last written, so the same again isn't.
+    fn write_settings(&self, last: &mut Option<(PathBuf, String)>) -> Result<()> {
+        // (Keys and passwords go to the Keychain here, on this thread only,
+        // so `tidy` below never meets one that's on its way to a file.)
+        let text = self.cfg.save_text()?;
+        if last.as_ref().is_some_and(|(p, t)| *p == self.path && *t == text) {
+            return Ok(());
+        }
+        write_settings_text(&self.path, &text)?;
+        let show = &self.cfg.ui.profile;
+        let kept = show.trim().is_empty() || crate::control::profiles::save(&profiles_dir(&self.path), show, &self.cfg).is_ok();
+        // Keys no longer in any settings file are forgotten (looked for only
+        // when the ones in this file changed).
+        let ids = |t: &str| crate::secrets::ids_in(t).collect::<HashSet<String>>();
+        if last.as_ref().is_none_or(|(_, t)| ids(t) != ids(&text)) {
+            crate::secrets::tidy(&self.path);
+        }
+        // (Counted as written only once the show's own copy is too.)
+        *last = kept.then(|| (self.path.clone(), text));
+        Ok(())
     }
 }
 
@@ -3317,36 +3427,103 @@ impl Saver {
 mod tests {
     use super::*;
 
-    /// The background writer writes in order, keeps the show's own copy
-    /// only when the text changed, and `wait` returns once it is all on disk.
+    fn saver_folder(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("cutaway-saver-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        (dir.join("cutaway.toml"), dir)
+    }
+
+    /// The background writer keeps the show's own copy too, writes nothing
+    /// again that's the same, and `wait` returns once it is all on disk.
     #[test]
     fn saver_writes_in_the_background() {
-        let dir = std::env::temp_dir().join(format!("cutaway-saver-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("cutaway.toml");
-        let profiles = dir.join("shows");
+        let (path, dir) = saver_folder("writes");
+        let profiles = profiles_dir(&path);
         let mut cfg = Config::default();
         cfg.ui.profile = "Friday".into();
+        let here = crate::computer::Computer::default();
         let saver = Saver::new();
-        saver.queue(&path, cfg.save_text().unwrap(), Some((profiles.clone(), &cfg)));
+        saver.queue(&path, cfg.clone(), &here, false);
         saver.wait();
-        assert!(path.exists());
+        assert!(path.exists() && !saver.busy());
         let copies = |d: &Path| std::fs::read_dir(d).map(|r| r.count()).unwrap_or(0);
         assert_eq!(copies(&profiles), 1);
         let first = std::fs::read_dir(&profiles).unwrap().next().unwrap().unwrap().path();
         std::fs::remove_file(&first).unwrap();
-        // Same text again: the show's own copy is not written again.
-        saver.queue(&path, cfg.save_text().unwrap(), Some((profiles.clone(), &cfg)));
+        // The same again: the show's own copy is not written again.
+        saver.queue(&path, cfg.clone(), &here, false);
         saver.wait();
         assert_eq!(copies(&profiles), 0);
-        // Changed text: it is.
+        // Changed: it is.
         cfg.ui.scale = 1.5;
-        saver.queue(&path, cfg.save_text().unwrap(), Some((profiles.clone(), &cfg)));
+        saver.queue(&path, cfg.clone(), &here, false);
         saver.wait();
         assert_eq!(copies(&profiles), 1);
         assert!(std::fs::read_to_string(&path).unwrap().contains("1.5"));
         assert!(saver.take_failure().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A drag asks again and again: the disk is written once, with the last
+    /// of it. (This one waits an hour by itself, so only `wait` can hurry it.)
+    #[test]
+    fn many_changes_in_a_row_are_written_once_and_the_last_one_is_kept() {
+        let (path, dir) = saver_folder("once");
+        let hour = std::time::Duration::from_secs(3600);
+        let saver = Saver::after(hour, hour);
+        let here = crate::computer::Computer::default();
+        let mut cfg = Config::default();
+        cfg.ui.profile = "Friday".into();
+        for i in 0..40 {
+            cfg.mix.monitor_volume_db = -(i as f32);
+            saver.queue(&path, cfg.clone(), &here, false);
+        }
+        assert!(saver.busy() && !path.exists(), "nothing's written while changes come");
+        // (A held pointer doesn't hold up quitting.)
+        saver.hold(true);
+        // Another show's save doesn't take the place of this one's.
+        let mut sunday = cfg.clone();
+        sunday.ui.profile = "Sunday".into();
+        saver.queue(&path, sunday, &here, false);
+        // Quitting waits for it.
+        saver.wait();
+        assert_eq!(saver.lock().written, 2);
+        let friday = crate::control::profiles::load(&profiles_dir(&path), "Friday").unwrap();
+        assert_eq!(friday.mix.monitor_volume_db, -39.0);
+        assert_eq!(Config::load(&path).unwrap().ui.profile, "Sunday");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With the pointer down it waits, however long after the last change;
+    /// let go, it's written.
+    #[test]
+    fn a_drag_is_written_when_its_let_go() {
+        let (path, dir) = saver_folder("held");
+        let saver = Saver::after(std::time::Duration::ZERO, std::time::Duration::from_secs(3600));
+        saver.hold(true);
+        saver.queue(&path, Config::default(), &Default::default(), false);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(saver.busy() && !path.exists());
+        saver.hold(false);
+        // (By itself: nobody calls `wait`.)
+        while saver.busy() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_that_fails_says_so_and_doesnt_hang() {
+        let (path, dir) = saver_folder("fails");
+        // (A file where the folder should be.)
+        std::fs::write(&dir, "x").unwrap();
+        let saver = Saver::new();
+        saver.queue(&path, Config::default(), &Default::default(), true);
+        saver.wait();
+        assert!(saver.take_failure().is_some_and(|(e, tell)| tell && !e.is_empty()));
+        assert!(saver.take_failure().is_none(), "once");
+        let _ = std::fs::remove_file(&dir);
     }
 
     /// Interface size and update choices belong to the computer, not the

@@ -393,6 +393,9 @@ virtual_camera = false      # turn the "Cutaway" webcam on at start (macOS and W
 
 # ---- remote control ------------------------------------------------------------------
 
+# The remote's enabled, port and pin, the MIDI device and the headphones
+# (monitor_device) belong to the computer: once used, they're kept in
+# this-computer.toml beside this file, and that's where to change them by hand.
 [remote]
 enabled = false             # phone/tablet remote, Stream Deck and Companion over the network
 port = 8790

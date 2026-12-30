@@ -65,7 +65,8 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
 - **Media player.** A source that plays a playlist of video files and still
   images, with sound: intros, stings, holding slides, B-roll. Play, pause,
   next and restart from its tile, the remote or MIDI; optionally restart when
-  it goes on air.
+  it goes on air. Rename it in **Sources › People & names**, between
+  recordings: keys, macros, MIDI pads and cues that use its name follow.
 - **Devices that come back.** A camera, capture card or interface that's
   unplugged is marked offline and reopened automatically when it returns,
   without touching anything else. Its tile says what's happening: "Connecting"
@@ -732,15 +733,26 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   the setup you're on isn't a show yet, switching saves it as "My setup"
   first, so nothing is lost. Rename a show in place, and deleting or
   replacing one asks first. Recordings are named after the show you're on (unless
-  you've given them a Recording name of your own). The interface size, the
-  appearance and the update choices belong to this computer, not the show: switching shows,
-  importing settings or starting over leaves them as they are.
-- **Import settings** (More › Shows) lists what the file would do
-  before you say yes: where it streams, the web pages it shows, where it
-  records, and whether it turns on the phone remote, guests or OSC from
+  you've given them a Recording name of your own). Deleting the show you
+  have open really deletes it: you carry on with the same settings, as
+  "No show".
+- **This computer's own settings** stay as they are when you switch shows,
+  import settings or start over: the interface size, the appearance, the
+  update choices, the phone remote (on or off, its port and PIN), the MIDI
+  controller and the headphones. So a phone or Stream Deck that's connected
+  stays connected when you open another show. The recordings folder goes
+  with the show. (Shows saved by an older Cutaway have a PIN and devices in
+  them: this computer takes them once, if it has none of its own yet.)
+- **Import settings** (More › Shows) opens a settings file as a new show,
+  named after the file. The show you have open isn't changed. It lists what
+  the file would do before you say yes: where it streams, the web pages it
+  shows, where it records, and whether it turns on guests or OSC from
   other devices. Stream destinations come in switched off, and no keys or
   passwords come with the file, so a settings file someone sends you can't
   quietly stream your show somewhere else.
+- **Reset to defaults** (More › Shows) puts every setting back to how it was
+  the first time and carries on as "No show". The show you had open isn't
+  changed, and ↶ Undo puts everything back.
 - **Your data:** stream keys and passwords live in the Keychain (Mac) or
   Credential Manager (Windows), not the settings file, and nothing about you
   or your shows is sent anywhere you didn't set up. **More › App ›

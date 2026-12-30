@@ -13,7 +13,7 @@ use crate::engine::precheck::{self, CheckItem, Level};
 use crate::engine::streamer::{self, DestState};
 use crate::engine::{Engine, FrameSlot, LogLevel, RecState, Waker};
 use crate::scene::{Layer, Scene};
-use crate::settings::{Section, SettingsAction, SettingsContext, SettingsUi};
+use crate::settings::{Section, SettingsAction, SettingsContext, SettingsUi, ShowsEdit};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Stroke, StrokeKind};
 use std::collections::{HashMap, HashSet};
@@ -378,6 +378,11 @@ pub struct App {
     dirty_since: Option<Instant>,
     /// Writes the settings file in the background (autosave).
     saver: crate::config::Saver,
+    /// The remote and devices that stay with this computer (computer.rs).
+    computer: crate::computer::Computer,
+    /// "Settings saved" is to be said once they're on disk, unless
+    /// something else has been said since.
+    say_saved: bool,
     /// The live scene as of this frame (copied once, not for every reader).
     live_memo: std::cell::RefCell<Option<(u64, std::rc::Rc<Scene>)>>,
     /// egui's pass number of the frame being drawn.
@@ -609,6 +614,8 @@ impl App {
     fn new(cc: &eframe::CreationContext<'_>, mut cfg: Config, save_path: Option<PathBuf>, rescue: Option<crate::recovery::Care>) -> Self {
         // Every source and input gets its identity for this session.
         cfg.assign_uids();
+        let mut computer = save_path.as_deref().and_then(|p| crate::computer::Computer::read(p).ok()).unwrap_or_default();
+        computer.follow(&cfg);
         // The displays' names (macOS only gives them on this thread; screen
         // captures opened later find their display by name).
         crate::platform::displays::list();
@@ -695,6 +702,8 @@ impl App {
             cfg_dirty: false,
             dirty_since: None,
             saver: crate::config::Saver::new(),
+            computer,
+            say_saved: false,
             live_memo: Default::default(),
             pass: Default::default(),
             fat_warning: None,
@@ -1046,6 +1055,13 @@ impl App {
     /// their new names, and what the show keeps that picks a scene (macros,
     /// MIDI, keys, cues, the rundown…) goes on picking the same one.
     fn scenes_moved(&mut self, before: &[String]) {
+        self.scenes_follow(before, None);
+    }
+
+    /// `undone`: the scenes just came back from an Undo or Redo step (the
+    /// settings before that, and the step's own). What followed them when
+    /// the change was made goes back to exactly what it was.
+    fn scenes_follow(&mut self, before: &[String], undone: Option<(&Config, &Config)>) {
         let after = self.scene_names();
         if before == after.as_slice() {
             return;
@@ -1057,9 +1073,17 @@ impl App {
         follow_rename(&mut self.edited_scene, &renamed);
         let midi = self.cfg.midi.clone();
         // (The bank's own cues too: it stands in for the saved scenes.)
+        let cues: Vec<Vec<String>> = self.scenes.iter().map(|s| s.cues.clone()).collect();
         let saved = std::mem::replace(&mut self.cfg.scenes, std::mem::take(&mut self.scenes));
-        let changed = control::follow_scenes(&mut self.cfg, before, &after);
+        let mut changed = control::follow_scenes(&mut self.cfg, before, &after);
         self.scenes = std::mem::replace(&mut self.cfg.scenes, saved);
+        if let Some((was, step)) = undone {
+            changed |= control::unfollow_scenes(&mut self.cfg, was, step, before, &after);
+            // (Cues came back with their scenes, right as they are.)
+            for (s, c) in self.scenes.iter_mut().zip(cues) {
+                s.cues = c;
+            }
+        }
         if changed {
             // (Written with the scenes, so the file never has one without the other.)
             self.scenes_dirty = true;
@@ -1113,23 +1137,18 @@ impl App {
             }
         }
         self.cfg_dirty = false;
-        // (An autosave still being written must not land after this one.)
-        self.saver.wait();
+        self.write_settings(true);
+        self.say_saved = !self.quiet_save && self.save_path.is_some();
+    }
+
+    /// Have the settings as they are now written, on the saver's thread (a
+    /// slow drive never holds up the window, or a phone's commands). What's
+    /// about to touch the files itself calls `self.saver.wait()` first, and
+    /// so does quitting. `tell`: say on screen if it fails.
+    fn write_settings(&mut self, tell: bool) {
+        self.computer.follow(&self.cfg);
         if let Some(p) = &self.save_path {
-            let disk = self.cfg_for_disk();
-            match disk.save(p) {
-                Ok(()) => {
-                    // Keep the current show's profile in step.
-                    if !self.cfg.ui.profile.trim().is_empty() {
-                        let _ = profiles::save(&crate::config::profiles_dir(p), &self.cfg.ui.profile, &disk);
-                    }
-                    crate::secrets::tidy(p);
-                    if !self.quiet_save {
-                        self.toast(format!("Saved settings to {}", p.display()), false)
-                    }
-                }
-                Err(e) => self.toast(format!("Couldn't save settings: {e:#}"), true),
-            }
+            self.saver.queue(p, self.cfg_for_disk(), &self.computer, tell);
         }
     }
 
@@ -1139,13 +1158,7 @@ impl App {
         if let Some(e) = &self.engine {
             let _ = e.update_config(&self.cfg);
         }
-        self.saver.wait();
-        if let Some(p) = &self.save_path {
-            let disk = self.cfg_for_disk();
-            if disk.save(p).is_ok() && !self.cfg.ui.profile.trim().is_empty() {
-                let _ = profiles::save(&crate::config::profiles_dir(p), &self.cfg.ui.profile, &disk);
-            }
-        }
+        self.write_settings(false);
     }
 
     /// Changes made at the desk (levels, inputs on or off, the transition,
@@ -1175,20 +1188,11 @@ impl App {
             }
         }
         self.cfg_dirty = false;
-        // The text is made here; writing it (and the fsync) happens on the saver's thread.
-        if let Some(p) = self.save_path.clone() {
-            let disk = self.cfg_for_disk();
-            match disk.save_text() {
-                Ok(text) => {
-                    let profile = (!self.cfg.ui.profile.trim().is_empty()).then(|| (crate::config::profiles_dir(&p), &disk));
-                    self.saver.queue(&p, text, profile);
-                }
-                Err(e) => self.log(LogLevel::Warning, format!("Couldn't save settings: {e:#}")),
-            }
-        }
+        self.write_settings(false);
     }
 
     fn toast(&mut self, text: String, error: bool) {
+        self.say_saved = false;
         // One passing message at a time; errors pile up (for a while).
         self.toasts.retain(|t| t.stays_for(&text));
         if error {
@@ -1393,6 +1397,7 @@ impl App {
     /// going; only its layout changes (or, if it was renamed, the old one
     /// takes its place).
     fn restore(&mut self, s: &undo::Snapshot, ctx: &egui::Context) -> Result<(), String> {
+        let was = self.cfg.clone();
         match s.kind {
             undo::Kind::Settings if s.settings_differ(&self.cfg) => {
                 // Only what that step changed: faders, mic ON/OFF, the
@@ -1446,7 +1451,7 @@ impl App {
         // A move or rename undone or redone: what's on air, in preview and
         // last on air, and what picks a scene, follow.
         let before: Vec<String> = before.iter().map(|s| s.name.clone()).collect();
-        self.scenes_moved(&before);
+        self.scenes_follow(&before, Some((&was, &s.cfg)));
         if let Some(e) = &self.engine {
             if self.preview_mode() {
                 // With Preview on, the program never changes but by Take:
@@ -3180,6 +3185,11 @@ impl App {
                         None => self.go(&place),
                     }
                 }
+                if let (Ok(file), Some(win)) = (std::env::var("CUTAWAY_UI_TEST_IMPORT"), self.settings.as_mut()) {
+                    // IMPORT=file.toml (with AREA=more/shows/shows): what Import settings… does once a file is picked.
+                    let shows = self.save_path.as_deref().map(crate::config::profiles_dir);
+                    win.ask_import(std::path::Path::new(&file), shows.as_deref());
+                }
                 if std::env::var_os("CUTAWAY_UI_TEST_MAKE_TITLE").is_some() {
                     // MAKE_TITLE=1: what ＋ Make a name title on Graphics › All graphics does.
                     self.settings_action(SettingsAction::MakeNameTitle, ctx);
@@ -3460,8 +3470,83 @@ impl App {
             return None;
         }
         let dir = crate::config::profiles_dir(self.save_path.as_ref()?);
-        let taken = profiles::list(&dir);
-        (1..).map(|i| if i == 1 { "My setup".to_string() } else { format!("My setup {i}") }).find(|n| !taken.iter().any(|t| t.eq_ignore_ascii_case(n)))
+        Some(profiles::free_name(&dir, UNNAMED_SHOW))
+    }
+
+    /// Before another setup takes its place: the open show's file gets its
+    /// latest changes. A setup that isn't a show yet is saved as one
+    /// (`name_it`), so nothing is lost. False (said on screen): it couldn't
+    /// be saved, so it must stay.
+    fn keep_open_show(&mut self, name_it: bool) -> bool {
+        let Some(path) = &self.save_path else { return true };
+        let dir = crate::config::profiles_dir(path);
+        let unnamed = if name_it { self.unnamed_setup_name() } else { None };
+        if let Some(n) = &unnamed {
+            self.cfg.ui.profile = n.clone();
+        }
+        if self.cfg.ui.profile.trim().is_empty() {
+            return true;
+        }
+        self.cfg.scenes = self.scenes.clone();
+        // (An autosave still being written goes to the same file.)
+        self.saver.wait();
+        if let Err(e) = profiles::save(&dir, &self.cfg.ui.profile, &self.cfg) {
+            if unnamed.is_some() {
+                self.cfg.ui.profile.clear();
+            }
+            self.toast(format!("Couldn't save this setup before switching: {e:#}"), true);
+            return false;
+        }
+        true
+    }
+
+    /// Rename or delete a saved show, or save this setup as one (More ›
+    /// Shows). Done here rather than on the page, so a save of the open show
+    /// can't land in between and bring the old one back.
+    fn edit_shows(&mut self, what: ShowsEdit, ctx: &egui::Context) {
+        let Some(path) = &self.save_path else { return };
+        let dir = crate::config::profiles_dir(path);
+        // What's still in a box on the page belongs to the show too.
+        if let Some(a) = self.settings.as_mut().and_then(|w| w.take_live()) {
+            self.settings_action(a, ctx);
+        }
+        self.saver.wait();
+        let open = self.cfg.ui.profile.trim().to_string();
+        let result = match &what {
+            ShowsEdit::Rename(from, to) => profiles::rename(&dir, from, to).map(|()| {
+                if from.trim() == open {
+                    self.cfg.ui.profile = to.clone();
+                }
+                format!("Renamed to \"{to}\"")
+            }),
+            ShowsEdit::Delete(name) => profiles::delete(&dir, name).map(|()| {
+                if name.trim() != open {
+                    return format!("Deleted \"{name}\"");
+                }
+                // (With its name kept, the next change would write it again.)
+                self.cfg.ui.profile.clear();
+                format!("Deleted \"{name}\". You carry on with the same settings as \"No show\"")
+            }),
+            ShowsEdit::Save(name) => {
+                let mut cfg = self.cfg_for_disk();
+                cfg.scenes = self.scenes.clone();
+                profiles::save(&dir, name, &cfg).map(|()| {
+                    if *name != open {
+                        self.remember(undo::Kind::Settings, format!("Save as \"{name}\""));
+                        self.cfg.ui.profile = name.clone();
+                    }
+                    format!("Saved \"{name}\"")
+                })
+            }
+        };
+        if self.cfg.ui.profile.trim() != open {
+            // (The settings file says which show is open.)
+            self.write_settings(true);
+        }
+        let now = self.live_settings();
+        if let Some(win) = self.settings.as_mut() {
+            win.shows_edited(result.map_err(|e| format!("{e:#}")), &now);
+        }
     }
 
     fn switch_show(&mut self, name: &str, ctx: &egui::Context) {
@@ -3474,23 +3559,13 @@ impl App {
         self.end_temp_preview();
         // Keep the current show's latest changes first; a setup that isn't
         // a show yet is saved as one, so switching never loses it.
-        let unnamed = self.unnamed_setup_name();
-        if let Some(n) = &unnamed {
-            self.cfg.ui.profile = n.clone();
-        }
-        if !self.cfg.ui.profile.trim().is_empty() {
-            self.cfg.scenes = self.scenes.clone();
-            if let Err(e) = profiles::save(&dir, &self.cfg.ui.profile, &self.cfg) {
-                if unnamed.is_some() {
-                    self.cfg.ui.profile.clear();
-                }
-                self.toast(format!("Couldn't save this setup before switching: {e:#}"), true);
-                return;
-            }
+        if !self.keep_open_show(true) {
+            return;
         }
         match profiles::load(&dir, name) {
             Ok(mut cfg) => {
                 cfg.ui.keep_this_computers(&self.cfg.ui);
+                self.computer.open_show(&mut cfg, &self.cfg);
                 let before = self.snapshot(undo::Kind::Settings, format!("Switch to \"{name}\""));
                 // Its own scenes (settings without any would keep this show's).
                 if cfg.scenes.is_empty() {
@@ -6952,7 +7027,8 @@ impl App {
                 self.settings = None;
                 self.sync = Some(SyncWizard::default());
             }
-            SettingsAction::Replace { cfg, label } => self.replace_settings(*cfg, &label, ctx),
+            SettingsAction::Replace { cfg, show } => self.replace_settings(*cfg, show, ctx),
+            SettingsAction::Shows(what) => self.edit_shows(what, ctx),
             SettingsAction::SwitchShow(name) => self.confirm = Some(Confirm::SwitchShow(name)),
             SettingsAction::Apply { cfg, base } => {
                 let before = self.snapshot(undo::Kind::Settings, "Settings change");
@@ -6971,28 +7047,37 @@ impl App {
         }
     }
 
-    /// Every setting at once (imported, or reset to defaults: More ›
-    /// Shows), as one Undo step. Not while recording or live, as switching
-    /// shows.
-    fn replace_settings(&mut self, mut cfg: Config, label: &str, ctx: &egui::Context) {
+    /// Every setting at once, as one Undo step: a settings file imported as
+    /// the new show `show`, or (None) reset to defaults, which leaves the
+    /// open show and carries on without one (More › Shows). Not while
+    /// recording or live, as switching shows.
+    fn replace_settings(&mut self, mut cfg: Config, show: Option<String>, ctx: &egui::Context) {
         if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
             self.toast("Stop recording and streaming first: this changes every setting".into(), true);
             return;
         }
         self.end_temp_preview();
-        let before = self.snapshot(undo::Kind::Settings, label.to_string());
+        // The show that's open is kept as it is now, never written over.
+        if !self.keep_open_show(show.is_some()) {
+            return;
+        }
+        let label = if show.is_some() { "Import settings" } else { "Reset to defaults" };
+        let before = self.snapshot(undo::Kind::Settings, label);
         // Its own scenes (settings without any make them from its sources).
         if cfg.scenes.is_empty() {
             cfg.scenes = cfg.effective_scenes();
         }
-        // The show it's saved as stays this one, and this computer's own
-        // settings (interface size, updates) stay as they are.
-        cfg.ui.profile = self.cfg.ui.profile.clone();
+        // (With nowhere to save, as in the demo, there are no shows.)
+        cfg.ui.profile = show.filter(|_| self.save_path.is_some()).unwrap_or_default();
+        // This computer's own settings (interface size, updates, the remote
+        // and its PIN, MIDI device and headphones) stay as they are.
         cfg.ui.keep_this_computers(&self.cfg.ui);
+        crate::computer::carry(&self.cfg, &mut cfg);
+        let name = cfg.ui.profile.clone();
         match self.apply_settings_as(cfg, ctx, true) {
             Ok(()) => {
                 self.history.record(before);
-                self.toast(format!("{label}: done. ↶ Undo puts the old settings back"), false);
+                self.toast(if name.is_empty() { format!("{label}: done. ↶ Undo puts the old settings back") } else { format!("Imported as a new show, \"{name}\". ↶ Undo goes back to how it was") }, false);
             }
             Err(e) => self.toast(e, true),
         }
@@ -7037,6 +7122,7 @@ impl App {
             new.scenes = self.cfg.scenes.clone();
         }
         new.follow_inputs(&self.cfg);
+        control::follow_sources(&mut new, &self.cfg);
         // (The blank ones stay blank, rather than going with those that lose
         // their last picture. A show's own scenes all stay.)
         let blank: Vec<String> = new.scenes.iter().filter(|s| own_scenes || s.layers.is_empty()).map(|s| s.name.clone()).collect();
@@ -7288,6 +7374,8 @@ impl eframe::App for App {
             crate::devices::release_catalog();
         }
         self.autosave();
+        // (A slider being dragged is written once it's let go.)
+        self.saver.hold(ctx.input(|i| i.pointer.any_down()));
         self.run_queued();
         if let Some(d) = self.next_queued() {
             ctx.request_repaint_after(d);
@@ -7331,8 +7419,18 @@ impl eframe::App for App {
             self.fat_warning = None;
             self.toast(w, true);
         }
-        if let Some(e) = self.saver.take_failure() {
-            self.log(LogLevel::Warning, format!("Couldn't save settings: {e}"));
+        if let Some((e, tell)) = self.saver.take_failure() {
+            let text = format!("Couldn't save settings: {e}");
+            if tell {
+                self.toast(text, true);
+            } else {
+                self.log(LogLevel::Warning, text);
+            }
+        }
+        if self.saver.busy() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        } else if self.say_saved {
+            self.toast("Settings saved".into(), false);
         }
         // Controllers' commands, the engine's status, the published state
         // and queued commands are handled in `logic`, which runs just before this.
@@ -7429,8 +7527,11 @@ impl eframe::App for App {
         if (self.cfg_dirty || self.scenes_dirty) && !crate::forget::wanted() {
             self.save_config();
         }
-        // (Whatever the autosave still has to write.)
+        // (Nothing asked for is lost: this returns once it's on disk.)
         self.saver.wait();
+        if let Some((e, _)) = self.saver.take_failure() {
+            eprintln!("Couldn't save settings: {e}");
+        }
         if let Some(mut e) = self.engine.take() {
             // As the quit question says: a podcast copy already under way
             // (or about to start) stops. A take stopped by quitting itself
@@ -7493,6 +7594,9 @@ impl Toast {
 /// What the top bar and the remotes say while Record waits for the last
 /// recording to be saved.
 const NEXT_RECORDS: &str = "Recording starts when the last one is saved";
+
+/// What a setup that isn't a show yet is saved as before another takes its place.
+pub(crate) const UNNAMED_SHOW: &str = "My setup";
 
 /// What the switch-show question says becomes of this show: one that isn't
 /// saved yet is first saved as `unnamed`; what's `waiting` for Apply is lost.

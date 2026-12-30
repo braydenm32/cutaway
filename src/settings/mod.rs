@@ -234,9 +234,12 @@ pub enum SettingsAction {
     /// `base`: the settings `cfg` was edited from, so only what changed
     /// since is applied (anything changed on the desk meanwhile stays).
     Apply { cfg: Config, base: Box<Config> },
-    /// Replace every setting at once (settings imported, or reset), as one
-    /// Undo step called `label`. Asked first on the page.
-    Replace { cfg: Box<Config>, label: String },
+    /// Replace every setting at once, as one Undo step: settings imported
+    /// as the new show `show`, or (None) reset to defaults. Asked first on
+    /// the page.
+    Replace { cfg: Box<Config>, show: Option<String> },
+    /// Rename or delete a saved show, or save this setup as one.
+    Shows(ShowsEdit),
     /// Switch to a saved show (the app asks first, as the show menu does).
     SwitchShow(String),
     /// Turn the virtual camera on or off now.
@@ -266,6 +269,62 @@ pub enum SettingsAction {
     ReloadGraphic(String),
     /// Remove my settings and keys, then quit (asked first on the page).
     RemoveMyData,
+}
+
+/// What More › Shows asks the app to do with the saved shows.
+pub enum ShowsEdit {
+    /// From, to.
+    Rename(String, String),
+    /// Asked first on the page.
+    Delete(String),
+    /// Save the settings in effect under this name.
+    Save(String),
+}
+
+/// The question before every setting is replaced.
+#[derive(Clone)]
+struct ReplaceCheck {
+    cfg: Box<Config>,
+    /// The file it's from and the new show it becomes; None: a reset.
+    import: Option<(String, String)>,
+    /// What an imported file would do.
+    notes: Vec<String>,
+}
+
+/// The question's heading, and what will happen, in plain words. `open`:
+/// the show that's open ("" for none); `unnamed`: what a setup that isn't a
+/// show is first saved as; `waiting`: changes not applied yet.
+fn replace_words(import: Option<&(String, String)>, open: &str, unnamed: Option<&str>, waiting: Option<&str>) -> (String, Vec<String>) {
+    let all = "Sources, inputs, scenes, graphics and stream destinations all change at once, and the cameras restart.";
+    let (heading, mut lines) = match import {
+        Some((file, show)) => (
+            format!("Import {file} as a new show?"),
+            vec![
+                match unnamed {
+                    Some(m) if open.is_empty() => format!("It opens as a new show called \"{show}\". This setup isn't a show yet, so Cutaway first saves it as \"{m}\"."),
+                    _ if open.is_empty() => "It takes the place of this setup.".into(),
+                    _ => format!("It opens as a new show called \"{show}\". Your show \"{open}\" isn't changed: it stays in the list."),
+                },
+                format!("{all} ↶ Undo goes back to how things are now."),
+            ],
+        ),
+        None => (
+            "Reset to defaults?".into(),
+            vec![
+                if open.is_empty() {
+                    "Every setting goes back to how it was the first time. This setup isn't saved as a show: to keep it, save it as one first.".into()
+                } else {
+                    format!("Every setting goes back to how it was the first time, and you carry on as \"No show\". Your show \"{open}\" isn't changed: it stays in the list.")
+                },
+                format!("{all} ↶ Undo puts everything back."),
+            ],
+        ),
+    };
+    lines.push(format!("{} stay as they are on this computer: the phone remote and its PIN, the MIDI controller and the headphones.", if import.is_some() { "These" } else { "The recordings folder and these" }));
+    if let Some(w) = waiting {
+        lines.push(format!("Some changes are still waiting for Apply ({w}) and would be left out. To keep them, choose Keep these settings, go to the page with the orange dot, and press Apply there."));
+    }
+    (heading, lines)
 }
 
 /// A graphic as it is on the program now, for the Graphics pages.
@@ -492,7 +551,9 @@ pub struct SettingsUi {
     /// for a yes: the settings, the Undo step's name, the question.
     /// Settings to put in place once asked: the settings, the button, the
     /// question, and what's worth knowing about them first.
-    confirm_replace: Option<(Box<Config>, String, String, Vec<String>)>,
+    confirm_replace: Option<ReplaceCheck>,
+    /// What a setup that isn't a show yet is saved as before an import.
+    unnamed: Option<String>,
     /// More › App › Diagnostics › Test encoders: what was found, while it looks.
     encoder_test: Arc<Mutex<Option<Vec<String>>>>,
     encoder_testing: bool,
@@ -610,6 +671,7 @@ impl SettingsUi {
             next_label: None,
             part_only: None,
             confirm_replace: None,
+            unnamed: None,
             encoder_test: Arc::new(Mutex::new(None)),
             encoder_testing: false,
             tools_picked: false,
@@ -970,13 +1032,18 @@ impl SettingsUi {
     /// closing (`close`: asked to close, by Esc or leaving the page).
     fn after(&mut self, ctx: &egui::Context, close: bool) -> Option<SettingsAction> {
         let mut action = None;
+        // (Esc that answers a question here closes only the question.)
+        let close = close && !self.busy();
         if let Some(a) = self.pending.take() {
             action = Some(a);
         }
         if let Some(a) = self.confirm_remove_window(ctx) {
             action = Some(a);
         }
-        if close && !self.confirm_discard && self.confirm_replace.is_none() && self.confirm_remove.is_none() {
+        if let Some(a) = self.confirm_replace_window(ctx) {
+            action = Some(a);
+        }
+        if close {
             if self.dirty() {
                 self.confirm_discard = true;
             } else {
@@ -1042,38 +1109,70 @@ impl SettingsUi {
                 self.confirm_forget = false;
             }
         }
-        if let Some((cfg, label, question, notes)) = self.confirm_replace.clone() {
-            let mut done = false;
-            let r = egui::Modal::new(egui::Id::unique("replace_settings")).show(ctx, |ui| {
-                ui.set_width(440.0);
-                ui.heading(question);
-                ui.label("Sources, inputs, scenes, graphics and stream destinations all change at once, and the cameras restart. ↶ Undo puts everything back.");
-                if !notes.is_empty() {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("What these settings do:").strong());
-                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                        for n in &notes {
-                            ui.label(format!("• {n}"));
-                        }
-                    });
-                    ui.label(RichText::new("Stream keys and passwords aren't brought in: type yours again where needed.").color(TEXT_DIM()));
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(RichText::new(&label).color(ERROR())).clicked() {
-                        action = Some(SettingsAction::Replace { cfg, label: label.clone() });
-                        done = true;
-                    }
-                    if ui.button("Keep these settings").clicked() {
-                        done = true;
+        action
+    }
+
+    fn confirm_replace_window(&mut self, ctx: &egui::Context) -> Option<SettingsAction> {
+        let ReplaceCheck { cfg, import, notes } = self.confirm_replace.clone()?;
+        let mut action = None;
+        let mut done = false;
+        let waiting = self.waiting_for_apply();
+        let r = egui::Modal::new(egui::Id::unique("replace_settings")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            let (heading, lines) = replace_words(import.as_ref(), self.original.ui.profile.trim(), self.unnamed.as_deref(), waiting.as_deref());
+            ui.heading(heading);
+            for l in lines {
+                ui.add_space(4.0);
+                ui.label(l);
+            }
+            if !notes.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("What these settings do:").strong());
+                // (In a low window the list scrolls sooner, so the buttons stay in it.)
+                let most = (ctx.content_rect().height() - 420.0).clamp(60.0, 180.0);
+                egui::ScrollArea::vertical().max_height(most).show(ui, |ui| {
+                    for n in &notes {
+                        ui.label(format!("• {n}"));
                     }
                 });
-            });
-            if done || r.should_close() {
-                self.confirm_replace = None;
+                ui.label(RichText::new("Stream keys and passwords aren't brought in: type yours again where needed.").color(TEXT_DIM()));
             }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                // (Red only for a reset: an import leaves every show as it was.)
+                let button = if import.is_some() {
+                    egui::Button::new(RichText::new("Import as a new show").color(Color32::WHITE)).fill(ACCENT_FILL())
+                } else {
+                    egui::Button::new(RichText::new("Reset to defaults").color(ERROR()))
+                };
+                if ui.add(button).clicked() {
+                    action = Some(SettingsAction::Replace { cfg, show: import.map(|(_, show)| show) });
+                    done = true;
+                }
+                if ui.button("Keep these settings").clicked() {
+                    done = true;
+                }
+            });
+        });
+        if done || r.should_close() {
+            self.confirm_replace = None;
         }
         action
+    }
+
+    /// Ask before the settings in `path` become a new show, named after the
+    /// file.
+    pub fn ask_import(&mut self, path: &std::path::Path, shows: Option<&std::path::Path>) {
+        match Config::load_import(path) {
+            Ok((cfg, notes)) => {
+                let part = |p: Option<&std::ffi::OsStr>| p.map(|n| n.to_string_lossy().trim().to_string()).unwrap_or_default();
+                let base = Some(part(path.file_stem())).filter(|n| !n.is_empty()).unwrap_or_else(|| "Imported show".into());
+                let free = |base: &str| shows.map_or(base.to_string(), |d| crate::control::profiles::free_name(d, base));
+                self.unnamed = shows.map(|_| free(crate::ui::UNNAMED_SHOW));
+                self.confirm_replace = Some(ReplaceCheck { cfg: Box::new(cfg), import: Some((part(path.file_name()), free(&base))), notes });
+            }
+            Err(e) => self.message = Some((format!("Couldn't import: {e:#}"), true)),
+        }
     }
 
     /// Apply the draft, unless that takes sources or inputs out of a show
@@ -1300,21 +1399,15 @@ impl SettingsUi {
                     });
                 }
             }
-            if ui.button("Import settings…").on_hover_text("Replaces these settings with a file's, after asking; ↶ Undo puts them back").clicked() {
+            if ui.button("Import settings…").on_hover_text("Opens a file's settings as a new show, after asking; the show you have open stays as it is").clicked() {
                 if let Some(path) = rfd::FileDialog::new().add_filter("Cutaway settings", &["toml"]).pick_file() {
-                    match Config::load_import(&path) {
-                        Ok((cfg, notes)) => {
-                            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                            self.confirm_replace = Some((Box::new(cfg), "Import settings".into(), format!("Use the settings in {name}?"), notes));
-                        }
-                        Err(e) => self.message = Some((format!("Couldn't import: {e:#}"), true)),
-                    }
+                    self.ask_import(&path, info.profiles_dir.as_deref());
                 }
             }
-            if ui.button("Reset to defaults…").on_hover_text("Every setting back to how it was the first time, after asking; ↶ Undo puts them back").clicked() {
+            if ui.button("Reset to defaults…").on_hover_text("Every setting back to how it was the first time, after asking; the show you have open stays as it is").clicked() {
                 let mut fresh = Config::default();
                 fresh.output.folder = self.draft.output.folder.clone();
-                self.confirm_replace = Some((Box::new(fresh), "Reset to defaults".into(), "Reset everything?".into(), Vec::new()));
+                self.confirm_replace = Some(ReplaceCheck { cfg: Box::new(fresh), import: None, notes: Vec::new() });
             }
         });
     }
@@ -3250,6 +3343,44 @@ mod tests {
     use super::*;
 
     /// A mode that lists no frame rates doesn't crash the menu.
+    #[test]
+    fn importing_and_resetting_say_what_becomes_of_the_open_show() {
+        let import = Some(("Friday.toml".to_string(), "Friday 2".to_string()));
+        let (h, l) = replace_words(import.as_ref(), "Friday", Some("My setup"), None);
+        assert_eq!(h, "Import Friday.toml as a new show?");
+        let all = l.join(" ");
+        assert!(all.contains("a new show called \"Friday 2\"") && all.contains("\"Friday\" isn't changed") && !all.contains("My setup"), "{all}");
+        let all = replace_words(import.as_ref(), "", Some("My setup"), None).1.join(" ");
+        assert!(all.contains("first saves it as \"My setup\""), "{all}");
+        let all = replace_words(None, "Friday", None, Some("Cameras")).1.join(" ");
+        assert!(all.contains("carry on as \"No show\"") && all.contains("\"Friday\" isn't changed") && all.contains("(Cameras)"), "{all}");
+        let all = replace_words(None, "", None, None).1.join(" ");
+        assert!(all.contains("isn't saved as a show") && !all.contains("Apply"), "{all}");
+    }
+
+    #[test]
+    fn an_import_is_named_after_its_file_and_never_after_a_saved_show() {
+        let dir = std::env::temp_dir().join(format!("cutaway-ask-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let shows = dir.join("profiles");
+        crate::control::profiles::save(&shows, "Friday", &Config::default()).unwrap();
+        let file = dir.join("friday.toml");
+        std::fs::write(&file, toml::to_string_pretty(&Config::default()).unwrap()).unwrap();
+        let mut win = SettingsUi::new(Config::default());
+        win.ask_import(&file, Some(&shows));
+        let asked = win.confirm_replace.clone().unwrap();
+        assert_eq!(asked.import, Some(("friday.toml".into(), "friday 2".into())));
+        assert_eq!(win.unnamed.as_deref(), Some("My setup"));
+        // Once the open show is deleted, nothing on the page has its name.
+        win.draft.ui.profile = "Friday".into();
+        win.original.ui.profile = "Friday".into();
+        win.page_start = Some((Section::General, win.original.clone()));
+        win.shows_edited(Ok("Deleted".into()), &Config::default());
+        let start = &win.page_start.as_ref().unwrap().1;
+        assert_eq!([&win.draft.ui.profile, &win.original.ui.profile, &start.ui.profile], ["", "", ""]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn picking_a_mode_keeps_a_sensible_rate() {
         assert_eq!(mode_fps(&[25, 30, 60], 30), 30);
