@@ -1852,7 +1852,7 @@ impl SettingsUi {
                     }
                 });
                 ui.end_row();
-                label(ui, "Program audio in source files");
+                label(ui, "Program audio in sources");
                 ui.checkbox(&mut o.iso_audio, "the recording mix");
                 ui.end_row();
                 label(ui, "WAV files");
@@ -2591,7 +2591,9 @@ pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::De
     }
     let r = header.id_salt(id).show(ui, |ui| {
         ui.add_space(4.0);
+        FOLDS.set(FOLDS.get() + 1);
         let r = body(ui);
+        FOLDS.set(FOLDS.get() - 1);
         ui.add_space(6.0);
         r
     });
@@ -2623,8 +2625,22 @@ pub(super) fn subtitle(ui: &mut egui::Ui, text: &str) {
     ui.add_space(2.0);
 }
 
-/// The width every setting's name takes, so rows line up down a page.
-const LABEL_W: f32 = 196.0;
+/// The width every setting's name takes, so rows line up down a page and
+/// from page to page. (In a fold it's less by what the fold is set in, so the
+/// settings themselves still start at the same place.)
+const LABEL_W: f32 = 214.0;
+
+/// How wide the list on the left of a page is.
+pub(super) const LIST_W: f32 = 220.0;
+
+thread_local! {
+    /// How many folds (`part`) what's being drawn is inside.
+    static FOLDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn label_width(ui: &egui::Ui) -> f32 {
+    LABEL_W - ui.spacing().indent * FOLDS.get() as f32
+}
 
 /// How much larger Settings' text is than the main window's.
 const TEXT_SCALE: f32 = 1.12;
@@ -2668,8 +2684,9 @@ pub(super) fn tick(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
 /// more to say.
 pub(super) fn label(ui: &mut egui::Ui, text: &str) {
     let help = help::get(text);
-    ui.allocate_ui_with_layout(box_size(ui, LABEL_W), Layout::left_to_right(Align::Center), |ui| {
-        ui.set_min_width(LABEL_W);
+    let width = label_width(ui);
+    ui.allocate_ui_with_layout(box_size(ui, width), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_width(width);
         ui.spacing_mut().item_spacing.x = 5.0;
         let r = ui.add(egui::Label::new(RichText::new(text).color(TEXT_LABEL())).selectable(false).sense(egui::Sense::hover()));
         if let Some((glow, first)) = help::lit(text) {
@@ -3633,6 +3650,46 @@ mod tests {
         }
     }
 
+    /// A setting starts at the same place in a fold and out of it.
+    #[test]
+    fn settings_start_at_the_same_place_in_a_fold() {
+        let ctx = egui::Context::default();
+        let found = words(&ctx, vec2(900.0, 600.0), |ui| {
+            let row = |ui: &mut egui::Ui, id: &str| {
+                egui::Grid::new(id).num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
+                    label(ui, id);
+                    ui.label(format!("{id} is here"));
+                    ui.end_row();
+                });
+            };
+            row(ui, "Before");
+            part(ui, "p", "Fold", "", true, |ui| row(ui, "Inside"));
+            row(ui, "After");
+        });
+        let left = |w: &str| found.iter().find(|(t, _)| t == w).unwrap_or_else(|| panic!("no {w:?} in {found:?}")).1.left();
+        assert_eq!((left("Before is here"), left("Before is here")), (left("Inside is here"), left("After is here")));
+        assert!(left("Inside") > left("Before"), "the fold is still set in");
+    }
+
+    /// No setting's name is wider than its column, which would push that
+    /// page's settings to the right of every other page's.
+    #[test]
+    fn every_setting_has_room_for_its_name() {
+        let ctx = egui::Context::default();
+        let mut bad = Vec::new();
+        words(&ctx, vec2(900.0, 600.0), |ui| {
+            bad.clear();
+            for e in help::entries() {
+                let fold = if help::part_of(e.page, &e.label).is_some() { ui.spacing().indent } else { 0.0 };
+                let w = ui.painter().layout_no_wrap(e.label.to_string(), egui::TextStyle::Body.resolve(ui.style()), Color32::WHITE).size().x + 5.0 + 15.0;
+                if w > LABEL_W - fold {
+                    bad.push(format!("{:?} {}: {w}", e.page, e.label));
+                }
+            }
+        });
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
     /// Clicking in the box and out again leaves the value alone, though the
     /// box shows it rounded (captions at 3.5% show as 4%).
     #[test]
@@ -3667,7 +3724,7 @@ mod tests {
         cfg.mix.talkback_input = cfg.audio[0].name.clone();
         cfg.mix.outputs = vec![crate::config::AudioOutput { name: format!("Headphones: {NAME}"), ..Default::default() }];
         cfg.auto_switch.rules = (1..=3).map(|i| crate::config::AutoRule { input: format!("{i}: {NAME}"), channel: 0, scene: format!("Scene {i}: {NAME}") }).collect();
-        cfg.graphics = vec![crate::config::Graphic::title(NAME, NAME, NAME), crate::config::Graphic::ticker(&format!("Ticker: {NAME}"), NAME, NAME)];
+        cfg.graphics = vec![crate::config::Graphic::title(NAME, NAME, NAME), crate::config::Graphic::ticker(&format!("Ticker: {NAME}"), NAME, NAME), crate::config::Graphic::clock(&format!("Clock: {NAME}"), crate::config::ClockKind::Time, NAME)];
         cfg.rotations = vec![crate::config::Rotation { name: NAME.into(), graphics: vec![NAME.into(), format!("Ticker: {NAME}"), format!("Gone: {NAME}")], ..Default::default() }];
         cfg.macros = vec![crate::config::Macro { name: NAME.into(), commands: vec![format!("scene:Scene 1: {NAME}"), format!("graphic:{NAME}:on"), format!("not a command: {NAME}")], ..Default::default() }];
         cfg.rundown.segments = vec![crate::config::Segment { name: NAME.into(), scene: format!("Scene 1: {NAME}"), cues: vec![format!("graphic:{NAME}:on")], ..Default::default() }];

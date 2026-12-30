@@ -254,11 +254,11 @@ impl SettingsUi {
         let names = |list: &[Scene]| list.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(250.0);
+                ui.set_width(LIST_W);
                 for i in 0..n {
                     let s = &self.draft.scenes[i];
                     let key = crate::control::shortcuts::number_label(i).unwrap_or_else(|| "  ".into());
-                    let b = egui::Button::selectable(self.sel_scene == i, RichText::new(format!("{key}   {}", s.name)).size(TEXT_STATE)).min_size(vec2(250.0, 30.0));
+                    let b = egui::Button::selectable(self.sel_scene == i, RichText::new(format!("{key}   {}", s.name)).size(TEXT_STATE)).min_size(vec2(LIST_W, 30.0));
                     let r = ui.add(b);
                     // The one on air: a red dot (red only means on air).
                     let on_air = info.on_air_scene.as_deref() == Some(s.name.as_str());
