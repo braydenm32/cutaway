@@ -1487,6 +1487,9 @@ impl App {
                     row(ui, format!("{}–{}", first.label(), last.label()), "Show, Sources, Scenes, Sound, Graphics, Record, More");
                 }
                 row(ui, "Esc".into(), "Back to the Show screen (when you're not typing)");
+                for (key, what) in crate::control::shortcuts::editor_keys() {
+                    row(ui, key, what);
+                }
             });
             ui.add_space(6.0);
             ui.label(RichText::new("Change these, or add your own, in More › Remote control › Shortcuts.").size(TEXT_SMALL).color(TEXT_DIM));

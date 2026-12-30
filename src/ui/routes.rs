@@ -128,6 +128,8 @@ pub const ROUTES: &[Route] = &[
     m("edit.frame.fitfill", "Fit in frame or fill frame", &[Mouse]),
     m("edit.frame.zoom", "Zoom", &[Mouse]),
     m("edit.frame.reset", "Reset picture", &[Mouse]),
+    m("edit.frame.measures", "Frame position and size in pixels", &[Mouse]),
+    m("edit.frame.framing", "Use this framing in every scene", &[Mouse]),
     m("edit.scene.name", "Scene name", &[Mouse]),
     m("menu.edit.audio", "Scene audio", &[Mouse]),
     m("menu.edit.cues", "Scene cues", &[Mouse]),
