@@ -883,6 +883,7 @@ impl Engine {
                 backup_space: Default::default(),
                 outputs: playing.clone(),
                 outputs_down: Default::default(),
+                outputs_on: Default::default(),
             };
             let w = watchdog::Watchdog {
                 lineup: lineup.clone(),

@@ -10,7 +10,7 @@ use crate::engine::encode;
 use crate::media::mirror::Drives;
 use crate::platform::audio_play::{OutputWatch, Trouble, TroubleKind};
 use crate::util::human_size;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -638,6 +638,37 @@ pub struct HealthMonitor {
     pub outputs: Outputs,
     /// Those that aren't being heard, as already said in the log.
     pub outputs_down: HashSet<String>,
+    /// Those that follow the system's output, and what they've been on.
+    pub outputs_on: HashMap<String, Followed>,
+}
+
+/// An output that follows the system's: which one it is, the device it was on
+/// first, and the one it's on now.
+pub struct Followed {
+    id: u64,
+    first: String,
+    now: String,
+}
+
+/// What to say when the system's output changed under an output that follows
+/// it. Headphones pulled out can move the sound to the computer's speakers,
+/// near live mics.
+fn moved_news(name: &str, on: (u64, String), was: &mut HashMap<String, Followed>) -> Option<(LogLevel, String)> {
+    let (id, now) = on;
+    let f = was.entry(name.to_string()).or_insert_with(|| Followed { id, first: now.clone(), now: now.clone() });
+    if f.id != id {
+        // (Another device was picked in Settings.)
+        *f = Followed { id, first: now.clone(), now: now.clone() };
+    }
+    if f.now == now {
+        return None;
+    }
+    f.now = now;
+    Some(if f.now == f.first {
+        (LogLevel::Info, format!("{name}: back on {}", f.now))
+    } else {
+        (LogLevel::Warning, format!("{name}: now playing on {}, as the computer's sound output changed. If those are speakers, the mics can hear them. To stay on your headphones, choose them by name in Sound › Other › Headphones & talkback", f.now))
+    })
 }
 
 /// What to say as an output goes or comes back, given what's wrong with it
@@ -695,13 +726,16 @@ impl HealthMonitor {
         // Headphones and the other outputs (each opens again by itself).
         // Two with the same name are taken as one.
         let mut outputs: Vec<(String, Option<Trouble>)> = Vec::new();
+        let mut news = Vec::new();
         for (name, w) in self.outputs.lock_ok().iter() {
+            if let Some((level, text)) = w.followed().and_then(|on| moved_news(name, on, &mut self.outputs_on)) {
+                news.push((level, text, false));
+            }
             match outputs.iter_mut().find(|(n, _)| n == name) {
                 Some((_, t)) => *t = t.take().or_else(|| w.trouble()),
                 None => outputs.push((name.clone(), w.trouble())),
             }
         }
-        let mut news = Vec::new();
         self.outputs_down.retain(|d| outputs.iter().any(|(n, _)| n == d));
         for (name, trouble) in outputs {
             news.extend(output_news(&name, trouble.as_ref(), &mut self.outputs_down));
@@ -953,6 +987,24 @@ mod tests {
         assert!(!output_news("Caller", Some(&t(TroubleKind::Waiting)), &mut down).unwrap().2, "never there: the log only");
         let h = Health { outputs: vec![("Headphones".into(), "Desk phones isn't connected".into())], ..Default::default() };
         assert_eq!(h.problems(), vec!["Headphones: no sound (Desk phones isn't connected)".to_string()]);
+    }
+
+    /// Headphones on "System output" are pulled out and the computer moves the
+    /// sound to its speakers: said once, for the status light. Back again is
+    /// only noted, and picking another device in Settings says nothing.
+    #[test]
+    fn sound_that_moves_to_the_speakers_is_said() {
+        let mut was = HashMap::new();
+        let mut on = |id: u64, device: &str| moved_news("Headphones", (id, device.to_string()), &mut was);
+        assert_eq!(on(1, "USB headset"), None);
+        assert_eq!(on(1, "USB headset"), None);
+        let (level, text) = on(1, "Laptop speakers").unwrap();
+        assert_eq!(level, LogLevel::Warning);
+        assert!(text.starts_with("Headphones: now playing on Laptop speakers, as the computer's sound output changed"), "{text}");
+        assert_eq!(on(1, "Laptop speakers"), None, "once");
+        assert_eq!(on(1, "USB headset"), Some((LogLevel::Info, "Headphones: back on USB headset".into())));
+        assert_eq!(on(2, "Desk phones"), None, "another output, picked in Settings");
+        assert!(on(2, "Laptop speakers").is_some());
     }
 
     /// Health: no false "0 fps" before there's anything to measure, and

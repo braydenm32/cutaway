@@ -303,7 +303,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         // ---- Sound › Mixer, and Headphones & talkback
         (Mixing, "Limiter") => "Catches peaks, so the recording and stream mixes never clip. The ceiling is the loudest they can get; −1 dB is a safe choice.",
         (Mixing, "Stream loudness") => "Levels the stream mix slowly toward this loudness. YouTube, Spotify and most platforms play everything at about −14 LUFS, so this gets you there without riding faders. It works slowly (no pumping), and the recording stays as mixed.",
-        (Mixing, "Output") => "The device your headphones are on. If it's unplugged, the status light says so, and the sound comes back when it does. You hear the mix in sync with the program picture, a few frames behind live. It's this computer's setting: switching shows leaves it as it is.",
+        (Mixing, "Output") => "The device your headphones are on. Choose it by name if there are mics in the room: if it's unplugged, the status light says so, and the sound comes back when it does. System output follows the computer instead, so unplugging headphones can move the sound to its speakers (the status light says it moved). You hear the mix in sync with the program picture, a few frames behind live. It's this computer's setting: switching shows leaves it as it is.",
         (Mixing, "Listen to") => "What you hear: the recording mix, the stream mix, or one input on its own. The 🎧 buttons on the Show screen's audio strips solo an input quickly too (until an output is chosen here, they open this page instead).",
         (Mixing, "Volume") => "Headphone level only; no mix changes.",
         (Mixing, "Ducking") => "Turns music, pads and ambience down while people talk, and back up in the pauses. Tick which inputs go down; everything else counts as voices.",
@@ -317,7 +317,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Mixing, "While talking back") => "Turns the rest down in those outputs while you talk, so you're heard.",
         (Mixing, "Guests hear it") => "Remote guests hear your talkback too.",
         (Mixing, "Name") => "What this output is called.",
-        (Mixing, "Device") => "The audio device this output plays from.",
+        (Mixing, "Device") => "The audio device this output plays from. Choose headphones by name: System output follows the computer, so unplugging them can move the sound to its speakers, near the mics.",
         (Mixing, "Channels") => "Which pair of the device's outputs it uses, and its volume.",
         (Mixing, "Mix") => "Which mix it starts from: the recording mix or the stream mix.",
         (Mixing, "Leave out") => "Inputs taken out of this output. For a caller, leave out their own voice (a mix-minus) so they don't hear themselves echo.",

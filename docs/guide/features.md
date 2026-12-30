@@ -628,13 +628,16 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   break scene that mutes the mics and brings up the music), in sync with the
   picture (Edit layout → Audio).
 - **Headphones:** listen to either mix, or solo any input, on any output
-  device, in sync with the program picture, however long the show. If they're
-  unplugged or switched off, the status light says so, and the sound comes back
-  by itself when they do. **System output** follows the computer when you pick
-  another output there.
+  device, in sync with the program picture, however long the show. Choose them
+  by name if there are mics in the room: if they're then unplugged or switched
+  off, the status light says so, and the sound comes back by itself when they
+  do. **System output** follows the computer instead, so unplugging headphones
+  can move the sound to the computer's speakers, where the mics hear it. The
+  status light says when it has moved.
 - **More outputs and mix-minus:** feed presenters' headphones, or a caller
   on a phone hybrid or video call a mix with their own voice left out, on
-  any output channels. They come back by themselves too.
+  any output channels. They come back by themselves too, and are best chosen
+  by name for the same reason.
 - **Talkback:** hold **TALK** (or `B`, or a Stream Deck key) and your mic
   goes to the presenters' headphones, and to remote guests if you tick that
   (it's off to start with), while the rest is dipped. Use a mic of its own for

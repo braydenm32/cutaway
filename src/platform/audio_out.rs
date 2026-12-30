@@ -39,16 +39,16 @@ pub fn list_output_devices() -> Vec<DeviceInfo> {
 }
 
 /// Find a device by name ("" or "default" = the system output); names
-/// match like inputs ("ASIO: …" for ASIO drivers), or partly. `asio`: look
+/// match like inputs ("ASIO: …" for ASIO drivers), or partly (see
+/// `audio_play::will_do`; `had`: the one that was open). `asio`: look
 /// at the ASIO drivers too (that loads each one in turn, which isn't for
 /// doing over and over while something is unplugged).
-fn find_device(wanted: &str, asio: bool) -> Result<(cpal::Device, String)> {
+fn find_device(wanted: &str, had: Option<&str>, asio: bool) -> Result<(cpal::Device, String)> {
     if wanted.is_empty() || wanted.eq_ignore_ascii_case("default") {
         let d = cpal::default_host().default_output_device().ok_or_else(|| anyhow!("there's no default audio output"))?;
         let n = device_name(&d);
         return Ok((d, n));
     }
-    let lower = wanted.to_lowercase();
     let mut partial = None;
     for (host, prefix, _) in hosts() {
         if !prefix.is_empty() && !asio {
@@ -57,11 +57,10 @@ fn find_device(wanted: &str, asio: bool) -> Result<(cpal::Device, String)> {
         let Ok(devices) = host.output_devices() else { continue };
         for d in devices {
             let name = format!("{prefix}{}", device_name(&d));
-            if name == wanted {
-                return Ok((d, name));
-            }
-            if partial.is_none() && name.to_lowercase().contains(&lower) {
-                partial = Some((d, name));
+            match audio_play::will_do(&name, wanted, had) {
+                Some(true) => return Ok((d, name)),
+                Some(false) if partial.is_none() => partial = Some((d, name)),
+                _ => {}
             }
         }
     }
@@ -112,8 +111,8 @@ where
 }
 
 /// Opens `wanted` and starts it filling its buffers with `fill`.
-fn open_device(wanted: &str, asio: bool, mut fill: Fill, pulse: Arc<Pulse>) -> Result<Opened> {
-    let (device, name) = find_device(wanted, asio)?;
+fn open_device(wanted: &str, had: Option<&str>, asio: bool, mut fill: Fill, pulse: Arc<Pulse>) -> Result<Opened> {
+    let (device, name) = find_device(wanted, had, asio)?;
     let base = device.default_output_config()?;
     let rate = base.sample_rate();
     // Every channel the device has, so any pair can be fed.
@@ -133,13 +132,13 @@ fn open_device(wanted: &str, asio: bool, mut fill: Fill, pulse: Arc<Pulse>) -> R
         move |data: &mut [f32]| fill(data, ch),
         move |e: cpal::Error| {
             eprintln!("audio output: {e}");
-            // Gone, or it has to be opened again (its rate changed, or on
-            // Windows the system's default did). cpal says other things here
-            // too that don't stop it (a glitch; on a Mac, the default having
-            // changed, which it follows by itself). Anything else that did
-            // stop it shows as the device not taking any more sound.
+            // Gone, or it has to be opened again (its rate changed, or the
+            // system's default did: a Mac follows that by itself, but at the
+            // old device's rate and channels). cpal says other things here
+            // too that don't stop it (a glitch). Anything else that did stop
+            // it shows as the device not taking any more sound.
             use cpal::ErrorKind as K;
-            if matches!(e.kind(), K::DeviceNotAvailable | K::StreamInvalidated | K::HostUnavailable) {
+            if matches!(e.kind(), K::DeviceNotAvailable | K::DeviceChanged | K::StreamInvalidated | K::HostUnavailable) {
                 pulse.lose(e.to_string());
             }
         },
@@ -158,8 +157,12 @@ pub fn open_audio_output(name: &str, channels: (u32, u32), rx: Receiver<AudioBlo
         // The ASIO drivers are looked at the first time, and again only for
         // a device that's one of them.
         let mut asio = true;
+        let mut had: Option<String> = None;
         Box::new(move |fill, pulse| {
-            let opened = open_device(&wanted, asio, fill, pulse);
+            let opened = open_device(&wanted, had.as_deref(), asio, fill, pulse);
+            if let Ok(o) = &opened {
+                had = Some(o.name.clone());
+            }
             asio = wanted.to_lowercase().starts_with("asio:") || opened.as_ref().is_ok_and(|o| o.name.starts_with("ASIO: "));
             opened
         })
