@@ -1411,7 +1411,7 @@ fn ptz_editor(ui: &mut egui::Ui, p: &mut crate::config::PtzConfig, is_virtual: b
         }
         if is_virtual || p.control != PtzControl::None {
             label(ui, "Speed");
-            ui.add(egui::Slider::new(&mut p.speed, 0.1..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+            ui.add(percent(&mut p.speed, 0.1..=1.0, ""));
             ui.end_row();
             label(ui, "Mounted upside down");
             ui.horizontal(|ui| {
@@ -1674,20 +1674,20 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
         ui.checkbox(&mut l.mirror, "flip left to right");
         ui.end_row();
         label(ui, "Brightness");
-        ui.add(egui::Slider::new(&mut l.brightness, -0.5..=0.5).custom_formatter(|v, _| format!("{:+.0}", v * 100.0)));
+        ui.add(plus_minus(&mut l.brightness, -0.5..=0.5));
         ui.end_row();
         label(ui, "Contrast");
-        ui.add(egui::Slider::new(&mut l.contrast, 0.5..=1.5).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+        ui.add(percent(&mut l.contrast, 0.5..=1.5, ""));
         ui.end_row();
         label(ui, "Saturation");
-        ui.add(egui::Slider::new(&mut l.saturation, 0.0..=2.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+        ui.add(percent(&mut l.saturation, 0.0..=2.0, ""));
         ui.end_row();
         label(ui, "Warmth");
-        ui.add(egui::Slider::new(&mut l.warmth, -1.0..=1.0).custom_formatter(|v, _| format!("{:+.0}", v * 100.0)))
+        ui.add(plus_minus(&mut l.warmth, -1.0..=1.0))
             .on_hover_text("Left is cooler (bluer), right is warmer (more orange). Check cameras says how much, to match another camera.");
         ui.end_row();
         label(ui, "Tint");
-        ui.add(egui::Slider::new(&mut l.tint, -1.0..=1.0).custom_formatter(|v, _| format!("{:+.0}", v * 100.0)))
+        ui.add(plus_minus(&mut l.tint, -1.0..=1.0))
             .on_hover_text("Left is greener, right is pinker.");
         ui.end_row();
         label(ui, "Colour look file");
@@ -1712,7 +1712,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
                 }
                 match &lut_check.as_ref().unwrap().1 {
                     Ok(what) => {
-                        ui.add(egui::Slider::new(&mut l.lut_strength, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).text("strength"));
+                        ui.add(percent(&mut l.lut_strength, 0.0..=1.0, "").text("strength"));
                         hint(ui, what);
                     }
                     Err(e) => {
@@ -1744,7 +1744,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
                 });
                 match l.background {
                     crate::config::BackgroundMode::Blur => {
-                        ui.add(egui::Slider::new(&mut l.background_blur, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).text("blur"));
+                        ui.add(percent(&mut l.background_blur, 0.0..=1.0, "").text("blur"));
                     }
                     crate::config::BackgroundMode::Replace => {
                         ui.horizontal(|ui| {
@@ -1805,13 +1805,13 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
             });
             ui.end_row();
             label(ui, "Amount");
-            ui.add(egui::Slider::new(&mut l.key_similarity, 0.05..=0.9));
+            ui.add(fine_percent(&mut l.key_similarity, 0.05..=0.9));
             ui.end_row();
             label(ui, "Edge softness");
-            ui.add(egui::Slider::new(&mut l.key_smoothness, 0.0..=0.5));
+            ui.add(fine_percent(&mut l.key_smoothness, 0.0..=0.5));
             ui.end_row();
             label(ui, "Spill removal");
-            ui.add(egui::Slider::new(&mut l.key_spill, 0.0..=1.0));
+            ui.add(fine_percent(&mut l.key_spill, 0.0..=1.0));
             ui.end_row();
         }
     });

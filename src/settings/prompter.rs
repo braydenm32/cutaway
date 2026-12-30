@@ -34,7 +34,7 @@ impl SettingsUi {
             ui.add(egui::Slider::new(&mut p.words_per_minute, 60.0..=260.0).step_by(5.0).suffix(" words a minute"));
             ui.end_row();
             label(ui, "Text size");
-            ui.add(egui::Slider::new(&mut p.text_size, 0.03..=0.15).custom_formatter(|v, _| format!("{:.0}% of the screen's height", v * 100.0)));
+            ui.add(percent(&mut p.text_size, 0.03..=0.15, " of the screen's height"));
             ui.end_row();
             label(ui, "Mirror");
             ui.checkbox(&mut p.mirror, "flip left to right");

@@ -1233,7 +1233,7 @@ impl SettingsUi {
         title(ui, "General", "Times of day, the size of the window, how sharp its monitors are, and updates.");
         egui::Grid::new("general").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Interface size");
-            ui.add(egui::Slider::new(&mut self.draft.ui.scale, 0.75..=2.0).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+            ui.add(percent(&mut self.draft.ui.scale, 0.75..=2.0, "").step_by(0.05));
             ui.end_row();
             // How the app's own monitors are drawn (saved with the show's
             // program settings, as before; they wait for Apply, as there).
@@ -1566,7 +1566,7 @@ impl SettingsUi {
             });
             ui.end_row();
             label(ui, "Drop shadow");
-            ui.add(egui::Slider::new(&mut st.shadow, 0.0..=1.0));
+            ui.add(fine_percent(&mut st.shadow, 0.0..=1.0));
             ui.end_row();
         });
     }
@@ -2391,6 +2391,44 @@ pub(super) fn row_text(ui: &egui::Ui, text: RichText, width: f32) -> Arc<egui::G
     egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), width - ui.spacing().button_padding.x * 2.0, egui::TextStyle::Button)
 }
 
+/// A slider for a share (0.4) shown as a percentage by `show` (given 40).
+/// Its box reads what's typed the same way, so typing 40 means 40%.
+fn shown_as_percent<'a, N: egui::emath::Numeric>(value: &'a mut N, range: std::ops::RangeInclusive<N>, show: impl Fn(f64) -> String + 'a) -> egui::Slider<'a> {
+    let now = value.to_f64();
+    // (Clicking in the box and out again reads its text too: untouched, it
+    // means the value as it is, not the rounded one it shows.)
+    let untouched = show(now * 100.0);
+    egui::Slider::new(value, range)
+        .custom_formatter(move |v, _| show(v * 100.0))
+        .custom_parser(move |text| if text == untouched { Some(now) } else { typed_percent(text) })
+}
+
+/// What's typed in a percentage's box, as a share: "40", "40%" and "40% of
+/// the picture" are all 0.4.
+fn typed_percent(text: &str) -> Option<f64> {
+    let number: String = text.chars().filter(|c| !c.is_whitespace()).map(|c| if c == '\u{2212}' { '-' } else { c }).take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')).collect();
+    number.parse::<f64>().ok().map(|v| v / 100.0)
+}
+
+/// A share as a whole percentage, with `after` following it: "40%", or "40%
+/// of the picture".
+pub(super) fn percent<'a, N: egui::emath::Numeric>(value: &'a mut N, range: std::ops::RangeInclusive<N>, after: &'a str) -> egui::Slider<'a> {
+    shown_as_percent(value, range, move |v| format!("{v:.0}%{after}"))
+}
+
+/// The same for places and amounts set finely: "40%", or "12.5%".
+pub(super) fn fine_percent<'a, N: egui::emath::Numeric>(value: &'a mut N, range: std::ops::RangeInclusive<N>) -> egui::Slider<'a> {
+    shown_as_percent(value, range, |v| {
+        let v = (v * 10.0).round() / 10.0;
+        format!("{v}%")
+    })
+}
+
+/// A share either side of none: "+20", "-20".
+pub(super) fn plus_minus<'a, N: egui::emath::Numeric>(value: &'a mut N, range: std::ops::RangeInclusive<N>) -> egui::Slider<'a> {
+    shown_as_percent(value, range, |v| format!("{v:+.0}"))
+}
+
 /// A part of a page that folds away, with how it's set when folded.
 pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, name: &str, state: &str, open: bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
     let mut job = egui::text::LayoutJob::default();
@@ -3201,6 +3239,67 @@ mod tests {
             graphics_now: Vec::new(),
             rotations_now: Vec::new(),
         }
+    }
+
+    /// Runs `body` in a page `width` wide until its tables have settled;
+    /// gives what the last pass gave.
+    fn drawn<R>(ctx: &egui::Context, width: f32, events: Vec<egui::Event>, mut body: impl FnMut(&mut egui::Ui) -> R) -> R {
+        let mut out = None;
+        let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 4000.0))), events, ..Default::default() };
+        for _ in 0..4 {
+            let mut o = ctx.run_ui(std::mem::take(&mut input), |ui| out = Some(body(ui)));
+            o.textures_delta.clear();
+            input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 4000.0)));
+        }
+        out.unwrap()
+    }
+
+    /// Clicks `at`, types `text` over what's there and presses Enter.
+    fn type_over(ctx: &egui::Context, at: egui::Pos2, text: &str, mut body: impl FnMut(&mut egui::Ui)) {
+        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let enter = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        drawn(ctx, 900.0, vec![egui::Event::PointerMoved(at)], &mut body);
+        drawn(ctx, 900.0, vec![click(true)], &mut body);
+        drawn(ctx, 900.0, vec![click(false)], &mut body);
+        if !text.is_empty() {
+            drawn(ctx, 900.0, vec![egui::Event::Text(text.into())], &mut body);
+        }
+        drawn(ctx, 900.0, vec![enter(true), enter(false)], &mut body);
+    }
+
+    /// A percentage's box takes a percentage: 40 is 40%, not the most there
+    /// is (it used to be read as 40 times the whole picture, on air).
+    #[test]
+    fn typing_40_in_a_percentage_box_means_40_percent() {
+        for (text, want) in [("40", 0.4), ("40%", 0.4), ("12.5", 0.125), ("40% of the picture", 0.4), ("7 %", 0.07), ("400", 1.0), ("0.4", 0.02), ("nothing", 0.11), ("", 0.11)] {
+            let ctx = egui::Context::default();
+            let mut v = 0.11_f32;
+            let r = drawn(&ctx, 900.0, vec![], |ui| ui.add(percent(&mut v, 0.02..=1.0, " of the picture")).rect);
+            type_over(&ctx, r.right_center() - vec2(12.0, 0.0), text, |ui| {
+                ui.add(percent(&mut v, 0.02..=1.0, " of the picture"));
+            });
+            assert!((v - want).abs() < 1e-6, "typed {text:?}: {v}, not {want}");
+        }
+        for (text, want) in [("20", 0.2), ("+20", 0.2), ("-20", -0.2), ("\u{2212}20", -0.2)] {
+            assert_eq!(typed_percent(text), Some(want), "{text}");
+        }
+        assert_eq!(typed_percent("never"), None);
+    }
+
+    /// Clicking in the box and out again leaves the value alone, though the
+    /// box shows it rounded (captions at 3.5% show as 4%).
+    #[test]
+    fn looking_at_a_percentage_doesnt_round_it() {
+        let ctx = egui::Context::default();
+        let mut v = 0.035_f32;
+        let r = drawn(&ctx, 900.0, vec![], |ui| ui.add(percent(&mut v, 0.025..=0.08, " of the height")).rect);
+        type_over(&ctx, r.right_center() - vec2(12.0, 0.0), "", |ui| {
+            ui.add(percent(&mut v, 0.025..=0.08, " of the height"));
+        });
+        assert_eq!(v, 0.035);
+        // The finer ones say so.
+        let shown = |v: f32| format!("{}%", (v as f64 * 1000.0).round() / 10.0);
+        assert_eq!((shown(0.85), shown(0.125), shown(1.0)), ("85%".into(), "12.5%".into(), "100%".into()));
     }
 
     /// Apply hands over the settings it was opened on with the edit, so the

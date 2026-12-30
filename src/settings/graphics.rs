@@ -534,8 +534,8 @@ impl SettingsUi {
             }
             label(ui, "Position");
             ui.horizontal(|ui| {
-                ui.add(egui::Slider::new(&mut g.x, 0.0..=1.0).text("across"));
-                ui.add(egui::Slider::new(&mut g.y, 0.0..=1.0).text("down"));
+                ui.add(fine_percent(&mut g.x, 0.0..=1.0).text("across"));
+                ui.add(fine_percent(&mut g.y, 0.0..=1.0).text("down"));
             });
             ui.end_row();
             label(ui, "Corner");
@@ -553,10 +553,10 @@ impl SettingsUi {
             label(ui, "Width");
             // (A bold banner is the picture's width.)
             let banner = g.kind == GraphicKind::Title && g.look == TitleLook::BoldBanner;
-            ui.add_enabled(!banner, egui::Slider::new(&mut g.width, 0.02..=1.0).custom_formatter(|v, _| format!("{:.0}% of the picture", v * 100.0))).on_disabled_hover_text("A bold banner goes right across the picture");
+            ui.add_enabled(!banner, percent(&mut g.width, 0.02..=1.0, " of the picture")).on_disabled_hover_text("A bold banner goes right across the picture");
             ui.end_row();
             label(ui, "Opacity");
-            ui.add(egui::Slider::new(&mut g.opacity, 0.05..=1.0));
+            ui.add(fine_percent(&mut g.opacity, 0.05..=1.0));
             ui.end_row();
             label(ui, "Comes on");
             ui.horizontal(|ui| {
@@ -833,7 +833,7 @@ fn text_style(ui: &mut egui::Ui, g: &mut Graphic, show: &ShowColors, here: bool)
                 }
             });
         }
-        ui.add(egui::Slider::new(&mut g.box_opacity, 0.0..=1.0).text("box opacity"));
+        ui.add(fine_percent(&mut g.box_opacity, 0.0..=1.0).text("box opacity"));
     });
     ui.end_row();
     label(ui, "Font");

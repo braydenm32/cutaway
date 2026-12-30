@@ -34,12 +34,12 @@ impl SettingsUi {
         egui::Grid::new("comment_style").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Position");
             ui.horizontal(|ui| {
-                ui.add(egui::Slider::new(&mut c.x, 0.0..=1.0).text("across"));
-                ui.add(egui::Slider::new(&mut c.y, 0.0..=1.0).text("down"));
+                ui.add(fine_percent(&mut c.x, 0.0..=1.0).text("across"));
+                ui.add(fine_percent(&mut c.y, 0.0..=1.0).text("down"));
             });
             ui.end_row();
             label(ui, "Width");
-            ui.add(egui::Slider::new(&mut c.width, 0.15..=0.9).custom_formatter(|v, _| format!("{:.0}% of the picture", v * 100.0)));
+            ui.add(percent(&mut c.width, 0.15..=0.9, " of the picture"));
             ui.end_row();
             label(ui, "Colours");
             ui.horizontal(|ui| {
@@ -50,7 +50,7 @@ impl SettingsUi {
                     }
                     ui.label(txt);
                 }
-                ui.add(egui::Slider::new(&mut c.box_opacity, 0.0..=1.0).text("box opacity"));
+                ui.add(fine_percent(&mut c.box_opacity, 0.0..=1.0).text("box opacity"));
             });
             ui.end_row();
             label(ui, "Fade");

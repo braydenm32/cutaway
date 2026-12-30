@@ -173,7 +173,7 @@ impl SettingsUi {
                 ui.add(egui::Slider::new(&mut r.seconds, 2.0..=30.0).step_by(1.0).suffix(" s"));
                 ui.end_row();
                 label(ui, "Slow motion");
-                ui.add(egui::Slider::new(&mut r.slow_speed, 0.25..=0.75).step_by(0.05).custom_formatter(|v, _| format!("{:.0}% speed", v * 100.0)));
+                ui.add(percent(&mut r.slow_speed, 0.25..=0.75, " speed").step_by(0.05));
                 ui.end_row();
                 label(ui, "Plays back");
                 let shown = match crate::control::ReplayAngle::parse(&r.angle) {
