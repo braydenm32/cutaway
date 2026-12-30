@@ -198,6 +198,8 @@ pub struct SyrinButton {
     pub id: u64,
     /// Its soundset (for display).
     pub soundset: String,
+    /// A sound that plays once and stops by itself: every press plays it.
+    pub oneshot: bool,
 }
 
 

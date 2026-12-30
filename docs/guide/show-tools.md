@@ -88,7 +88,10 @@
 - **Syrinscape:** **Sound › Other ▾ › Syrinscape:** paste your Syrinscape key (the auth
   token from syrinscape.com/account/auth-token), press **Test**, then **Load my
   soundsets** and **＋ Add** the moods and sounds you want as buttons (or
-  paste a remote-control link). Keep the Syrinscape Online player open. To
+  paste a remote-control link). A sound that goes on is stopped by a second
+  press; one that plays once (a one-shot, like a thunderclap) plays at every
+  press. If an older button, or one from a link, still stops at the second
+  press, choose its soundset once in the list there. Keep the Syrinscape Online player open. To
   hear it in Cutaway, add an audio input set to **Sound from an app** → your
   browser or the Syrinscape app (on a Mac, allow Screen Recording when
   asked), or route the player to a virtual cable. ▶ beside a button plays

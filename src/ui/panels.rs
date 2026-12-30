@@ -565,6 +565,7 @@ impl App {
                     };
                     let what = match b.kind {
                         SyrinKind::Mood => "mood",
+                        SyrinKind::Element if b.oneshot => "sound (plays once at every press)",
                         SyrinKind::Element => "sound (press again to stop)",
                         SyrinKind::StopAll => "stops everything",
                     };

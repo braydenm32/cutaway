@@ -190,7 +190,7 @@ impl SettingsUi {
             for (i, b) in self.draft.syrinscape.buttons.iter_mut().enumerate() {
                 let playing = match b.kind {
                     SyrinKind::Mood => now.mood == Some(b.id),
-                    SyrinKind::Element => now.elements.contains(&b.id),
+                    SyrinKind::Element => now.elements.contains(&b.id) && !b.oneshot,
                     SyrinKind::StopAll => false,
                 };
                 let (text, tip) = match (b.kind, playing) {
@@ -211,6 +211,7 @@ impl SettingsUi {
                 ui.add_sized([170.0, 22.0], egui::TextEdit::singleline(&mut b.name));
                 let what = match b.kind {
                     SyrinKind::Mood => format!("mood {}", b.id),
+                    SyrinKind::Element if b.oneshot => format!("one-shot {}", b.id),
                     SyrinKind::Element => format!("sound {}", b.id),
                     SyrinKind::StopAll => "stop everything".into(),
                 };
@@ -242,14 +243,14 @@ impl SettingsUi {
                     SyrinKind::Element => format!("Sound {id}"),
                     SyrinKind::StopAll => "Stop".into(),
                 };
-                self.draft.syrinscape.buttons.push(SyrinButton { name, kind, id, soundset: String::new() });
+                self.draft.syrinscape.buttons.push(SyrinButton { name, kind, id, soundset: String::new(), ..Default::default() });
                 self.syrin_link.clear();
             }
             if ui.button("＋ Stop everything").clicked() {
-                self.draft.syrinscape.buttons.push(SyrinButton { name: "Stop".into(), kind: SyrinKind::StopAll, id: 0, soundset: String::new() });
+                self.draft.syrinscape.buttons.push(SyrinButton { name: "Stop".into(), kind: SyrinKind::StopAll, id: 0, soundset: String::new(), ..Default::default() });
             }
         });
-        hint(ui, "In the Online Player, a mood or sound's menu has \"Copy remote control links\"; paste one here.");
+        hint(ui, "In the Online Player, a mood or sound's menu has \"Copy remote control links\"; paste one here. A sound that plays once (a one-shot) plays at every press: for a button added from a link, or in an older Cutaway, choose its soundset below once so Cutaway knows.");
         if let Some(c) = run {
             self.pending = Some(SettingsAction::Run(Action::Syrinscape(c)));
         }
@@ -294,6 +295,11 @@ impl SettingsUi {
                         ui.label(RichText::new(format!("⚠ {e}")).color(AMBER()));
                     }
                     Ok(items) => {
+                        // (Buttons added before Cutaway kept which sounds
+                        // play once.)
+                        for b in self.draft.syrinscape.buttons.iter_mut().filter(|b| b.kind == SyrinKind::Element && !b.oneshot) {
+                            b.oneshot = items.iter().any(|i| i.id == b.id && i.is_oneshot());
+                        }
                         let have: Vec<(SyrinKind, u64)> = self.draft.syrinscape.buttons.iter().map(|b| (b.kind, b.id)).collect();
                         egui::ScrollArea::vertical().id_salt("syrin_items").max_height(260.0).show(ui, |ui| {
                             egui::Grid::new("items").num_columns(3).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
@@ -303,7 +309,7 @@ impl SettingsUi {
                                     ui.label(&it.name);
                                     let added = have.contains(&(it.kind, it.id));
                                     if ui.add_enabled(!added, egui::Button::new(if added { "added" } else { "＋ Add" }).small()).clicked() {
-                                        self.draft.syrinscape.buttons.push(SyrinButton { name: it.name.clone(), kind: it.kind, id: it.id, soundset: set_name.clone() });
+                                        self.draft.syrinscape.buttons.push(SyrinButton { name: it.name.clone(), kind: it.kind, id: it.id, soundset: set_name.clone(), oneshot: it.is_oneshot() });
                                     }
                                     ui.end_row();
                                 }

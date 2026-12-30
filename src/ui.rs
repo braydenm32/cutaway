@@ -961,6 +961,7 @@ impl App {
     /// restarts what changed).
     fn apply_services(&mut self) {
         self.syrinscape.set_token(&self.cfg.syrinscape.token);
+        self.syrinscape.set_buttons(&self.cfg.syrinscape.buttons);
         crate::engine::guests::hub().apply(&self.cfg, self.waker.clone());
         self.apply_chat();
     }
