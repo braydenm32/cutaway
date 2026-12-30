@@ -237,9 +237,13 @@ fn fs_trans(in: VsOut) -> @location(0) vec4<f32> {
         }
         return vec4<f32>(textureSampleLevel(tex_b, samp, shifted + dir, 0.0).rgb, 1.0);
     }
-    // Dip: fade to a colour, then up on the new scene.
     let a = textureSampleLevel(tex_a, samp, uv, 0.0).rgb;
     let b = textureSampleLevel(tex_b, samp, uv, 0.0).rgb;
+    if (kind == 5) {
+        // Mix: the old scene becomes the new one.
+        return vec4<f32>(mix(a, b, e), 1.0);
+    }
+    // Dip: fade to a colour, then up on the new scene.
     if (e < 0.5) {
         return vec4<f32>(mix(a, u.dip.rgb, e * 2.0), 1.0);
     }

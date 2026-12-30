@@ -2667,6 +2667,67 @@ mod tests {
         e.shutdown();
     }
 
+    /// Every step of a Mix between two full-screen cameras of the same grey
+    /// is that grey: nothing of the background shows through.
+    #[test]
+    fn a_mix_between_two_cameras_never_dips() {
+        use crate::scene::PadState;
+        let _gpu = compositor::test_gpu_turn();
+        let settings = compositor::CompositorSettings { canvas: (320, 180), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let Ok(mut c) = Compositor::new(&settings) else {
+            eprintln!("skipping: no GPU here");
+            return;
+        };
+        let grey = |w: u32, y: u8| VideoFrame::new_nv12(w, 36, 0, vec![y; (w * 36) as usize], vec![128; (w * 18) as usize], 1);
+        let aspects = vec![16.0 / 9.0, 16.0 / 9.0, 4.0 / 3.0];
+        for (i, w) in [64u32, 64, 48].into_iter().enumerate() {
+            c.add_source(w, 36);
+            c.upload(i, &grey(w, 180));
+        }
+        let p = crate::scene::presets(&["Cam 1".to_string(), "Cam 2".to_string(), "Old camera".to_string()]);
+        let mut draw = |l: &switcher::Layout, x: usize, y: usize| {
+            let r = c.render(l, None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+            r.program.unwrap().pixels.with_planes(|pl| pl.y[y * pl.y_stride + x] as i32)
+        };
+        let sw = Switcher::new((320, 180), aspects.clone(), p[0].clone());
+        sw.take(p[1].clone(), TransitionMode::Mix, 1000);
+        let started = Instant::now();
+        let mut seen = Vec::new();
+        while started.elapsed() < Duration::from_millis(1100) {
+            let l = sw.layout();
+            seen.push((started.elapsed().as_millis(), draw(&l, 160, 90)));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        println!("a Mix between two greys, (ms, brightness): {seen:?}");
+        assert!(seen.iter().all(|(_, y)| (y - 180).abs() <= 2), "{seen:?}");
+        // To a picture with bars at its sides: the old one has gone from the
+        // bars by the end, rather than staying solid and vanishing.
+        let shown = |s: &crate::scene::Scene| -> Vec<PadState> { crate::scene::compose(None, s, 1.0, (320, 180), &aspects) };
+        let at = |t: f32| switcher::Layout::Two { from: shown(&p[0]), to: shown(&p[2]), mode: TransitionMode::Mix, t, direction: [1.0, 0.0], dip: [1.0; 3] };
+        let (half, end) = (draw(&at(0.5), 4, 90), draw(&at(0.99), 4, 90));
+        assert!((half - 98).abs() <= 3 && end <= 20, "in the bars: {half} halfway, {end} at the end");
+        // An inset, on air already or leaving, is there from the first frame to the last.
+        let mut pip = p[1].clone();
+        pip.layers.push(crate::scene::Layer::at(0, 0.70, 0.68, 0.27, 0.27));
+        for (from, to, what) in [(&p[0], &pip, "becoming the inset"), (&pip, &p[1], "the inset leaving")] {
+            for (i, y) in [(0, 180), (1, 60)] {
+                c.upload(i, &VideoFrame::new_nv12(64, 36, 0, vec![y; 64 * 36], vec![128; 64 * 18], 2));
+            }
+            let mut inset = |t: f32| {
+                let l = switcher::Layout::One(crate::scene::compose(Some(from), to, t, (320, 180), &aspects));
+                let r = c.render(&l, None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+                r.program.unwrap().pixels.with_planes(|pl| pl.y[146 * pl.y_stride + 267] as i32)
+            };
+            let v: Vec<i32> = [0.02, 0.25, 0.5, 0.75, 0.98].map(&mut inset).to_vec();
+            println!("{what}, brightness where it is: {v:?}");
+            if what == "becoming the inset" {
+                assert!(v.iter().all(|y| (y - 180).abs() <= 3), "{what}: {v:?}");
+            } else {
+                assert!((v[0] - 180).abs() <= 3 && v[2] > 100 && v[2] < 140 && v[4] < 65, "{what}: {v:?}");
+            }
+        }
+    }
+
     }
 
     fn tiny() -> Frame {

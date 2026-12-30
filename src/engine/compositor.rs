@@ -1483,6 +1483,7 @@ impl Compositor {
                 let kind = match mode {
                     TransitionMode::Wipe => 2.0,
                     TransitionMode::Push => 3.0,
+                    TransitionMode::Mix | TransitionMode::Cut => 5.0,
                     _ => 4.0,
                 };
                 let q = Quad { trans: [kind, *t, direction[0], direction[1]], dip: [dip[0], dip[1], dip[2], 0.0], ..Quad::full(1.0, 1.0, [0.0, 0.0]) };
