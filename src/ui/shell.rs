@@ -549,17 +549,25 @@ impl App {
         let pad = ui.spacing().button_padding.x * 2.0 + ui.spacing().item_spacing.x;
         let width_of = |ui: &egui::Ui, text: &str| ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x + pad;
         let more_w = width_of(ui, "Other ▾") + 12.0;
-        let mut room = ui.available_width() - more_w;
-        let mut shown = Vec::new();
-        let mut under_more = Vec::new();
-        for (i, tab) in area.tabs.iter().enumerate() {
-            let w = width_of(ui, tab.label);
-            if !tab.more && w <= room && under_more.is_empty() {
-                room -= w;
-                shown.push(i);
-            } else {
-                under_more.push(i);
+        let bar = ui.available_width();
+        let widths: Vec<f32> = area.tabs.iter().map(|tab| width_of(ui, tab.label)).collect();
+        let split = |more_w: f32| {
+            let mut room = bar - more_w;
+            let (mut shown, mut under_more) = (Vec::new(), Vec::new());
+            for (i, tab) in area.tabs.iter().enumerate() {
+                if !tab.more && widths[i] <= room && under_more.is_empty() {
+                    room -= widths[i];
+                    shown.push(i);
+                } else {
+                    under_more.push(i);
+                }
             }
+            (shown, under_more)
+        };
+        let (mut shown, mut under_more) = split(more_w);
+        if under_more.contains(&active) {
+            // The menu's button has the open tab's name on it: leave room for that.
+            (shown, under_more) = split(more_w.max(width_of(ui, &format!("{} ▾", area.tabs[active].label)) + 12.0));
         }
         let mut go = None;
         for &i in &shown {
@@ -576,7 +584,8 @@ impl App {
         if !under_more.is_empty() {
             let current = under_more.contains(&active).then(|| area.tabs[active].label);
             let text = match current {
-                Some(l) => format!("{l} ▾"),
+                // (Cut with … when even the whole row is too short for it.)
+                Some(l) => format!("{} ▾", crate::settings::shorten(ui, l, font.clone(), ui.available_width() - width_of(ui, " ▾"))),
                 None => "Other ▾".to_string(),
             };
             let text = RichText::new(text).size(TEXT_STATE).color(if current.is_some() { Color32::WHITE } else { TEXT_DIM });
