@@ -86,6 +86,15 @@ fn remove_all(settings_dir: Option<&Path>, config_path: Option<&Path>, logs_dir:
         remove(c, keep, &mut problems);
         remove(&c.with_extension("toml.saving"), keep, &mut problems);
         remove(&crate::config::profiles_dir(c), keep, &mut problems);
+        // (And the copies of it kept when it couldn't be opened: they can
+        // have passwords in them.)
+        let kept = format!("{} (couldn't open ", c.file_stem().unwrap_or_default().to_string_lossy());
+        for e in c.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with(&kept) && name.ends_with(").toml") {
+                remove(&e.path(), keep, &mut problems);
+            }
+        }
         if let Some(d) = c.parent() {
             remove(&d.join("uploads.json"), keep, &mut problems);
         }
@@ -145,6 +154,7 @@ mod tests {
         std::fs::write(mine.join("studio.toml"), "x").unwrap();
         std::fs::write(mine.join("notes.txt"), "mine").unwrap();
         std::fs::write(mine.join("uploads.json"), "[]").unwrap();
+        std::fs::write(mine.join("studio (couldn't open 2026-12-30 19-30-00).toml"), "x").unwrap();
         // A folder not named Cutaway is never emptied, even if it's where
         // the settings folder is said to be.
         let odd = d.join("Documents");
@@ -156,7 +166,29 @@ mod tests {
         assert!(!mine.join("profiles").exists());
         assert!(!mine.join("uploads.json").exists());
         assert!(mine.join("notes.txt").exists());
+        assert_eq!(std::fs::read_dir(&mine).unwrap().count(), 1, "the kept copy of the settings goes too");
         assert!(odd.join("letter.txt").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Inputs' passwords go with the rest: from the file, the saved shows and
+    /// the Keychain.
+    #[test]
+    fn inputs_passwords_go_too() {
+        use crate::secrets::tests::{pretend, Mem};
+        let d = temp("inputs");
+        let settings = d.join("Cutaway");
+        let mem = Mem::default();
+        pretend(Some(mem.clone()));
+        let mut cfg = crate::config::Config::default();
+        cfg.sources.push(crate::config::SourceConfig { device: "srt-in:9000?passphrase=ListenSecret1".into(), ..Default::default() });
+        cfg.save(&settings.join("config.toml")).unwrap();
+        crate::control::profiles::save(&settings.join("profiles"), "Friday", &cfg).unwrap();
+        assert!(mem.text.lock().unwrap().as_ref().unwrap().contains("ListenSecret1"));
+        let problems = remove_all(Some(&settings), Some(&settings.join("config.toml")), None, &[], &|| crate::secrets::forget_all());
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(mem.text.lock().unwrap().is_none());
+        assert!(!settings.exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 

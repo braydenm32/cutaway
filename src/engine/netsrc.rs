@@ -54,6 +54,18 @@ pub fn parse_spec(device: &str) -> Option<NetSpec> {
     None
 }
 
+/// The password this input should have but that isn't here (it couldn't be
+/// read, or was left out of an imported file), by its name on the page.
+/// Without it, the input stays closed: opening it would let anyone in.
+pub fn missing_secret(spec: &NetSpec) -> Option<&'static str> {
+    let gone = |p: &Option<String>| p.as_deref().is_some_and(crate::secrets::missing);
+    match spec {
+        NetSpec::SrtListen { passphrase, .. } => gone(passphrase).then_some("passphrase"),
+        NetSpec::SrtCall { url } => gone(&url.split_once('?').and_then(|(_, q)| crate::net::srt::passphrase_in(q))).then_some("passphrase"),
+        NetSpec::RtmpListen { key, .. } => crate::secrets::missing(key).then_some("stream key"),
+    }
+}
+
 pub fn is_network(device: &str) -> bool {
     parse_spec(device).is_some()
 }
@@ -70,6 +82,7 @@ pub fn local_ip() -> Option<String> {
 pub fn sender_address(spec: &NetSpec) -> String {
     let ip = local_ip().unwrap_or_else(|| "<this computer>".into());
     match spec {
+        _ if missing_secret(spec).is_some() => "(once that's typed in above)".into(),
         NetSpec::SrtListen { port, passphrase: None } => format!("srt://{ip}:{port}"),
         NetSpec::SrtListen { port, passphrase: Some(p) } => format!("srt://{ip}:{port}?passphrase={}", crate::net::google::encode(p)),
         NetSpec::SrtCall { url } => url.clone(),
@@ -284,12 +297,16 @@ fn feeder_latency_ms(spec: &NetSpec, buffer_ms: u32) -> u32 {
 pub fn start(cfg: &SourceConfig, slot: Arc<SourceSlot>, hub: Arc<AudioHub>, state: NetStatus) -> Result<(Box<dyn Running>, String)> {
     let spec = parse_spec(&cfg.device).ok_or_else(|| anyhow!("\"{}\" isn't a network input", cfg.device))?;
     let stop = Arc::new(AtomicBool::new(false));
-    let feeder = Feeder::new(&cfg.name, slot, hub, (cfg.width, cfg.height), feeder_latency_ms(&spec, cfg.network_latency_ms), stop.clone());
     let desc = match &spec {
         NetSpec::SrtListen { port, passphrase } => format!("SRT input on port {port}{}", if passphrase.is_some() { " (encrypted)" } else { "" }),
-        NetSpec::SrtCall { url } => format!("SRT from {url}"),
+        NetSpec::SrtCall { url } => format!("SRT from {}", url.split('?').next().unwrap_or(url)),
         NetSpec::RtmpListen { port, .. } => format!("RTMP input on port {port}"),
     };
+    if let Some(what) = missing_secret(&spec) {
+        *state.lock_ok() = NetState { connected: false, detail: format!("nobody can connect until its {what} is typed in again") };
+        return Ok((Box::new(NetRunning { stop, thread: None }), desc));
+    }
+    let feeder = Feeder::new(&cfg.name, slot, hub, (cfg.width, cfg.height), feeder_latency_ms(&spec, cfg.network_latency_ms), stop.clone());
     *state.lock_ok() = NetState { connected: false, detail: "waiting for the sender".into() };
     let s2 = stop.clone();
     let latency = cfg.network_latency_ms;
@@ -338,6 +355,24 @@ mod tests {
         assert!(srt_tokio::options::CallerOptions::with(six, None, Default::default()).is_ok(), "the library takes it");
         assert_eq!(to("srt://10.0.0.4:9000").host, srt_tokio::options::SocketHost::Ipv4("10.0.0.4".parse().unwrap()));
         assert_eq!(to("srt://camera.local:9000").host, srt_tokio::options::SocketHost::Domain("camera.local".into()));
+    }
+
+    /// An input whose password isn't here starts at once, says what it needs,
+    /// and opens nothing; no input's name has its passphrase in it (E6).
+    #[test]
+    fn an_input_missing_its_password_stays_closed_and_holds_nothing_up() {
+        let port = crate::util::free_udp_port();
+        for (device, what) in [(format!("srt-in:{port}?passphrase=@removed"), "passphrase"), (format!("srt://127.0.0.1:{port}?passphrase=@keychain:0123456789ab"), "passphrase"), (format!("rtmp-in:{port}/@removed"), "stream key")] {
+            let cfg = SourceConfig { name: "In".into(), device: device.clone(), ..Default::default() };
+            let state: NetStatus = Default::default();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let s2 = state.clone();
+            std::thread::spawn(move || tx.send(start(&cfg, SourceSlot::new(0, 0, 0), AudioHub::new(), s2)));
+            let (_running, name) = rx.recv_timeout(Duration::from_secs(30)).expect("starting never waits for it").unwrap();
+            assert!(!name.contains('@'), "{name}");
+            assert_eq!(state.lock_ok().detail, format!("nobody can connect until its {what} is typed in again"));
+            assert!(std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok() && std::net::TcpListener::bind(("0.0.0.0", port)).is_ok(), "{device} is open");
+        }
     }
 
     #[test]

@@ -14,6 +14,31 @@ use std::sync::Mutex;
 
 pub const PREFIX: &str = "@keychain:";
 
+/// What stands for a password that was left out of an exported file, inside
+/// the address it belongs to. (An address without one would let anyone in.
+/// It's also too short for an SRT passphrase, so an older Cutaway refuses it.)
+pub const TAKEN_OUT: &str = "@removed";
+
+/// A placeholder still where a key or password should be: its value couldn't
+/// be read, or was left out of the file. It's never used as the value.
+pub fn missing(v: &str) -> bool {
+    let v = v.trim();
+    v.starts_with(PREFIX) || v == TAKEN_OUT
+}
+
+/// The computer's safe place, by the name its owner knows.
+pub fn place() -> &'static str {
+    if cfg!(windows) { "Credential Manager" } else { "Keychain" }
+}
+
+/// A field that belongs to one of a list (a destination, a source). Its
+/// placeholder stays in it when the value can't be read, so it goes where the
+/// field goes: noted by its place in the list, it would end up in another one
+/// once the list changed.
+fn in_a_list(name: &str) -> bool {
+    name.starts_with("streaming.destinations.") || name.starts_with("sources.")
+}
+
 /// Set when a key couldn't go in the safe place and stayed in the settings
 /// file, so the window can say so once (review G13).
 static WRITE_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -83,7 +108,7 @@ impl<S: Store> Vault<S> {
         let Some(map) = self.map() else {
             // The store couldn't be read: a key typed now goes in the file
             // as it is. Say so, rather than let it happen quietly.
-            if fields.iter().any(|(_, v)| !v.trim().is_empty() && !v.starts_with(PREFIX)) {
+            if fields.iter().any(|(_, v)| !v.trim().is_empty() && !missing(v)) {
                 WRITE_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             return;
@@ -91,7 +116,7 @@ impl<S: Store> Vault<S> {
         let mut added = Vec::new();
         let mut ids = Vec::new();
         for (_, v) in fields.iter() {
-            if v.trim().is_empty() || v.starts_with(PREFIX) {
+            if v.trim().is_empty() || missing(v) {
                 ids.push(None);
                 continue;
             }
@@ -127,7 +152,8 @@ impl<S: Store> Vault<S> {
     }
 
     /// Fill in placeholders after the file is read. Returns the ones that
-    /// couldn't be filled (left empty), by field name.
+    /// couldn't be filled (left empty), by field name; one in a list keeps
+    /// its placeholder instead (see `in_a_list`).
     pub fn reveal(&mut self, fields: Vec<(String, &mut String)>) -> Vec<(String, String)> {
         let mut held = Vec::new();
         for (name, v) in fields {
@@ -135,6 +161,7 @@ impl<S: Store> Vault<S> {
             let id = id.trim().to_string();
             match self.map().and_then(|m| m.get(&id)) {
                 Some(real) => *v = real.clone(),
+                None if in_a_list(&name) => {}
                 None => {
                     held.push((name, v.clone()));
                     v.clear();
@@ -493,15 +520,42 @@ mod chunked {
     }
 }
 
-static VAULT: Mutex<Option<Vault<system::System>>> = Mutex::new(None);
+impl Store for Box<dyn Store> {
+    fn read(&self) -> Result<Option<String>, String> {
+        (**self).read()
+    }
+    fn write(&self, text: &str) -> Result<(), String> {
+        (**self).write(text)
+    }
+    fn forget(&self) -> Result<(), String> {
+        (**self).forget()
+    }
+}
 
-fn with<T>(f: impl FnOnce(&mut Vault<system::System>) -> T) -> Option<T> {
+static VAULT: Mutex<Option<Vault<Box<dyn Store>>>> = Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    /// A pretend safe place for this test (see `tests::pretend`).
+    static PRETEND: std::cell::RefCell<Option<Vault<Box<dyn Store>>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn with<T>(f: impl FnOnce(&mut Vault<Box<dyn Store>>) -> T) -> Option<T> {
     // Tests never touch the real Keychain.
+    #[cfg(test)]
+    if PRETEND.with(|p| p.borrow().is_some()) {
+        return PRETEND.with(|p| p.borrow_mut().as_mut().map(f));
+    }
     if cfg!(test) || !system::available() || std::env::var_os("CUTAWAY_KEYS_IN_FILE").is_some() {
         return None;
     }
     let mut v = VAULT.lock().unwrap_or_else(|e| e.into_inner());
-    Some(f(v.get_or_insert_with(|| Vault::new(system::System))))
+    Some(f(v.get_or_insert_with(|| Vault::new(Box::new(system::System)))))
+}
+
+/// Whether there's a safe place to use here at all.
+pub fn in_use() -> bool {
+    with(|_| ()).is_some()
 }
 
 /// See `Vault::hide`.
@@ -523,7 +577,7 @@ pub fn reveal(fields: Vec<(String, &mut String)>) -> Vec<(String, String)> {
     // No store here: a placeholder is never used as a key.
     let mut held = Vec::new();
     for (name, v) in fields.unwrap_or_default() {
-        if v.starts_with(PREFIX) {
+        if v.starts_with(PREFIX) && !in_a_list(&name) {
             held.push((name, std::mem::take(v)));
         }
     }
@@ -572,15 +626,23 @@ pub fn tidy(config_path: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    /// A pretend safe place.
     #[derive(Clone, Default)]
-    struct Mem {
-        text: Arc<Mutex<Option<String>>>,
-        fail_read: bool,
-        fail_write: Arc<Mutex<bool>>,
+    pub struct Mem {
+        pub text: Arc<Mutex<Option<String>>>,
+        /// The person said no.
+        pub fail_read: bool,
+        pub fail_write: Arc<Mutex<bool>>,
+    }
+
+    /// From now on this test's settings keep their keys and passwords in
+    /// `mem`, as if Cutaway had just been opened. None: nowhere to keep them.
+    pub fn pretend(mem: Option<Mem>) {
+        PRETEND.with(|p| *p.borrow_mut() = mem.map(|m| Vault::new(Box::new(m) as Box<dyn Store>)));
     }
 
     impl Store for Mem {
@@ -632,14 +694,14 @@ mod tests {
         let mem = Mem { fail_read: true, ..Default::default() };
         let mut v = Vault::new(mem.clone());
         let mut k = format!("{PREFIX}0123456789ab");
-        let held = v.reveal(vec![("streaming.destinations.0.key".into(), &mut k)]);
+        let held = v.reveal(vec![("upload.refresh_token".into(), &mut k)]);
         assert_eq!(k, "", "a placeholder is never used as a key");
         assert_eq!(held.len(), 1);
 
         // Saving puts the placeholder back; a new value stays in the file
         // (the store couldn't be read, so it isn't written over).
         let mut new = "typed".to_string();
-        v.hide(vec![("streaming.destinations.0.key".into(), &mut k), ("x".into(), &mut new)], &held);
+        v.hide(vec![("upload.refresh_token".into(), &mut k), ("x".into(), &mut new)], &held);
         assert_eq!(k, format!("{PREFIX}0123456789ab"));
         assert_eq!(new, "typed");
         assert!(mem.text.lock().unwrap().is_none());

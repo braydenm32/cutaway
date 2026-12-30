@@ -756,12 +756,13 @@ impl App {
         app.vcam_wanted = app.cfg.display.virtual_camera;
         app.start_engine();
         app.apply_control_settings();
-        if !app.cfg.held_secrets.is_empty() {
+        let missing = app.cfg.missing_secrets().len();
+        if missing > 0 {
             app.toast(
                 format!(
                     "{} saved key(s) or password(s) couldn't be read from the {}. Allow Cutaway to use them and restart, or type them in again on their pages.",
-                    app.cfg.held_secrets.len(),
-                    if cfg!(windows) { "Credential Manager" } else { "Keychain" }
+                    missing,
+                    crate::secrets::place()
                 ),
                 true,
             );

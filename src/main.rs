@@ -289,6 +289,18 @@ fn run() -> Result<()> {
 
     let cfg_path = args.config.clone().unwrap_or_else(config::default_config_path);
     let first_run = args.demo.is_none() && !cfg_path.exists();
+    if args.demo.is_none() {
+        // Inputs' passwords from an older version go in the Keychain.
+        for file in std::iter::once(cfg_path.clone()).chain(control::profiles::files(&config::profiles_dir(&cfg_path))) {
+            if file.exists() {
+                match Config::secure_file(&file) {
+                    Ok(true) => eprintln!("{}: its passwords are in the {} now", file.display(), secrets::place()),
+                    Ok(false) => {}
+                    Err(e) => eprintln!("{}: its passwords stay in it ({e:#})", file.display()),
+                }
+            }
+        }
+    }
     let mut cfg = if let Some(n) = args.demo {
         demo_config(n)
     } else if cfg_path.exists() {

@@ -22,7 +22,10 @@ is **Sound from <source name>**.
 Anyone on the same network can send to an SRT input that has no
 passphrase, and to an RTMP input that has no stream key: give SRT inputs a
 **Passphrase** (press **New** for a random one) and keep RTMP's key, above
-all on a venue's Wi-Fi.
+all on a venue's Wi-Fi. Both are kept in the Keychain (Mac) or Credential
+Manager (Windows), not in the settings file, and exported settings don't have
+them. If an input's saved one can't be read, or the settings came from
+someone else's export, nobody can connect to it until you type it in again.
 
 Senders can use H.264 or HEVC video with AAC sound. Network sources show
 "Standing by" until a sender connects, and pick up again if it reconnects. The

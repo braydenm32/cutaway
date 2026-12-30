@@ -1978,7 +1978,14 @@ impl SettingsUi {
                     label(ui, if d.service.is_srt() { "Stream ID (optional)" } else { "Stream key" });
                     ui.horizontal(|ui| {
                         let show = self.show_keys.contains(&sel);
-                        ui.add(egui::TextEdit::singleline(&mut d.key).password(!show).desired_width(300.0));
+                        // (One that couldn't be read is typed in again from nothing.)
+                        let lost = crate::secrets::missing(&d.key);
+                        let mut typed = String::new();
+                        let key = if lost { &mut typed } else { &mut d.key };
+                        ui.add(egui::TextEdit::singleline(key).password(!show).desired_width(300.0));
+                        if !typed.is_empty() {
+                            d.key = typed;
+                        }
                         if ui.button(if show { "Hide" } else { "Show" }).clicked() {
                             if show {
                                 self.show_keys.remove(&sel);
@@ -2610,7 +2617,7 @@ pub(super) fn short_device(device: &str) -> String {
         d if d.starts_with("guest:") => "Remote guest (link)".into(),
         d if d.starts_with("guest-screen:") => "Guest's screen".into(),
         d if d.starts_with("phone:") => "Phone camera".into(),
-        d if d.starts_with("srt-in:") => format!("SRT input :{}", &d[7..]),
+        d if d.starts_with("srt-in:") => format!("SRT input :{}", d[7..].split('?').next().unwrap_or("")),
         d if d.starts_with("rtmp-in:") => format!("RTMP input :{}", d[8..].split('/').next().unwrap_or("")),
         d => d.chars().take(28).collect(),
     }
