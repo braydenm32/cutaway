@@ -124,7 +124,7 @@ impl Engine {
             bail!("already recording");
         }
         if matches!(self.status.lock_ok().rec, RecState::Finalizing { .. }) {
-            bail!("still finishing the previous take");
+            bail!("still saving the last recording");
         }
         let cfg = self.config();
         let out = &cfg.output;
@@ -793,7 +793,7 @@ impl Engine {
                 for (name, s) in &slots {
                     let dropped = s.stop_iso_tap();
                     if dropped > 0 {
-                        problems.push(format!("{name}: {dropped} frames were dropped because the encoder couldn't keep up (they were repeated in the file)"));
+                        problems.push(format!("{name}: the computer couldn't keep up, so {dropped} frames were skipped (the frame before is repeated in their place)"));
                     }
                 }
                 mix_taps.lock_ok().retain(|(i, ..)| !take.mix_tap_ids.contains(i));
@@ -1175,7 +1175,7 @@ impl SideFiles {
                 extra.push("REAPER and Studio Pro / Bitwig / Cubase sessions".to_string());
             }
             if cfg.output.resolve_project {
-                extra.push("the DaVinci Resolve project script's take file".to_string());
+                extra.push("the file the DaVinci Resolve script reads".to_string());
             }
         }
         let videos: Vec<String> = self.export_files.iter().filter(|f| written.contains(&f.path)).filter_map(|f| f.path.file_name().map(|n| n.to_string_lossy().to_string())).collect();
@@ -1530,10 +1530,10 @@ fn instant_at(t: Ns) -> Instant {
 #[allow(clippy::too_many_arguments)]
 fn take_info(setup: &str, report: &recorder::TakeReport, markers: &[Marker], tc_seconds: f64, recorded: chrono::DateTime<chrono::Local>, cfg: &crate::config::Config, timelines: bool, chapters: bool, rescued: Option<&[String]>) -> String {
     let timecode_on = cfg.output.timecode;
-    let head = if rescued.is_some() { "Cutaway take (recovered)" } else { "Cutaway take" };
+    let head = if rescued.is_some() { "Cutaway recording (recovered)" } else { "Cutaway recording" };
     let mut s = format!("{head}\nRecorded: {}\nLength: {}\n", recorded.format("%Y-%m-%d %H:%M"), fmt_duration(report.duration));
     if rescued.is_some() {
-        s += "\nThis take wasn't stopped normally (Cutaway closed, or the computer stopped, while recording).\n\
+        s += "\nThis recording wasn't stopped normally (Cutaway closed, or the computer stopped, while recording).\n\
               Its files were repaired and play up to about the last second that was written. The switches\n\
               and markers were saved as the recording went, so its timelines, chapters and markers are here too.\n";
     }
@@ -1737,7 +1737,7 @@ mod tests {
         let (stopped, rescued) = (read(&a, "Take.txt"), read(&b, "Take.txt"));
         let markers_of = |t: &str| t[t.find("\nMarkers:").unwrap()..].split("\n\n").next().unwrap().to_string();
         assert_eq!(markers_of(&stopped), markers_of(&rescued));
-        assert!(rescued.starts_with("Cutaway take (recovered)\nRecorded: ") && rescued.contains("Length: ") && rescued.contains("Repair:\n  Program.mp4: recovered"), "{rescued}");
+        assert!(rescued.starts_with("Cutaway recording (recovered)\nRecorded: ") && rescued.contains("Length: ") && rescued.contains("Repair:\n  Program.mp4: recovered"), "{rescued}");
         assert!(rescued.contains("  ISO_01_Wide.mp4  ("), "the files are listed with their sizes: {rescued}");
         let _ = std::fs::remove_dir_all(&root);
     }

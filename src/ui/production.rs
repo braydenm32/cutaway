@@ -3,7 +3,7 @@
 
 use crate::util::LockExt;
 use super::theme::*;
-use super::App;
+use super::{App, NOT_RUNNING};
 use crate::control::{Action, CommentCmd, PrompterCmd, PtzCmd, ReplayAngle, ReplayCmd, Target};
 use crate::settings::Section;
 use eframe::egui::{self, vec2, Color32, Rect, RichText};
@@ -180,7 +180,7 @@ impl App {
         let names: Vec<String> = self.cfg.sources.iter().map(|s| s.name.clone()).collect();
         let i = cam.find(&names).ok_or("there's no such camera")?;
         let name = names[i].clone();
-        let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+        let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
         let p = e.ptz(i).ok_or_else(|| format!("{name} isn't a close-up you aim or a PTZ camera (Sources › Close-ups & PTZ)"))?;
         let virt = p.virt.clone();
         let presets: Vec<String> = self.cfg.sources[i].ptz.presets.iter().map(|p| p.name.clone()).collect();
@@ -400,7 +400,7 @@ impl App {
     }
 
     pub(super) fn run_replay(&mut self, cmd: ReplayCmd) -> Result<String, String> {
-        let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+        let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
         match cmd {
             ReplayCmd::Stop => {
                 e.replay.stop();

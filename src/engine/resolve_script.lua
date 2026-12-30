@@ -1,6 +1,6 @@
--- Cutaway - Build project from a take
+-- Cutaway - Build project from a recording
 --
--- In DaVinci Resolve: Workspace > Scripts > Cutaway - Build project from a take.
+-- In DaVinci Resolve: Workspace > Scripts > Cutaway - Build project from a recording.
 -- After Open in Resolve in Cutaway it builds that take straight away;
 -- otherwise pick a take folder recorded by Cutaway (it starts at the latest take).
 -- You get a new project named after the take, at the take's frame rate and size

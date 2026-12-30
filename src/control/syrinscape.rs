@@ -120,7 +120,7 @@ impl Syrinscape {
 
     fn send(&self, job: Job) -> Result<(), String> {
         if !self.has_token() && !matches!(job, Job::Check) {
-            return Err("Syrinscape isn't set up: add your auth token in Sound › Syrinscape".into());
+            return Err("Syrinscape isn't set up: add your Syrinscape key in Sound › Syrinscape".into());
         }
         if let Some(start) = self.start.lock_ok().take() {
             start();
@@ -229,7 +229,7 @@ fn get(agent: &ureq::Agent, token: &str, path: &str) -> Result<Value> {
 fn check_status(code: u16) -> Result<()> {
     match code {
         200..=299 => Ok(()),
-        401 | 403 => bail!("Syrinscape didn't accept the auth token (check it in Sound › Syrinscape)"),
+        401 | 403 => bail!("Syrinscape didn't accept your key (check it in Sound › Syrinscape)"),
         404 => bail!("Syrinscape doesn't know that mood or sound (was it removed?)"),
         429 => bail!("Syrinscape asked Cutaway to slow down; try again in a moment"),
         c => bail!("Syrinscape answered with error {c}"),
@@ -245,7 +245,7 @@ fn kind_path(kind: SyrinKind) -> &'static str {
 
 fn run(agent: &ureq::Agent, token: &str, job: &Job, state: &Mutex<SyrinState>) -> Result<()> {
     if token.is_empty() {
-        bail!("there's no auth token yet (Sound › Syrinscape)");
+        bail!("there's no Syrinscape key yet (add it in Sound › Syrinscape)");
     }
     match job {
         Job::Play(kind, id) => {

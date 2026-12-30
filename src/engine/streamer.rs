@@ -431,10 +431,10 @@ impl StreamSession {
                     Ok(())
                 })();
                 if let Err(e) = result {
-                    let why = format!("The stream's video encoder stopped ({e:#}). Stop the stream and go live again, or pick another encoder in Record & stream › Streaming.");
+                    let why = format!("The stream's picture stopped ({e:#}). Stop the stream and go live again, or pick another Encoder in Record & stream › Streaming.");
                     fan.video_failed(&why);
                     let mut st = status.lock_ok();
-                    st.push(LogLevel::Error, format!("Stream encoder: {e:#}"));
+                    st.push(LogLevel::Error, format!("The stream's picture stopped: {e:#}"));
                     st.stream.error = Some(why);
                     drop(st);
                     waker();
@@ -488,8 +488,8 @@ impl StreamSession {
                             // Said on the desk, as for the video: the stream
                             // would otherwise go on without sound unnoticed.
                             let mut st = status.lock_ok();
-                            st.push(LogLevel::Error, format!("Stream audio encoder: {e:#}"));
-                            st.stream.error = Some(format!("The stream's sound encoder stopped ({e:#}), so the stream has no sound. Stop the stream and go live again."));
+                            st.push(LogLevel::Error, format!("The stream's sound stopped: {e:#}"));
+                            st.stream.error = Some(format!("The stream has no sound: making it stopped ({e:#}). Stop the stream and go live again."));
                             drop(st);
                             waker();
                             for _ in arx.iter() {}

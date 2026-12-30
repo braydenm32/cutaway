@@ -616,7 +616,7 @@ pub fn create_device() -> Result<(wgpu::Device, wgpu::Queue, String)> {
         Err(_) if backends != wgpu::Backends::all() && wgpu::Backends::from_env().is_none() => request(wgpu::Backends::all()),
         Err(e) => Err(e),
     }
-    .map_err(|e| anyhow!("no usable GPU: {e}"))?;
+    .map_err(|e| anyhow!("there's no graphics card Cutaway can use: {e}"))?;
     let info = adapter.get_info();
     let name = format!("{} ({:?})", info.name, info.backend);
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -627,7 +627,7 @@ pub fn create_device() -> Result<(wgpu::Device, wgpu::Queue, String)> {
         memory_hints: wgpu::MemoryHints::Performance,
         trace: wgpu::Trace::Off,
     }))
-    .context("opening the GPU")?;
+    .context("opening the graphics card")?;
     // A GPU error while running is logged rather than ending the app.
     device.on_uncaptured_error(Arc::new(|e| eprintln!("GPU error: {e}")));
     Ok((device, queue, name))
@@ -648,7 +648,7 @@ impl Compositor {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let c = Self::build(s, device, queue, adapter_name)?;
         if let Some(e) = pollster::block_on(scope.pop()) {
-            bail!("the GPU rejected the compositor setup: {e}");
+            bail!("the graphics card couldn't be set up: {e}");
         }
         Ok(c)
     }

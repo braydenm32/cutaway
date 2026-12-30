@@ -187,7 +187,7 @@ pub struct SignIn {
 impl SignIn {
     pub fn begin(client: &Client, scope: &str) -> Result<SignIn> {
         if client.id.trim().is_empty() || client.secret.trim().is_empty() {
-            bail!("enter your OAuth client's ID and secret first");
+            bail!("enter your Google app ID and client secret first");
         }
         let listener = TcpListener::bind("127.0.0.1:0").context("listening for Google's answer")?;
         let redirect = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
@@ -247,7 +247,7 @@ impl SignIn {
         if !ok {
             bail!("Google didn't accept the sign-in: {}", reason(&v));
         }
-        let refresh = v["refresh_token"].as_str().ok_or_else(|| anyhow!("Google didn't give a refresh token"))?.to_string();
+        let refresh = v["refresh_token"].as_str().ok_or_else(|| anyhow!("Google didn't finish the sign-in; sign in again"))?.to_string();
         Ok(Tokens {
             access: v["access_token"].as_str().unwrap_or("").to_string(),
             refresh,
@@ -359,7 +359,7 @@ impl Auth {
             }
             bail!("Google didn't give access: {why}");
         }
-        let t = v["access_token"].as_str().ok_or_else(|| anyhow!("Google gave no access token"))?.to_string();
+        let t = v["access_token"].as_str().ok_or_else(|| anyhow!("Google didn't let Cutaway in; sign in again in Record & stream › Upload"))?.to_string();
         self.access = Some((t.clone(), Instant::now() + Duration::from_secs(v["expires_in"].as_u64().unwrap_or(3600))));
         Ok(t)
     }
@@ -529,7 +529,7 @@ pub fn resumable_from(
                     failures += 1;
                     auth.expired();
                 }
-                404 | 410 => bail!("the upload session expired; start the upload again"),
+                404 | 410 => bail!("Google no longer has the first part of this upload; start the upload again"),
                 c if c >= 500 || c == 429 || c == 408 => {
                     failures += 1;
                     sent = ask(&http, &session, auth, total).unwrap_or(sent);

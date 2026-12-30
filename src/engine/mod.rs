@@ -638,7 +638,7 @@ impl Engine {
     /// Open every source, start the compositor and mixer. An unexpected
     /// failure anywhere becomes an error message rather than a crash.
     pub fn start(cfg: &Config, waker: Waker) -> Result<Engine> {
-        crate::util::guard("Starting the engine", || Self::start_inner(cfg, waker))
+        crate::util::guard("Starting the show", || Self::start_inner(cfg, waker))
     }
 
     fn start_inner(cfg: &Config, waker: Waker) -> Result<Engine> {
@@ -673,7 +673,7 @@ impl Engine {
             preview_width: cfg.program.preview_width.clamp(160, cw),
             thumb_width: cfg.program.multiview_width.clamp(64, 1920),
         };
-        let mut comp = crate::util::guard("The GPU compositor", || Compositor::new(&comp_settings)).context("starting the GPU compositor")?;
+        let mut comp = crate::util::guard("Starting the graphics card", || Compositor::new(&comp_settings)).context("getting the graphics card ready")?;
         let compositor_name = comp.adapter_name.clone();
 
         // ---- video sources -----------------------------------------------------
@@ -2294,7 +2294,7 @@ impl CompositorLoop {
         let mut last_behind: Option<Instant> = None;
         let mut serial = 0u64;
         // (A bug in one frame drops that frame, not the picture for the rest of the show.)
-        let mut steady = Steady::new("The compositor");
+        let mut steady = Steady::new("The program picture");
         // Pictures that couldn't be drawn, in a row, and what was said about it.
         let mut undrawn = 0u32;
         let mut undrawn_said: Option<String> = None;
@@ -2508,7 +2508,7 @@ impl CompositorLoop {
                                         warned_program = true;
                                         self.status.lock_ok().push(
                                             LogLevel::Warning,
-                                            "Program: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time). Lower the resolution or bitrate.",
+                                            "Program: the computer can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time). Record fewer sources, or lower the program's size or bitrate.",
                                         );
                                     }
                                 }
@@ -2516,7 +2516,7 @@ impl CompositorLoop {
                             if let (Some(f), Some((tx, _))) = (stream_frame, stream_now) {
                                 if tx.try_send(f).is_err() && !warned_stream {
                                     warned_stream = true;
-                                    self.status.lock_ok().push(LogLevel::Warning, "Stream: the encoder can't keep up, frames are being dropped. Lower the stream's size, frame rate or bitrate in Record & stream › Streaming.");
+                                    self.status.lock_ok().push(LogLevel::Warning, "Stream: the computer can't keep up, so the stream may stutter. Lower the stream's size, frame rate or bitrate in Record & stream › Streaming.");
                                 }
                             }
                             // The window is woken only for a new picture
@@ -2545,7 +2545,7 @@ impl CompositorLoop {
                             if let (Some(f), Some(tx)) = (r.clean, &clean_tx) {
                                 if tx.try_send(f).is_err() && !warned_clean {
                                     warned_clean = true;
-                                    self.status.lock_ok().push(LogLevel::Warning, "Program without graphics: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
+                                    self.status.lock_ok().push(LogLevel::Warning, "Program without graphics: the computer can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
                                 }
                             }
                             if let Some(f) = r.tall {
@@ -2555,7 +2555,7 @@ impl CompositorLoop {
                                 if let Some(tx) = &tall_tx {
                                     if tx.try_send(f).is_err() && !warned_tall {
                                         warned_tall = true;
-                                        self.status.lock_ok().push(LogLevel::Warning, "Vertical version: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
+                                        self.status.lock_ok().push(LogLevel::Warning, "Vertical version: the computer can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
                                     }
                                 }
                             }
@@ -2565,13 +2565,13 @@ impl CompositorLoop {
                         }
                         Err(e) => {
                             let mut st = self.status.lock_ok();
-                            st.push(LogLevel::Error, format!("Compositor: {e:#}"));
+                            st.push(LogLevel::Error, format!("The program picture couldn't be drawn: {e:#}"));
                             undrawn += 1;
                             if undrawn >= DRAW_GIVE_UP {
                                 if undrawn == DRAW_GIVE_UP {
-                                    st.alerts.push(stopped_working("The compositor"));
+                                    st.alerts.push(stopped_working("The program picture"));
                                 }
-                                let said = format!("the GPU compositor stopped: {e:#}");
+                                let said = format!("the program picture stopped: {e:#}");
                                 st.fatal = Some(said.clone());
                                 undrawn_said = Some(said);
                             }
@@ -2589,7 +2589,7 @@ impl CompositorLoop {
                     k = jump;
                     if last_behind.is_none_or(|l| l.elapsed() > Duration::from_secs(30)) {
                         last_behind = Some(Instant::now());
-                        self.status.lock_ok().push(LogLevel::Warning, "The compositor fell behind and skipped frames (is the computer overloaded?)");
+                        self.status.lock_ok().push(LogLevel::Warning, "The computer couldn't keep up for a moment, so the program picture skipped some frames. Closing other apps may help.");
                     }
                 }
                 drew
@@ -2661,7 +2661,6 @@ const DRAW_GIVE_UP: u32 = 3;
 
 /// What's put on screen when one of the engine's threads fails for good.
 fn stopped_working(what: &str) -> String {
-    let what = if what == "The compositor" { "The program picture" } else { what };
     format!("{what} has stopped working. Save what you can and restart Cutaway.")
 }
 

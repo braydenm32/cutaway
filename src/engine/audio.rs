@@ -991,7 +991,7 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                         strip.warned_at = Some(std::time::Instant::now());
                         status.lock_ok().push(
                             crate::engine::LogLevel::Warning,
-                            format!("{}: audio arrived late and had to be re-synced (possible click). Is the computer overloaded?", names.get(i).map(String::as_str).unwrap_or("Audio")),
+                            format!("{}: the sound arrived late and was put back in time, so there may be a click. The computer may be doing too much.", names.get(i).map(String::as_str).unwrap_or("Audio")),
                         );
                     }
                 }
