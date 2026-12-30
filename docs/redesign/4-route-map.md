@@ -131,6 +131,8 @@ Every place a user can go and every action they can take, each with a stable id.
 - `dlg.confirm.stoprec`: Stop recording (ui.rs:3989).
 - `dlg.confirm.switch`: Switch show (ui.rs:3989).
 - `dlg.confirm.quit`: Quit while recording or live (ui.rs:3989).
+- `dlg.confirm.crash`: Cutaway closed unexpectedly last time (waiting.rs, crash_card): Email a report, Save a report, Not now, See what's in it. [after a crash, with a support address (src/crash.rs), nothing recording or live]
+- `win.help.email`: Get help by email (help_page in shell.rs). [with a support address]
 - `dlg.title`: Title edit (ui.rs:4233).
 - `dlg.marker_name`: Named marker (ui.rs:4289). Shift+M only.
 - `win.guide`: First-run guide (guide.rs:20). [first run]

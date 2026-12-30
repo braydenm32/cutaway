@@ -11,6 +11,7 @@
 
 mod config;
 mod control;
+mod crash;
 mod devices;
 mod engine;
 mod forget;
@@ -364,7 +365,15 @@ fn run() -> Result<()> {
 
     // With --demo, edits from the UI shouldn't overwrite the real settings.
     let save_path = if args.demo.is_some() { None } else { Some(cfg_path) };
-    let r = ui::run(cfg, save_path, args.ui_test, made_pin && !first_run, first_run, rescue);
+    // Whether it closed unexpectedly last time: only asked about when there's
+    // an address to write to, and only noticed by the one copy that's open.
+    let mut crashed = crash::support_address().is_some() && !trial && rescue == Some(recovery::Care::Holding) && crash::started();
+    if args.ui_test && std::env::var_os("CUTAWAY_UI_TEST_CRASH").is_some() {
+        // For screenshots: as if it had, with a made-up address.
+        crash::use_test_address("support@example.com");
+        crashed = true;
+    }
+    let r = ui::run(cfg, save_path, args.ui_test, made_pin && !first_run, first_run, rescue, crashed);
     // Remove my settings and keys: now the window has saved its last.
     forget::run_if_wanted();
     drop(instance);

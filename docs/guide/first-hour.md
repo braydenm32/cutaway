@@ -99,7 +99,7 @@ Nothing about you or your shows, unless you ask it to.
 - **Live captions** are worked out on your computer. On Windows the speech
   model downloads once, when you turn captions on.
 - **Problem reports** are saved as a file for you to send. Cutaway never
-  sends one itself.
+  sends one itself, not even after a crash.
 
 Everything else stays on your computer: recordings, captions, markers and
 the log. The log is kept for a month at most. Cutaway doesn't encrypt
@@ -149,6 +149,14 @@ Stream keys, passwords, tokens and the remote's PIN are taken out, even
 where they appear in the log, and so are your Google account and your user
 folder's name in file paths. Guests' names can still be in the log: look
 through it before you send it if that matters. Send it along with what you were doing when it went wrong.
+
+In a version with a support email address, **More › App › Help & first-show
+guide** also has **Get help by email**, and **Email it** appears beside a
+report you've just saved. If Cutaway closed unexpectedly, the next time it
+opens (once nothing is recording or live) a card offers **Email a report**,
+**Save a report** or **Not now**, once. Emailing opens a new message in your
+own mail app and shows the .zip for you to drag into it; Cutaway sends
+nothing itself. [Privacy](privacy.md) says what the report holds.
 
 ## Licences
 

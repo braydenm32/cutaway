@@ -295,7 +295,7 @@ fn first_window_size(inner: egui::Vec2, screen: egui::Vec2) -> egui::Vec2 {
     inner.min(room).max(egui::Vec2::from(MIN_WINDOW))
 }
 
-pub fn run(cfg: Config, save_path: Option<PathBuf>, self_test: bool, made_pin: bool, first_run: bool, rescue: Option<crate::recovery::Care>) -> anyhow::Result<()> {
+pub fn run(cfg: Config, save_path: Option<PathBuf>, self_test: bool, made_pin: bool, first_run: bool, rescue: Option<crate::recovery::Care>, crashed: bool) -> anyhow::Result<()> {
     // The window's size and place, remembered per computer beside the
     // settings (eframe puts it back on a screen that's still there).
     let window_file = crate::config::default_config_path().parent().map(|d| d.join("Main window.ron"));
@@ -331,6 +331,7 @@ pub fn run(cfg: Config, save_path: Option<PathBuf>, self_test: bool, made_pin: b
             // (GUIDE=folded: folded down, as after one of its buttons.)
             app.guide_folded = std::env::var("CUTAWAY_UI_TEST_GUIDE").is_ok_and(|v| v == "folded");
             app.fit_window = !remembered;
+            app.crash_card = crashed.then(waiting::CrashCard::default);
             if made_pin {
                 // Said after any update news, so neither hides the other.
                 let pin = format!("The remote now needs a PIN: {} (More › Remote control › Phone remote)", app.cfg.remote.pin);
@@ -346,6 +347,9 @@ pub fn run(cfg: Config, save_path: Option<PathBuf>, self_test: bool, made_pin: b
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
+
+/// What Email it does, beside a problem report that was saved.
+pub(crate) const EMAIL_IT: &str = "Opens a new message to {to} in your mail app and shows the file for you to attach. Nothing is sent until you send it.";
 
 struct Drag {
     layer: usize,
@@ -626,6 +630,13 @@ pub struct App {
     held_keys: Vec<(Key, Action)>,
     /// Takes left unfinished by a crash, being rescued.
     rescue: Option<waiting::Rescue>,
+    /// Cutaway closed unexpectedly last time: the card asking about a
+    /// report, until it's answered.
+    crash_card: Option<waiting::CrashCard>,
+    /// Where the program monitor is drawn on Show (that card sits over it).
+    desk: egui::Rect,
+    /// A problem report saved from the engine's error screen.
+    report_saved: Option<PathBuf>,
     /// Scripted actions for automated screenshots (hidden --ui-test flag).
     self_test: Option<(Instant, u8)>,
     /// The guest link as last seen, to say when it changes or fails
@@ -655,6 +666,9 @@ impl App {
         let rescue = rescue.map(|care| waiting::Rescue::new(crate::recovery::start_rescue(&crate::recovery::folders(&cfg), care, waker.clone())));
         let mut app = App {
             rescue,
+            crash_card: None,
+            desk: egui::Rect::NOTHING,
+            report_saved: None,
             syrinscape,
             rundown: Default::default(),
             queued: Vec::new(),
@@ -2870,6 +2884,14 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(w, h)));
             }
         }
+        if step == 0 && std::env::var_os("CUTAWAY_UI_TEST_CRASH").is_some_and(|v| v != "record") {
+            // The "closed unexpectedly" card: nothing recorded, so it shows (=record: it waits).
+            self.self_test = None;
+            if let Ok(place) = std::env::var("CUTAWAY_UI_TEST_AREA") {
+                self.go(&place);
+            }
+            return;
+        }
         if step == 0 && self.scenes.len() < 12 {
             // More scenes than fit, some with long names (CUTAWAY_UI_TEST_SCENES=16).
             if let Some(n) = std::env::var("CUTAWAY_UI_TEST_SCENES").ok().and_then(|v| v.parse::<usize>().ok()) {
@@ -3360,15 +3382,27 @@ impl App {
             .map(|d| format!("Video: {} {}", d.name, d.summary))
             .chain(crate::devices::list(crate::devices::Kind::Audio).iter().map(|d| format!("Audio: {} {}", d.name, d.summary)))
             .collect();
-        let mut cfg = self.cfg.clone();
-        cfg.scenes = self.scenes.clone();
-        let report = crate::report::Report { cfg: &cfg, facts: &facts, devices: &devices, log: crate::logging::path() };
-        match report.write(&path) {
+        match self.write_report(&path, &facts, &devices) {
             Ok(()) => {
                 crate::logging::reveal_file(&path);
+                self.report_saved = Some(path.clone());
                 self.toast(format!("Saved {}. Send it by email or attach it to your message.", path.display()), false)
             }
             Err(e) => self.toast(format!("Couldn't save the report: {e:#}"), true),
+        }
+    }
+
+    fn write_report(&self, path: &std::path::Path, facts: &[(String, String)], devices: &[String]) -> anyhow::Result<()> {
+        let mut cfg = self.cfg.clone();
+        cfg.scenes = self.scenes.clone();
+        crate::report::Report { cfg: &cfg, facts, devices, log: crate::logging::path() }.write(path)
+    }
+
+    /// Opens a new message to the support address in the person's own mail
+    /// app, showing `report` to attach. Says so if that didn't work.
+    fn write_email(&mut self, what: crate::crash::Mail, report: Option<&std::path::Path>) {
+        if let Err(e) = crate::crash::write_email(what, report) {
+            self.toast(e, true);
         }
     }
 
@@ -3402,6 +3436,13 @@ impl App {
                 }
                 if ui.button("Save a problem report…").on_hover_text("One .zip with the log, your settings and devices, to send when asking for help").clicked() {
                     self.save_problem_report();
+                }
+                if let (Some(saved), Some(to)) = (self.report_saved.clone(), crate::crash::support_address()) {
+                    ui.add_space(6.0);
+                    ui.label("Report saved");
+                    if ui.button("Email it").on_hover_text(EMAIL_IT.replace("{to}", to)).clicked() {
+                        self.write_email(crate::crash::Mail::Problem, Some(&saved));
+                    }
                 }
             });
             return;
@@ -6879,6 +6920,7 @@ impl App {
         self.precheck_dialog(ctx);
         self.sync_dialog(ctx);
         self.rescue_card(ctx);
+        self.crash_card(ctx);
         self.toasts(ctx);
         // Warnings the engine wants seen (disk filling up, backup drive full).
         let alerts = self.engine.as_ref().map(|e| std::mem::take(&mut e.status.lock_ok().alerts)).unwrap_or_default();
@@ -7037,7 +7079,10 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(12, 6)))
             .show(ui, |ui| self.right_column(ui));
         self.column_edge(&ctx, column.response.rect);
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(14))).show(ui, |ui| self.monitors(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(14))).show(ui, |ui| {
+            self.desk = ui.max_rect();
+            self.monitors(ui)
+        });
 
         self.over_the_window(&ctx);
     }
@@ -7079,6 +7124,8 @@ impl eframe::App for App {
         if let Some(h) = crate::engine::guests::started_hub() {
             h.shutdown();
         }
+        // Closed as it should: nothing to ask about at the next start.
+        crate::crash::closed_cleanly();
         // An update that's ready and told to go in: the helper takes over
         // once Cutaway has closed.
         if crate::forget::wanted() {

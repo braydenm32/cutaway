@@ -682,6 +682,10 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   or your shows is sent anywhere you didn't set up. **More › App ›
   Diagnostics → Remove my settings and keys…** removes everything Cutaway
   keeps on the computer (recordings stay). See [Privacy](privacy.md).
+- **Help after a crash:** in a version with a support email address, Cutaway
+  notices that it closed unexpectedly and offers, once, to start an email with
+  a problem report for you to attach. It never sends anything itself. See
+  [Getting help](first-hour.md#getting-help).
 - **Pre-show check:** one button checks every source for a picture, every
   input for sound, the disk, and that every stream server answers. It also
   starts every encoder the show needs at the same time (program, each

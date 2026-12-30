@@ -10,6 +10,46 @@ use std::path::{Path, PathBuf};
 /// The most of each log to include (the end of it).
 const LOG_TAIL: usize = 4_000_000;
 
+/// What the .zip holds, in words, for the crash card and the emails (what
+/// `Report::write` puts in it).
+pub const CONTENTS: &[&str] = &[
+    "The log: what Cutaway did, this time and before",
+    "This show's settings",
+    "The last recording's note (a list of its files, not the recording)",
+    "This computer: its system and graphics, and the cameras, mics and other devices found",
+];
+
+/// What's taken out of it first, and what isn't.
+pub const LEFT_OUT: &str = "Stream keys, passwords and your Google account are taken out. Names of guests, sources and files can still be in it.";
+
+/// Where a report made for an email goes until it's sent: beside the log.
+fn kept_folder() -> PathBuf {
+    crate::logging::path().with_file_name("Problem reports")
+}
+
+/// A place for a report made for an email. The one before it goes.
+pub fn kept_path() -> Result<PathBuf> {
+    clear_kept(None);
+    let dir = kept_folder();
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    Ok(dir.join(file_name()))
+}
+
+/// Remove the reports made for emails: all of them, or those older than this.
+pub fn clear_kept(older: Option<std::time::Duration>) {
+    clear_reports(&kept_folder(), older);
+}
+
+fn clear_reports(dir: &Path, older: Option<std::time::Duration>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let old = older.is_none_or(|keep| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > keep)));
+        if old && name.starts_with("Cutaway problem report") && name.ends_with(".zip") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 pub struct Report<'a> {
     pub cfg: &'a Config,
     /// Version, engine and similar facts, as shown in Diagnostics.
@@ -176,6 +216,23 @@ mod tests {
     use super::*;
     use crate::config::SourceConfig;
     use std::io::Read;
+
+    /// Reports made for emails don't pile up, and nothing else in the
+    /// folder is touched.
+    #[test]
+    fn old_reports_for_emails_go() {
+        let dir = std::env::temp_dir().join(format!("cutaway-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (report, mine) = (dir.join(file_name()), dir.join("mine.zip"));
+        std::fs::write(&report, "x").unwrap();
+        std::fs::write(&mine, "x").unwrap();
+        clear_reports(&dir, Some(std::time::Duration::from_secs(3600)));
+        assert!(report.exists(), "made just now");
+        clear_reports(&dir, None);
+        assert!(!report.exists() && mine.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn report_has_no_keys() {

@@ -127,6 +127,7 @@ When something goes wrong, the [Getting started](docs/guide/getting-started.md#i
 page says where to look. To report a problem, use **More › App ›
 Diagnostics → Save a problem report…**. It saves one .zip with the log, your
 settings and the devices found, with stream keys and passwords taken out.
+Cutaway never sends it by itself.
 
 ## For developers
 

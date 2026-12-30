@@ -15,7 +15,8 @@ Privacy Principles (the APPs) in mind, and applies wherever you use Cutaway.
 | Recordings, captions, markers and the editor timelines | Your recording folder (`Movies/Cutaway` on a Mac, `Videos\Cutaway` on Windows, unless you chose another) | Until you delete them |
 | Settings and saved shows (including guests' and presenters' names you typed in) | The settings folder (see [Where your files go](first-hour.md#where-your-files-go)) | Until you change or remove them |
 | Stream keys, passwords and your Google sign-in | The Keychain (Mac) or Credential Manager (Windows), locked to your user account | Until you remove them |
-| The log (what Cutaway did, which can include guests' names and file names) | The log folder | A month at most |
+| The log (what Cutaway did, which can include guests' names and file names), and a small note that Cutaway is open, so it can tell if it closed unexpectedly | The log folder | A month at most; the note goes when Cutaway closes |
+| A problem report made for you to email | `Problem reports`, in the log folder | Until the next one, or a month at most |
 | Uploads still to go | `uploads.json`, beside the settings | Until they're sent or cancelled |
 | A remote guest's backup recording, if you turn it on | Your recording folder, beside the show | Until you delete it |
 
@@ -42,6 +43,23 @@ Nothing about you or your shows, unless you ask it to:
   keys, passwords, your Google account and your user folder's name are taken
   out first. Guests' names can still be in the log, so look through it
   before you send it if that matters.
+
+  In a version with a support email address (**More › App › Help & first-show
+  guide** shows it), Cutaway can also start the email for you: **Get help by
+  email**, **Email it** beside a report you saved, and **Email a report** on
+  the card that asks after Cutaway closed unexpectedly. Each opens a new
+  message in your own mail app and stops there. Cutaway doesn't send it, can't
+  attach the file, and isn't told whether you did: nothing leaves your
+  computer unless you attach the report and press send yourself. What you do
+  send goes through your email provider to the people who make Cutaway, who
+  then have your email address, your message and that report.
+
+  The report is one .zip with the log, this show's settings, the last
+  recording's note (a list of its files, never the recording) and this
+  computer's system, graphics and devices. **See what's in it** on the card
+  shows it to you first.
+- **Crash reports and usage statistics** are never sent by Cutaway itself, and
+  nothing counts how you use it.
 
 ## Your guests and the people you record
 
@@ -78,5 +96,6 @@ stream › Screens & virtual camera → Remove**).
 ## Questions
 
 Ask on the [Cutaway GitHub page](https://github.com/braydenm32/cutaway/issues).
-If Cutaway ever starts sending anything new (crash reports, say), it will
-ask you first, and this page will say what is sent, where and why.
+Cutaway still sends nothing new by itself: a crash report only goes if you
+email it. If it ever starts sending anything new, it will ask you first, and
+this page will say what is sent, where and why.

@@ -176,7 +176,7 @@ pub const AREAS: &[Area] = &[
             Sect { id: "shows", label: "Shows", help: &[Page::General], routes: &["menu.show.switch", "menu.show.save_as", "set.modal.reset"] } ]},
         // Help comes first: it's what opening More › App shows.
         Tab { id: "app", label: "App", more: false, sections: &[
-            Sect { id: "help", label: "Help & first-show guide", help: &[], routes: &["main.header.help", "win.guide"] },
+            Sect { id: "help", label: "Help & first-show guide", help: &[], routes: &["main.header.help", "win.guide", "win.help.email"] },
             Sect { id: "general", label: "General", help: &[Page::General], routes: &["set.general.general"] },
             Sect { id: "diagnostics", label: "Diagnostics", help: &[Page::Diagnostics], routes: &["set.general.diagnostics"] },
             Sect { id: "about", label: "Updates & about", help: &[Page::General], routes: &["win.update", "win.about"] } ]},
@@ -199,7 +199,7 @@ pub const SHELL: &[(&str, &[&str])] = &[
     // that need an engine restart.
     ("page", &["set.frame.revert", "set.frame.apply", "set.frame.ok", "set.frame.cancel", "set.frame.titlebar",
         "set.modal.discard", "set.modal.remove"]),
-    ("dialog", &["dlg.confirm.endstream", "dlg.confirm.stoprec", "dlg.confirm.switch", "dlg.confirm.quit"]),
+    ("dialog", &["dlg.confirm.endstream", "dlg.confirm.stoprec", "dlg.confirm.switch", "dlg.confirm.quit", "dlg.confirm.crash"]),
 ];
 
 /// The phone remote (src/control/remote.html) gets its own tabs.
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn route_count_is_known() {
-        assert_eq!(ROUTES.len(), 263, "a route was added or removed: update shots/4-route-map.md and this number on purpose");
+        assert_eq!(ROUTES.len(), 265, "a route was added or removed: update shots/4-route-map.md and this number on purpose");
         assert_eq!(route_ids().len(), ROUTES.len(), "duplicate route id");
         assert!(ROUTES.iter().all(|r| !r.was.is_empty() && !r.label.trim().is_empty()), "every route says how it was reached and what it's called");
     }

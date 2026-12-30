@@ -1457,6 +1457,14 @@ impl App {
             }
             ui.label(RichText::new("Everything Cutaway does, and fixes for the common first-show problems (opens in your browser).").color(TEXT_DIM));
         });
+        if let Some(to) = crate::crash::support_address() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Get help by email").clicked() {
+                    self.write_email(crate::crash::Mail::Help, None);
+                }
+                ui.label(RichText::new(format!("Opens a new message to {to} in your mail app. Nothing is sent until you send it.")).color(TEXT_DIM));
+            });
+        }
         ui.add_space(10.0);
         ui.label(RichText::new("KEYS").size(TEXT_SMALL).color(TEXT_DIM));
         let map = match &self.keymap {
