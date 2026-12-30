@@ -552,7 +552,7 @@ impl Health {
         }
         for f in &self.files {
             if f.failed {
-                out.push(format!("{}: failed", f.label));
+                out.push(format!("{}: not being recorded right now", f.label));
             } else if f.backlog > 30 {
                 out.push(format!("{}: the computer can't keep up", f.label));
             }
@@ -1173,6 +1173,9 @@ mod tests {
         assert!(h.problems().is_empty());
         let h = Health { silent_secs: Some(130.0), ..Default::default() };
         assert_eq!(h.problems(), vec!["Recording: no sound for 2 min".to_string()]);
+        // A file whose encoder stopped, for now or for good.
+        let h = Health { files: vec![FileHealth { label: "Program".into(), failed: true, ..Default::default() }], ..Default::default() };
+        assert_eq!(h.problems(), vec!["Program: not being recorded right now".to_string()]);
         assert_eq!(silent_text(45.9), "45 s");
     }
 
