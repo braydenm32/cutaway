@@ -110,10 +110,8 @@ impl Engine {
         }
         // Graphics that can't be drawn, web pages that don't load, and
         // captions that aren't listening: a line for each.
-        for (g, (name, _, problem)) in cfg.graphics.iter().zip(self.graphics.list()) {
-            if let Some(p) = graphic_problem(g, problem) {
-                out.push(item(Level::Warn, format!("Graphic: {name}"), p));
-            }
+        for (i, (g, (_, on, problem))) in cfg.graphics.iter().zip(self.graphics.list()).enumerate() {
+            out.extend(graphic_problem(g, problem).map(|p| graphic_item(&g.name, p, on || crate::control::graphic_used(&cfg, i))));
         }
         if let Some(p) = self.captions_problem() {
             out.push(item(Level::Warn, "Live captions", p));
@@ -169,6 +167,13 @@ impl Engine {
         }
         out
     }
+}
+
+/// The line for a graphic that isn't working: only worth a warning if the
+/// show uses it.
+fn graphic_item(name: &str, problem: String, used: bool) -> CheckItem {
+    let what = format!("Graphic: {name}");
+    if used { item(Level::Warn, what, problem) } else { item(Level::Ok, what, format!("not in use (only its own button would put it on): {problem}")) }
 }
 
 /// What's wrong with a graphic, if anything: what it says itself, or that
@@ -448,5 +453,31 @@ mod tests {
         assert_eq!(graphic_problem(&Graphic::web("Alerts", "https://example.com"), None), None);
         assert_eq!(graphic_problem(&Graphic::title("T", "Maya", ""), None), None);
         assert_eq!(graphic_problem(&Graphic::clock("C", ClockKind::Time, ""), None), None);
+    }
+
+    /// Only a graphic the show uses is worth a warning; one just lying about
+    /// is said to be out of use, and doesn't stop Record.
+    #[test]
+    fn a_broken_graphic_nobody_uses_isnt_a_warning() {
+        use crate::config::{Config, CustomKey, Graphic, Macro, MidiMapping, Rotation, Segment};
+        let logo = |name: &str| Graphic { name: name.into(), image: "/gone.png".into(), ..Default::default() };
+        let used = |change: &dyn Fn(&mut Config)| {
+            let mut cfg = Config { graphics: vec![logo("Old logo"), logo("Sponsor")], ..Default::default() };
+            change(&mut cfg);
+            [0, 1].map(|i| crate::control::graphic_used(&cfg, i))
+        };
+        assert_eq!(used(&|_| {}), [false, false]);
+        assert_eq!(used(&|c| c.graphics[1].visible = true), [false, true]);
+        assert_eq!(used(&|c| c.graphics[1] = Graphic::names("Names")), [false, true]);
+        assert_eq!(used(&|c| c.macros = vec![Macro { commands: vec!["wait:1".into(), "graphic:sponsor".into()], ..Default::default() }]), [false, true]);
+        assert_eq!(used(&|c| c.midi.mappings = vec![MidiMapping { message: "note 1".into(), action: "graphic:2:on".into() }]), [false, true]);
+        assert_eq!(used(&|c| c.keys.custom = vec![CustomKey { key: "G".into(), command: "graphic:Sponsor:toggle".into() }]), [false, true]);
+        assert_eq!(used(&|c| c.rundown.segments = vec![Segment { cues: vec!["graphic:Sponsor:on".into()], ..Default::default() }]), [false, true]);
+        assert_eq!(used(&|c| c.scenes = vec![crate::scene::Scene { cues: vec!["graphic:Sponsor:on".into()], ..Default::default() }]), [false, true]);
+        assert_eq!(used(&|c| c.rotations = vec![Rotation { graphics: vec!["sponsor".into()], ..Default::default() }]), [false, true]);
+        assert_eq!(used(&|c| c.scenes = vec![crate::scene::Scene { cues: vec!["graphic:Sponsor:off".into()], ..Default::default() }]), [false, false], "only ever taken off");
+        let line = |used: bool| graphic_item("Sponsor", "can't find its picture file".into(), used);
+        assert_eq!((line(true).level, line(false).level), (Level::Warn, Level::Ok));
+        assert!(line(false).detail.starts_with("not in use") && line(false).detail.ends_with("can't find its picture file"));
     }
 }

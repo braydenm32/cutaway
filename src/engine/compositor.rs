@@ -293,26 +293,9 @@ fn align(n: u32) -> u32 {
     n.div_ceil(COPY_ALIGN) * COPY_ALIGN
 }
 
-/// Tells `fs_rgba` that a picture's colours are multiplied by its alpha.
+/// Tells `fs_rgba` that a picture's colours are multiplied by its alpha
+/// (every graphic's are, see `graphics::multiply`).
 const MULTIPLIED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
-
-/// A graphic's pixels with their colours multiplied by their alpha, so that
-/// when it's made smaller, what's see-through (stored as black in most
-/// logos) doesn't darken its edges.
-fn multiplied(img: &image::RgbaImage) -> std::borrow::Cow<'_, [u8]> {
-    let raw = img.as_raw();
-    if raw.chunks_exact(4).all(|p| p[3] == 255) {
-        return raw.into();
-    }
-    let mut out = raw.clone();
-    for p in out.chunks_exact_mut(4) {
-        let a = p[3] as u32;
-        for c in &mut p[..3] {
-            *c = ((*c as u32 * a + 127) / 255) as u8;
-        }
-    }
-    out.into()
-}
 
 /// Taps per axis to cover a reduction factor, and the footprint in uv.
 fn reduction(src: (u32, u32), dst: (u32, u32)) -> (f32, [f32; 2]) {
@@ -1549,7 +1532,7 @@ impl Compositor {
                         view_formats: &[],
                     },
                     wgpu::util::TextureDataOrder::LayerMajor,
-                    &multiplied(img),
+                    img.as_raw(),
                 );
                 let view = tex.create_view(&Default::default());
                 let program = self.bind(Quad::full(0.0, 1.0, [0.0, 0.0]), &view, &view);
@@ -3008,7 +2991,7 @@ mod tests {
             let a = (120.5 - d).clamp(0.0, 1.0) * 255.0;
             if a > 0.0 { image::Rgba([255, 255, 255, a as u8]) } else { image::Rgba([0, 0, 0, 0]) }
         });
-        let g = GraphicLayer { key: (0, 1), image: Arc::new(img), rect: [0.21, 0.13, 0.25, 0.25 * 16.0 / 9.0], alpha: 1.0, stream_only: false, uv: [0.0, 0.0, 1.0, 1.0] };
+        let g = GraphicLayer { key: (0, 1), image: Arc::new(crate::engine::graphics::multiply(img)), rect: [0.21, 0.13, 0.25, 0.25 * 16.0 / 9.0], alpha: 1.0, stream_only: false, uv: [0.0, 0.0, 1.0, 1.0] };
         let r = c.render(&Layout::One(Vec::new()), None, std::slice::from_ref(&g), 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
         let (least, most) = r.program.unwrap().pixels.with_planes(|p| {
             let seen = || p.y.chunks(p.y_stride).flat_map(|row| &row[..320]);

@@ -13,8 +13,9 @@ use harfrust::{Direction, ShapeOptions, ShaperData, ShaperInstance, UnicodeBuffe
 use image::RgbaImage;
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, MetadataProvider};
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use unicode_properties::emoji::EmojiStatus;
 use unicode_properties::UnicodeEmoji;
 use unicode_script::{Script, UnicodeScript};
@@ -30,6 +31,43 @@ const BY_NAME: &[&str] = &[
     // Windows
     "Microsoft YaHei", "Microsoft JhengHei", "Yu Gothic", "Malgun Gothic", "Segoe UI", "Nirmala UI", "Leelawadee UI", "Segoe UI Symbol", "Segoe UI Historic",
 ];
+
+thread_local! {
+    /// While a frame of the program is being drawn (`if_known`): whether
+    /// something it needed wasn't known.
+    static ONLY_KNOWN: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Draw something for a frame of the program, which can't wait: None if a
+/// font would have to be looked for or read first. (Then it's drawn in the
+/// background, where that can take its time.)
+pub fn if_known<T>(draw: impl FnOnce() -> T) -> Option<T> {
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            ONLY_KNOWN.set(None);
+        }
+    }
+    let _done = Done;
+    ONLY_KNOWN.set(Some(false));
+    let out = draw();
+    (ONLY_KNOWN.get() == Some(false)).then_some(out)
+}
+
+/// Whether this is a frame that can't wait.
+pub fn in_a_frame() -> bool {
+    ONLY_KNOWN.get().is_some()
+}
+
+/// Something isn't known yet: whether to do without it (a frame that can't
+/// wait), instead of finding it now.
+pub fn do_without() -> bool {
+    if !in_a_frame() {
+        return false;
+    }
+    ONLY_KNOWN.set(Some(true));
+    true
+}
 
 /// The size letters are tried out at.
 const INK_PX: f32 = 32.0;
@@ -78,6 +116,9 @@ impl Loaded {
     fn known(&self, text: &str, glyphs: impl Fn() -> Option<Vec<Glyph>>) -> bool {
         if let Some(&known) = self.draws.lock_ok().get(text) {
             return known;
+        }
+        if do_without() {
+            return false;
         }
         let ok = glyphs().is_some_and(|g| self.leaves_ink(g));
         self.draws.lock_ok().insert(text.to_string(), ok);
@@ -221,10 +262,10 @@ pub fn shape(face: Option<&Arc<Loaded>>, bold: bool, em: f32, text: &str) -> Sha
 fn font_for(cluster: &str, face: Option<&Arc<Loaded>>, bold: bool, east: Option<&'static str>, before: Option<&Arc<Loaded>>) -> Option<Arc<Loaded>> {
     let c = cluster.chars().find(|c| !silent(*c))?;
     if c.is_whitespace() {
-        return face.or(before).cloned().or_else(|| finder().find(' ', bold, None));
+        return face.or(before).cloned().or_else(|| find(' ', bold, None));
     }
     if !cluster.contains('\u{fe0e}') && (emoji(c) || cluster.contains('\u{fe0f}')) {
-        let pictures = finder().pictures();
+        let pictures = pictures();
         if let Some(f) = pictures.filter(|f| f.has_picture(cluster)) {
             return Some(f);
         }
@@ -240,7 +281,7 @@ fn font_for(cluster: &str, face: Option<&Arc<Loaded>>, bold: bool, east: Option<
             return Some(f.clone());
         }
     }
-    let found = finder().find(c, bold, east.filter(|_| c.script() == Script::Han));
+    let found = find(c, bold, east.filter(|_| c.script() == Script::Han));
     match found {
         Some(f) if all(&&f) => Some(f),
         // (A mark it lacks is left out.)
@@ -303,21 +344,69 @@ fn blend(dst: &mut image::Rgba<u8>, src: &[u8]) {
     dst[3] = (oa * 255.0).round() as u8;
 }
 
-/// The computer's fonts, asked once for each character.
-struct Finder {
-    fonts: Option<(Collection, SourceCache)>,
+/// What the computer's fonts were asked for so far, and the answers. (Apart
+/// from the `Finder`, so a frame never waits while something is looked for.)
+#[derive(Default)]
+struct Found {
     /// By character, bold, and the language a Chinese character is in.
-    found: HashMap<(char, bool, Option<&'static str>), Option<Arc<Loaded>>>,
+    fonts: HashMap<(char, bool, Option<&'static str>), Option<Arc<Loaded>>>,
     /// The colour emoji font, once looked for.
     pictures: Option<Option<Arc<Loaded>>>,
+}
+
+fn found() -> MutexGuard<'static, Found> {
+    static FOUND: OnceLock<Mutex<Found>> = OnceLock::new();
+    FOUND.get_or_init(Default::default).lock_ok()
+}
+
+/// A font on this computer that has `c`, looked for once.
+fn find(c: char, bold: bool, east: Option<&'static str>) -> Option<Arc<Loaded>> {
+    let known = || found().fonts.get(&(c, bold, east)).cloned();
+    if let Some(f) = known() {
+        return f;
+    }
+    if do_without() {
+        return None;
+    }
+    let mut finder = finder();
+    // (Another thread may have been looking for the same one.)
+    if let Some(f) = known() {
+        return f;
+    }
+    let f = finder.search(c, bold, east);
+    found().fonts.insert((c, bold, east), f.clone());
+    f
+}
+
+/// The colour emoji font, if there is one.
+fn pictures() -> Option<Arc<Loaded>> {
+    let known = || found().pictures.clone();
+    if let Some(f) = known() {
+        return f;
+    }
+    if do_without() {
+        return None;
+    }
+    let mut finder = finder();
+    if let Some(f) = known() {
+        return f;
+    }
+    let f = finder.query('😀', false, vec![QueryFamily::Generic(GenericFamily::Emoji)], None);
+    found().pictures = Some(f.clone());
+    f
+}
+
+/// The computer's fonts. Looking through them takes a moment.
+struct Finder {
+    fonts: Option<(Collection, SourceCache)>,
     loaded: Vec<((u64, u32, bool), Option<Arc<Loaded>>)>,
     locale: Option<Language>,
 }
 
-fn finder() -> std::sync::MutexGuard<'static, Finder> {
+fn finder() -> MutexGuard<'static, Finder> {
     static FINDER: OnceLock<Mutex<Finder>> = OnceLock::new();
     FINDER
-        .get_or_init(|| Mutex::new(Finder { fonts: None, found: HashMap::new(), pictures: None, loaded: Vec::new(), locale: own_locale() }))
+        .get_or_init(|| Mutex::new(Finder { fonts: None, loaded: Vec::new(), locale: own_locale() }))
         .lock_ok()
 }
 
@@ -327,6 +416,13 @@ fn own_locale() -> Option<Language> {
     let l = Language::parse(&sys_locale::get_locale()?).ok()?;
     let simplified = l.language() == "zh" && l.script() != Some("Hant") && !matches!(l.region(), Some("HK" | "TW" | "MO"));
     if simplified { Language::parse("zh-SG").ok() } else { Some(l) }
+}
+
+/// Nothing can be looked for while a test holds this: a search that takes
+/// as long as the test likes.
+#[cfg(test)]
+pub fn hold_searches() -> impl Sized {
+    finder()
 }
 
 /// Look through the computer's fonts, which takes a moment, and find the
@@ -352,22 +448,6 @@ pub fn get_ready(words: Vec<String>) {
 impl Finder {
     fn open(&mut self) -> &mut (Collection, SourceCache) {
         self.fonts.get_or_insert_with(|| (Collection::new(CollectionOptions { shared: false, system_fonts: true }), SourceCache::new(SourceCacheOptions::default())))
-    }
-
-    fn pictures(&mut self) -> Option<Arc<Loaded>> {
-        if self.pictures.is_none() {
-            self.pictures = Some(self.query('😀', false, vec![QueryFamily::Generic(GenericFamily::Emoji)], None));
-        }
-        self.pictures.clone().flatten()
-    }
-
-    fn find(&mut self, c: char, bold: bool, east: Option<&'static str>) -> Option<Arc<Loaded>> {
-        if let Some(f) = self.found.get(&(c, bold, east)) {
-            return f.clone();
-        }
-        let f = self.search(c, bold, east);
-        self.found.insert((c, bold, east), f.clone());
-        f
     }
 
     fn search(&mut self, c: char, bold: bool, east: Option<&'static str>) -> Option<Arc<Loaded>> {

@@ -8,7 +8,7 @@ use super::VIDEO_LATENCY;
 use crate::config::{parse_color, Graphic, GraphicKind};
 use crate::media::{clock, Ns};
 use super::text::{draw_text, ellipsize, fonts, text_width};
-use super::title_looks;
+use super::{shaping, title_looks};
 use ab_glyph::{Font, PxScale, ScaleFont};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 pub struct GraphicLayer {
     /// Changes whenever the picture changes (so the GPU copy is refreshed).
     pub key: (usize, u64),
+    /// Its colours multiplied by its alpha (see `multiply`).
     pub image: Arc<RgbaImage>,
     /// x, y, w, h as fractions of the program picture.
     pub rect: [f32; 4],
@@ -30,6 +31,20 @@ pub struct GraphicLayer {
 }
 
 pub const FULL_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+/// A picture's colours multiplied by its alpha, as the compositor takes
+/// them: made smaller there, what's see-through (stored as black in most
+/// logos) doesn't darken its edges. (Done where a picture is made, not as
+/// it's drawn: a big one takes longer than a frame has.)
+pub fn multiply(mut img: RgbaImage) -> RgbaImage {
+    for p in img.pixels_mut().filter(|p| p[3] < 255) {
+        let a = p[3] as u32;
+        for c in &mut p.0[..3] {
+            *c = ((*c as u32 * a + 127) / 255) as u8;
+        }
+    }
+    img
+}
 
 /// Show only this much of every graphic (1 all, 0 none), for a scene that
 /// shows no graphics: they fade with the scene change.
@@ -87,6 +102,11 @@ struct TickerStrip {
     rgb: [u8; 3],
     baseline: f32,
     height: u32,
+    /// How wide the label left of it is, in pixels.
+    label: f32,
+    /// It starts at the right (Arabic, Hebrew), so it moves to the right:
+    /// its first word comes on first.
+    rtl: bool,
     /// One pass of the text (it repeats), in strip pixels.
     cycle: f32,
     /// How wide each piece is (the last can be narrower), and all of them:
@@ -117,7 +137,7 @@ impl TickerStrip {
         let total = (cycle + band_w) as u32;
         let piece = if total <= ONE_PIECE { total } else { PIECE };
         let ascent = regular.as_scaled(PxScale::from(text_px)).ascent();
-        TickerStrip { text, rgb: rgb_of(&cfg.text_color, 0xffffff), baseline: (band_h + ascent * 0.72) / 2.0, height: band_h as u32, cycle, piece, total, pieces: vec![None; total.div_ceil(piece) as usize], version }
+        TickerStrip { text, rgb: rgb_of(&cfg.text_color, 0xffffff), baseline: (band_h + ascent * 0.72) / 2.0, height: band_h as u32, label: ticker_label_width(cfg, canvas), rtl: super::text::reads_right(&joined), cycle, piece, total, pieces: vec![None; total.div_ceil(piece) as usize], version }
     }
 
     /// The strip from `from` (which can be before its start), `w` wide.
@@ -129,6 +149,13 @@ impl TickerStrip {
             at += self.cycle;
         }
         img
+    }
+
+    /// Where along the strip the band starts after `t`, moving `speed`
+    /// pixels a second.
+    fn phase(&self, t: Ns, speed: f32) -> f32 {
+        let gone = ((t as f64 / 1e9 * speed as f64) % self.cycle as f64) as f32;
+        if self.rtl { (self.cycle - gone) % self.cycle } else { gone }
     }
 
     /// What shows between `from` and `to` along the strip, for a band whose
@@ -150,7 +177,7 @@ impl TickerStrip {
             let right = if end >= to { to } else { from + ((x + (end - from) * scale).round() - x) / scale };
             if right > left {
                 if self.pieces[i].is_none() {
-                    self.pieces[i] = Some(Arc::new(self.draw(start as f32 - SPILL as f32, width + SPILL * 2)));
+                    self.pieces[i] = Some(Arc::new(multiply(self.draw(start as f32 - SPILL as f32, width + SPILL * 2))));
                 }
                 let img = self.pieces[i].clone().unwrap();
                 let along = |v: f32| (v - start as f32 + SPILL as f32) / img.width() as f32;
@@ -191,6 +218,17 @@ struct Item {
     /// someone with a name is on air), and on by itself until then.
     wanted: bool,
     auto_until: Option<Ns>,
+    /// Being drawn in the background (which drawing, to know it by).
+    drawing: Option<u64>,
+}
+
+/// A graphic drawn as `cfg` has it.
+struct Drawn {
+    cfg: Graphic,
+    image: Option<Arc<RgbaImage>>,
+    error: Option<String>,
+    text: (String, bool),
+    strip: Option<TickerStrip>,
 }
 
 impl Item {
@@ -221,6 +259,7 @@ impl Item {
 }
 
 pub struct Graphics {
+    me: Weak<Graphics>,
     canvas: (u32, u32),
     items: Mutex<Vec<Item>>,
     versions: std::sync::atomic::AtomicU64,
@@ -285,7 +324,7 @@ const STRIP_KEY: usize = 1 << 40;
 
 impl Graphics {
     pub fn new(cfgs: &[Graphic], canvas: (u32, u32), timers: Arc<Timers>) -> Arc<Self> {
-        let g = Arc::new(Graphics { canvas, items: Mutex::new(Vec::new()), versions: Default::default(), timers, comment: Mutex::new(CommentItem::default()), log: Mutex::new(Vec::new()), follow: Mutex::new(Follow::default()) });
+        let g = Arc::new_cyclic(|me| Graphics { me: me.clone(), canvas, items: Mutex::new(Vec::new()), versions: Default::default(), timers, comment: Mutex::new(CommentItem::default()), log: Mutex::new(Vec::new()), follow: Mutex::new(Follow::default()) });
         super::shaping::get_ready(Vec::new());
         g.update(cfgs);
         let now = clock::now();
@@ -374,26 +413,44 @@ impl Graphics {
     /// aren't new on air because a graphic was edited). Returns the ones
     /// that were renamed: (old name, new name).
     pub fn update(&self, cfgs: &[Graphic]) -> Vec<(String, String)> {
-        // Logos are read from the disk before taking the lock every program
-        // frame needs, and only the ones that changed.
-        let had: Vec<Graphic> = self.items.lock_ok().iter().map(|i| i.cfg.clone()).collect();
-        let mut pictures: Vec<_> = cfgs.iter().map(|c| (c.kind == GraphicKind::Image && !had.contains(c)).then(|| picture(&c.image))).collect();
-        let person = self.follow.lock_ok().on_air.clone();
-        let mut items = self.items.lock_ok();
-        let mut old: Vec<Item> = std::mem::take(&mut *items);
-        let renamed = renames(&old, cfgs);
-        for (i, cfg) in cfgs.iter().enumerate() {
-            let named;
-            let cfg = match &person {
-                Some((name, role)) if cfg.kind == GraphicKind::Title && cfg.follow => {
-                    named = Graphic { title: name.clone(), subtitle: role.clone(), ..cfg.clone() };
-                    &named
-                }
-                _ => cfg,
+        // Everything that changed is drawn before taking the locks every
+        // program frame needs: what's on air stays as it is until then.
+        let mut drawn: Vec<Option<Drawn>> = cfgs.iter().map(|_| None).collect();
+        let (mut f, mut items, cfgs, renamed, was) = loop {
+            let person = self.follow.lock_ok().on_air.clone();
+            let cfgs: Vec<Graphic> = cfgs
+                .iter()
+                .map(|cfg| match &person {
+                    Some((name, role)) if cfg.kind == GraphicKind::Title && cfg.follow => Graphic { title: name.clone(), subtitle: role.clone(), ..cfg.clone() },
+                    _ => cfg.clone(),
+                })
+                .collect();
+            let had = |items: &[Item]| {
+                let had: Vec<Graphic> = items.iter().map(|i| i.cfg.clone()).collect();
+                let renamed = renames(&had, &cfgs);
+                let was = line_up(&had, &cfgs, &renamed);
+                (had, renamed, was)
             };
-            let was = renamed.iter().find(|r| r.1 == i).map(|r| r.0.as_str());
-            let prev = old.iter().position(|o| o.cfg.name == was.unwrap_or(&cfg.name)).map(|i| old.remove(i));
-            if let (Some(was), Some(p)) = (was, &prev) {
+            let new = |i: usize, had: &[Graphic], was: &[Option<usize>], drawn: &[Option<Drawn>]| was[i].is_none_or(|w| had[w] != cfgs[i]) && drawn[i].as_ref().is_none_or(|d| d.cfg != cfgs[i]);
+            let (before, _, was) = had(&self.items.lock_ok());
+            for i in 0..cfgs.len() {
+                if new(i, &before, &was, &drawn) {
+                    drawn[i] = Some(self.draw(&cfgs[i]));
+                }
+            }
+            let f = self.follow.lock_ok();
+            let items = self.items.lock_ok();
+            let (before, renamed, was) = had(&items);
+            // (Someone else came on air, or a title was changed, meanwhile.)
+            if f.on_air != person || (0..cfgs.len()).any(|i| new(i, &before, &was, &drawn)) {
+                continue;
+            }
+            break (f, items, cfgs, renamed, was);
+        };
+        let mut old: Vec<Option<Item>> = std::mem::take(&mut *items).into_iter().map(Some).collect();
+        for (i, cfg) in cfgs.iter().enumerate() {
+            let prev = was[i].and_then(|w| old[w].take());
+            if let (Some((was, _)), Some(p)) = (renamed.iter().find(|r| r.1 == i), &prev) {
                 // Its countdown and its time on screen go on under the new name.
                 if cfg.kind == GraphicKind::Clock {
                     self.timers.rename(was, &cfg.name);
@@ -405,26 +462,22 @@ impl Graphics {
                 }
             }
             let mut item = match prev {
-                Some(mut p) if p.cfg == *cfg => {
-                    p.cfg = cfg.clone();
-                    p
-                }
-                Some(mut p) => {
-                    let (image, error, text) = self.render(cfg, pictures[i].take());
-                    let strip = self.render_strip(cfg);
-                    // (The same logo, moved or faded: nothing new for the graphics card.)
-                    let same_picture = cfg.kind == GraphicKind::Image && matches!((&image, &p.image), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
-                    let version = if same_picture { p.version } else { self.next_version() };
-                    // A page carries on unless what it shows changed.
-                    let same_page = p.cfg.kind == GraphicKind::Web && p.cfg.url == cfg.url && p.cfg.page_size == cfg.page_size;
-                    let (web, web_seen) = if same_page { (p.web.take(), p.web_seen) } else { (open_page(cfg), 0) };
-                    let image = if same_page { p.image.take() } else { image };
-                    Item { cfg: cfg.clone(), image, error, version, visible: p.visible, changed_at: p.changed_at, from_alpha: p.from_alpha, text, strip, web, web_seen, wanted: p.wanted, auto_until: p.auto_until }
-                }
-                None => {
-                    let (image, error, text) = self.render(cfg, pictures[i].take());
-                    let strip = self.render_strip(cfg);
-                    Item { cfg: cfg.clone(), image, error, version: self.next_version(), visible: false, changed_at: 0, from_alpha: 0.0, text, strip, web: open_page(cfg), web_seen: 0, wanted: false, auto_until: None }
+                Some(p) if p.cfg == *cfg => p,
+                prev => {
+                    let d = drawn[i].take().unwrap_or_else(|| self.draw(cfg));
+                    match prev {
+                        Some(mut p) => {
+                            // (The same logo, moved or faded: nothing new for the graphics card.)
+                            let same_picture = cfg.kind == GraphicKind::Image && matches!((&d.image, &p.image), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+                            let version = if same_picture { p.version } else { self.next_version() };
+                            // A page carries on unless what it shows changed.
+                            let same_page = p.cfg.kind == GraphicKind::Web && p.cfg.url == cfg.url && p.cfg.page_size == cfg.page_size;
+                            let (web, web_seen) = if same_page { (p.web.take(), p.web_seen) } else { (open_page(cfg), 0) };
+                            let image = if same_page { p.image.take() } else { d.image };
+                            Item { cfg: d.cfg, image, error: d.error, version, visible: p.visible, changed_at: p.changed_at, from_alpha: p.from_alpha, text: d.text, strip: d.strip, web, web_seen, wanted: p.wanted, auto_until: p.auto_until, drawing: None }
+                        }
+                        None => Item { web: open_page(cfg), cfg: d.cfg, image: d.image, error: d.error, version: self.next_version(), visible: false, changed_at: 0, from_alpha: 0.0, text: d.text, strip: d.strip, web_seen: 0, wanted: false, auto_until: None, drawing: None },
+                    }
                 }
             };
             if !item.follows() {
@@ -435,12 +488,13 @@ impl Graphics {
         }
         // Gone while on screen: off as far as the log goes.
         let t = clock::now() - VIDEO_LATENCY;
-        for o in old.iter().filter(|o| o.visible) {
+        for o in old.iter().flatten().filter(|o| o.visible) {
             self.log_change(t, &o.cfg.name, false);
         }
         drop(items);
         // (Who's on air is looked at again on the next frame.)
-        self.follow.lock_ok().checked = 0;
+        f.checked = 0;
+        drop(f);
         renamed.into_iter().map(|(was, i)| (was, cfgs[i].name.clone())).collect()
     }
 
@@ -483,8 +537,18 @@ impl Graphics {
                     let Some((name, role)) = &person else { continue };
                     it.cfg.title = name.clone();
                     it.cfg.subtitle = role.clone();
-                    it.image = Some(Arc::new(render_title(&it.cfg, self.canvas)));
-                    it.version = self.next_version();
+                    match shaping::if_known(|| render_title(&it.cfg, self.canvas)) {
+                        Some(img) => {
+                            it.image = Some(Arc::new(multiply(img)));
+                            it.version = self.next_version();
+                            it.drawing = None;
+                        }
+                        // (Never the last person's name meanwhile.)
+                        None => {
+                            it.image = None;
+                            self.draw_in_background(it);
+                        }
+                    }
                     // (Up by itself for the last person: the new one gets
                     // their full time too, not what's left of it.)
                     if it.cfg.auto_secs > 0 && (!it.visible || it.auto_until.is_some()) {
@@ -520,35 +584,58 @@ impl Graphics {
         }
     }
 
-    /// Draw a graphic (`logo`: a logo's picture, if it's been read already).
-    fn render(&self, cfg: &Graphic, logo: Option<Result<Arc<RgbaImage>, String>>) -> (Option<Arc<RgbaImage>>, Option<String>, (String, bool)) {
+    /// Draw a graphic. This can take a while (a logo is read from the disk,
+    /// and fonts for its words may have to be found), so never while holding
+    /// the locks every program frame needs.
+    fn draw(&self, cfg: &Graphic) -> Drawn {
         let mut text = (String::new(), false);
-        let r = match cfg.kind {
-            GraphicKind::Image => logo.unwrap_or_else(|| picture(&cfg.image)),
-            GraphicKind::Title => Ok(Arc::new(render_title(cfg, self.canvas))),
+        let made = |img: RgbaImage| Some(Arc::new(multiply(img)));
+        let mut error = None;
+        let image = match cfg.kind {
+            GraphicKind::Image => picture(&cfg.image).map_err(|e| error = Some(e)).ok(),
+            GraphicKind::Title => made(render_title(cfg, self.canvas)),
             GraphicKind::Clock => {
                 text = clock_text(cfg, &self.timers, chrono::Local::now());
-                Ok(Arc::new(render_clock(cfg, &text.0, text.1, self.canvas)))
+                made(render_clock(cfg, &text.0, text.1, self.canvas))
             }
-            GraphicKind::Ticker => Ok(Arc::new(render_ticker_band(cfg, self.canvas))),
+            GraphicKind::Ticker => made(render_ticker_band(cfg, self.canvas)),
             // (Drawn by the browser as it goes.)
-            GraphicKind::Web => return (None, None, text),
+            GraphicKind::Web => None,
         };
-        match r {
-            Ok(img) => (Some(img), None, text),
-            Err(e) => (None, Some(e), text),
-        }
+        let strip = (cfg.kind == GraphicKind::Ticker).then(|| TickerStrip::new(cfg, self.canvas, self.next_version()));
+        Drawn { cfg: cfg.clone(), image, error, text, strip }
     }
 
-    fn render_strip(&self, cfg: &Graphic) -> Option<TickerStrip> {
-        (cfg.kind == GraphicKind::Ticker).then(|| TickerStrip::new(cfg, self.canvas, self.next_version()))
+    /// Draw a title or a clock on another thread: a font has to be found or
+    /// read for it, and the frame being drawn can't wait. It's swapped in
+    /// when it's ready, and a title that names someone comes on then.
+    fn draw_in_background(&self, it: &mut Item) {
+        let n = self.next_version();
+        let (me, cfg, asked) = (self.me.clone(), it.cfg.clone(), clock::now());
+        let started = std::thread::Builder::new().name("titles".into()).spawn(move || {
+            let Some(me) = me.upgrade() else { return };
+            let d = me.draw(&cfg);
+            let mut items = me.items.lock_ok();
+            // (Not if it was changed again meanwhile, or is gone.)
+            let Some(it) = items.iter_mut().find(|i| i.drawing == Some(n)) else { return };
+            it.drawing = None;
+            (it.image, it.text) = (d.image, d.text);
+            it.version = me.next_version();
+            if it.follows() && it.visible {
+                it.from_alpha = 0.0;
+                it.changed_at = clock::now() - VIDEO_LATENCY;
+                // (Up for as long as anyone's.)
+                it.auto_until = it.auto_until.map(|u| u + clock::now() - asked);
+            }
+        });
+        it.drawing = started.is_ok().then_some(n);
     }
 
     /// Show a viewer comment (None: hide it).
     pub fn set_comment(&self, comment: Option<&Comment>, style: &crate::config::CommentsConfig) {
         // (Drawn before taking the lock every program frame needs: a new
         // emoji's font may have to be found first.)
-        let image = comment.map(|cm| Arc::new(render_comment(cm, style, self.canvas)));
+        let image = comment.map(|cm| Arc::new(multiply(render_comment(cm, style, self.canvas))));
         let rect = image.as_ref().map(|img| {
             let w = style.width.clamp(0.05, 1.0);
             let h = w * self.canvas.0 as f32 / self.canvas.1 as f32 * img.height() as f32 / img.width() as f32;
@@ -581,13 +668,36 @@ impl Graphics {
 
     /// Change a ticker's text live.
     pub fn set_ticker_text(&self, index: usize, text: &str) {
-        let mut items = self.items.lock_ok();
-        let Some(it) = items.get_mut(index).filter(|i| i.cfg.kind == GraphicKind::Ticker) else { return };
-        if it.cfg.title == text {
+        self.retitle(index, |c| {
+            if c.kind == GraphicKind::Ticker {
+                c.title = text.to_string();
+            }
+        });
+    }
+
+    /// Change a graphic's words: what's on air stays as it is until the new
+    /// ones are drawn.
+    fn retitle(&self, index: usize, change: impl Fn(&mut Graphic)) {
+        let changed = |was: &Graphic| {
+            let mut cfg = was.clone();
+            change(&mut cfg);
+            (cfg != *was).then_some(cfg)
+        };
+        let now = || self.items.lock_ok().get(index).and_then(|i| changed(&i.cfg));
+        while let Some(cfg) = now() {
+            let d = self.draw(&cfg);
+            let mut items = self.items.lock_ok();
+            // (Something else about it changed meanwhile: once more.)
+            let Some(it) = items.get_mut(index).filter(|i| changed(&i.cfg).as_ref() == Some(&d.cfg)) else { continue };
+            it.cfg = d.cfg;
+            if it.cfg.kind != GraphicKind::Web {
+                (it.image, it.error, it.text) = (d.image, d.error, d.text);
+                it.version = self.next_version();
+            }
+            it.strip = d.strip;
+            it.drawing = None;
             return;
         }
-        it.cfg.title = text.to_string();
-        it.strip = self.render_strip(&it.cfg);
     }
 
     /// What a clock graphic shows now.
@@ -653,17 +763,7 @@ impl Graphics {
 
     /// Change a title's text live.
     pub fn set_text(&self, index: usize, title: &str, subtitle: &str) {
-        let mut items = self.items.lock_ok();
-        let Some(it) = items.get_mut(index) else { return };
-        if it.cfg.title == title && it.cfg.subtitle == subtitle {
-            return;
-        }
-        it.cfg.title = title.to_string();
-        it.cfg.subtitle = subtitle.to_string();
-        if it.cfg.kind == GraphicKind::Title {
-            it.image = Some(Arc::new(render_title(&it.cfg, self.canvas)));
-            it.version = self.next_version();
-        }
+        self.retitle(index, |c| (c.title, c.subtitle) = (title.to_string(), subtitle.to_string()));
     }
 
     /// Where the graphics that are up are once they've come on: at `t`, or
@@ -717,10 +817,16 @@ impl Graphics {
             // Clocks redraw when their text changes.
             if it.cfg.kind == GraphicKind::Clock && alpha > 0.001 {
                 let text = clock_text(&it.cfg, &self.timers, wall);
-                if text != it.text {
-                    it.image = Some(Arc::new(render_clock(&it.cfg, &text.0, text.1, self.canvas)));
-                    it.text = text;
-                    it.version = self.versions.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if text != it.text && it.drawing.is_none() {
+                    match shaping::if_known(|| render_clock(&it.cfg, &text.0, text.1, self.canvas)) {
+                        Some(img) => {
+                            it.image = Some(Arc::new(multiply(img)));
+                            it.text = text;
+                            it.version = self.next_version();
+                        }
+                        // (The time it shows stays until then.)
+                        None => self.draw_in_background(it),
+                    }
                 }
             }
             let Some(img) = &it.image else { continue };
@@ -736,10 +842,10 @@ impl Graphics {
             // A ticker's text slides along inside its band, right of the label.
             if let Some(strip) = &mut it.strip {
                 let band_px = w * cw;
-                let label_px = ticker_label_width(&it.cfg, self.canvas);
+                let label_px = strip.label;
                 let shown = (band_px - label_px).max(1.0);
                 let speed = it.cfg.speed.clamp(0.5, 60.0) / 60.0 * cw; // pixels a second
-                let phase = ((t as f64 / 1e9 * speed as f64) % strip.cycle as f64) as f32;
+                let phase = strip.phase(t, speed);
                 // It moves (and grows) with its band; a wipe shows as much
                 // of it as of the band.
                 let wipe = it.cfg.motion == crate::config::Motion::Wipe;
@@ -766,9 +872,9 @@ impl Graphics {
 /// Everything else about it is as it was, and no other graphic that came or
 /// went is just like it: otherwise (another show's graphics) it's a new one,
 /// which mustn't come on air by itself.
-fn renames(old: &[Item], cfgs: &[Graphic]) -> Vec<(String, usize)> {
-    let gone: Vec<&Graphic> = old.iter().map(|o| &o.cfg).filter(|o| !cfgs.iter().any(|c| c.name == o.name)).collect();
-    let new: Vec<(usize, &Graphic)> = cfgs.iter().enumerate().filter(|(_, c)| !old.iter().any(|o| o.cfg.name == c.name)).collect();
+fn renames(old: &[Graphic], cfgs: &[Graphic]) -> Vec<(String, usize)> {
+    let gone: Vec<&Graphic> = old.iter().filter(|o| !cfgs.iter().any(|c| c.name == o.name)).collect();
+    let new: Vec<(usize, &Graphic)> = cfgs.iter().enumerate().filter(|(_, c)| !old.iter().any(|o| o.name == c.name)).collect();
     // (A title that follows the program holds the name of whoever was on
     // air last, which isn't in the settings.)
     let same = |o: &Graphic, c: &Graphic| {
@@ -784,6 +890,18 @@ fn renames(old: &[Item], cfgs: &[Graphic]) -> Vec<(String, usize)> {
             let (i, c) = like.next()?;
             let only = like.next().is_none() && gone.iter().filter(|o| same(o, c)).count() == 1;
             only.then(|| (o.name.clone(), *i))
+        })
+        .collect()
+}
+
+/// Which of the `old` graphics each of these was, by name (or its new one).
+fn line_up(old: &[Graphic], cfgs: &[Graphic], renamed: &[(String, usize)]) -> Vec<Option<usize>> {
+    let mut left: Vec<usize> = (0..old.len()).collect();
+    cfgs.iter()
+        .enumerate()
+        .map(|(i, cfg)| {
+            let name = renamed.iter().find(|r| r.1 == i).map_or(&cfg.name, |r| &r.0);
+            left.iter().position(|&o| old[o].name == *name).map(|p| left.remove(p))
         })
         .collect()
 }
@@ -882,15 +1000,18 @@ pub fn place(cfg: &Graphic, image: (u32, u32), canvas: (u32, u32)) -> [f32; 4] {
     }
     let w = cfg.width.clamp(0.01, 1.0);
     // A title or clock whose box grew for its words is shown at the size
-    // it's drawn.
-    if matches!(cfg.kind, GraphicKind::Title | GraphicKind::Clock) && image.0 as f32 > (w * canvas.0 as f32).ceil() + 0.5 {
+    // it's drawn, moved up if it would run off the bottom.
+    let grows = cfg.kind == GraphicKind::Title || (cfg.kind == GraphicKind::Clock && cfg.grows);
+    if grows && image.0 as f32 > (w * canvas.0 as f32).ceil() + 0.5 {
         let grown = image.0 as f32 / canvas.0 as f32;
-        return [title_looks::grown_x(cfg.x, w, grown), cfg.y, grown, image.1 as f32 / canvas.1 as f32];
+        let h = image.1 as f32 / canvas.1 as f32;
+        return [title_looks::grown_x(cfg.x, w, grown), cfg.y.min((1.0 - h).max(0.0)), grown, h];
     }
     [cfg.x, cfg.y, w, w * canvas.0 as f32 / canvas.1 as f32 * image.1 as f32 / image.0 as f32]
 }
 
-/// A logo's picture. It's read once: again only when the file changed.
+/// A logo's picture (its colours multiplied, see `multiply`). It's read
+/// once: again only when the file changed.
 pub fn picture(path: &Path) -> Result<Arc<RgbaImage>, String> {
     // (Kept only while something shows it.)
     type Known = std::collections::HashMap<PathBuf, ((Option<std::time::SystemTime>, u64), Weak<RgbaImage>)>;
@@ -900,7 +1021,7 @@ pub fn picture(path: &Path) -> Result<Arc<RgbaImage>, String> {
     if let Some(img) = known.lock_ok().get(path).filter(|k| k.0 == stamp).and_then(|k| k.1.upgrade()) {
         return Ok(img);
     }
-    let img = Arc::new(load_image(path)?);
+    let img = Arc::new(multiply(load_image(path)?));
     let mut known = known.lock_ok();
     known.retain(|_, k| k.1.strong_count() > 0);
     known.insert(path.to_path_buf(), (stamp, Arc::downgrade(&img)));
@@ -989,7 +1110,8 @@ pub fn render_title(cfg: &Graphic, canvas: (u32, u32)) -> RgbaImage {
 
 /// A clock: an optional label over the time, in a box like a title's.
 /// The box is sized for the widest digits so it doesn't twitch each second,
-/// and grows for a longer time (see `title_looks::sized`).
+/// and grows for a longer time (see `title_looks::sized`): one from before
+/// clocks did is drawn whole, and shown smaller to fit the width set for it.
 pub fn render_clock(cfg: &Graphic, text: &str, over: bool, canvas: (u32, u32)) -> RgbaImage {
     let (bold, regular) = fonts(&cfg.font);
     let ch = canvas.1 as f32;
@@ -1001,7 +1123,11 @@ pub fn render_clock(cfg: &Graphic, text: &str, over: bool, canvas: (u32, u32)) -
     let lw = if label.is_empty() { 0.0 } else { text_width(&regular, label_px, label) };
     let set = cfg.width.clamp(0.03, 1.0) * canvas.0 as f32;
     let natural = tw(time_px).max(lw) + pad * 2.0;
-    let (k, w) = title_looks::sized(natural, natural, text_width(&bold, time_px, "00:00") + pad * 2.0, set, canvas.0 as f32, title_looks::readable(canvas, time_px));
+    let (k, w) = if cfg.grows {
+        title_looks::sized(natural, natural, text_width(&bold, time_px, "00:00") + pad * 2.0, set, canvas.0 as f32, title_looks::readable(canvas, time_px))
+    } else {
+        (1.0, natural.max(set))
+    };
     let (time_px, label_px, pad) = sizes(k);
     let label = ellipsize(&regular, label_px, label, w - pad * 2.0 + 1.0);
     let lw = text_width(&regular, label_px, &label);
@@ -1098,7 +1224,9 @@ pub fn render_comment(c: &Comment, style: &crate::config::CommentsConfig, canvas
     let text_px = (ch * 0.036).max(9.0);
     let pad = ch * 0.02;
     let w = (style.width.clamp(0.05, 1.0) * canvas.0 as f32).ceil();
-    let lines = comment_lines(&regular, text_px, &c.text, w - pad * 2.0);
+    // (More than ever shows. Someone could send a book.)
+    let (text, author): (String, String) = (c.text.chars().take(600).collect(), c.author.chars().take(100).collect());
+    let lines = comment_lines(&regular, text_px, &text, w - pad * 2.0);
     let h = (pad * 2.0 + name_px * 1.35 + lines.len().max(1) as f32 * text_px * 1.25).ceil() as u32;
     let box_rgb = rgb_of(&style.box_color, 0x1b1f2a);
     let text_rgb = rgb_of(&style.text_color, 0xffffff);
@@ -1107,10 +1235,10 @@ pub fn render_comment(c: &Comment, style: &crate::config::CommentsConfig, canvas
     let name_rgb = rgb_of(&c.color, 0x9b6bff);
     let bar = (ch * 0.006).max(2.0) as i32;
     super::text::fill_rect(&mut img, 0, 0, bar, h as i32, [name_rgb[0], name_rgb[1], name_rgb[2], 255]);
-    let name = ellipsize(&bold, name_px, &c.author, w - pad * 2.0);
+    let name = ellipsize(&bold, name_px, &author, w - pad * 2.0);
     let a = bold.as_scaled(PxScale::from(name_px)).ascent();
     draw_text(&mut img, &bold, name_px, pad, pad + a, &name, name_rgb);
-    let right = super::text::reads_right(&c.text);
+    let right = super::text::reads_right(&text);
     let a2 = regular.as_scaled(PxScale::from(text_px)).ascent();
     for (k, l) in lines.iter().enumerate() {
         // (Arabic and Hebrew start each line at the right.)
@@ -1471,7 +1599,7 @@ mod tests {
         let after = keys(&g);
         let changed: Vec<bool> = before.iter().zip(&after).map(|(a, b)| a != b).collect();
         assert_eq!(changed, [true, false, true, true, true]);
-        let has = |i: usize, c: [u8; 3]| g.layers(clock::now())[i].image.pixels().filter(|p| p.0[..3] == c).count() > 20;
+        let has = |i: usize, c: [u8; 3]| g.layers(clock::now())[i].image.pixels().filter(|p| multiply(RgbaImage::from_pixel(1, 1, image::Rgba([c[0], c[1], c[2], p[3]]))).get_pixel(0, 0) == *p).filter(|p| p[3] > 0).count() > 20;
         assert!(has(0, [0, 255, 0]) && has(0, [0x40, 0, 0x40]) && has(0, [0, 0, 255]), "text, background and accent");
         assert!(!has(1, [0, 255, 0]) && !has(1, [0, 0, 255]));
         assert!(has(2, [0, 255, 0]) && has(2, [0x40, 0, 0x40]));
@@ -1720,5 +1848,143 @@ mod tests {
             let old = CommentsConfig { y: 0.62, y_is_bottom: false, ..Default::default() };
             assert_eq!(shown(old, &title, n).1[1], 0.62);
         }
+    }
+
+    // (Other languages' letters are written as codes here: a test in
+    // `ui::fonts` checks that the app's own fonts have every letter in the
+    // app's own words.)
+
+    /// A guest cut to with a name in letters nobody has used yet, and a
+    /// title typed on air in some: however long their fonts take to find,
+    /// every frame is drawn, with what was there. The guest's title comes on
+    /// when it's ready, and never with the last person's name.
+    #[test]
+    fn looking_for_a_font_never_holds_a_frame_up() {
+        let names = Graphic { fade_ms: 0, auto_secs: 0, visible: true, ..Graphic::names("Names") };
+        let typed = Graphic { fade_ms: 0, visible: true, ..Graphic::title("Typed", "Tonight", "") };
+        let news = Graphic { fade_ms: 0, visible: true, ..Graphic::ticker("News", "Hello", "Now") };
+        let g = Graphics::new(&[names, typed, news], (1280, 720), Timers::new());
+        g.set_people(vec![Person { name: "Ana Diaz".into(), ..Default::default() }, Person { guest: Some("k3x9".into()), ..Default::default() }]);
+        g.follow(&[0], clock::now(), &|_| None);
+        let first: Vec<_> = g.layers(clock::now()).iter().map(|l| l.key).collect();
+        assert_eq!(first.len(), 4, "two titles, and the ticker's band and text");
+
+        let frame = |g: &Arc<Graphics>| {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let g = g.clone();
+            std::thread::spawn(move || {
+                let t = clock::now();
+                g.follow(&[1], t, &|_| Some("Zoë \u{9f98}\u{9750}".into()));
+                let _ = tx.send(g.layers(t).iter().map(|l| l.key).collect::<Vec<_>>());
+            });
+            rx.recv_timeout(std::time::Duration::from_secs(20)).expect("a frame waited for a font to be found")
+        };
+        let slow = shaping::hold_searches();
+        assert_eq!(frame(&g), first[1..], "the rest as it was, and not Ana's name");
+        let typing = |change: fn(&Graphics)| {
+            let g = g.clone();
+            std::thread::spawn(move || change(&g))
+        };
+        let all = [
+            typing(|g| g.set_text(1, "\u{9f49}\u{9f7e}", "")),
+            typing(|g| g.set_ticker_text(2, "\u{7229}\u{9c7b}")),
+            typing(|g| {
+                g.update(&[Graphic::names("Names"), Graphic::title("Typed", "\u{9ea4}", ""), Graphic::ticker("News", "Hello", "Now")]);
+            }),
+        ];
+        for _ in 0..20 {
+            assert_eq!(frame(&g), first[1..]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(slow);
+        all.into_iter().for_each(|t| t.join().unwrap());
+        let since = std::time::Instant::now();
+        while !g.layers(clock::now()).iter().any(|l| l.key.0 == 0) {
+            assert!(since.elapsed() < std::time::Duration::from_secs(60), "the guest's title never came on");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(g.items.lock_ok()[0].cfg.title, "Zoë \u{9f98}\u{9750}");
+    }
+
+    /// Arabic and Hebrew start at the right, so they move to the right: the
+    /// first word comes on first. A line in both goes by its first letter.
+    #[test]
+    fn right_to_left_tickers_move_to_the_right() {
+        let canvas = (1920, 1080);
+        for (text, rtl) in [("\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5dc}\u{5db}\u{5d5}\u{5dc}\u{5dd}\n\u{5e2}\u{5d5}\u{5d3} \u{5d7}\u{5d3}\u{5e9}\u{5d5}\u{5ea}", true), ("\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{62c}\u{645}\u{64a}\u{639}", true), ("12: \u{5e9}\u{5dc}\u{5d5}\u{5dd} Maya", true), ("Maya \u{5e9}\u{5dc}\u{5d5}\u{5dd}", false), ("Hello", false)] {
+            let cfg = Graphic { fade_ms: 0, visible: true, ..Graphic::ticker("Ticker", text, "") };
+            let strip = TickerStrip::new(&cfg, canvas, 0);
+            assert_eq!(strip.rtl, rtl, "{text}");
+            let speed = cfg.speed / 60.0 * canvas.0 as f32;
+            for k in 0..50 {
+                let t = 1_000_000_000_000 + k * 370_000_000;
+                let moved = (strip.phase(t + 100_000_000, speed) - strip.phase(t, speed)).rem_euclid(strip.cycle);
+                let want = if rtl { strip.cycle - speed / 10.0 } else { speed / 10.0 };
+                assert!((moved - want).abs() < 0.5 && (0.0..strip.cycle).contains(&strip.phase(t, speed)), "{text}: {moved}, not {want}");
+            }
+            // As it's drawn: what's at the left edge now is further right later.
+            let g = Graphics::new(&[cfg.clone()], canvas, Timers::new());
+            let at = |t: Ns| {
+                let l = g.layers(t)[1].clone();
+                l.uv[0] * l.image.width() as f32
+            };
+            let start = (0..).map(|k| k * 100_000_000).find(|t| (strip.cycle * 0.4..strip.cycle * 0.6).contains(&strip.phase(*t, speed))).unwrap();
+            let later = at(start + 50_000_000) - at(start);
+            assert!((later - if rtl { -speed / 20.0 } else { speed / 20.0 }).abs() < 0.6, "{text}: {later}");
+        }
+    }
+
+    /// A clock in a show saved before clocks grew is as big as it was, long
+    /// times too; a new one grows.
+    #[test]
+    fn saved_clocks_keep_their_size() {
+        let canvas = (1920, 1080);
+        let old: Graphic = toml::from_str("name = \"Clock\"\nkind = \"clock\"\nx = 0.8\ny = 0.05\nwidth = 0.15").unwrap();
+        for text in ["9:59", "10:59:59 PM"] {
+            let img = render_clock(&old, text, false, canvas);
+            let at = place(&old, img.dimensions(), canvas);
+            assert_eq!((at[0], at[1], at[2]), (0.8, 0.05, 0.15), "{text}");
+            // (As it always was: drawn whole, and that made to fit its width.)
+            let (bold, _) = fonts(Path::new(""));
+            let ch = canvas.1 as f32;
+            let whole = (text_width(&bold, ch * 0.06, &text.replace(|c: char| c.is_ascii_digit(), "0")) + ch * 0.036).max(0.15 * canvas.0 as f32).ceil();
+            assert!((img.width() as f32 - whole).abs() <= 1.0 && (at[3] - 0.15 * canvas.0 as f32 * (ch * 0.096).ceil() / whole / ch).abs() < 0.002, "{text}: {at:?}");
+        }
+        assert!(!toml::to_string(&old).unwrap().contains("grows"));
+        let new = Graphic::clock("Clock", crate::config::ClockKind::Time, "");
+        let again: Graphic = toml::from_str(&toml::to_string(&new).unwrap()).unwrap();
+        assert_eq!(again, new);
+        assert!(place(&again, render_clock(&again, "10:59:59 PM", false, canvas).dimensions(), canvas)[2] > 0.16);
+    }
+
+    /// Every graphic reaches the compositor with its colours multiplied by
+    /// its alpha: nothing is left to do to a big one as a frame is drawn.
+    #[test]
+    fn graphics_are_multiplied_before_a_frame_needs_them() {
+        let p = std::env::temp_dir().join(format!("cutaway-half-{}.png", std::process::id()));
+        RgbaImage::from_pixel(40, 20, image::Rgba([200, 100, 40, 128])).save(&p).unwrap();
+        let on = |g: Graphic| Graphic { visible: true, fade_ms: 0, box_color: "#c86428".into(), box_opacity: 0.5, use_show_colors: false, ..g };
+        let g = Graphics::new(&[on(Graphic { image: p.clone(), ..Default::default() }), on(Graphic::title("T", "Maya", "")), on(Graphic::clock("C", crate::config::ClockKind::Time, "")), on(Graphic::ticker("N", "News", ""))], (1280, 720), Timers::new());
+        g.set_comment(Some(&Comment { author: "ana".into(), text: "hi".into(), color: "#ffffff".into() }), &crate::config::CommentsConfig { fade_ms: 0, ..Default::default() });
+        let layers = g.layers(clock::now());
+        assert_eq!(layers.len(), 6);
+        for l in &layers {
+            assert!(l.image.pixels().all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]) && l.image.pixels().any(|p| p[3] < 255), "{:?}", l.key);
+        }
+        assert_eq!(layers[0].image.get_pixel(0, 0).0, [100, 50, 20, 128]);
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    /// Someone's whole book sent as a comment is as quick to draw as a page.
+    #[test]
+    fn a_huge_comment_is_cut_before_its_laid_out() {
+        let style = crate::config::CommentsConfig::default();
+        for bit in ["loving the show ", "\u{202e}\u{200b}", "\u{8282}\u{76ee}\u{592a}\u{68d2}\u{4e86}"] {
+            let c = |n: usize| Comment { author: bit.repeat(n), text: bit.repeat(n), color: "#ff5500".into() };
+            assert!(render_comment(&c(400_000), &style, (1280, 720)) == render_comment(&c(700), &style, (1280, 720)));
+        }
+        // (Nothing to see in what's kept: what comes after isn't looked at.)
+        let hidden = |after: &str| render_comment(&Comment { author: "ana".into(), text: "\u{200b}".repeat(1000) + after, color: "#ff5500".into() }, &style, (1280, 720));
+        assert!(hidden("hello") == hidden(""));
     }
 }

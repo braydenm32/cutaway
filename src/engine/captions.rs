@@ -7,7 +7,7 @@
 //! program clock (the same clock as every file).
 
 use crate::util::LockExt;
-use super::graphics::{shrunk, GraphicLayer, FULL_UV, WIDEST};
+use super::graphics::{multiply, shrunk, GraphicLayer, FULL_UV, WIDEST};
 use super::text::{ascent, draw_text, system_fonts, text_width, wrap};
 use super::{LogLevel, Status, Waker};
 use crate::config::{CaptionPlace, CaptionsConfig};
@@ -133,8 +133,13 @@ fn render(lines: &[String], canvas: (u32, u32), size: f32) -> RgbaImage {
     shrunk(img, WIDEST)
 }
 
-/// Where captions drawn at `rect` go, clear of `others`. It's worked out for
-/// the biggest they get, so they don't jump about as words come in.
+/// How much of the picture captions keep to, from the edge they're at, when
+/// they move out of the way: never into the middle, where faces are.
+const REACH: f32 = 0.4;
+
+/// Where captions drawn at `rect` go, clear of `others`: where they were if
+/// that would be too far. It's worked out for the biggest they get, so they
+/// don't jump about as words come in.
 fn clear_place(rect: [f32; 4], style: &CaptionsConfig, others: &[[f32; 4]]) -> [f32; 4] {
     let [x, y, w, h] = rect;
     let up = style.place == CaptionPlace::Bottom;
@@ -142,6 +147,10 @@ fn clear_place(rect: [f32; 4], style: &CaptionsConfig, others: &[[f32; 4]]) -> [
     let most = (style.size.clamp(0.02, 0.1) * (1.25 * style.lines.clamp(1, 3) as f32 + 0.45)).max(h);
     let full = [0.1, if up { y + h - most } else { y }, 0.8, most];
     let clear = super::graphics::clear_of(full, others, up);
+    let too_far = if up { clear[1] < 1.0 - REACH } else { clear[1] + most > REACH };
+    if too_far {
+        return rect;
+    }
     [x, y + clear[1] - full[1], w, h]
 }
 
@@ -555,10 +564,8 @@ impl Runner {
         }
         self.shown = shown.clone();
         *self.shared.text.lock_ok() = shown;
-        let mut image = self.shared.image.lock_ok();
-        if lines.is_empty() {
-            *image = None;
-        } else {
+        // (Drawn before taking the lock every program frame needs.)
+        let image = (!lines.is_empty()).then(|| {
             let img = render(&lines, canvas, style.size);
             let (cw, ch) = (canvas.0 as f32, canvas.1 as f32);
             let (w, h) = (img.width() as f32 / cw, img.height() as f32 / ch);
@@ -567,9 +574,9 @@ impl Runner {
                 CaptionPlace::Top => 0.07,
             };
             let version = self.shared.version.fetch_add(1, Ordering::Relaxed) + 1;
-            *image = Some((version, Arc::new(img), [(1.0 - w) / 2.0, y, w, h]));
-        }
-        drop(image);
+            (version, Arc::new(multiply(img)), [(1.0 - w) / 2.0, y, w, h])
+        });
+        *self.shared.image.lock_ok() = image;
         (self.waker)();
     }
 }
@@ -775,12 +782,38 @@ mod tests {
         assert!(clear_place(at(2.0), &style, &[[0.0, 0.92, 1.0, 0.07]])[1] + 0.12 < 0.92, "an old ticker, a little higher");
         let c = clear_place(at(2.0), &style, &[ticker]);
         assert!(c[1] + c[3] < 0.925 && c[1] + c[3] > 0.9, "not touching a new one: {c:?}");
+        // A comment over the title as well: the only free place is across
+        // the middle, over faces, so they stay at the bottom.
         let comment = [0.05, 0.55, 0.42, 0.19];
-        let c = clear_place(at(2.0), &style, &[title, comment]);
-        assert!(c[1] + c[3] < 0.55, "{c:?}");
+        assert_eq!(clear_place(at(2.0), &style, &[title, comment]), at(2.0));
         assert!((clear_place(at(2.0), &style, &[[0.0, 0.0, 0.9, 0.9]])[1] - at(2.0)[1]).abs() < 1e-4, "no room");
         // At the top they go down.
         let top = CaptionsConfig { place: CaptionPlace::Top, ..style };
         assert!(clear_place([0.3, 0.07, 0.4, 0.06], &top, &[[0.8, 0.05, 0.15, 0.13]])[1] > 0.18);
+        assert_eq!(clear_place([0.3, 0.07, 0.4, 0.06], &top, &[[0.0, 0.05, 0.9, 0.3]]), [0.3, 0.07, 0.4, 0.06], "not into the middle");
+    }
+
+    /// Whatever is up, and however big they're set, captions keep out of the
+    /// middle of the picture, and in the vertical version they stay in the
+    /// band (top or bottom) they were in.
+    #[test]
+    fn captions_never_cover_the_middle() {
+        use crate::engine::vertical::graphic_rect;
+        for place in [CaptionPlace::Bottom, CaptionPlace::Top] {
+            for size in [0.03, 0.045, 0.06, 0.1] {
+                for lines in 1..=3u32 {
+                    let style = CaptionsConfig { place, size, lines, ..Default::default() };
+                    let h = size * (1.25 * lines as f32 + 0.45);
+                    let from = [0.1, if place == CaptionPlace::Bottom { 0.93 - h } else { 0.07 }, 0.8, h];
+                    for (y, tall) in (0..20).flat_map(|k| [0.05, 0.14, 0.3].map(|t| (k as f32 * 0.05, t))) {
+                        let c = clear_place(from, &style, &[[0.05, y, 0.4, tall], [0.3, 0.76, 0.3, 0.14]]);
+                        let middle = if place == CaptionPlace::Bottom { c[1] >= 0.6 - 1e-4 } else { c[1] + c[3] <= 0.4 + 1e-4 };
+                        assert!(middle || c == from, "{place:?} {size} {lines}: {c:?}");
+                        let band = |r: [f32; 4]| graphic_rect(r, 16.0 / 9.0, 9.0 / 16.0)[1] < 0.4;
+                        assert_eq!(band(c), band(from), "{place:?} {size} {lines}: {c:?}");
+                    }
+                }
+            }
+        }
     }
 }

@@ -2428,6 +2428,10 @@ pub struct Graphic {
     pub seconds: u32,
     pub clock_24h: bool,
     pub show_seconds: bool,
+    /// Clocks: the box gets wider for a longer time. (One saved before they
+    /// did keeps the width it was given, and a longer time is smaller.)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub grows: bool,
     /// Tickers: how fast the text moves, in picture widths per minute.
     pub speed: f32,
     /// Web pages: the address (or an HTML file).
@@ -2490,6 +2494,7 @@ impl Default for Graphic {
             seconds: 300,
             clock_24h: false,
             show_seconds: false,
+            grows: false,
             url: String::new(),
             page_size: PAGE_SIZE,
             speed: 6.0,
@@ -2538,7 +2543,7 @@ impl Graphic {
     }
 
     pub fn clock(name: &str, clock: ClockKind, label: &str) -> Graphic {
-        Graphic { name: name.into(), kind: GraphicKind::Clock, clock, title: label.into(), x: 0.80, y: 0.05, width: 0.15, use_show_colors: true, ..Default::default() }
+        Graphic { name: name.into(), kind: GraphicKind::Clock, clock, title: label.into(), x: 0.80, y: 0.05, width: 0.15, grows: true, use_show_colors: true, ..Default::default() }
     }
 
     /// (Its lower edge is the picture's.)

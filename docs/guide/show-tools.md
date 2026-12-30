@@ -35,7 +35,9 @@
 - **Any language, and emoji:** names, comments, tickers and clocks' labels
   can be in any language this computer has a font for (Macs and Windows PCs
   come with nearly all of them), including ones read from right to left, and
-  can have emoji. The one thing left out is a character no font here has.
+  can have emoji. A ticker that starts with Arabic or Hebrew moves to the
+  right, so its first word comes on first. The one thing left out is a
+  character no font here has.
 
 ## Replay, macros, ticker, comments and the teleprompter
 
@@ -145,8 +147,9 @@ Cutaway records from audio *inputs*, so route the DAW's output to one:
   **Download** for the speech model (once). Captions appear on the stream,
   and on the recording too if you choose (**Show on**). **CC** (or `C`)
   shows and hides them during the show. In a new show they move out of the
-  way of titles, tickers and comments. (Shows saved before this keep their
-  captions and comments where they are.)
+  way of a title, a ticker or a comment, but never into the middle of the
+  picture, where faces are: with no room for that they stay where they are.
+  (Shows saved before this keep their captions and comments where they are.)
   - Recognition runs on your computer. On a Mac, if a language isn't
     installed, the page says so: turn on Dictation for it in System Settings
     → Keyboard, which downloads it.

@@ -366,7 +366,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Graphics, "Font") => "A font file (TTF or OTF) for the text, or the built-in one.",
         (Graphics, "Position") => "Where the graphic's top-left corner sits: across and down, as a share of the picture.",
         (Graphics, "Corner") => "Puts it in a corner in one click.",
-        (Graphics, "Width") => "How wide it is, as a share of the picture; the height follows. For a title or a clock, that's its width with a few words in it: longer ones make it wider.",
+        (Graphics, "Width") => "How wide it is, as a share of the picture; the height follows. For a title, that's its width with a few words in it: longer ones make it wider, and a new clock gets wider for a longer time too. A clock from a show saved before that keeps this width, and a longer time is written smaller.",
         (Graphics, "Opacity") => "How solid it is. Lower lets the picture show through, as for a watermark.",
         (Graphics, "Comes on") => "How it arrives and leaves: a fade, a slide in from the nearer side, a wipe from left to right, a gentle rise, or a pop. And how long that takes (0 for straight on and off).",
         (Graphics, "When Cutaway starts") => "Whether it's on screen when Cutaway starts. Its button (or Alt + its number) turns it on and off.",
@@ -379,7 +379,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Captions, "Speech model") => "Windows only: the speech model, downloaded once from Hugging Face (OpenAI's Whisper, open-source). Fast suits any recent computer; Accurate makes fewer mistakes but needs a strong processor.",
         (Captions, "Show on") => "On the stream only, the recording stays clean and gets caption files instead (import the .srt into your editor or YouTube). Or put them on both.",
         (Captions, "When Cutaway starts") => "Whether captions are showing when Cutaway starts. The CC button and the C key turn them on and off.",
-        (Captions, "Look") => "Text size, how many lines show at once, and whether they sit at the bottom or the top. In a new show they move out of the way of titles, tickers and comments.",
+        (Captions, "Look") => "Text size, how many lines show at once, and whether they sit at the bottom or the top. In a new show they move out of the way of a title, ticker or comment, but never into the middle of the picture, where faces are.",
         (Captions, "Transcript") => "Saves what was said with every recording: Transcript.txt, and Captions.srt and Captions.vtt for an editor or YouTube.",
 
         // ---- Switching

@@ -49,7 +49,11 @@ impl Face {
             };
             Loaded::new(bytes.into(), 0, &[]).map(Arc::new)
         };
-        self.shaped.get_or_init(load).as_ref()
+        match self.shaped.get() {
+            Some(l) => l.as_ref(),
+            None if shaping::do_without() => None,
+            None => self.shaped.get_or_init(load).as_ref(),
+        }
     }
 
     /// Whether this font has every letter of `text`, with nothing to join
@@ -91,21 +95,33 @@ impl Line {
 /// Fonts for titles: the one chosen, else a system font, else built in.
 /// Each file is read once (a clock redraws every second).
 pub fn fonts(custom: &Path) -> (Face, Face) {
-    // (By file and when it was changed: a replaced file is read again.)
-    static CHOSEN: OnceLock<Mutex<HashMap<(PathBuf, Option<SystemTime>), Face>>> = OnceLock::new();
+    // (With when the file was changed: a replaced one is read again.)
+    type Chosen = HashMap<PathBuf, (Option<SystemTime>, Option<Face>)>;
+    static CHOSEN: OnceLock<Mutex<Chosen>> = OnceLock::new();
     static SYSTEM: OnceLock<(Face, Face)> = OnceLock::new();
     if !custom.as_os_str().is_empty() {
         let cache = CHOSEN.get_or_init(Default::default);
-        let key = (custom.to_path_buf(), std::fs::metadata(custom).and_then(|m| m.modified()).ok());
-        if let Some(f) = cache.lock_ok().get(&key) {
-            return (f.clone(), f.clone());
-        }
-        // (A file that isn't there yet is tried again next time.)
-        if let Some(f) = Face::read(custom, false) {
-            let mut c = cache.lock_ok();
-            // Older versions of this file aren't needed any more.
-            c.retain(|k, _| k.0 != key.0);
-            c.insert(key, f.clone());
+        let known = cache.lock_ok().get(custom).cloned();
+        let face = if shaping::in_a_frame() {
+            // (As it was last read: no looking at the disk, which can be
+            // asleep or across a network.)
+            known.or_else(|| {
+                shaping::do_without();
+                None
+            }).and_then(|k| k.1)
+        } else {
+            let changed = std::fs::metadata(custom).and_then(|m| m.modified()).ok();
+            match known {
+                Some((was, Some(f))) if was == changed => Some(f),
+                // (A file that isn't there yet is tried again next time.)
+                _ => {
+                    let f = Face::read(custom, false);
+                    cache.lock_ok().insert(custom.to_path_buf(), (changed, f.clone()));
+                    f
+                }
+            }
+        };
+        if let Some(f) = face {
             return (f.clone(), f);
         }
     }
@@ -279,13 +295,19 @@ pub fn ellipsize(font: &Face, size: f32, text: &str, max_w: f32) -> String {
         return text.to_string();
     }
     let ends: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
-    for end in ends.into_iter().rev() {
-        let s = text[..end].trim_end().to_string() + "…";
-        if text_width(font, size, &s) <= max_w {
-            return s;
+    let cut = |n: usize| text[..ends.get(n).copied().unwrap_or(0)].trim_end().to_string() + "…";
+    let fits = |n: usize| text_width(font, size, &cut(n)) <= max_w;
+    // (Halving: each try lays the line out again, and it can be a long one.)
+    let (mut least, mut most) = (0, ends.len());
+    while most - least > 1 {
+        let n = (least + most) / 2;
+        if fits(n) {
+            least = n;
+        } else {
+            most = n;
         }
     }
-    String::new()
+    if fits(least) { cut(least) } else { String::new() }
 }
 
 /// Ascent of a font at a size, in pixels.
@@ -427,5 +449,22 @@ mod tests {
             assert!(line(bold, 40.0, text).shaped.is_none(), "{text}");
         }
         assert!(line(bold, 40.0, "Maya 👋").shaped.is_some());
+    }
+
+    /// Cutting a line short finds the same place however long it is, and
+    /// doesn't lay it out once for every letter it drops.
+    #[test]
+    fn a_very_long_line_is_shortened_quickly() {
+        let (bold, _) = system_fonts();
+        for text in ["Christopher Montgomery-Smith & Alexandra Papadopoulos", "节目太棒了，谢谢你们的精彩分享！我在上海看直播", "שלום לכולם וברוכים הבאים"] {
+            for w in [60.0, 200.0, 333.0] {
+                let ends: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+                let want = ends.iter().rev().map(|e| text[..*e].trim_end().to_string() + "…").find(|s| text_width(bold, 40.0, s) <= w).unwrap();
+                assert_eq!(ellipsize(bold, 40.0, text, w), want);
+            }
+        }
+        let s = ellipsize(bold, 40.0, &"今晚的节目太棒了".repeat(2000), 900.0);
+        assert!(s.ends_with('…') && text_width(bold, 40.0, &s) <= 900.0 && s.chars().count() > 8, "{s}");
+        assert_eq!(ellipsize(bold, 40.0, "Maya", 1.0), "");
     }
 }
