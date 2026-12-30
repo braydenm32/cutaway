@@ -284,6 +284,14 @@ impl Status {
             self.log.pop_front();
         }
     }
+
+    /// What was reported as fatal (`said`) works again. Something else
+    /// that's fatal stays.
+    fn recovered(&mut self, said: &str) {
+        if self.fatal.as_deref() == Some(said) {
+            self.fatal = None;
+        }
+    }
 }
 
 /// A source's recent pictures for replays (see `Engine::angles`).
@@ -2172,9 +2180,13 @@ impl CompositorLoop {
         let mut serial = 0u64;
         // (A bug in one frame drops that frame, not the picture for the rest of the show.)
         let mut steady = Steady::new("The compositor");
+        // Pictures that couldn't be drawn, in a row, and what was said about it.
+        let mut undrawn = 0u32;
+        let mut undrawn_said: Option<String> = None;
         let status = self.status.clone();
         while !self.stop.load(Ordering::Relaxed) {
-            let ok = steady.step(&status, || {
+            let ok = steady.step_if(&status, || {
+                let mut drew = false;
                 let t = grid_time(k, fps);
                 clock::sleep_until(t + VIDEO_LATENCY);
                 // Sources added, removed or moved: everything follows at once,
@@ -2351,6 +2363,11 @@ impl CompositorLoop {
                     serial += 1;
                     match self.comp.render(&layout, bus.as_deref(), &graphics, t, serial, &wants) {
                         Ok(r) => {
+                            drew = true;
+                            undrawn = 0;
+                            if let Some(said) = undrawn_said.take() {
+                                self.status.lock_ok().recovered(&said);
+                            }
                             let mut stream_frame = r.stream;
                             if let Some(p) = r.program {
                                 if stream_is_program {
@@ -2422,7 +2439,15 @@ impl CompositorLoop {
                         Err(e) => {
                             let mut st = self.status.lock_ok();
                             st.push(LogLevel::Error, format!("Compositor: {e:#}"));
-                            st.fatal = Some(format!("the GPU compositor stopped: {e:#}"));
+                            undrawn += 1;
+                            if undrawn >= DRAW_GIVE_UP {
+                                if undrawn == DRAW_GIVE_UP {
+                                    st.alerts.push(stopped_working("The compositor"));
+                                }
+                                let said = format!("the GPU compositor stopped: {e:#}");
+                                st.fatal = Some(said.clone());
+                                undrawn_said = Some(said);
+                            }
                             drop(st);
                             (self.waker)();
                             std::thread::sleep(Duration::from_secs(1));
@@ -2440,6 +2465,7 @@ impl CompositorLoop {
                         self.status.lock_ok().push(LogLevel::Warning, "The compositor fell behind and skipped frames (is the computer overloaded?)");
                     }
                 }
+                drew
             });
             if !ok {
                 k += 1;
@@ -2487,6 +2513,8 @@ fn sources_drawn(n: usize, layout: &switcher::Layout, bus: Option<&[crate::scene
 pub struct Steady {
     what: &'static str,
     in_a_row: u32,
+    /// What it reported as fatal (taken back when it works again).
+    said: Option<String>,
     logged: Option<Instant>,
     /// The pause after a failure, per failure in a row.
     backoff: Duration,
@@ -2495,25 +2523,54 @@ pub struct Steady {
 /// Steps failing one after another before it's reported as fatal.
 const STEADY_GIVE_UP: u32 = 50;
 
+/// Program pictures that couldn't be drawn, one after another (a second
+/// apart), before it's reported as fatal.
+const DRAW_GIVE_UP: u32 = 3;
+
+/// What's put on screen when one of the engine's threads fails for good.
+fn stopped_working(what: &str) -> String {
+    let what = if what == "The compositor" { "The program picture" } else { what };
+    format!("{what} has stopped working. Save what you can and restart Cutaway.")
+}
+
 impl Steady {
     pub fn new(what: &'static str) -> Self {
-        Steady { what, in_a_row: 0, logged: None, backoff: Duration::from_millis(5) }
+        Steady { what, in_a_row: 0, said: None, logged: None, backoff: Duration::from_millis(5) }
     }
 
     /// Run one step of the loop. False if it failed (it was dropped).
     pub fn step(&mut self, status: &Mutex<Status>, f: impl FnOnce()) -> bool {
-        let Err(e) = crate::util::guard(self.what, || {
+        self.step_if(status, || {
             f();
-            Ok(())
-        }) else {
-            self.in_a_row = 0;
-            return true;
+            true
+        })
+    }
+
+    /// The same, where not every step does the work that can fail (the
+    /// compositor draws only when a picture is wanted): `f` says whether
+    /// this one did, and only those count as working again.
+    pub fn step_if(&mut self, status: &Mutex<Status>, f: impl FnOnce() -> bool) -> bool {
+        let e = match crate::util::guard(self.what, || Ok(f())) {
+            Ok(false) => return true,
+            Ok(true) => {
+                self.in_a_row = 0;
+                if let Some(said) = self.said.take() {
+                    status.lock_ok().recovered(&said);
+                }
+                return true;
+            }
+            Err(e) => e,
         };
         self.in_a_row += 1;
         let mut st = status.lock_ok();
-        if self.in_a_row == STEADY_GIVE_UP {
-            st.push(LogLevel::Error, format!("{e:#}, again and again. Save what you can and restart Cutaway."));
-            st.fatal = Some(format!("{} keeps failing: {e:#}", self.what.to_lowercase()));
+        if self.in_a_row >= STEADY_GIVE_UP {
+            let said = format!("{} keeps failing: {e:#}", self.what.to_lowercase());
+            if self.in_a_row == STEADY_GIVE_UP {
+                st.push(LogLevel::Error, format!("{e:#}, again and again. Save what you can and restart Cutaway."));
+                st.alerts.push(stopped_working(self.what));
+            }
+            st.fatal = Some(said.clone());
+            self.said = Some(said);
         } else if self.logged.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
             self.logged = Some(Instant::now());
             st.push(LogLevel::Error, format!("{e:#}. It carried on."));
@@ -2559,6 +2616,23 @@ mod tests {
         let st = status.lock_ok();
         assert!(st.fatal.as_deref().is_some_and(|f| f.starts_with("the sound mixer keeps failing")), "{:?}", st.fatal);
         assert!(st.log.len() <= 4, "not a line per failure: {}", st.log.len());
+        assert_eq!(st.alerts.len(), 1, "said on screen, once: {:?}", st.alerts);
+        drop(st);
+        // Still failing much later: never "It carried on".
+        steady.logged = None;
+        assert!(!steady.step(&status, || panic!("always")));
+        assert!(!status.lock_ok().log.back().unwrap().text.contains("carried on"), "{:?}", status.lock_ok().log.back());
+        // Working again: the problem goes, but not one something else reported.
+        assert!(steady.step(&status, || ()));
+        assert!(status.lock_ok().fatal.is_none());
+        for _ in 0..STEADY_GIVE_UP {
+            steady.step(&status, || panic!("always"));
+        }
+        status.lock_ok().fatal = Some("something else".into());
+        assert!(steady.step(&status, || ()));
+        assert_eq!(status.lock_ok().fatal.as_deref(), Some("something else"));
+    }
+
     /// An engine with small test sources, and its program pictures as they
     /// come out (None where it can't start).
     fn small_engine(sources: Vec<crate::config::SourceConfig>) -> Option<(Config, Engine, crossbeam_channel::Receiver<VideoFrame>)> {
