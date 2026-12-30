@@ -46,8 +46,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
 - **Remote guests by link.** Send a guest a link; they open it in their
   browser (computer, tablet or phone), allow the camera and mic, and join —
   no app, no account. Each guest spot is a source and an audio input. They
-  hear the show without their own voice (mix-minus, plus talkback) and can
-  watch the program. A guest can share their screen too (the whole screen,
+  hear the show without their own voice (mix-minus). They can hear your
+  talkback and watch the program too, once you turn each of those on.
+  A guest can share their screen too (the whole screen,
   one window or a browser tab), arriving as a source of its own while their
   camera stays on. Their page shows a red **ON AIR** light while they're in
   the program, and you can write them a note that pops up on it ("On in 2
@@ -554,8 +555,9 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   on a phone hybrid or video call a mix with their own voice left out, on
   any output channels.
 - **Talkback:** hold **TALK** (or `B`, or a Stream Deck key) and your mic
-  goes to the presenters' headphones and the guests — never the recording or
-  stream — with the rest dipped while you talk. Headphones, talkback and
+  goes to the presenters' headphones, and to remote guests if you tick that
+  (it's off to start with). It never goes to the recording or the stream, and
+  the rest is dipped while you talk. Headphones, talkback and
   more outputs are set in **Sound › Other ▾ › Headphones & talkback**, which
   shows the talkback key as it's set now.
 - **Automatic mic mixing:** for panels and round tables. The mics you tick
