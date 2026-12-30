@@ -18,8 +18,9 @@ pub struct Lut3d {
 
 impl Lut3d {
     pub fn load(path: &Path) -> Result<Lut3d> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("couldn't read {}", path.display()))?;
-        Lut3d::parse(&text).with_context(|| format!("{} isn't a usable .cube LUT", path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()))
+        let bytes = std::fs::read(path).with_context(|| format!("couldn't read {}", path.display()))?;
+        // (Older programs' accented letters aren't UTF-8. They're only in the title and comments.)
+        Lut3d::parse(&String::from_utf8_lossy(&bytes)).with_context(|| format!("{} isn't a usable .cube LUT", path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()))
     }
 
     pub fn parse(text: &str) -> Result<Lut3d> {
@@ -46,6 +47,9 @@ impl Lut3d {
                     }
                     lut.size = s;
                     lut.data.reserve((s * s * s) as usize);
+                }
+                "LUT_1D_SIZE" if text.lines().any(|l| l.trim_start().to_ascii_uppercase().starts_with("LUT_3D_SIZE")) => {
+                    bail!("it has both a 1D and a 3D table, which Cutaway can't use together; export it again as a 3D LUT on its own")
                 }
                 "LUT_1D_SIZE" => bail!("it's a 1D LUT; pictures need a 3D one (LUT_3D_SIZE)"),
                 "DOMAIN_MIN" => lut.domain_min = three(rest).with_context(|| format!("line {}", n + 1))?,
@@ -186,6 +190,29 @@ mod tests {
         assert!(Lut3d::parse("LUT_1D_SIZE 1024\n0 0 0\n").unwrap_err().to_string().contains("1D"));
         assert!(Lut3d::parse("LUT_3D_SIZE 2\n0 0 0\n1 1 1\n").unwrap_err().to_string().contains("needs 8"));
         assert!(Lut3d::parse("0 0 0\n").is_err());
+    }
+
+    /// Files from older programs aren't UTF-8: an accented letter or a (c) in
+    /// the title isn't a reason to refuse the table.
+    #[test]
+    fn reads_older_accented_letters() {
+        let p = std::env::temp_dir().join(format!("cutaway-latin-{}.cube", std::process::id()));
+        let mut bytes = b"# \xa9 2009 Andr\xe9\nTITLE \"Caf\xe9\"\n".to_vec();
+        bytes.extend(identity(2).lines().filter(|l| !l.starts_with("TITLE")).flat_map(|l| format!("{l}\n").into_bytes()));
+        std::fs::write(&p, bytes).unwrap();
+        let lut = Lut3d::load(&p);
+        let _ = std::fs::remove_file(&p);
+        let lut = lut.unwrap();
+        assert_eq!((lut.size, lut.data.len()), (2, 8));
+        assert!(lut.title.starts_with("Caf"), "{}", lut.title);
+    }
+
+    /// One with both kinds of table is refused for what it is.
+    #[test]
+    fn says_when_a_file_has_both_tables() {
+        let both = format!("LUT_1D_SIZE 2\n{}", identity(2));
+        let why = Lut3d::parse(&both).unwrap_err().to_string();
+        assert!(why.contains("both") && !why.contains("it's a 1D LUT"), "{why}");
     }
 
     #[test]
