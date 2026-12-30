@@ -20,7 +20,8 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   window; on a Mac, every window it has on that screen.)
 - **Change the line-up mid-show.** Add, remove or change sources and audio
   inputs while recording or live: only what changed opens or closes, and the
-  rest never blinks. Removing one while recording or streaming asks first; its
+  rest never blinks. Removing one while recording or streaming asks first (and, if it's on air,
+  says what the program will show without it); its
   own file in that recording ends there (timelines know). One added mid-recording, or
   one that restarts (a camera plugged back in or set to another
   size), is in the program at once and gets a file of its own straight away,
@@ -65,7 +66,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
 - **Media player.** A source that plays a playlist of video files and still
   images, with sound: intros, stings, holding slides, B-roll. Play, pause,
   next and restart from its tile, the remote or MIDI; optionally restart when
-  it goes on air. Rename it in **Sources › People & names**, between
+  it goes on air. A file that can't be played is skipped, and the Log names it. Rename it in **Sources › People & names**, between
   recordings: keys, macros, MIDI pads and cues that use its name follow.
 - **Devices that come back.** A camera, capture card or interface that's
   unplugged is marked offline and reopened automatically when it returns,
@@ -219,8 +220,8 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   keep their timecode). Cutaway also keeps a small note in the recording folder
   as you record (`.take-journal.jsonl`, hidden): the switches, the markers
   and the files. So a rescued recording gets back what a normal Stop saves: the
-  switch log, the editor timelines with your live edit, the Resolve take
-  file, the markers and the chapters. Its Take.txt says it was rescued,
+  switch log, the editor timelines with your live edit, the file for
+  Resolve, the markers and the chapters. Its Take.txt says it was rescued,
   with its date and length. After a normal Stop the note is removed. A
   file that hit a problem while recording (a drive hiccup, the disk
   filling at the very end) is repaired when the recording stops, so it still
@@ -230,8 +231,8 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   message also says that Cutaway isn't recording (or live) any more, until
   you press Record or Go live again.
 - **FAT32 drives:** starting a recording on a drive formatted as FAT32 (common on
-  older USB sticks and SD cards) warns straight away, and so does Run checks:
-  no file there can be bigger than 4 GB, so a long take would stop. The
+  older USB sticks and SD cards) warns straight away, and so does the Pre-show check:
+  no file there can be bigger than 4 GB, so a long recording would stop. The
   backup drive is checked too (its files would stop at 4 GB). Use exFAT,
   APFS or NTFS.
 - **No accidental quits:** closing the window (or Cmd+Q, Quit in the Dock,
@@ -261,7 +262,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   Cubase) with every WAV on its own track, lined up, with the markers.
 - **DaVinci Resolve project in two clicks:** press **Open in Resolve** on a
   recording, then in Resolve **Workspace → Scripts → Cutaway - Build project from
-  a take**: a new project at the recording's frame rate and size, with bins for
+  a recording**: a new project at the recording's frame rate and size, with bins for
   the cameras and the audio, proxies linked, and a timeline with your live
   edit on V1, every camera (and the program) full length on its own track
   above it, in sync, and the mix underneath. When it's done (or if Resolve
@@ -676,7 +677,7 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   always gets you out: once to leave full screen, twice to close it.
   **Record & stream › Other ▾ › Screens & virtual camera** says what it's showing, with **Full screen**
   and **Close** buttons (and **Show the program there** while it's off).
-- **Live captions:** speech recognised on the Mac (nothing leaves it),
+- **Live captions:** speech recognised on your computer (nothing leaves it),
   shown on the stream (and optionally burned into the recording), from the
   mix or any one input.
 - **Virtual camera:** the program as a "Cutaway" camera in Zoom, Teams, Meet
@@ -768,11 +769,12 @@ Recordings start with the **Recording name** from Record & stream › Quality an
 - **Pre-show check:** one button checks every source for a picture, every
   input for sound, the disk, and that every stream server answers. It lists
   a graphic whose picture is missing, a web page that isn't loading and
-  captions that aren't working. It also
-  starts every encoder the show needs at the same time (program, each
-  recorded source, the stream), so a graphics card that runs out of encoders
-  shows up here, not as an empty file after the show. It warns when only the
-  software encoder is there for more than one 1080p file. It has one name
+  captions that aren't working. It says
+  which mic is your talkback mic, as nobody hears that one in the show. It also
+  starts every video the show needs at the same time (program, each
+  recorded source, the stream), so a graphics card that can't make them all
+  shows up here, not as an empty file after the show. It warns when the
+  processor, not the graphics card, has to make more than one 1080p file. It has one name
   and one home: click the status light (top right) and it's under
   **Checks**, beside **Check cameras…**, with the tick **Run it by itself
   before recording or going live** (off unless you turn it on). Search (⌘K)

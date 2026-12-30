@@ -45,6 +45,9 @@ use theme::*;
 
 /// The right-hand column's usual width.
 const COLUMN_WIDTH: f32 = 400.0;
+/// Why something can't be done while the cameras and sound are stopped:
+/// true while they start, and when they couldn't (the Show screen has the reason).
+pub(crate) const NOT_RUNNING: &str = "the cameras and sound aren't running (the Show screen says why)";
 /// How long the REC button is held to stop the take.
 const REC_HOLD_SECS: f32 = 1.0;
 /// A scene button's size (at most, and with its picture).
@@ -1588,7 +1591,7 @@ impl App {
     /// pressed to take it (with the transition and its cues). A scene since
     /// changed in the bank goes back as it is now.
     fn back_to_last_scene(&mut self) -> Result<String, String> {
-        let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+        let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
         let last = e.switcher.previous().ok_or("nothing else has been on air yet")?;
         let name = last.name.clone();
         let scene = crate::scene::to_go_back_to(last, &self.scenes).ok_or(format!("{name} has nothing left to show"))?;
@@ -1752,7 +1755,7 @@ impl App {
     }
 
     fn add_marker(&mut self, name: Option<String>) -> Result<String, String> {
-        let Some(e) = &self.engine else { return Err("the engine isn't running".into()) };
+        let Some(e) = &self.engine else { return Err(NOT_RUNNING.into()) };
         e.add_marker(name).map_err(|e| format!("{e:#}"))
     }
 
@@ -1953,7 +1956,7 @@ impl App {
                     return Ok("Running the pre-show check on the computer".into());
                 }
                 if want != now {
-                    let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                    let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                     if want {
                         if e.record_when_saved().map_err(|e| format!("{e:#}"))? {
                             return Ok("Recording starts when the last one is saved".into());
@@ -1975,7 +1978,7 @@ impl App {
                     return Ok("Running the pre-show check on the computer".into());
                 }
                 if want != now {
-                    let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                    let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                     if want {
                         e.start_stream().map_err(|e| format!("{e:#}"))?;
                     } else {
@@ -1999,7 +2002,7 @@ impl App {
                 Ok(format!("{} {}", names[i], if on { "on" } else { "off" }))
             }
             Action::Rotation(t, tg) => {
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 let (name, on) = e.rotations.set(&self.cfg.rotations, &t, tg, &e.graphics)?;
                 Ok(format!("{name} {}", if on { "started" } else { "stopped" }))
             }
@@ -2047,7 +2050,7 @@ impl App {
                 Ok(format!("{} in preview", scene.name))
             }
             Action::Pad(t, cmd) => {
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 let names = e.pads.names();
                 let i = t.find(&names).ok_or("there's no such pad")?;
                 match cmd {
@@ -2064,12 +2067,12 @@ impl App {
                 }
             }
             Action::PadsStop => {
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 e.pads.stop_all();
                 Ok("Pads stopped".into())
             }
             Action::Talkback(t) => {
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 if e.mix.talkback_input().is_none() {
                     return Err("there's no talkback mic (Sound › Other › Headphones & talkback)".into());
                 }
@@ -2098,7 +2101,7 @@ impl App {
                 }
             }
             Action::Clip(secs) => {
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 e.save_clip(secs).map(|n| format!("Saving {n}")).map_err(|e| format!("{e:#}"))
             }
             Action::Timer(t, cmd) => {
@@ -2110,7 +2113,7 @@ impl App {
                     return Err(format!("{} isn't a countdown or stopwatch", g.name));
                 }
                 let name = g.name.clone();
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 let timers = &e.graphics.timers;
                 let what = match cmd {
                     control::TimerCmd::Start => {
@@ -2171,7 +2174,7 @@ impl App {
                 Ok("OK".into())
             }
             Action::Ftb(t) => {
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 let on = toggle(&t, e.is_black());
                 e.fade_to_black(Some(on));
                 Ok(if on { "Fading to black" } else { "Fading up" }.into())
@@ -2184,7 +2187,7 @@ impl App {
                 if !crate::platform::vcam::available() {
                     return Err(crate::platform::vcam::missing_note().into());
                 }
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 let on = toggle(&t, e.virtual_camera_on());
                 if on && !e.virtual_camera_on() && !crate::platform::vcam::installed() {
                     return Err("the virtual camera isn't installed yet (Record & stream › Screens & virtual camera)".into());
@@ -3684,7 +3687,7 @@ impl App {
         if let Some(err) = self.engine_error.clone() {
             ui.vertical_centered(|ui| {
                 ui.add_space(80.0);
-                ui.label(RichText::new("The engine couldn't start").size(TEXT_TITLE).color(TEXT_STRONG()));
+                ui.label(RichText::new("The show couldn't start").size(TEXT_TITLE).color(TEXT_STRONG()));
                 ui.add_space(8.0);
                 ui.label(RichText::new(&err).color(AMBER()));
                 ui.add_space(16.0);
@@ -6254,7 +6257,7 @@ impl App {
     /// sources, the files being recorded and the sound.
     fn health_body(&mut self, ui: &mut egui::Ui) {
         let Some(engine) = &self.engine else {
-            ui.label(RichText::new("The engine isn't running.").color(TEXT_DIM()));
+            ui.label(RichText::new("The cameras and sound aren't running. The Show screen says why.").color(TEXT_DIM()));
             return;
         };
         let (h, disk, backup) = {
@@ -6337,7 +6340,7 @@ impl App {
                     ui.end_row();
                 }
             });
-            ui.label(RichText::new(format!("Repeated: the source skipped a frame (filled in). Dropped: extra frames from a fast source. Amber when there were {} or more in the last minute. Waiting: frames queued for the encoder (should stay small).", crate::engine::health::RECENT_FRAMES_LIMIT)).size(TEXT_SMALL).color(TEXT_DIM()));
+            ui.label(RichText::new(format!("Repeated: the source skipped a frame (filled in). Dropped: extra frames from a fast source. Amber when there were {} or more in the last minute. Waiting: frames still to be saved (should stay small).", crate::engine::health::RECENT_FRAMES_LIMIT)).size(TEXT_SMALL).color(TEXT_DIM()));
         }
         ui.add_space(8.0);
         ui.label(RichText::new("AUDIO").color(TEXT_DIM()).size(TEXT_SMALL));
@@ -6357,7 +6360,7 @@ impl App {
 
     fn start_precheck(&mut self, then: Option<Then>) {
         let Some(e) = &self.engine else {
-            self.toast("The engine isn't running".into(), true);
+            self.toast(NOT_RUNNING.into(), true);
             return;
         };
         let mut items = e.local_checks();
@@ -6916,7 +6919,7 @@ impl App {
                 if !st.stream.encoder.is_empty() {
                     facts.push(("Stream encoder".into(), st.stream.encoder.clone()));
                 }
-                facts.push(("Compositor".into(), e.info.compositor.clone()));
+                facts.push(("Graphics card".into(), e.info.compositor.clone()));
                 facts.push(("Program".into(), format!("{}×{} @ {} fps", e.info.canvas.0, e.info.canvas.1, e.info.fps)));
                 for s in &e.sources {
                     facts.push((format!("Source: {}", s.name), s.description()));
@@ -8317,6 +8320,36 @@ mod small_tests {
         assert_eq!(super::precheck_verdict(&[it(Level::Warn), it(Level::Fail)], true, true).0, "Fix before going live");
         // Run by hand there's no Start button, so it doesn't say you can.
         assert_eq!(super::precheck_verdict(&[it(Level::Ok), it(Level::Warn)], true, false).0, "1 warning: worth a look");
+    }
+
+    /// What people read says what happened in their words, not the code's
+    /// (audit L18): no "engine" or "compositor" in a message.
+    #[test]
+    fn messages_dont_use_names_from_inside_the_code() {
+        let files = [
+            ("ui.rs", include_str!("ui.rs")),
+            ("ui/shell.rs", include_str!("ui/shell.rs")),
+            ("ui/production.rs", include_str!("ui/production.rs")),
+            ("settings/mod.rs", include_str!("settings/mod.rs")),
+            ("settings/help.rs", include_str!("settings/help.rs")),
+            ("engine/mod.rs", include_str!("engine/mod.rs")),
+            ("engine/health.rs", include_str!("engine/health.rs")),
+            ("engine/precheck.rs", include_str!("engine/precheck.rs")),
+        ];
+        let mut found = Vec::new();
+        for (file, text) in files {
+            let text = text.split("#[cfg(test)]\nmod ").next().unwrap();
+            for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim_start().starts_with("//")) {
+                // (The odd pieces are inside quotes; a single word there is a name, not a message.)
+                for said in line.split('"').skip(1).step_by(2).filter(|s| s.trim().contains(' ')) {
+                    let low = said.to_lowercase().replace("{compositor_name}", ""); // (the graphics card's name)
+                    if ["engine", "compositor", "encoder can't", "encoder crashed"].iter().any(|w| low.contains(w)) {
+                        found.push(format!("{file}:{}: {said}", n + 1));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "say it in plain words: {found:#?}");
     }
 
     /// The check only says it's contacting stream servers when it is

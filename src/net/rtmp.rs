@@ -253,7 +253,7 @@ impl RtmpPublisher {
         }
         self.conn.write_all(&c0c1)?;
         let mut s = vec![0u8; 1 + 1536 * 2];
-        self.conn.read_exact(&mut s).context("no handshake reply (is this an RTMP server?)")?;
+        self.conn.read_exact(&mut s).context("the server didn't answer (is it an RTMP server?)")?;
         if s[0] != 3 {
             bail!("unsupported RTMP version {}", s[0]);
         }

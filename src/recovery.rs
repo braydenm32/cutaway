@@ -263,12 +263,12 @@ fn repair_copy(take: &Unfinished, full_copy: Option<&Path>, mut on_file: impl Fn
     }
     // No journal (a take from an older Cutaway): what the files say.
     let name = take.dir.file_name().unwrap_or_default().to_string_lossy().to_string();
-    let mut note = String::from("Cutaway take (recovered)\n");
+    let mut note = String::from("Cutaway recording (recovered)\n");
     if let Some(at) = stamp_of(&name) {
         note += &format!("Recorded: {}\n", at.format("%Y-%m-%d %H:%M"));
     }
     note += &format!("Length: {}\n", crate::engine::fmt_duration(length));
-    note += "\nThis take wasn't stopped normally (crash, power loss or force quit).\n\
+    note += "\nThis recording wasn't stopped normally (crash, power loss or force quit).\n\
              Files play up to about the last second that was written. Its switches and markers weren't saved,\n\
              so it has no timelines or chapters.\n\nFiles:\n";
     for (p, size) in &good {
@@ -377,7 +377,7 @@ pub fn start_rescue(folders: &[PathBuf], care: Care, waker: crate::engine::Waker
             let mut st = s2.lock_ok();
             st.files_done = done;
             if ok {
-                eprintln!("Recovered an unfinished take: {}", take.dir.display());
+                eprintln!("Recovered an unfinished recording: {}", take.dir.display());
                 st.rescued.push(take.dir.clone());
             }
         }

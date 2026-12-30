@@ -28,18 +28,22 @@ doesn't work there, the log and a problem report (below) are the best help.
 
 ## Opening Cutaway the first time
 
+Download it from the
+[Releases page](https://github.com/braydenm32/cutaway/releases/latest) first.
+[Installing Cutaway](install.md) has every step.
+
 - **Mac:** unzip, move **Cutaway.app** to Applications and open it. It's
-  signed and checked by Apple, so it opens straight away. (Versions before
-  0.9.12 weren't: for those, macOS refuses the first time, and **System
-  Settings → Privacy & Security → Open Anyway** lets it in.)
+  signed and checked by Apple, so macOS only asks whether you're sure you want
+  to open an app downloaded from the internet: click **Open**.
 - **Windows:** the Windows app isn't signed yet, so Windows warns you once.
   Unzip the whole folder anywhere (running it from inside the
-  zip doesn't work) and run **Cutaway.exe**. When Windows says it "protected
-  your PC", choose **More info → Run anyway**.
+  zip doesn't work) and run **Cutaway.exe**. When **Windows protected your
+  PC** appears, click **More info**, then **Run anyway**.
   - **No "Run anyway" button:** Smart App Control is on (**Windows Security
     → App & browser control → Smart App Control**). It blocks every unsigned
-    app. Turning it off lets Cutaway run, but Windows can't turn it back on
-    without a reset, so decide whether that's right for this PC.
+    app. Turning it off lets Cutaway run, but some versions of Windows can't
+    turn it back on without being reset, so decide whether that's right for
+    this PC.
   - **Cutaway.exe vanished, or "contains a virus":** Microsoft Defender
     sometimes flags new, unsigned apps. Open **Windows Security → Virus &
     threat protection → Protection history**, check it's Cutaway, choose

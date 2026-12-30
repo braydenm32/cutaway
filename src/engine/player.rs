@@ -655,7 +655,7 @@ impl Player {
                     if let Err(e) = vdec.as_mut().unwrap().decode(&data, pts, &mut decoded) {
                         bad_frames += 1;
                         if bad_frames > 30 {
-                            return Err(e.context(format!("{}: can't decode the video", path.display())));
+                            return Err(e.context(format!("{}: can't play the video", path.display())));
                         }
                         continue;
                     }

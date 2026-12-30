@@ -1703,7 +1703,7 @@ impl SettingsUi {
     // ---- Recording ----------------------------------------------------------------
 
     fn recording(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
-        title(ui, "Quality and files", "Where recordings go, how they're encoded, and what's saved with them for editing.");
+        title(ui, "Quality and files", "Where recordings go, their format and quality, and what's saved with them for editing.");
         let scan = self.encoders.lock_ok().clone();
         let show = self.draft.ui.profile.clone();
         let o = &mut self.draft.output;
@@ -1896,12 +1896,12 @@ impl SettingsUi {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut o.resolve_project, "a project from each recording");
-                        if ui.button("Install the Resolve script").on_hover_text("Adds \"Cutaway - Build project from a take\" to Resolve's Workspace → Scripts menu").clicked() {
+                        if ui.button("Install the Resolve script").on_hover_text("Adds \"Cutaway - Build project from a recording\" to Resolve's Workspace → Scripts menu").clicked() {
                             self.resolve_note = Some(match crate::engine::sessions::install_resolve_script() {
                                 Ok(p) => {
                                     // The script builds from what each take saves.
                                     o.resolve_project = true;
-                                    (format!("Installed in {}. In Resolve: Workspace → Scripts → Cutaway - Build project from a take (Open in Resolve on a recording also installs it, and the script then builds that recording).", p.display()), false)
+                                    (format!("Installed in {}. In Resolve: Workspace → Scripts → Cutaway - Build project from a recording (Open in Resolve on a recording also installs it, and the script then builds that recording).", p.display()), false)
                                 }
                                 Err(e) => (format!("Couldn't install it: {e:#}"), true),
                             });
@@ -2001,7 +2001,7 @@ impl SettingsUi {
             self.streaming_empty(ui);
             return;
         }
-        title(ui, "Streaming", "Go live to any number of places at once: the program is encoded once and sent to each.");
+        title(ui, "Streaming", "Go live to any number of places at once: the computer makes the stream once and sends it to each.");
         let scan = self.encoders.lock_ok().clone();
         let n = self.draft.streaming.destinations.len();
         if self.sel_dest >= n {
@@ -2287,7 +2287,7 @@ impl SettingsUi {
     }
 
     fn diagnostics(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
-        title(ui, "Diagnostics", "What the engine is using, connected devices and encoders, and the log.");
+        title(ui, "Diagnostics", "What Cutaway is using, the devices and video formats on this computer, and the log.");
         egui::Grid::new("facts").num_columns(2).spacing(TABLE_GAP).show(ui, |ui| {
             label(ui, "Version");
             ui.label(format!("Cutaway {}", env!("CARGO_PKG_VERSION")));
@@ -2380,7 +2380,7 @@ impl SettingsUi {
         ui.horizontal(|ui| {
             subtitle(ui, "Formats this computer can use");
             let testing = self.encoder_testing && self.encoder_test.lock_ok().is_none();
-            if ui.add_enabled(!testing, egui::Button::new(if testing { "Checking…" } else { "Check formats" }).small()).on_hover_text("Which video and audio encoders this computer can use, NDI and the graphics card (as --probe-encoders does)").clicked() {
+            if ui.add_enabled(!testing, egui::Button::new(if testing { "Checking…" } else { "Check formats" }).small()).on_hover_text("Which kinds of video and sound file this computer can make, NDI and the graphics card (as --probe-encoders does)").clicked() {
                 *self.encoder_test.lock_ok() = None;
                 self.encoder_testing = true;
                 let out = self.encoder_test.clone();

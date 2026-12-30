@@ -165,7 +165,7 @@ impl Engine {
             }
         }
         if let Some(f) = &self.status.lock_ok().fatal {
-            out.push(item(Level::Fail, "Compositor", f.clone()));
+            out.push(item(Level::Fail, "Cutaway", format!("save what you can and restart it: {f}")));
         }
         out
     }
@@ -323,7 +323,7 @@ fn verdict(n: usize, failed: &[(String, String)], notes: &[String], software: bo
             format!("The encoder won't start: {why}. Pick another encoder in Record & stream › Quality and files.")
         } else {
             format!(
-                "{} of {n} encoders couldn't start at the same time ({}; {first}: {why}). Those files would be empty. Record fewer sources (untick Record on some), use a smaller size, or pick another encoder in Record & stream › Quality and files.",
+                "{} of {n} videos couldn't start at the same time ({}; {first}: {why}). Those would be empty. Record fewer sources (untick Record on some), use a smaller size, or pick another encoder in Record & stream › Quality and files.",
                 failed.len(),
                 names.join(", ")
             )
@@ -331,7 +331,7 @@ fn verdict(n: usize, failed: &[(String, String)], notes: &[String], software: bo
         return Some((Level::Fail, text));
     }
     if software && (n > 1 || big) {
-        let mut text = "No graphics-card encoder is doing this (update the graphics driver). The software encoder can't keep up with more than one 1080p file, so expect dropped frames.".to_string();
+        let mut text = "The processor is making the video files, not the graphics card (updating the graphics driver may help). It can't keep up with more than one 1080p file, so expect skipped frames.".to_string();
         if !notes.is_empty() {
             text.push_str(&format!(" {}.", notes.join("; ")));
         }

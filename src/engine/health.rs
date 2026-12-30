@@ -519,7 +519,7 @@ impl Health {
             if f.failed {
                 out.push(format!("{}: failed", f.label));
             } else if f.backlog > 30 {
-                out.push(format!("{}: encoder falling behind", f.label));
+                out.push(format!("{}: the computer can't keep up", f.label));
             }
         }
         for a in &self.audio {

@@ -254,7 +254,7 @@ impl Builtin {
             Builtin::Redo => "Redo",
             Builtin::Record => "Start / stop recording",
             Builtin::Transition => "Switch between Cut and your transition",
-            Builtin::Edit => "Edit layout: the scene in preview, or the one on air with Preview off",
+            Builtin::Edit => "Open or close Edit layout",
             Builtin::Marker => "Add a marker while recording",
             Builtin::Auto => "Automatic switching on / off",
             Builtin::Take => "Take the preview scene to program (preview mode)",

@@ -180,9 +180,8 @@ release, so a half-signed app can't be published. The update fingerprints
 (`SHA256SUMS.txt`) are made from the signed zips, so signing updates works
 the same as before.
 
-When the first signed release goes out, change the "Open Anyway" steps in
-README.md, docs/guide/install.md and docs/guide/first-hour.md for the Mac.
-Existing users see one last Keychain prompt (and may need to allow camera,
+The first signed release was 0.9.12. People updating from an older one see one
+last Keychain prompt (and may need to allow camera,
 microphone and screen recording once more), because to macOS the signed app
 is a new app; after that, updates are quiet.
 

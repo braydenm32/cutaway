@@ -104,8 +104,8 @@ pub fn probe_report() -> Vec<String> {
     });
     out.push(format!("NDI: {}", if super::ndi::available() { "installed" } else { "not installed (optional: NDI Tools from ndi.video)" }));
     out.push(match super::compositor::create_device() {
-        Ok((_, _, name)) => format!("Compositor GPU: {name}"),
-        Err(e) => format!("Compositor GPU: {e:#}"),
+        Ok((_, _, name)) => format!("Graphics card: {name}"),
+        Err(e) => format!("Graphics card: {e:#}"),
     });
     out
 }
@@ -133,11 +133,11 @@ pub fn codec_name(codec: VideoCodec) -> &'static str {
 pub fn resolve_backend(codec: VideoCodec, wanted: &str) -> Result<&'static str> {
     let list = video_backends(codec);
     if wanted.is_empty() || wanted.eq_ignore_ascii_case("auto") {
-        return list.first().copied().ok_or_else(|| anyhow::anyhow!("no {} encoder is available in this build", codec_name(codec)));
+        return list.first().copied().ok_or_else(|| anyhow::anyhow!("this version of Cutaway can't record or stream {}", codec_name(codec)));
     }
     list.into_iter()
         .find(|b| b.eq_ignore_ascii_case(wanted))
-        .ok_or_else(|| anyhow::anyhow!("encoder \"{wanted}\" isn't available for {}", codec_name(codec)))
+        .ok_or_else(|| anyhow::anyhow!("the encoder \"{wanted}\" isn't on this computer for {}: choose Automatic", codec_name(codec)))
 }
 
 /// Whether a backend setting means "pick for me".
@@ -169,7 +169,7 @@ pub fn start_video(s: &VideoSettings, sink: VideoSink) -> Result<Started> {
     }
     let list = video_backends(s.codec);
     let Some(first) = list.first().copied() else {
-        anyhow::bail!("no {} encoder is available in this build", codec_name(s.codec));
+        anyhow::bail!("this version of Cutaway can't record or stream {}", codec_name(s.codec));
     };
     let first_err = match create_backend(s, first, sink.clone()) {
         Ok(e) => return Ok((e, first, None)),
@@ -179,7 +179,7 @@ pub fn start_video(s: &VideoSettings, sink: VideoSink) -> Result<Started> {
         if let Ok(e) = create_backend(s, b, sink.clone()) {
             let mut note = format!("{} couldn't start ({first_err:#}), so {} is used instead", describe_backend(first), describe_backend(b));
             if !is_hardware(b) {
-                note.push_str(". The software encoder may not keep up with several files or 4K");
+                note.push_str(". That one uses the processor, not the graphics card, so it may not keep up with several files or 4K");
             }
             return Ok((e, b, Some(note)));
         }

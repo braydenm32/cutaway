@@ -368,7 +368,7 @@ fn run() -> Result<()> {
     if let (true, Some(care)) = (args.measure_sync || args.headless, rescue) {
         for folder in recovery::folders(&cfg) {
             for take in recovery::recover_unfinished(&folder, care) {
-                eprintln!("Recovered an unfinished take: {}", take.display());
+                eprintln!("Recovered an unfinished recording: {}", take.display());
             }
         }
     }

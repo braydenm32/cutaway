@@ -182,7 +182,7 @@ impl Session {
     pub fn resolve_lua(&self, folder: &Path, cameras: &[String], timeline: Option<&str>, canvas: (u32, u32), edit: &ResolveEdit) -> String {
         let lua = |s: &str| format!("\"{}\"", crate::util::one_line(s).replace('\\', "\\\\").replace('"', "\\\""));
         let path = |f: &str| lua(&folder.join(f).to_string_lossy());
-        let mut s = String::from("-- Written by Cutaway: read by the \"Cutaway - Build project from a take\" script in DaVinci Resolve.\nreturn {\n");
+        let mut s = String::from("-- Written by Cutaway: read by the \"Cutaway - Build project from a recording\" script in DaVinci Resolve.\nreturn {\n");
         let _ = writeln!(s, "  name = {},", lua(&self.name));
         let _ = writeln!(s, "  fps = {},", self.fps);
         let _ = writeln!(s, "  width = {},", canvas.0);
@@ -433,7 +433,9 @@ fn xml_escape(s: &str) -> String {
 }
 
 /// The DaVinci Resolve script (Workspace → Scripts → Utility).
-pub const RESOLVE_SCRIPT_NAME: &str = "Cutaway - Build project from a take.lua";
+pub const RESOLVE_SCRIPT_NAME: &str = "Cutaway - Build project from a recording.lua";
+/// What it was called before (0.9.14 and earlier).
+const OLD_RESOLVE_SCRIPT_NAME: &str = "Cutaway - Build project from a take.lua";
 pub const RESOLVE_SCRIPT: &str = include_str!("resolve_script.lua");
 
 /// Where Resolve looks for this user's scripts.
@@ -449,10 +451,19 @@ pub fn resolve_scripts_dir() -> PathBuf {
 
 /// Install (or update) the script for Resolve. Returns where it went.
 pub fn install_resolve_script() -> Result<PathBuf> {
-    let dir = resolve_scripts_dir();
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    install_resolve_script_in(&resolve_scripts_dir())
+}
+
+fn install_resolve_script_in(dir: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join(RESOLVE_SCRIPT_NAME);
+    let had = path.is_file();
     std::fs::write(&path, RESOLVE_SCRIPT).with_context(|| format!("writing {}", path.display()))?;
+    // One menu item, not two: the one with the old name goes. The first time
+    // it stays, as a Resolve that's already open may still list only that one.
+    if had {
+        let _ = std::fs::remove_file(dir.join(OLD_RESOLVE_SCRIPT_NAME));
+    }
     Ok(path)
 }
 
@@ -979,6 +990,25 @@ mod tests {
             assert!(!all.contains("ASK\t") && all.contains("PROJECT\tTake_2026-10-18_20-00-00"), "{open}: {all}");
         }
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    /// The script's old name in Resolve's menu goes once the new one has
+    /// been there before: never while an open Resolve may list only the old.
+    #[test]
+    fn the_resolve_scripts_old_name_goes_once_the_new_one_is_known() {
+        let dir = std::env::temp_dir().join(format!("cutaway-resolve-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, other) = (dir.join(OLD_RESOLVE_SCRIPT_NAME), dir.join("Someone else's.lua"));
+        std::fs::write(&old, "old").unwrap();
+        std::fs::write(&other, "other").unwrap();
+        let new = install_resolve_script_in(&dir).unwrap();
+        assert!(new.ends_with("Cutaway - Build project from a recording.lua"));
+        assert!(old.is_file(), "the first time, both are there");
+        install_resolve_script_in(&dir).unwrap();
+        assert!(!old.exists() && other.is_file(), "then only the new one");
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), RESOLVE_SCRIPT);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Open in Resolve on an older take: its take file gets the cut list

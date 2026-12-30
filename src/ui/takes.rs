@@ -242,7 +242,7 @@ pub(super) fn backup_incomplete(cfg: &Config, folder: &Path) -> Option<PathBuf> 
 }
 
 /// The menu item in Resolve that builds the take (the script's file name).
-pub(super) const RESOLVE_STEP: &str = "Workspace › Scripts › Cutaway - Build project from a take";
+pub(super) const RESOLVE_STEP: &str = "Workspace › Scripts › Cutaway - Build project from a recording";
 
 /// What Open in Resolve says it did, in one line (`ready`: the script is
 /// installed and noted to build this take).

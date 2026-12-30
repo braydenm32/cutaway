@@ -225,7 +225,7 @@ fn load(cfg: &StingerConfig, canvas: (u32, u32)) -> Result<Clip> {
     let sound = r.audio().and_then(|_| crate::media::audiofile::load(&path).ok()).filter(|s| !s.is_empty()).map(Arc::new);
     let setup = DecoderSetup { codec: vc.codec, parameter_sets: vc.parameter_sets.clone(), width: vc.width, height: vc.height, output };
     // Make sure it decodes before saying it's ready.
-    create_video_decoder(&setup).with_context(|| format!("{} can't be decoded", name(&path)))?;
+    create_video_decoder(&setup).with_context(|| format!("{} can't be played", name(&path)))?;
     Ok(Clip { path, matte, duration, cut, frame_ns, setup, packets, bframes, sound, volume_db: cfg.volume_db })
 }
 
@@ -334,7 +334,7 @@ fn worker(shared: Arc<Shared>, canvas: (u32, u32)) {
             Ok(d) => d,
             Err(e) => {
                 let mut st = shared.state.lock_ok();
-                st.problem = Some(format!("{} can't be decoded: {e:#}", name(&clip.path)));
+                st.problem = Some(format!("{} can't be played: {e:#}", name(&clip.path)));
                 st.clip = None;
                 continue;
             }

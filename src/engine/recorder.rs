@@ -1263,7 +1263,7 @@ impl Take {
             match h.join() {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => report.problems.push(format!("{label}: {e:#}")),
-                Err(_) => report.problems.push(format!("{label}: encoder crashed")),
+                Err(_) => report.problems.push(format!("{label}: Cutaway stopped making this file unexpectedly, so it may end early")),
             }
         }
         if let Some(h) = self.audio_job {
@@ -1271,7 +1271,7 @@ impl Take {
             match h.join() {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => report.problems.push(format!("audio: {e:#}")),
-                Err(_) => report.problems.push("audio: the sound encoder crashed".into()),
+                Err(_) => report.problems.push("The sound in the video files stopped unexpectedly, so it may end early".into()),
             }
         }
         for (label, h) in self.track_jobs {
@@ -1279,7 +1279,7 @@ impl Take {
             match h.join() {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => report.problems.push(format!("{label} track: {e:#}")),
-                Err(_) => report.problems.push(format!("{label} track: encoder crashed")),
+                Err(_) => report.problems.push(format!("{label}'s own track stopped unexpectedly, so it may end early")),
             }
         }
         for (label, h) in self.writers {
@@ -1290,7 +1290,7 @@ impl Take {
                     report.problems.extend(f.problem);
                 }
                 Ok(Err(e)) => report.problems.push(format!("{e:#}")),
-                Err(_) => report.problems.push(format!("{label}: writer crashed")),
+                Err(_) => report.problems.push(format!("{label}: Cutaway stopped saving this file unexpectedly, so it may end early")),
             }
         }
         for (label, h) in self.wavs {
@@ -1298,7 +1298,7 @@ impl Take {
             match h.join() {
                 Ok(Ok(files)) => report.files.extend(files),
                 Ok(Err(e)) => report.problems.push(format!("{label}: {e:#}")),
-                Err(_) => report.problems.push(format!("{label}: writer crashed")),
+                Err(_) => report.problems.push(format!("{label}: Cutaway stopped saving this file unexpectedly, so it may end early")),
             }
         }
         report

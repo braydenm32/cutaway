@@ -219,7 +219,7 @@ fn srt_loop(spec: NetSpec, latency_ms: u32, mut feeder: Feeder, stop: Arc<Atomic
                     Ok(Some(Ok((_, data)))) => {
                         feed_ts(&mut feeder, demux.push(&data), &mut params);
                         if let Some(e) = feeder.take_error() {
-                            state.lock_ok().detail = format!("can't decode the stream: {e}");
+                            state.lock_ok().detail = format!("can't show this stream: {e}");
                         }
                     }
                     Ok(Some(Err(e))) => bail!("{e}"),
@@ -261,7 +261,7 @@ fn rtmp_loop(port: u16, key: String, mut feeder: Feeder, stop: Arc<AtomicBool>, 
                 let codec = feeder_codec(&feeder);
                 feeder.video(codec, pts, dts, keyframe, &data);
                 if let Some(e) = feeder.take_error() {
-                    st2.lock_ok().detail = format!("can't decode the stream: {e}");
+                    st2.lock_ok().detail = format!("can't show this stream: {e}");
                 }
             }
             Incoming::AudioConfig { asc } => feeder.audio_config(&asc),

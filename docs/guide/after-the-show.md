@@ -17,7 +17,7 @@ the card at the top of that page (see
   folder per recording (inside a "Cutaway" folder).
 - An **Upload** button appears in the Show screen's Uploads panel (and on
   the Recording saved card) when a recording is saved (and its podcast made); send an
-  older take from **Record & stream › Recordings**, or uploads start by themselves if you choose (if you're
+  older recording from **Record & stream › Recordings**, or uploads start by themselves if you choose (if you're
   still streaming, or recording again, they wait until the show ends, so they
   never take the stream's connection). They go on in the
   background, one at a time, with their progress, and pick up again if the
@@ -25,12 +25,12 @@ the card at the top of that page (see
   carries on from the same place when the stream ends.
 - **Quitting doesn't lose them**, even the ones still waiting for the show to
   end. The queue is kept in `uploads.json` beside
-  the settings (what to send and where, and Google's upload session; never
+  the settings (what to send and where, and how far Google has got; never
   your sign-in, which stays in the Keychain / Credential Manager). Next time
   Cutaway opens, the Uploads panel says "2 uploads didn't finish": **Carry
   on** picks each up where Google got to (Drive files already sent aren't
-  sent again; a session Google has expired, after about a week, starts that
-  file again), or **Forget them**. It asks rather than starting by itself so
+  sent again; after about a week Google forgets a half-sent file, which then
+  starts again), or **Forget them**. It asks rather than starting by itself so
   an upload never takes your connection during a show.
 
 Two things Google decides: while your Google Cloud app is in **Testing**,
@@ -76,7 +76,7 @@ Streaming**.
   in Record & stream › Recordings). Cutaway installs (or updates) its Resolve script,
   notes the recording for it and starts Resolve, and the card shows the one step
   left: in Resolve, **Workspace → Scripts → Cutaway - Build project from a
-  take** (if Resolve shows its Project Manager, open any project first).
+  recording** (if Resolve shows its Project Manager, open any project first).
   Within 15 minutes of Open in Resolve the script builds that recording straight
   away; later (or run on its own) it asks for the recording's folder, starting
   at the latest recording. With a project from the same show and day already open

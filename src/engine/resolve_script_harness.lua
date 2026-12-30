@@ -1,5 +1,5 @@
 -- A stand-in for DaVinci Resolve's scripting API, for Cutaway's tests: runs
--- the "Build project from a take" script against it and prints every call
+-- the "Build project from a recording" script against it and prints every call
 -- that shapes the project, one per line.
 --
 --   luajit resolve_script_harness.lua <script> <config dir> <picker folder or -> <inclusive|exclusive|broken> [<open project or -> <answer>]

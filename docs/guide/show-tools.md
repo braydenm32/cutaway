@@ -54,7 +54,7 @@
     own file, so the camera needs **Record to its own file** on (and files
     that aren't ProRes, which are too big to keep in memory).
 - **Macros:** **More › Show tools › Macros:** a name, a colour and a list of commands
-  (any from the table above, with `wait:` between). They're buttons on the
+  (any from the [command list](control.md#osc), with `wait:` between). They're buttons on the
   Show screen, Stream Deck keys and remote buttons, and can be cues.
 - **Scrolling ticker:** **Graphics › Other ▾ › Tickers & web overlays → ＋ Scrolling ticker:** the text, a label
   and the speed. ✎ on its button changes the text live.
@@ -146,8 +146,8 @@ Cutaway records from audio *inputs*, so route the DAW's output to one:
   shows and hides them during the show. In a new show they move out of the
   way of titles, tickers and comments. (Shows saved before this keep their
   captions and comments where they are.)
-  - Recognition runs on the Mac. If a language's on-device model isn't
-    installed, Settings says so: turn on Dictation for it in System Settings
+  - Recognition runs on your computer. On a Mac, if a language isn't
+    installed, the page says so: turn on Dictation for it in System Settings
     → Keyboard, which downloads it.
   - Each recording gets `Transcript.txt`, `Captions.srt` and `Captions.vtt` (for
     YouTube and editors), timed to the recording.

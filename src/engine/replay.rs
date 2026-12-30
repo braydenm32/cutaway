@@ -286,7 +286,7 @@ fn decode_lane(shared: &Shared, gen: u64, k: usize, lane: &Lane, t0: Ns) {
         Err(e) => {
             let mut st = shared.st.lock_ok();
             if st.gen == gen {
-                st.problem = Some(format!("the replay can't be decoded: {e:#}"));
+                st.problem = Some(format!("the replay can't be played: {e:#}"));
                 st.started = None;
                 st.job = None;
             }

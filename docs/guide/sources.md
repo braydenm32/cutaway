@@ -78,7 +78,7 @@ Its **Record** row says how it's saved:
 - **as its own video file** (the usual): a file of what it showed, like any
   camera's.
 - **as a crop of Cam 1** (the camera it's a close-up of): no file of its own, so
-  one encoder fewer and less disk. One 4K camera split in two is then
+  less work for the computer and less disk. One 4K camera split in two is then
   recorded once, not three times. The editor timelines use Cam 1's file for
   its angle, zoomed in and moved to the same shot, so you can still reframe
   it there. If it moved during the recording, Final Cut gets the moves as

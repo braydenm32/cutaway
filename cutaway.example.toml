@@ -12,7 +12,7 @@
 # the "profiles" folder next to it.
 
 [output]
-folder = "/Users/you/Movies/Cutaway"   # each take gets its own dated folder in here (Windows: "C:\\Users\\you\\Videos\\Cutaway")
+folder = "/Users/you/Movies/Cutaway"   # each recording gets its own dated folder in here (Windows: "C:\\Users\\you\\Videos\\Cutaway")
 take_prefix = "Take"        # folders are named <prefix>_<date>_<time>
 container = "mp4"           # mp4 | mov  (both crash-safe; ProRes is always mov)
 codec = "h264"              # h264 | h265 | prores_proxy | prores_lt | prores | prores_hq
@@ -24,7 +24,7 @@ iso_audio = true            # put the recording mix into each camera file
 wav_bit_depth = 24          # 16 | 24 | 32 (float)
 # backup_folder = "/Volumes/Backup/Cutaway"   # a second copy of every file, as it records
 timecode = true             # time-of-day timecode in every file (and BWF time in the WAVs)
-export_timelines = true     # Final Cut / Resolve (.fcpxml) and Premiere (.xml) timelines with each take
+export_timelines = true     # Final Cut / Resolve (.fcpxml) and Premiere (.xml) timelines with each recording
 proxies = false             # small H.264 copies of every video file, in "Proxies"
 proxy_width = 960           # proxy width at most (height follows)
 input_tracks = false        # every audio input on its own track in Program (after the mix), to re-balance in an editor
@@ -32,8 +32,8 @@ input_tracks_post_fader = false   # those tracks as heard in the mix, instead of
 mix_wav = false             # the recording mix as Mix.wav too
 clean_program = false       # also record the program without graphics (Program_Clean), for new titles in the edit
 
-# A podcast episode from each take: Mix.wav levelled to the target loudness,
-# as an M4A with the markers as chapters, made when the take ends.
+# A podcast episode from each recording: Mix.wav levelled to the target loudness,
+# as an M4A with the markers as chapters, made when the recording ends.
 [podcast]
 enabled = false
 target_lufs = -16.0         # Apple Podcasts and Spotify: -16
@@ -255,7 +255,7 @@ size = 0.045                # text height, fraction of the picture
 lines = 2
 place = "bottom"            # bottom | top
 keep_clear = true           # move up (or down) out of the way of titles, tickers and comments
-transcript = true           # Transcript.txt, Captions.srt and Captions.vtt with each take
+transcript = true           # Transcript.txt, Captions.srt and Captions.vtt with each recording
 model = "fast"              # Windows (Whisper): fast (57 MB) | accurate (181 MB); downloaded in Graphics › Other ▾ › Captions
 
 # ---- automatic switching ------------------------------------------------------------
@@ -399,7 +399,7 @@ virtual_camera = false      # turn the "Cutaway" webcam on at start (macOS and W
 [remote]
 enabled = false             # phone/tablet remote, Stream Deck and Companion over the network
 port = 8790
-pin = "4821"                # asked for before anything can control the show ("" = Cutaway makes a six-digit one)
+pin = "4821"                # asked for before a phone, Stream Deck or Companion can control the show ("" = Cutaway makes a six-digit one)
 
 # OSC from show-control software (QLab, Companion, TouchOSC, lighting desks):
 # /cutaway/scene/2, /cutaway/take, /cutaway/record 1, /cutaway/fader/Mic 0.8 …
@@ -476,7 +476,7 @@ enabled = false
 access = "tunnel"           # tunnel (a free Cloudflare address, new each start) | tailscale (Tailscale Funnel, stays the same) | custom
 port = 8792
 return_video = false        # guests see the program
-backup = false              # guests' browsers record them too, into the take's Guests folder
+backup = false              # guests' browsers record them too, into the recording's Guests folder
 
 # ---- NDI output ----------------------------------------------------------------
 
@@ -491,7 +491,7 @@ sources = false             # every source too, as "Cutaway - <source>"
 enabled = false
 width = 1080
 height = 1920
-record = true               # Program_Vertical in each take
+record = true               # Program_Vertical in each recording
 graphics = true             # the program's graphics, across its width
 layouts = [{ scene = "Interview", mode = "stack" }]          # auto | stack | one (with source = "…")
 framing = [{ source = "Wide", x = 0.35, y = 0.5, zoom = 1.2 }]  # which part fills a tall frame
@@ -508,7 +508,7 @@ youtube_chapters = true     # the markers as chapters
 drive = false
 drive_folder = "Cutaway"
 drive_files = "program"     # program | program_and_mix | everything
-automatic = false           # upload as each take is saved (otherwise an Upload button)
+automatic = false           # upload as each recording is saved (otherwise an Upload button)
 # (refresh_token, account and granted are filled in by signing in.)
 
 # ---- scenes (optional) ---------------------------------------------------------

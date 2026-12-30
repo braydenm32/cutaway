@@ -18,7 +18,7 @@ Privacy Principles (the APPs) in mind, and applies wherever you use Cutaway.
 | The log (what Cutaway did, which can include guests' names and file names), and a small note that Cutaway is open, so it can tell if it closed unexpectedly | The log folder | A month at most; the note goes when Cutaway closes |
 | A problem report made for you to email | `Problem reports`, in the log folder | Until the next one, or a month at most |
 | Uploads still to go | `uploads.json`, beside the settings | Until they're sent or cancelled |
-| A remote guest's backup recording, if you turn it on | Your recording folder, beside the show | Until you delete it |
+| A remote guest's backup recording, if you turn it on | The recording's own folder, in `Guests` | Until you delete it |
 
 Cutaway doesn't encrypt recordings itself. If the computer could be lost or
 shared, turn on FileVault (Mac) or BitLocker (Windows).
@@ -96,6 +96,5 @@ stream › Other ▾ › Screens & virtual camera → Remove**).
 ## Questions
 
 Ask on the [Cutaway GitHub page](https://github.com/braydenm32/cutaway/issues).
-Cutaway still sends nothing new by itself: a crash report only goes if you
-email it. If it ever starts sending anything new, it will ask you first, and
+A crash report only goes if you email it. If Cutaway ever starts sending anything new, it will ask you first, and
 this page will say what is sent, where and why.

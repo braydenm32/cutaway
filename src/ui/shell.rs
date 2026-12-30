@@ -114,7 +114,7 @@ fn place_in(area: usize, last: &HashMap<String, (String, String)>) -> (usize, us
 /// The status light's Checks: what each looks at, in a line, and the
 /// pre-show check's tick.
 pub(super) const CHECK_CAMERAS_HINT: &str = "Each camera's colour, brightness, focus and flicker, so they match.";
-pub(super) const PRE_SHOW_CHECK_HINT: &str = "Every source, the sound, the drive, the encoder and the stream servers.";
+pub(super) const PRE_SHOW_CHECK_HINT: &str = "Every source, the sound, the drive, the recording and the stream servers.";
 pub(super) const PRE_SHOW_CHECK_TICK: &str = "Run it by itself before recording or going live";
 
 /// What an area page shows for one of its sections.
@@ -997,7 +997,7 @@ impl App {
     fn to_check(&self) -> (Vec<String>, usize) {
         let mut problems = Vec::new();
         if let Some(err) = &self.engine_error {
-            problems.push(format!("The engine stopped: {err}"));
+            problems.push(format!("The show couldn't start: {err}"));
         }
         let Some(e) = &self.engine else { return (problems, 0) };
         let st = e.status.lock_ok();
