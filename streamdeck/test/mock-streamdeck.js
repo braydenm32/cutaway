@@ -278,7 +278,7 @@ function check(ok, what) {
     const gi = (sx.guests || []).findIndex((g) => g.source && (sx.scenes[g.source - 1] || {}).name !== g.name);
     if (gi >= 0) {
       const g = sx.guests[gi];
-      const set = { settings: { guest: String(gi + 1), press: "preview" } };
+      const set = { settings: { guestId: g.id, guestName: g.name, press: "preview" } };
       appear("k-guest", "guest", set.settings);
       key("keyDown", "k-guest", "guest", set);
       key("keyUp", "k-guest", "guest", set);
@@ -300,6 +300,8 @@ function check(ok, what) {
       await until("the timer to pause", async () => !(await state()).clocks.find((c) => c.name === timer.name).running);
     }
     appear("k-clip", "clip", {});
+    // (Cutaway won't start a take while the first one is still being saved.)
+    await until("the first take to be saved", async () => !(await state()).saving, 300000);
     key("keyDown", "k-rec", "record");
     key("keyUp", "k-rec", "record");
     await until("recording", async () => (await state()).recording);
@@ -423,8 +425,7 @@ function check(ok, what) {
       appear("k-captions", "captions", {});
       appear("k-vcam", "vcam", {});
       appear("k-media", "media", { player: "1", button: "toggle" });
-      // (The last take may still be finishing.)
-      await sleep(3000);
+      await until("the last take to be saved", async () => !(await state()).saving, 300000);
       appear("k-command", "command", { command: "preview:2", label: "Preview 2" });
       appear("k-syrin", "syrinscape", { button: "1" });
       appear("k-talk", "talkback", { mode: "hold" });

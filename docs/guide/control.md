@@ -143,6 +143,18 @@ name (one of your quick marker names).
 
 ### OSC
 
+A **Guest** key keeps to its guest: adding, removing or renaming other
+guests, shared screens or phone cameras doesn't move it to someone else. Pick
+the guest by name in the key's settings. If you make that guest a new link, the
+key finds them by the name. (Guest keys set up with an older plugin went by
+place in the list. The first time they connect to this version they keep to whoever is
+in that place, so check them once.)
+
+In a **Multi Action** nothing can be held, so a key that needs a hold works
+straight away there: Record stops a recording, Go Live goes live or ends the
+stream, Fade to Black goes to black, and a mic turns off. Talkback turns on, and off the next
+time. A "while held" pad plays to its end.
+
 Turn on **OSC** in More › Remote control › OSC and MIDI (UDP port 8791). At first
 only programs on the same computer can send it commands; for QLab,
 Companion, TouchOSC or a lighting desk on another device, tick **From other

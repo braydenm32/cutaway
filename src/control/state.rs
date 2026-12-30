@@ -238,12 +238,25 @@ pub struct MacroInfo {
     pub color: String,
 }
 
+/// A guest spot's mark for controllers, made from its link's id: the same for
+/// as long as the link is. (Not the id itself: that's the way in for the guest,
+/// and a Stream Deck profile gets passed around.)
+pub fn spot_mark(link_id: &str) -> String {
+    use sha1::Digest;
+    sha1::Sha1::digest(link_id.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
+
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
 pub struct GuestState {
     /// The spot (its source's name).
     pub name: String,
     /// Its source number (from 1).
     pub source: usize,
+    /// "guest", "screen" (one a guest shares) or "phone" (a phone camera).
+    pub kind: String,
+    /// Which spot this is, whatever it's called and wherever it is in the
+    /// list (`spot_mark`): what a Stream Deck Guest key remembers.
+    pub id: String,
     /// The name the guest gave.
     pub guest_name: String,
     pub connected: bool,
@@ -405,6 +418,18 @@ mod tests {
 
     fn dest(name: &str, state: DestState) -> DestStatus {
         DestStatus { name: name.into(), service: Service::CustomRtmp, state, kbps: 6043.0, message: Some("refused".into()), attempts: 3, congested: false }
+    }
+
+    #[test]
+    fn a_guest_spot_is_known_by_a_mark_not_its_link() {
+        let mark = spot_mark("k7f3qz9d");
+        // The same each time and different for another link, without giving
+        // the link away.
+        assert_eq!(mark, spot_mark("k7f3qz9d"));
+        assert_ne!(mark, spot_mark("k7f3qz9e"));
+        assert!(mark.len() == 12 && !mark.contains("k7f3"), "{mark}");
+        let v = serde_json::to_value(GuestState { name: "Priya".into(), source: 2, kind: "guest".into(), id: mark.clone(), ..Default::default() }).unwrap();
+        assert_eq!((v["id"].as_str(), v["kind"].as_str()), (Some(mark.as_str()), Some("guest")));
     }
 
     #[test]

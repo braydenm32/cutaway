@@ -2432,6 +2432,8 @@ impl App {
                     .map(|g| show::GuestState {
                         source: e.sources.iter().position(|s| s.name == g.source).map(|i| i + 1).unwrap_or(0),
                         name: g.source,
+                        kind: if g.screen { "screen" } else if g.camera { "phone" } else { "guest" }.into(),
+                        id: show::spot_mark(&g.id),
                         guest_name: g.guest_name,
                         connected: g.connected,
                         connecting: g.connecting,

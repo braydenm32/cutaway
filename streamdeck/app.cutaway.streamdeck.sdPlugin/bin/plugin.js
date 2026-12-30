@@ -367,6 +367,7 @@ function connect() {
     if (m.type === "state") {
       const first = !cutaway.state;
       cutaway.state = m.state;
+      noteGuests(m.state);
       renderAll(first);
     } else if (m.type === "reply") {
       const rel = cutaway.releasing.get(m.id);
@@ -414,6 +415,7 @@ setInterval(() => {
   }
   // A release not yet confirmed is sent again until it is.
   if (cutaway.owed.size) flushOwed();
+  rememberGuests();
 }, 1000);
 
 /** Let go of something held (a pad, talkback, a camera move). It is kept
@@ -474,6 +476,56 @@ function indexIn(list, v) {
   return (list || []).findIndex((x) => String(x.name).toLowerCase() === s.toLowerCase());
 }
 
+// ---- guests ------------------------------------------------------------------------------
+
+/** The guest spots, their shared screens and the phone cameras, as Cutaway lists them. */
+function spots() {
+  return (cutaway.state && cutaway.state.guests) || [];
+}
+
+/** The spot a Guest key is for. A key keeps to its guest by the spot's mark
+ *  (or, in a show that has another spot by that name, its name), so nobody
+ *  moves along when a screen, a phone or a guest is added or renamed. A key
+ *  from an older plugin has only a place in the list, until `rememberGuests`. */
+function guestOf(s) {
+  const all = spots();
+  if (s.guestId || s.guestName) {
+    const name = String(s.guestName || "").toLowerCase();
+    const g = all.find((x) => x.id && x.id === s.guestId) || all.find((x) => name && String(x.name).toLowerCase() === name);
+    // (The same old key with another show open: that show's guest in the
+    // same place, as it always was. Never in the show it was set up with.)
+    if (g || !s.guest || !cutaway.state || s.guestShow === cutaway.state.show_name) return g;
+  }
+  // A new key starts at the first guest, not at a phone.
+  if (!s.guest) return all.find((x) => !x.kind || x.kind === "guest");
+  return all[indexIn(all, s.guest)];
+}
+
+/** When the list last changed: it fills up one by one as Cutaway starts. */
+let guestList = "";
+let guestListAt = 0;
+function noteGuests(st) {
+  const now = JSON.stringify([st.show_name, (st.guests || []).map((g) => g.id)]);
+  if (now !== guestList) {
+    guestList = now;
+    guestListAt = Date.now();
+  }
+}
+
+/** Guest keys that only know a place in the list: from now on they keep to
+ *  whoever is there (once the list has settled). */
+function rememberGuests() {
+  if (!cutaway.state || Date.now() - guestListAt < 3000) return;
+  for (const [ctx, k] of keys) {
+    if (k.kind !== "guest" || k.settings.guestId || k.settings.guestName) continue;
+    const g = guestOf(k.settings);
+    // (An older Cutaway gives no marks: the key goes on by its place.)
+    if (!g || !g.id) continue;
+    k.settings = { ...k.settings, guestId: g.id, guestName: g.name, guestShow: cutaway.state.show_name };
+    sdSend({ event: "setSettings", context: ctx, payload: k.settings });
+  }
+}
+
 // ---- pressing ---------------------------------------------------------------------------
 
 const HOLD_MS = 1000;
@@ -503,12 +555,20 @@ function micPress(k, st) {
   return input ? `audio:${t}:${input.on ? "off" : "on"}` : `audio:${t}`;
 }
 
-function press(ctx) {
+function press(ctx, m) {
   const k = keys.get(ctx);
   if (!k) return;
   const st = cutaway.state;
   const s = k.settings;
+  // In a Multi Action the Stream Deck sends "down" and "up" together, so
+  // nothing can be held: what a hold does is done straight away (it was put
+  // in the Multi Action on purpose).
+  const multi = !!(m && m.payload && m.payload.isInMultiAction);
   if (holdNeeded(k, st)) {
+    if (multi) {
+      runHeld(ctx, k);
+      return;
+    }
     // Long press: guards against ending a recording or stream by accident.
     k.hold = { at: Date.now(), timer: setTimeout(() => finishHold(ctx), HOLD_MS) };
     render(ctx);
@@ -576,14 +636,18 @@ function press(ctx) {
       break;
     case "pad":
       // Sound starts on the press; "while held" pads stop on the release.
+      // (In a Multi Action they play to the end.)
       run(ctx, `pad:${cmdTarget(s.pad)}:press`);
-      holdDown(k, `pad:${cmdTarget(s.pad)}:release`);
+      if (!multi) holdDown(k, `pad:${cmdTarget(s.pad)}:release`);
       break;
     case "syrinscape":
       run(ctx, `syrinscape:${cmdTarget(s.button)}`);
       break;
     case "talkback":
-      if ((s.mode || "hold") === "hold") {
+      if (multi && (s.mode || "hold") === "hold") {
+        // On, and off the next time.
+        run(ctx, st && st.talkback ? "talkback:off" : "talkback:on");
+      } else if ((s.mode || "hold") === "hold") {
         run(ctx, "talkback:on");
         holdDown(k, "talkback:off");
       } else {
@@ -605,7 +669,7 @@ function press(ctx) {
       run(ctx, `rundown:${s.button || "next"}`);
       break;
     case "guest": {
-      const g = (st && st.guests || [])[indexIn(st && st.guests, s.guest)];
+      const g = guestOf(s);
       if (!g || !g.source) sdSend({ event: "showAlert", context: ctx });
       else run(ctx, `${(s.press || "source") === "preview" ? "preview-source" : "source"}:#${g.source}`);
       break;
@@ -682,6 +746,12 @@ function finishHold(ctx) {
   const k = keys.get(ctx);
   if (!k || !k.hold) return;
   k.hold = null;
+  runHeld(ctx, k);
+  render(ctx);
+}
+
+/** What a hold is for. */
+function runHeld(ctx, k) {
   const st = cutaway.state;
   if (k.kind === "record") run(ctx, st && st.recording ? "record:off" : "record:on");
   if (k.kind === "live") run(ctx, st && st.live ? "live:off" : "live:on");
@@ -689,7 +759,6 @@ function finishHold(ctx) {
   // toggle would undo it): to black, a mic off.
   if (k.kind === "ftb") run(ctx, "ftb:on");
   if (k.kind === "audio") run(ctx, `audio:${cmdTarget(k.settings.input)}:off`);
-  render(ctx);
 }
 
 function release(ctx) {
@@ -749,6 +818,16 @@ function esc(s) {
 function fit(text, max) {
   const s = String(text || "");
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+/** A name in one line, or in two when it's longer than a key is wide: broken
+ *  at a space, or inside a word too long for a line. */
+function twoLines(text, max) {
+  const s = String(text || "").trim();
+  if (s.length <= max) return [s];
+  const at = s.lastIndexOf(" ", max);
+  const cut = at > 0 ? at : max;
+  return [s.slice(0, cut).trim(), fit(s.slice(cut).trim(), max)];
 }
 
 /** A 144×144 key picture. */
@@ -840,8 +919,9 @@ function draw(k) {
       // A live picture from Cutaway (fetched separately) when allowed.
       if (thumbsOn() && k.png) return { image: k.png, tally };
       const border = tally === "program" ? C.red : tally === "preview" ? C.green : null;
-      const name = fit(item.name, 12);
-      return { image: svg(ICONS.camera(C.dim) + label(name, 112, 19), { border }), tally };
+      const name = twoLines(item.name, 12);
+      const words = name.length > 1 ? label(name[0], 102, 18) + label(name[1], 124, 18) : label(name[0], 112, 19);
+      return { image: svg(ICONS.camera(C.dim) + words, { border }), tally };
     }
     case "take": {
       const ready = !!st.preview;
@@ -1003,8 +1083,8 @@ function draw(k) {
       return { image: svg(label(words[btn] || btn, 72, 22, r.number ? C.text : C.dim) + label(r.number ? `${r.number}/${r.count}` : "", 104, 15, C.dim, 400)) };
     }
     case "guest": {
-      const g = (st.guests || [])[indexIn(st.guests, s.guest)];
-      if (!g) return { image: svg(label("Guest", 66, 22, C.dim) + label("no guest spot", 96, 14, C.amber, 400)) };
+      const g = guestOf(s);
+      if (!g) return { image: svg(label(fit(s.guestName || "Guest", 11), 66, 20, C.dim) + label("no guest spot", 96, 14, C.amber, 400)) };
       const src = st.sources[g.source - 1];
       const tally = src ? src.tally : "off";
       const border = tally === "program" ? C.red : tally === "preview" ? C.green : null;
@@ -1169,6 +1249,8 @@ setInterval(() => {
 function sendLists(ctx, action) {
   const st = cutaway.state;
   const { host, port } = hostPort();
+  const key = keys.get(ctx);
+  const mine = key && key.kind === "guest" && st ? guestOf(key.settings) : null;
   sdSend({
     event: "sendToPropertyInspector",
     action,
@@ -1186,7 +1268,11 @@ function sendLists(ctx, action) {
       pads: st ? (st.pads || []).map((x) => x.name) : [],
       syrinscape: st ? (st.syrinscape || []).map((x) => x.name) : [],
       clocks: st ? (st.clocks || []).filter((x) => x.timer).map((x) => x.name) : [],
-      guests: st ? (st.guests || []).map((x) => x.name) : [],
+      // Guests only: a screen or a phone has its own Source key. (One that
+      // an older key is for stays in that key's list.)
+      guests: spots().filter((x) => !x.kind || x.kind === "guest" || x === mine).map((x) => ({ id: x.id || "", name: x.name })),
+      guest: mine ? { id: mine.id || "", name: mine.name } : null,
+      show: st ? st.show_name : "",
       macros: st ? (st.macros || []).map((x) => x.name) : [],
       ptz: st ? (st.ptz || []).map((x) => x.name) : [],
       markerLabels: st ? st.marker_labels || [] : [],

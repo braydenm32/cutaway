@@ -100,7 +100,7 @@
       <option value="hold">Talk while held</option>
       <option value="toggle">Press on, press off</option>
     </select></div></div>
-    <div class="hint">Your talkback mic goes to the presenters' headphones and guests, never the recording or stream (Sound › Headphones &amp; talkback).</div>
+    <div class="hint">Your talkback mic goes to the presenters' headphones and guests, never the recording or stream (Sound › Headphones &amp; talkback). In a Multi Action it turns on, and off the next time.</div>
   </div>
   <div data-for="clip">
     <div class="row"><label for="cseconds">Length</label><div class="field"><input type="text" id="cseconds" data-setting="seconds" placeholder="as set in Cutaway (e.g. 30)"></div></div>
@@ -124,7 +124,7 @@
       <option value="source">Show them full screen</option>
       <option value="preview">Put them in preview</option>
     </select></div></div>
-    <div class="hint">Green when the guest is on, with the name they gave; the border shows the tally.</div>
+    <div class="hint">Keeps to this guest when others come and go. Green when they're on, with the name they gave; the border shows the tally.</div>
   </div>
   <div data-for="ftb">
     <div class="hint">Fades the program's picture and sound to black, and back up (Scenes › Switching sets how long). Black with an amber edge while it's faded out.</div>
@@ -164,7 +164,7 @@
   <div data-for="command">
     <div class="row"><label for="command">Command</label><div class="field"><input type="text" id="command" data-setting="command" placeholder="e.g. preview:2"></div></div>
     <div class="row"><label for="clabel">Label</label><div class="field"><input type="text" id="clabel" data-setting="label" placeholder="shown on the key"></div></div>
-    <div class="hint">Examples: <code>scene:Interview</code>, <code>cut:3</code>, <code>graphic:Logo:on</code>, <code>mute:Guest</code>, <code>gain:Mic:-6</code>, <code>media:Clips:next</code>, <code>marker:Applause</code>, <code>pads:stop</code>, <code>rundown:3</code>. The full list is in Cutaway's README.</div>
+    <div class="hint">Examples: <code>scene:Interview</code>, <code>cut:3</code>, <code>graphic:Logo:on</code>, <code>mute:Guest</code>, <code>gain:Mic:-6</code>, <code>media:Clips:next</code>, <code>marker:Applause</code>, <code>pads:stop</code>, <code>rundown:3</code>. The full list is in Cutaway's manual, under Remote control: Every command.</div>
   </div>
 
   <!-- Connection (shared by every key). -->
@@ -192,6 +192,7 @@
       const want = settings[key] != null && settings[key] !== "" ? String(settings[key]) : "1";
       const items = (lists && lists[sel.dataset.list]) || [];
       sel.innerHTML = "";
+      if (sel.dataset.list === "guests") return fillGuests(sel, items);
       items.forEach((item, i) => {
         const o = document.createElement("option");
         // Players are named by their source number.
@@ -207,6 +208,39 @@
       }
       sel.value = want;
     });
+  }
+
+  // A Guest key is for a person, not a place in the list: each choice is the
+  // spot's mark (its place only with a Cutaway too old to give one).
+  function fillGuests(sel, items) {
+    items.forEach((g, i) => {
+      const o = document.createElement("option");
+      o.value = g.id || String(i + 1);
+      o.textContent = g.name;
+      sel.appendChild(o);
+    });
+    const now = lists && lists.guest;
+    const want = now ? now.id || String(items.findIndex((g) => g.name === now.name) + 1) : "";
+    if (!now) {
+      const o = document.createElement("option");
+      o.value = "";
+      const name = settings.guestName || (settings.guest ? `Guest ${settings.guest}` : "");
+      o.textContent = lists && lists.connected ? (name ? `${name} (not in Cutaway now)` : "No guests in Cutaway yet") : name || "…";
+      sel.appendChild(o);
+    }
+    sel.value = want;
+  }
+
+  function chooseGuest(sel) {
+    if (!sel.value) return;
+    const g = ((lists && lists.guests) || []).find((x) => x.id && x.id === sel.value);
+    delete settings.guestId;
+    delete settings.guestName;
+    delete settings.guestShow;
+    delete settings.guest;
+    if (g) Object.assign(settings, { guestId: g.id, guestName: g.name, guestShow: lists.show });
+    else settings.guest = sel.value;
+    if (lists) lists.guest = g || { id: "", name: sel.selectedOptions[0].textContent };
   }
 
   function showSettings() {
@@ -238,7 +272,8 @@
 
   document.querySelectorAll("[data-setting]").forEach((el) =>
     el.addEventListener(el.tagName === "INPUT" && el.type === "text" ? "input" : "change", () => {
-      settings[el.dataset.setting] = el.type === "checkbox" ? el.checked : el.value;
+      if (el.dataset.list === "guests") chooseGuest(el);
+      else settings[el.dataset.setting] = el.type === "checkbox" ? el.checked : el.value;
       send({ event: "setSettings", context: uuid, payload: settings });
     })
   );
