@@ -323,26 +323,56 @@ fn reduction(src: (u32, u32), dst: (u32, u32)) -> (f32, [f32; 2]) {
     (taps, [1.0 / dst.0 as f32, 1.0 / dst.1 as f32])
 }
 
-/// The same for a source's picture, `src` pixels of it drawn `dst` pixels
-/// big: taps per axis, and how much of the output pixel's footprint they
-/// spread over. (Shrunk only a little, they start close together, so a frame
-/// that glides from full size to small softens smoothly rather than in a step.)
-fn shrink(src: [f32; 2], dst: [f32; 2]) -> (f32, f32) {
-    let f = (src[0] / dst[0].max(1.0)).max(src[1] / dst[1].max(1.0));
-    if f <= 1.02 {
-        return (1.0, 0.0);
+/// `reduction` for a whole canvas made exactly 2, 4, 6 or 8 times smaller: a
+/// tap where four pixels meet is their average already, so half as many per
+/// axis give the very same picture.
+fn canvas_reduction(src: (u32, u32), dst: (u32, u32)) -> (f32, [f32; 2]) {
+    let (taps, foot) = reduction(src, dst);
+    let k = src.0 / dst.0;
+    if k % 2 == 0 && k <= 8 && src == (dst.0 * k, dst.1 * k) {
+        return ((k / 2) as f32, foot);
     }
-    // (A tap blends two pixels across, so they can be a little further apart
-    // than one; at two they'd miss every other line.)
-    let taps = (f / 1.2).ceil().clamp(2.0, 4.0).max((f / 1.5).ceil().min(12.0));
-    (taps, ((f - 1.0) / 0.5).min(1.0))
+    (taps, foot)
 }
 
-/// `shrink` for the part `uv` of a picture of `size`, as `fs_layer` takes it.
-fn layer_taps(alpha: f32, size: (u32, u32), uv: [f32; 4], px: [f32; 4]) -> [f32; 4] {
-    let shown = [(uv[2] - uv[0]).abs() * size.0 as f32, (uv[3] - uv[1]).abs() * size.1 as f32];
-    let (taps, spread) = shrink(shown, [px[2] - px[0], px[3] - px[1]]);
-    [alpha, taps, spread, spread]
+/// How a source's picture is read where it's drawn smaller than it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shrink {
+    /// Taps per axis: 1 (full size or bigger) or 2.
+    taps: f32,
+    /// How much of the output pixel's footprint they spread over.
+    spread: f32,
+    /// Which of its smaller copies they read (0: the picture itself, 1: half
+    /// the size, 2: a quarter...), or how far between two of them.
+    copy: f32,
+}
+
+/// The most copies a source has, itself included (the last: 1/32 the size).
+const MOST_COPIES: u32 = 6;
+/// Over how much of the way to the next copy one turns into the other (in
+/// doublings), so a frame that glides past there doesn't change in a step.
+const COPY_BLEND: f32 = 0.125;
+
+/// The same for a source's picture, `src` pixels of it drawn `dst` pixels
+/// big. (Shrunk only a little, the taps start close together, so a frame
+/// that glides from full size to small softens smoothly rather than in a step.)
+/// Two taps per axis cover up to 2.4 pixels: one blends two pixels across, so
+/// they can be a little further apart than one (at two they'd miss every other
+/// line). Smaller than that, they read a copy already averaged down to where
+/// they cover it, so a small frame costs no more than a big one.
+fn shrink(src: [f32; 2], dst: [f32; 2], copies: u32) -> Shrink {
+    let f = (src[0] / dst[0].max(1.0)).max(src[1] / dst[1].max(1.0));
+    if f <= 1.02 {
+        return Shrink { taps: 1.0, spread: 0.0, copy: 0.0 };
+    }
+    let past = (f / 1.2).log2().max(0.0);
+    let on = ((past.fract() - (1.0 - COPY_BLEND)) / COPY_BLEND).max(0.0);
+    Shrink { taps: 2.0, spread: ((f - 1.0) / 0.5).min(1.0), copy: (past.floor() + on).min(copies as f32 - 1.0) }
+}
+
+/// How many copies a source of this size has, itself included.
+fn copies(width: u32, height: u32) -> u32 {
+    (width.min(height) / 2).max(2).ilog2().min(MOST_COPIES)
 }
 
 /// A render target that can be read back.
@@ -365,7 +395,7 @@ impl Target {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let stride = align(width * bpp);
@@ -411,9 +441,17 @@ struct SourceGpu {
     height: u32,
     y: wgpu::Texture,
     uv: wgpu::Texture,
+    /// Its smaller copies (kept as the textures' mip levels), made only when
+    /// it's drawn small, once per picture: what draws each (Y, CbCr).
+    copies: Vec<[(wgpu::TextureView, wgpu::BindGroup); 2]>,
+    /// How many of them have this picture, and how many this frame needs.
+    copied: u32,
+    need: u32,
     /// Uniforms per slot (SLOT_A, SLOT_B, SLOT_PREVIEW).
     slots: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     thumb: Option<(Target, wgpu::Buffer, wgpu::BindGroup)>,
+    /// The smaller copies its thumbnail is made from.
+    thumb_copies: u32,
     serial: Option<u64>,
     /// Restarting: it shows its last picture until then, or its first new one.
     held_until: Option<Instant>,
@@ -427,6 +465,19 @@ struct SourceGpu {
     lut: Option<Arc<LutGpu>>,
     /// The picture behind the people, if the background is replaced.
     bg: Option<Arc<BgGpu>>,
+}
+
+impl SourceGpu {
+    /// How the part `uv` of its picture is read in a frame at `px`.
+    fn read_at(&self, uv: [f32; 4], px: [f32; 4]) -> Shrink {
+        let shown = [(uv[2] - uv[0]).abs() * self.width as f32, (uv[3] - uv[1]).abs() * self.height as f32];
+        shrink(shown, [px[2] - px[0], px[3] - px[1]], copies(self.width, self.height))
+    }
+
+    /// Some of this frame is drawn from smaller copy `copy` (or between two).
+    fn needs(&mut self, copy: f32) {
+        self.need = self.need.max(copy.ceil() as u32);
+    }
 }
 
 struct GraphicGpu {
@@ -527,6 +578,8 @@ pub struct Compositor {
     out_y_pipe: wgpu::RenderPipeline,
     out_uv_pipe: wgpu::RenderPipeline,
     layer_pipe: wgpu::RenderPipeline,
+    /// Make a source's smaller copies (Y, CbCr).
+    copy_pipes: [wgpu::RenderPipeline; 2],
     trans_pipe: wgpu::RenderPipeline,
     sources: Vec<SourceGpu>,
     looks: Vec<LookGpu>,
@@ -541,7 +594,7 @@ pub struct Compositor {
     /// The stream's own canvas, for graphics only the stream gets
     /// (captions): a copy of the program with those on top.
     stream_canvas: Option<StreamCanvas>,
-    /// The program drawn again without graphics, and its NV12 output.
+    /// The program without graphics, and its NV12 output.
     clean: Option<(Target, NvOut)>,
     preview: (Target, wgpu::BindGroup),
     preview_bus: Option<Target>,
@@ -748,12 +801,14 @@ impl Compositor {
         let stinger_pipe = pipe("fs_stinger", rgba, blend);
         let out_y_pipe = pipe("fs_out_y", wgpu::TextureFormat::R8Unorm, None);
         let out_uv_pipe = pipe("fs_out_uv", wgpu::TextureFormat::Rg8Unorm, None);
+        let copy_pipes = [pipe("fs_copy", wgpu::TextureFormat::R8Unorm, None), pipe("fs_copy", wgpu::TextureFormat::Rg8Unorm, None)];
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("linear"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
 
@@ -830,6 +885,7 @@ impl Compositor {
             out_y_pipe,
             out_uv_pipe,
             layer_pipe,
+            copy_pipes,
             trans_pipe,
             sources: Vec::new(),
             looks: Vec::new(),
@@ -1000,8 +1056,8 @@ impl Compositor {
     fn nv_out_sized(&self, view: &wgpu::TextureView, canvas: (u32, u32), w: u32, h: u32) -> NvOut {
         let y = Target::new(&self.device, "out y", w, h, wgpu::TextureFormat::R8Unorm, 1);
         let uv = Target::new(&self.device, "out uv", w / 2, h / 2, wgpu::TextureFormat::Rg8Unorm, 2);
-        let (ty, fy) = reduction(canvas, (w, h));
-        let (tc, fc) = reduction(canvas, (w / 2, h / 2));
+        let (ty, fy) = canvas_reduction(canvas, (w, h));
+        let (tc, fc) = canvas_reduction(canvas, (w / 2, h / 2));
         let y_bind = self.bind(Quad::full(1.0, ty, fy), view, view).1;
         let uv_bind = self.bind(Quad::full(1.0, tc, fc), view, view).1;
         NvOut { y, uv, y_bind, uv_bind }
@@ -1030,7 +1086,7 @@ impl Compositor {
         let ph = self.preview.0.height.max(2);
         let pw = ((ph as u64 * w as u64 / h as u64) as u32).max(2) & !1;
         let pt = Target::new(&self.device, "tall preview", pw, ph, wgpu::TextureFormat::Rgba8Unorm, 4);
-        let (taps, foot) = reduction((w, h), (pw, ph));
+        let (taps, foot) = canvas_reduction((w, h), (pw, ph));
         let pbind = self.bind(Quad::full(1.0, taps, foot), &canvas.view, &canvas.view).1;
         let bg = self.bg_view.as_ref().map(|(view, (iw, ih))| {
             let c = vertical::crop(*iw as f32 / *ih as f32, w as f32 / h as f32, [0.5, 0.5], 1.0);
@@ -1085,11 +1141,11 @@ impl Compositor {
             self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                mip_level_count: 1,
+                mip_level_count: copies(width, height),
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             })
         };
@@ -1100,9 +1156,10 @@ impl Compositor {
         let tw = self.thumb_width.min(width) & !1;
         let th = ((tw as u64 * height as u64 / width as u64) as u32).max(2) & !1;
         let thumb = Target::new(&self.device, "thumb", tw, th, wgpu::TextureFormat::Rgba8Unorm, 4);
-        let (taps, spread) = shrink([width as f32, height as f32], [tw as f32, th as f32]);
-        let (tbuf, tbind) = self.bind(Quad::full(1.0, taps, [spread / tw as f32, spread / th as f32]), &yv, &uvv);
-        SourceGpu { width, height, y, uv, slots, thumb: Some((thumb, tbuf, tbind)), serial: None, held_until: None, thumb_serial: None, mask: None, mask_pts: None, lut, bg }
+        let s = shrink([width as f32, height as f32], [tw as f32, th as f32], copies(width, height));
+        let q = Quad { style2: [0.0, 0.0, 0.0, s.copy], ..Quad::full(1.0, s.taps, [s.spread / tw as f32, s.spread / th as f32]) };
+        let (tbuf, tbind) = self.bind(q, &yv, &uvv);
+        SourceGpu { width, height, y, uv, copies: Vec::new(), copied: 0, need: 0, slots, thumb: Some((thumb, tbuf, tbind)), thumb_copies: s.copy.ceil() as u32, serial: None, held_until: None, thumb_serial: None, mask: None, mask_pts: None, lut, bg }
     }
 
     /// A person mask for source `index` (from a picture captured at `pts`):
@@ -1274,7 +1331,7 @@ impl Compositor {
         }
         let ph = ((pw as u64 * ch as u64 / cw as u64) as u32).max(2) & !1;
         let preview = Target::new(&self.device, "preview", pw, ph, wgpu::TextureFormat::Rgba8Unorm, 4);
-        let (taps, foot) = reduction((cw, ch), (pw, ph));
+        let (taps, foot) = canvas_reduction((cw, ch), (pw, ph));
         let bind = self.bind(Quad::full(1.0, taps, foot), &self.canvas.view, &self.canvas.view).1;
         self.preview = (preview, bind);
         self.preview_bus = None;
@@ -1328,13 +1385,14 @@ impl Compositor {
         // The part of the (already cropped) picture this frame shows.
         let (lu, c) = (look.uv, st.crop);
         let uv = [lu[0] + (lu[2] - lu[0]) * c[0], lu[1] + (lu[3] - lu[1]) * c[1], lu[0] + (lu[2] - lu[0]) * c[2], lu[1] + (lu[3] - lu[1]) * c[3]];
+        let read = self.sources[i].read_at(uv, px);
         Quad {
             rect: [a[0], a[1], b[0], b[1]],
             uv,
-            params: layer_taps(st.alpha as f32, (self.sources[i].width, self.sources[i].height), uv, px),
+            params: [st.alpha as f32, read.taps, read.spread, read.spread],
             px,
             style: [s.radius * k, s.border * k, s.shadow, amount],
-            style2: [shadow_off[0], shadow_off[1], blur, 0.0],
+            style2: [shadow_off[0], shadow_off[1], blur, read.copy],
             border: [s.border_rgb[0], s.border_rgb[1], s.border_rgb[2], 0.0],
             color: look.color,
             key: look.key,
@@ -1381,13 +1439,14 @@ impl Compositor {
         let to_clip = |x: f32, y: f32| [x / tw * 2.0 - 1.0, 1.0 - y / th * 2.0];
         let a = to_clip(px[0] - margin, px[1] - margin);
         let b = to_clip(px[2] + margin, px[3] + margin);
+        let read = src.read_at(uv, px);
         Quad {
             rect: [a[0], a[1], b[0], b[1]],
             uv,
-            params: layer_taps(f.alpha, (src.width, src.height), uv, px),
+            params: [f.alpha, read.taps, read.spread, read.spread],
             px,
             style: [st.radius * k * rounded, st.border * k, st.shadow, amount],
-            style2: [shadow_off[0], shadow_off[1], blur, 0.0],
+            style2: [shadow_off[0], shadow_off[1], blur, read.copy],
             border: [st.border_rgb[0], st.border_rgb[1], st.border_rgb[2], 0.0],
             color: look.color,
             key: look.key,
@@ -1403,16 +1462,55 @@ impl Compositor {
     }
 
     /// Sources to draw for a layout, bottom first, with their uniforms written to `slot`.
-    fn prepare_layers(&self, states: &[PadState], slot: usize, target: (u32, u32)) -> Vec<usize> {
+    fn prepare_layers(&mut self, states: &[PadState], slot: usize, target: (u32, u32)) -> Vec<usize> {
         let mut order: Vec<usize> = (0..states.len().min(self.sources.len()))
             .filter(|&i| states[i].alpha > 0.001 && self.sources[i].serial.is_some())
             .collect();
         order.sort_by_key(|&i| states[i].zorder);
         for &i in &order {
             let q = self.layer_quad(i, &states[i], target);
+            self.sources[i].needs(q.style2[3]);
             self.queue.write_buffer(&self.sources[i].slots[slot].0, 0, bytemuck::bytes_of(&q));
         }
         order
+    }
+
+    /// Make the smaller copies this frame needs of its pictures (unless they
+    /// were made for an earlier frame): each half the size of the one before.
+    fn make_copies(&mut self, enc: &mut wgpu::CommandEncoder) {
+        for i in 0..self.sources.len() {
+            let need = std::mem::take(&mut self.sources[i].need);
+            if need <= self.sources[i].copied {
+                continue;
+            }
+            if self.sources[i].copies.is_empty() {
+                let s = &self.sources[i];
+                let level = |t: &wgpu::Texture, k| t.create_view(&wgpu::TextureViewDescriptor { base_mip_level: k, mip_level_count: Some(1), ..Default::default() });
+                let one = |t: &wgpu::Texture, k| {
+                    let from = level(t, k - 1);
+                    (level(t, k), self.bind(Quad::full(1.0, 1.0, [0.0, 0.0]), &from, &from).1)
+                };
+                let all = (1..copies(s.width, s.height)).map(|k| [one(&s.y, k), one(&s.uv, k)]).collect();
+                self.sources[i].copies = all;
+            }
+            let s = &self.sources[i];
+            for planes in &s.copies[s.copied as usize..need as usize] {
+                for ((view, bind), pipe) in planes.iter().zip(&self.copy_pipes) {
+                    let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("smaller copy"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    rp.set_pipeline(pipe);
+                    rp.set_bind_group(0, bind, &[]);
+                    rp.draw(0..4, 0..1);
+                }
+            }
+            self.sources[i].copied = need;
+        }
     }
 
     fn scene_tex(&self, label: &str) -> SceneTex {
@@ -1530,6 +1628,7 @@ impl Compositor {
         let s = &mut self.sources[index];
         s.serial = Some(frame.serial);
         s.held_until = None;
+        s.copied = 0;
         Self::write_frame(&self.queue, s, frame);
     }
 
@@ -1730,6 +1829,7 @@ impl Compositor {
         let plan = self.plan(was);
         let next = self.kept_spare.take().unwrap_or_else(|| self.scene_tex("kept"));
         let mut enc = self.device.create_command_encoder(&Default::default());
+        self.make_copies(&mut enc);
         self.draw_plan(&mut enc, &next.view, &plan, None);
         if let (true, true, Some(s)) = (self.stinger_draw, matches!(was, Layout::Stinger { .. }), &self.stinger) {
             let mut rp = self.over_pass(&mut enc, "stinger", &next.view);
@@ -1885,9 +1985,30 @@ impl Compositor {
             _ => Vec::new(),
         };
 
+        for &i in &wants.thumbs {
+            if let Some(s) = self.sources.get_mut(i).filter(|s| s.serial.is_some() && s.thumb_serial != s.serial) {
+                s.needs(s.thumb_copies as f32);
+            }
+        }
+
         let mut enc = self.device.create_command_encoder(&Default::default());
         let clear = self.clear_color();
-        self.draw_plan(&mut enc, &self.canvas.view, &plan, Some(&graphic_keys));
+        self.make_copies(&mut enc);
+        match (&plan, wants.clean, &self.clean) {
+            // At rest, the program without graphics is the same scene: it's
+            // drawn once and copied before the graphics go on.
+            (Plan::One(_), true, Some((clean, _))) => {
+                self.draw_plan(&mut enc, &self.canvas.view, &plan, None);
+                enc.copy_texture_to_texture(self.canvas.tex.as_image_copy(), clean.tex.as_image_copy(), self.canvas.tex.size());
+                let mut rp = self.over_pass(&mut enc, "graphics", &self.canvas.view);
+                rp.set_pipeline(&self.rgba_pipe);
+                for g in graphic_keys.iter().filter_map(|k| self.graphics.get(k)) {
+                    rp.set_bind_group(0, &g.program.1, &[]);
+                    rp.draw(0..4, 0..1);
+                }
+            }
+            _ => self.draw_plan(&mut enc, &self.canvas.view, &plan, Some(&graphic_keys)),
+        }
         // The stinger over everything.
         if self.stinger_draw && matches!(layout, Layout::Stinger { .. }) {
             if let Some(s) = &self.stinger {
@@ -1954,11 +2075,11 @@ impl Compositor {
             rp.set_bind_group(0, &self.black_bind.1, &[]);
             rp.draw(0..4, 0..1);
         }
-        // The program again without graphics: the same scenes, transition,
-        // stinger, replay (without its label) and fade to black.
+        // The program without graphics: the same scenes (copied above) or
+        // transition, stinger, replay (without its label) and fade to black.
         if let (true, Some((clean, _))) = (wants.clean, &self.clean) {
             match &plan {
-                Plan::One(order) => self.scene_pass(&mut enc, &clean.view, order, SLOT_A, None),
+                Plan::One(_) => {}
                 // (The two pictures to blend are drawn already.)
                 Plan::Two(..) => self.blend_pass(&mut enc, &clean.view, &self.trans.as_ref().unwrap().1, None),
                 Plan::Kept(_) => self.blend_pass(&mut enc, &clean.view, &self.kept.as_ref().unwrap().1 .1, None),
@@ -2000,13 +2121,19 @@ impl Compositor {
         // The vertical version: its own canvas, from the same sources.
         let tall_now = self.tall.is_some() && (wants.tall || wants.tall_preview);
         if tall_now {
+            for n in 0..self.tall_frames.len() {
+                let f = &self.tall_frames[n];
+                let i = f.source;
+                if f.alpha > 0.001 && self.sources.get(i).is_some_and(|s| s.serial.is_some()) {
+                    let q = self.tall_quad(f, self.tall.as_ref().unwrap().size);
+                    self.queue.write_buffer(&self.sources[i].slots[SLOT_TALL].0, 0, bytemuck::bytes_of(&q));
+                    self.sources[i].needs(q.style2[3]);
+                }
+            }
+            self.make_copies(&mut enc);
             let t = self.tall.as_ref().unwrap();
             let mut frames: Vec<&TallFrame> = self.tall_frames.iter().filter(|f| f.alpha > 0.001 && self.sources.get(f.source).is_some_and(|s| s.serial.is_some())).collect();
             frames.sort_by_key(|f| f.z);
-            for f in &frames {
-                let q = self.tall_quad(f, t.size);
-                self.queue.write_buffer(&self.sources[f.source].slots[SLOT_TALL].0, 0, bytemuck::bytes_of(&q));
-            }
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("tall"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2420,18 +2547,177 @@ mod tests {
     }
 
     /// The taps for a picture shrunk by more and more never thin out so far
-    /// that detail is skipped, and start from one place, so a frame gliding
-    /// to a small one doesn't change in a step.
+    /// that detail is skipped, never blur more than they need to, and change
+    /// little by little, so a frame gliding to a small one doesn't change in a
+    /// step.
     #[test]
     fn shrinking_starts_gently() {
-        let by = |f: f32| shrink([f * 200.0, f * 100.0], [200.0, 100.0]);
-        assert_eq!(by(1.0).0, 1.0, "full size: one spot, as before");
-        assert_eq!(by(0.5).0, 1.0, "made bigger: the same");
-        assert!(by(1.03).0 == 2.0 && by(1.03).1 < 0.1, "together at first: {:?}", by(1.03));
-        assert_eq!(by(2.0), (2.0, 1.0));
-        for k in 11..=160 {
-            let (taps, spread) = by(k as f32 / 10.0);
-            assert!(k as f32 / 10.0 * spread / taps <= 1.5 + 1e-3, "{k}: {taps} {spread}");
+        let by = |f: f32| shrink([f * 200.0, f * 100.0], [200.0, 100.0], MOST_COPIES);
+        let as_it_is = Shrink { taps: 1.0, spread: 0.0, copy: 0.0 };
+        assert_eq!((by(1.0), by(0.5)), (as_it_is, as_it_is), "full size, or made bigger: one spot, as before");
+        assert!(by(1.03).taps == 2.0 && by(1.03).spread < 0.1, "together at first: {:?}", by(1.03));
+        assert_eq!(by(2.07), Shrink { taps: 2.0, spread: 1.0, copy: 0.0 }, "four cameras in a grid: from the picture itself");
+        let mut last = by(1.03).copy;
+        for k in 1030..=60_000 {
+            let f = k as f32 / 1000.0;
+            let s = by(f);
+            // (In pixels of the copies it reads.)
+            for copy in [s.copy.floor(), s.copy.ceil()] {
+                let apart = f / 2.0f32.powf(copy) * s.spread / s.taps;
+                assert!(apart <= 1.2 + 1e-3 && (copy == 0.0 || apart >= 0.54), "{f}: {apart} apart, {s:?}");
+            }
+            assert!(s.copy >= last && s.copy - last < 0.02, "{f}: {last} to {s:?}");
+            last = s.copy;
+        }
+        assert_eq!((copies(3840, 2160), copies(64, 36), copies(2, 2)), (6, 4, 1));
+    }
+
+    /// What a picture reads of its source for each of its own pixels, as
+    /// `sample_picture` does (between two copies the card reads both).
+    fn reads(q: &Quad) -> f64 {
+        let each = if q.params[1] > 1.0 { 5.0 } else { 2.0 };
+        if q.style2[3].fract() > 0.0 { each * 2.0 } else { each }
+    }
+
+    /// Audit A12: averaging shrunk pictures mustn't cost so much that a modest
+    /// laptop drops frames. The most a frame can ask for (a 4K program of
+    /// eight 4K sources in a grid, with "program without graphics", the
+    /// preview and the tiles) reads the pictures at most half as often again
+    /// as before they were averaged, and one full size exactly as often.
+    #[test]
+    fn small_frames_cost_little_more_than_big_ones() {
+        let _gpu = super::test_gpu_turn();
+        let canvas = (3840u32, 2160u32);
+        let settings = CompositorSettings { canvas, background_rgb: [0, 0, 0], background_image: None, preview_width: 960, thumb_width: 480 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        for _ in 0..8 {
+            c.add_source(3840, 2160);
+        }
+        let area = |w: u32, h: u32| w as f64 * h as f64;
+        let (monitor, tile) = ((c.preview.0.width, c.preview.0.height), (480, 270));
+        // (reads of the sources now, before A12) for a scene on a target, and the copies it needs.
+        let scene = |c: &Compositor, states: &[PadState], target: (u32, u32)| {
+            states.iter().enumerate().filter(|(_, s)| s.alpha > 0.0).fold((0.0, 0.0, 0u32), |(now, was, need), (i, st)| {
+                let q = c.layer_quad(i, st, target);
+                let px = (q.rect[2] - q.rect[0]) as f64 / 2.0 * target.0 as f64 * (q.rect[1] - q.rect[3]) as f64 / 2.0 * target.1 as f64;
+                (now + px * reads(&q), was + px * 2.0, need.max(q.style2[3].ceil() as u32))
+            })
+        };
+        let copying = |need: u32| (1..=need).map(|k| area(3840 >> k, 2160 >> k) + area(1920 >> k, 1080 >> k)).sum::<f64>();
+        // Making NV12 for one file, and the program monitor (now, before A12).
+        let of = |r: (f32, [f32; 2]), to: (u32, u32)| (r.0 * r.0) as f64 * area(to.0, to.1);
+        let half = (canvas.0 / 2, canvas.1 / 2);
+        let file = (of(canvas_reduction(canvas, canvas), canvas) + of(canvas_reduction(canvas, half), half), of(reduction(canvas, canvas), canvas) + of(reduction(canvas, half), half));
+        let screen = (of(canvas_reduction(canvas, monitor), monitor), of(reduction(canvas, monitor), monitor));
+
+        let states = crate::scene::compose(None, &crate::scene::grid(8), 1.0, canvas, &[16.0 / 9.0; 8]);
+        let (program, bus) = (scene(&c, &states, canvas), scene(&c, &states, monitor));
+        let t = shrink([3840.0, 2160.0], [480.0, 270.0], MOST_COPIES);
+        let tiles = 8.0 * area(tile.0, tile.1);
+        let need = program.2.max(bus.2).max(t.copy.ceil() as u32);
+        // (Before, the program without graphics was the whole scene again.)
+        let now = program.0 + 8.0 * copying(need) + bus.0 + tiles * 5.0 + 2.0 * file.0 + screen.0;
+        let was = 2.0 * program.1 + bus.1 + tiles * 2.0 + 2.0 * file.1 + screen.1;
+        println!("eight 4K sources, everything on: {:.1} million reads, {:.1} before ({:.2} times)", now / 1e6, was / 1e6, now / was);
+        assert!(now < was * 1.5, "{now} reads, {was} before");
+
+        // One of them full size: nothing more than before.
+        let full = PadState { x: 0, y: 0, w: 3840, h: 2160, alpha: 1.0, zorder: 1, crop: PadState::WHOLE };
+        let one = scene(&c, &[full], canvas);
+        assert_eq!((one.0, one.2), (one.1, 0), "full size");
+        let bigger = scene(&c, &[PadState { crop: [0.3, 0.3, 0.7, 0.7], ..full }], canvas);
+        assert_eq!((bigger.0, bigger.2), (bigger.1, 0), "zoomed in");
+    }
+
+    /// A source's smaller copies are made when it's drawn small, from its
+    /// newest picture, and not at all while it's full size.
+    #[test]
+    fn small_frames_show_the_newest_picture() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (320, 180), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        c.add_source(320, 180);
+        let full = PadState { x: 0, y: 0, w: 320, h: 180, alpha: 1.0, zorder: 1, crop: PadState::WHOLE };
+        let small = |k: i32| PadState { x: 160 - 160 / k, y: 90 - 90 / k, w: 320 / k, h: 180 / k, ..full };
+        let near = |a: (u8, u8, u8), rgb: (f32, f32, f32)| {
+            let b = rgb_to_yuv(rgb.0, rgb.1, rgb.2);
+            (a.0.abs_diff(b.0)).max(a.1.abs_diff(b.1)).max(a.2.abs_diff(b.2)) <= 3
+        };
+        let draw = |c: &mut Compositor, st: PadState, bus: Option<PadState>, thumbs: Vec<usize>| {
+            let r = c.render(&Layout::One(vec![st]), bus.map(|b| vec![b]).as_deref(), &[], 0, 0, &Wants { program: true, preview_bus: bus.is_some(), thumbs, ..Default::default() }).unwrap();
+            let p = r.program.unwrap().pixels.with_planes(|p| (p.y[90 * p.y_stride + 160], p.uv[45 * p.uv_stride + 160], p.uv[45 * p.uv_stride + 161]));
+            (p, r.preview_bus.map(|(w, h, d)| d[((h / 2 * w + w / 2) * 4) as usize]), r.thumbs.first().map(|t| t.3[0]))
+        };
+        let (red, green, white) = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 1.0, 1.0));
+        c.upload(0, &solid(320, 180, red, 1));
+        assert!(near(draw(&mut c, full, None, vec![]).0, red));
+        assert_eq!(c.sources[0].copied, 0, "full size: no copies");
+        assert!(near(draw(&mut c, small(4), None, vec![]).0, red));
+        assert_eq!(c.sources[0].copied, 1);
+        // The next picture: from that one, however small, and each time only as many as it needs.
+        c.upload(0, &solid(320, 180, green, 2));
+        assert!(near(draw(&mut c, small(8), None, vec![]).0, green), "the newest picture");
+        assert_eq!(c.sources[0].copied, 2);
+        assert!(near(draw(&mut c, small(4), None, vec![]).0, green) && near(draw(&mut c, full, None, vec![]).0, green));
+        // Small only in the preview, and in its tile.
+        c.upload(0, &solid(320, 180, white, 3));
+        let r = draw(&mut c, full, Some(small(4)), vec![]);
+        assert!(r.1.unwrap() > 250 && c.sources[0].copied == 2, "the preview: {r:?}");
+        c.upload(0, &solid(320, 180, red, 4));
+        assert_eq!(draw(&mut c, full, None, vec![0]).2.map(|r| r > 250), Some(true), "its tile");
+        c.upload(0, &solid(320, 180, white, 5));
+        // And in the vertical version.
+        c.set_tall(Some((90, 160)), false);
+        c.set_tall_frames(vec![TallFrame { source: 0, rect: [0.25, 0.25, 0.5, 0.1], focus: [0.5, 0.5], zoom: 1.0, alpha: 1.0, z: 1 }]);
+        let t = c.render(&Layout::One(vec![full]), None, &[], 0, 0, &Wants { tall: true, ..Default::default() }).unwrap().tall.unwrap();
+        let y = t.pixels.with_planes(|p| p.y[48 * p.y_stride + 45]);
+        assert!(y > 230 && c.sources[0].copied > 0, "the vertical version: {y}");
+    }
+
+    /// The monitor and the colour of a file are the plain average of the
+    /// pixels each of theirs covers, whichever way that's worked out.
+    #[test]
+    fn a_smaller_canvas_is_its_average() {
+        let _gpu = super::test_gpu_turn();
+        assert_eq!(canvas_reduction((3840, 2160), (1920, 1080)).0, 1.0);
+        assert_eq!(canvas_reduction((3840, 2160), (960, 540)).0, 2.0);
+        assert_eq!(canvas_reduction((1920, 1080), (1920, 1080)).0, 1.0);
+        for dst in [(1280, 720), (854, 480), (426, 240)] {
+            assert_eq!(canvas_reduction((1920, 1080), dst), reduction((1920, 1080), dst), "not a whole number of pairs");
+        }
+        for (w, k) in [(320, 2usize), (160, 4)] {
+            let settings = CompositorSettings { canvas: (640, 360), background_rgb: [0, 0, 0], background_image: None, preview_width: w, thumb_width: 64 };
+            let mut c = match Compositor::new(&settings) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("skipping GPU test: {e:#}");
+                    return;
+                }
+            };
+            // Greys that look like noise.
+            let y: Vec<u8> = (0..640 * 360u32).map(|i| 16 + (i.wrapping_mul(2_654_435_761) >> 16) as u8 % 220).collect();
+            c.add_source(640, 360);
+            c.upload(0, &VideoFrame::new_nv12(640, 360, 0, y.clone(), vec![128; 640 * 180], 1));
+            let full = PadState { x: 0, y: 0, w: 640, h: 360, alpha: 1.0, zorder: 1, crop: PadState::WHOLE };
+            let (pw, ph, px) = c.render(&Layout::One(vec![full]), None, &[], 0, 0, &Wants { preview: true, ..Default::default() }).unwrap().preview.unwrap();
+            assert_eq!((pw as usize, ph as usize), (640 / k, 360 / k));
+            for (i, p) in px.chunks(4).enumerate() {
+                let (x, row) = (i % pw as usize * k, i / pw as usize * k);
+                let sum: f32 = (0..k * k).map(|j| (y[(row + j / k) * 640 + x + j % k] as f32 - 16.0) * 255.0 / 219.0).sum();
+                assert!((p[0] as f32 - sum / (k * k) as f32).abs() <= 1.6, "{k} times smaller, at {x}, {row}: {} instead of {}", p[0], sum / (k * k) as f32);
+            }
         }
     }
 
