@@ -148,6 +148,11 @@ impl WavWriter {
         self.out.get_mut().take_backup_error()
     }
 
+    /// Nothing more will be written to it, though the recording goes on.
+    pub fn stopped_for_good(&self) {
+        self.out.get_ref().stopped_for_good()
+    }
+
     /// Append interleaved samples (-1.0..1.0).
     pub fn write(&mut self, samples: &[f32]) -> Result<()> {
         // A piece at a time, so the converted bytes never need much memory.

@@ -663,6 +663,11 @@ impl Mp4Writer {
         self.file.main_stopped()
     }
 
+    /// Nothing more will be written to it, though the recording goes on.
+    pub fn stopped_for_good(&self) {
+        self.file.stopped_for_good()
+    }
+
     /// How long the file plays, once closed.
     pub fn seconds(&self) -> f64 {
         self.tracks.iter().map(|t| t.info.movie_end()).max().unwrap_or(0) as f64 / MOVIE_TIMESCALE as f64
