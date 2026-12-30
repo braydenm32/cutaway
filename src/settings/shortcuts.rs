@@ -77,6 +77,9 @@ impl SettingsUi {
                 // A key one of yours has taken: shown struck through, with why.
                 let taken: Vec<KeyCombo> = map.taken.iter().filter(|(x, _)| *x == b).map(|(_, c)| *c).collect();
                 ui.vertical(|ui| {
+                    // (A width of its own: without one the words wrap to a sliver.)
+                    ui.set_width(380.0);
+                    ui.add_space(4.0); // level with the key's button
                     ui.label(b.describe());
                     for c in &taken {
                         ui.label(RichText::new(format!("⚠ {} is taken by your own shortcut below, so it doesn't do this", c.label())).color(AMBER).size(TEXT_BODY));
