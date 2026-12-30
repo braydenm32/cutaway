@@ -3,6 +3,8 @@
 //! everything up to the last second is on disk; this turns them back into
 //! ordinary MP4/MOV files and fixes the WAV headers.
 
+use crate::engine::take::FULL_COPY_NOTE;
+use crate::media::mirror::{out_of_space, Drives};
 use crate::media::{mp4, wav};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -141,11 +143,34 @@ fn stamp_of(name: &str) -> Option<chrono::NaiveDateTime> {
     (0..parts.len().saturating_sub(1)).rev().find_map(|i| chrono::NaiveDateTime::parse_from_str(&format!("{} {}", parts[i], parts[i + 1]), "%Y-%m-%d %H-%M-%S").ok())
 }
 
+/// The main drive stopped during this take, and the recording carried on to
+/// the backup drive: where that whole copy is, when `dir` is the part that
+/// was left behind. (`folders`: where takes are looked for.)
+fn full_copy_of(dir: &Path, folders: &[PathBuf]) -> Option<PathBuf> {
+    let is_full = |d: &Path| d.join(FULL_COPY_NOTE).exists() || crate::engine::journal::read(d).and_then(|j| j.main_stopped).is_some_and(|m| m.main != d);
+    let name = dir.file_name()?;
+    if is_full(dir) {
+        return None;
+    }
+    folders.iter().map(|f| f.join(name)).find(|d| d != dir && is_full(d))
+}
+
+/// Whether a repair only failed for want of room on the drive.
+fn no_room(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(out_of_space))
+}
+
 /// Repairs one take's files, calling `on_file` with each file's index and
 /// name before it's worked on, and marks the take finished (Take.txt).
 /// With its journal, the take gets back its side files too (switch log,
 /// timelines, Resolve take file, chapters, markers).
-pub fn repair(take: &Unfinished, mut on_file: impl FnMut(usize, &str)) -> bool {
+pub fn repair(take: &Unfinished, on_file: impl FnMut(usize, &str)) -> bool {
+    repair_copy(take, None, on_file)
+}
+
+/// `repair`, for what a main drive that stopped has of a take, when
+/// `full_copy` has all of it.
+fn repair_copy(take: &Unfinished, full_copy: Option<&Path>, mut on_file: impl FnMut(usize, &str)) -> bool {
     // Sound kept on disk for a picture that never came: not needed now.
     for d in [take.dir.clone(), take.dir.join("Proxies")] {
         for f in fs::read_dir(&d).into_iter().flatten().flatten() {
@@ -163,6 +188,9 @@ pub fn repair(take: &Unfinished, mut on_file: impl FnMut(usize, &str)) -> bool {
         crate::engine::recorder::file_chapters(&j.markers, start)
     };
     let mut lines = Vec::new();
+    // (A file with no room to mend it keeps the take unfinished: the next
+    // start tries again. Any other trouble is noted, and that's that.)
+    let drives = Arc::new(Drives::default());
     // The files that play, their sizes, and how long each is.
     let mut good: Vec<(PathBuf, u64)> = Vec::new();
     let mut seconds: Vec<(PathBuf, f64)> = Vec::new();
@@ -185,6 +213,9 @@ pub fn repair(take: &Unfinished, mut on_file: impl FnMut(usize, &str)) -> bool {
                     None
                 }
                 Err(e) => {
+                    if no_room(&e) {
+                        drives.couldnt_mend(p);
+                    }
                     lines.push(format!("  {name}: couldn't repair ({e:#})"));
                     None
                 }
@@ -200,6 +231,9 @@ pub fn repair(take: &Unfinished, mut on_file: impl FnMut(usize, &str)) -> bool {
                     true
                 }
                 Err(e) => {
+                    if no_room(&e) {
+                        drives.couldnt_mend(p);
+                    }
                     lines.push(format!("  {name}: couldn't repair ({e:#})"));
                     false
                 }
@@ -218,11 +252,14 @@ pub fn repair(take: &Unfinished, mut on_file: impl FnMut(usize, &str)) -> bool {
     if let Some(j) = &journal {
         // (A note that couldn't be written, on a full drive: the journal stays
         // and there's no Take.txt, so the next start tries again.)
-        let noted = crate::engine::take::rebuild_from_journal(&take.dir, j, good, length, lines);
+        let noted = crate::engine::take::rebuild_from_journal(&take.dir, j, full_copy, good, length, lines, drives);
         if noted {
             let _ = fs::remove_file(take.dir.join(crate::engine::journal::FILE));
         }
         return noted;
+    }
+    if !drives.unmended().is_empty() {
+        return false;
     }
     // No journal (a take from an older Cutaway): what the files say.
     let name = take.dir.file_name().unwrap_or_default().to_string_lossy().to_string();
@@ -237,6 +274,9 @@ pub fn repair(take: &Unfinished, mut on_file: impl FnMut(usize, &str)) -> bool {
     for (p, size) in &good {
         let rel = p.strip_prefix(&take.dir).unwrap_or(p).to_string_lossy().to_string();
         note += &format!("  {rel}  ({})\n", crate::util::human_size(*size));
+    }
+    if let Some(full) = full_copy {
+        note += &format!("\nThe main recording drive stopped, so this copy isn't complete. The one to use is in {}\n", full.display());
     }
     note += &format!("\nRepair:\n{}\n", lines.join("\n"));
     let path = take.dir.join("Take.txt");
@@ -294,7 +334,16 @@ pub fn start_rescue(folders: &[PathBuf], care: Care, waker: crate::engine::Waker
     // (A take started after this is recording, not unfinished.)
     let started = std::time::SystemTime::now();
     let spawned = std::thread::Builder::new().name("rescue".into()).spawn(move || {
-        let takes: Vec<Unfinished> = folders2.iter().flat_map(|f| find_unfinished_before(f, Some(started), care)).collect();
+        let found: Vec<Unfinished> = folders2.iter().flat_map(|f| find_unfinished_before(f, Some(started), care)).collect();
+        // What a main drive that stopped has of a take isn't news: the whole
+        // of it is on the backup drive. It's repaired without a word.
+        let (left_behind, takes): (Vec<_>, Vec<_>) = found.into_iter().map(|t| (full_copy_of(&t.dir, &folders2), t)).partition(|(full, _)| full.is_some());
+        let takes: Vec<Unfinished> = takes.into_iter().map(|t| t.1).collect();
+        let tidy = move || {
+            for (full, take) in &left_behind {
+                repair_copy(take, full.as_deref(), |_, _| {});
+            }
+        };
         {
             let mut st = s2.lock_ok();
             st.takes = takes.iter().map(|t| t.dir.clone()).collect();
@@ -304,6 +353,7 @@ pub fn start_rescue(folders: &[PathBuf], care: Care, waker: crate::engine::Waker
         }
         waker();
         if takes.is_empty() {
+            tidy();
             return;
         }
         // (Screenshots of this screen: go slowly.)
@@ -333,6 +383,7 @@ pub fn start_rescue(folders: &[PathBuf], care: Care, waker: crate::engine::Waker
         }
         s2.lock_ok().finished = true;
         waker();
+        tidy();
     });
     if spawned.is_err() {
         // No thread: do it here instead.

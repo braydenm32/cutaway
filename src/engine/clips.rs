@@ -55,6 +55,14 @@ impl ClipBuffer {
         *i = Inner { folder: Some(folder), fps, brand: Some(brand), audio_cfg, keep: (keep_seconds.max(5) as Ns + 4) * NS_PER_SEC, max_bytes: MAX_BYTES, ..Default::default() };
     }
 
+    /// The take carries on in another folder: its clips are saved there now.
+    pub fn move_to(&self, from: &std::path::Path, to: &std::path::Path) {
+        let mut i = self.inner.lock_ok();
+        if i.folder.as_deref() == Some(from) {
+            i.folder = Some(to.to_path_buf());
+        }
+    }
+
     /// The take ended.
     pub fn stop(&self) {
         let mut i = self.inner.lock_ok();

@@ -16,13 +16,13 @@ use super::switcher::SwitchEvent;
 use crate::config::OutputConfig;
 use crate::media::Ns;
 use crate::util::LockExt;
-use crossbeam_channel::{unbounded, Sender};
+use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::thread::JoinHandle;
+use std::time::Duration;
 
 /// The journal's file name in the take folder.
 pub const FILE: &str = ".take-journal.jsonl";
@@ -68,13 +68,39 @@ pub enum Entry {
     /// A close-up saved as a crop moved: its shot from `at` (from the
     /// start of the take), as fractions of the wide picture.
     Shot { source: usize, at: Ns, rect: [f32; 4] },
+    /// The main drive stopped, `at` from the start of the take: from there on
+    /// the backup folder has the whole take.
+    MainStopped(MainStopped),
 }
 
-/// Writes the journal to the take folder (and its backup copy).
+/// See `Entry::MainStopped`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MainStopped {
+    pub at: Ns,
+    #[serde(default)]
+    pub why: String,
+    /// The take's folder on each drive.
+    pub main: PathBuf,
+    pub backup: PathBuf,
+}
+
+/// The longest the end of a take waits for a journal's drive.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Writes the journal to the take folder (and its backup copy), each on a
+/// thread of its own: a drive that hangs doesn't stop the other's.
 pub struct Journal {
-    tx: Mutex<Option<Sender<String>>>,
-    thread: Mutex<Option<JoinHandle<()>>>,
-    paths: Vec<PathBuf>,
+    copies: Mutex<Vec<Copy>>,
+}
+
+struct Copy {
+    path: PathBuf,
+    /// None once nothing more is coming.
+    tx: Option<Sender<String>>,
+    /// Ends when its thread does.
+    over: Receiver<()>,
+    /// Its drive has stopped answering: not waited for.
+    silent: bool,
 }
 
 fn line(e: &Entry) -> Option<String> {
@@ -90,52 +116,60 @@ impl Journal {
     /// a rescue would miss it). None when it couldn't be written anywhere.
     pub fn create(dirs: &[&Path], start: Start) -> Option<Journal> {
         let first = line(&Entry::Start(Box::new(start)))?;
-        let mut files = Vec::new();
-        let mut paths = Vec::new();
+        let mut copies = Vec::new();
         for d in dirs {
-            let p = d.join(FILE);
-            let Ok(mut f) = File::create(&p) else { continue };
-            if f.write_all(first.as_bytes()).is_ok() {
-                let _ = f.sync_data();
-                files.push(f);
-                paths.push(p);
+            let path = d.join(FILE);
+            let Ok(mut f) = File::create(&path) else { continue };
+            if f.write_all(first.as_bytes()).is_err() {
+                continue;
             }
-        }
-        if files.is_empty() {
-            return None;
-        }
-        let (tx, rx) = unbounded::<String>();
-        let thread = std::thread::Builder::new()
-            .name("take journal".into())
-            .spawn(move || {
+            let _ = f.sync_data();
+            let (tx, rx) = unbounded::<String>();
+            let (running, over) = bounded::<()>(1);
+            let write = move || {
+                let _running = running;
                 while let Ok(l) = rx.recv() {
                     let mut batch = l;
                     while let Ok(more) = rx.try_recv() {
                         batch.push_str(&more);
                     }
-                    for f in &mut files {
-                        if f.write_all(batch.as_bytes()).is_ok() {
-                            let _ = f.sync_data();
-                        }
+                    if f.write_all(batch.as_bytes()).is_ok() {
+                        let _ = f.sync_data();
                     }
                 }
-            })
-            .ok()?;
-        Some(Journal { tx: Mutex::new(Some(tx)), thread: Mutex::new(Some(thread)), paths })
+                drop(f); // (closed before it's said to be over)
+            };
+            if std::thread::Builder::new().name("take journal".into()).spawn(write).is_ok() {
+                copies.push(Copy { path, tx: Some(tx), over, silent: false });
+            }
+        }
+        (!copies.is_empty()).then(|| Journal { copies: Mutex::new(copies) })
     }
 
-    /// Adds a line (never waits for the drive).
+    /// Adds a line (never waits for a drive).
     pub fn add(&self, e: &Entry) {
-        if let (Some(tx), Some(l)) = (self.tx.lock_ok().as_ref(), line(e)) {
-            let _ = tx.send(l);
+        let Some(l) = line(e) else { return };
+        for tx in self.copies.lock_ok().iter().filter_map(|c| c.tx.as_ref()) {
+            let _ = tx.send(l.clone());
+        }
+    }
+
+    /// The drive with the journal in `dir` has stopped answering: don't wait
+    /// for it.
+    pub fn give_up(&self, dir: &Path) {
+        for c in self.copies.lock_ok().iter_mut().filter(|c| c.path.parent() == Some(dir)) {
+            c.silent = true;
         }
     }
 
     /// Writes what's waiting and stops.
     pub fn close(&self) {
-        self.tx.lock_ok().take();
-        if let Some(t) = self.thread.lock_ok().take() {
-            let _ = t.join();
+        let mut copies = self.copies.lock_ok();
+        for c in copies.iter_mut() {
+            c.tx = None;
+        }
+        for c in copies.iter_mut().filter(|c| !c.silent) {
+            c.silent = c.over.recv_timeout(PATIENCE) != Err(RecvTimeoutError::Disconnected);
         }
     }
 
@@ -143,8 +177,8 @@ impl Journal {
     /// isn't needed any more.
     pub fn remove(&self) {
         self.close();
-        for p in &self.paths {
-            let _ = std::fs::remove_file(p);
+        for c in self.copies.lock_ok().iter().filter(|c| !c.silent) {
+            let _ = std::fs::remove_file(&c.path);
         }
     }
 }
@@ -165,6 +199,8 @@ pub struct Replay {
     pub markers: Vec<Marker>,
     /// Every video file, with where each ended, and files started later.
     pub files: Vec<ExportFile>,
+    /// The main drive stopped part way.
+    pub main_stopped: Option<MainStopped>,
 }
 
 /// Reads a take's journal. A last line cut short by the crash is left out.
@@ -177,7 +213,7 @@ pub fn read(dir: &Path) -> Option<Replay> {
 pub fn parse(text: &str) -> Option<Replay> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let Entry::Start(start) = serde_json::from_str::<Entry>(lines.next()?).ok()? else { return None };
-    let mut r = Replay { files: start.files.clone(), start: *start, events: Vec::new(), markers: Vec::new() };
+    let mut r = Replay { files: start.files.clone(), start: *start, events: Vec::new(), markers: Vec::new(), main_stopped: None };
     for l in lines {
         let Ok(e) = serde_json::from_str::<Entry>(l) else { continue };
         match e {
@@ -201,6 +237,7 @@ pub fn parse(text: &str) -> Option<Replay> {
                 }
             }
             Entry::File(f) => r.files.push(f),
+            Entry::MainStopped(m) => r.main_stopped = Some(m),
             Entry::Shot { source, at, rect } => {
                 for c in r.files.iter_mut().filter(|f| f.source == Some(source)).filter_map(|f| f.crop.as_mut()) {
                     c.keys.push((at, rect));
@@ -258,6 +295,29 @@ mod tests {
         j.remove();
         assert!(!dir.join(FILE).exists() && !backup.join(FILE).exists());
         assert!(read(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A drive that never answers holds up neither the other's journal nor
+    /// the end of the take.
+    #[test]
+    fn a_silent_drive_holds_up_only_its_own_journal() {
+        let dir = std::env::temp_dir().join(format!("cutaway-journal-silent-{}", std::process::id()));
+        let backup = dir.join("backup");
+        std::fs::create_dir_all(&backup).unwrap();
+        let j = Journal::create(&[&dir, &backup], start()).unwrap();
+        // (Its thread stuck for good, as in a write that never comes back.)
+        let (_stuck, over) = bounded::<()>(1);
+        j.copies.lock_ok()[1].over = over;
+        j.give_up(&backup);
+        let gone = MainStopped { at: 9, why: String::new(), main: dir.clone(), backup: backup.clone() };
+        j.add(&Entry::MainStopped(gone.clone()));
+        let started = std::time::Instant::now();
+        j.close();
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(read(&dir).unwrap().main_stopped, Some(gone));
+        j.remove();
+        assert!(!dir.join(FILE).exists() && backup.join(FILE).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -6,8 +6,10 @@ use crate::util::LockExt;
 use super::export::{self, ExportFile, TakeExport};
 use super::health::{self, DiskStatus, TakeMonitor};
 use super::recorder::{self, FileOpts, Marker, Markers, VideoStats};
+use super::journal::MainStopped;
 use super::{audio, encode, fmt_duration, next_boundary, podcast, switcher, Engine, LogLevel, ProgramTap, RecState, VIDEO_LATENCY};
 use crate::config::TransitionMode;
+use crate::media::mirror::Drives;
 use crate::media::mp4::Brand;
 use crate::media::{clock, Ns, NS_PER_SEC};
 use crate::util::{human_size, safe_file_name};
@@ -60,6 +62,12 @@ pub fn folder_problem(folder: &std::path::Path) -> Option<&'static str> {
     }
 }
 
+/// The same for the backup copy's folder (nothing is wrong with none).
+pub fn backup_folder_problem(output: &crate::config::OutputConfig) -> Option<&'static str> {
+    let b = output.backup_folder.as_ref().filter(|p| !p.to_string_lossy().trim().is_empty())?;
+    (!b.is_absolute()).then_some("the folder for the backup copy isn't a full path")
+}
+
 pub fn space_problem(d: &DiskStatus) -> Option<String> {
     let left = d.seconds_left();
     if d.free < health::MIN_START_BYTES || left.is_some_and(|s| s < health::MIN_START_SECONDS) {
@@ -89,6 +97,27 @@ impl Engine {
         health::disk_space(&cfg.output.folder).map(|(free, total)| DiskStatus { path: cfg.output.folder.clone(), free, total, rate, measured })
     }
 
+    /// Record: now, or, while the last recording is still being saved, as
+    /// soon as it is. True when it's waiting for that.
+    pub fn record_when_saved(&self) -> Result<bool> {
+        {
+            let mut st = self.status.lock_ok();
+            if matches!(st.rec, RecState::Finalizing { .. }) {
+                st.rec_next = true;
+                st.push(LogLevel::Info, "Recording starts as soon as the last one is saved");
+                return Ok(true);
+            }
+        }
+        self.start_recording().map(|_| false)
+    }
+
+    /// Record was pressed while the last recording was being saved, and it
+    /// is now: time to start (said once).
+    pub fn record_now_saved(&self) -> bool {
+        let mut st = self.status.lock_ok();
+        matches!(st.rec, RecState::Idle) && std::mem::take(&mut st.rec_next)
+    }
+
     pub fn start_recording(&self) -> Result<PathBuf> {
         let mut guard = self.take.lock_ok();
         if guard.is_some() {
@@ -101,6 +130,9 @@ impl Engine {
         let out = &cfg.output;
         if let Some(problem) = folder_problem(&out.folder) {
             bail!("{problem}. Choose the folder in Record & stream › Quality and files");
+        }
+        if let Some(problem) = backup_folder_problem(out) {
+            bail!("{problem}. Choose it again, or turn Backup copy off, in Record & stream › Quality and files");
         }
         std::fs::create_dir_all(&out.folder).with_context(|| format!("can't create the recording folder {}", out.folder.display()))?;
         if let Some(problem) = self.disk_status().as_ref().and_then(space_problem) {
@@ -188,7 +220,7 @@ impl Engine {
             tc_date: (wall.format("%Y-%m-%d").to_string(), wall.format("%H:%M:%S").to_string()),
             markers: markers.clone(),
             starts_at: 0,
-            short_backups: Default::default(),
+            drives: Default::default(),
         };
         let tc_for = |fps: u32| out.timecode.then(|| recorder::tc_frame(tc_secs, fps));
         let container = out.effective_container();
@@ -437,11 +469,12 @@ impl Engine {
             crops,
             program_stats,
         };
-        *self.take_monitor.lock_ok() = Some(TakeMonitor::new(folder.clone(), backup_folder.clone(), stats));
+        *self.take_monitor.lock_ok() = Some(TakeMonitor::new(folder.clone(), backup_folder.clone(), stats, take.opts.drives.clone()));
         {
             let mut st = self.status.lock_ok();
             st.rec = RecState::Recording { since: take.started, folder: folder.clone() };
             st.rec_failed = None;
+            st.rec_next = false;
             st.markers = 0;
             st.push(LogLevel::Info, format!("Recording to {}", folder.display()));
             if let Some(b) = &backup_folder {
@@ -449,10 +482,39 @@ impl Engine {
             }
         }
         *self.angles.lock_ok() = angles;
+        if let Some(backup) = backup_folder {
+            self.say_when_main_stops(&take, backup);
+        }
         *guard = Some(take);
         self.mix.reset_recording_loudness();
         (self.waker)();
         Ok(folder)
+    }
+
+    /// The main drive stopping mid-take: said once, noted for a rescue, and
+    /// everything that saves beside the files (clips, guests' own
+    /// recordings) goes to the backup's folder from then on.
+    fn say_when_main_stops(&self, take: &recorder::Take, backup: PathBuf) {
+        let (status, clips, waker) = (self.status.clone(), self.clips.clone(), self.waker.clone());
+        let (journal, main, t0) = (take.journal.clone(), take.folder.clone(), take.t0);
+        take.opts.drives.on_main_stopped(move |s| {
+            if let Some(j) = &journal {
+                j.add(&super::journal::Entry::MainStopped(MainStopped { at: (s.when - t0).max(0), why: s.why.clone(), main: main.clone(), backup: backup.clone() }));
+            }
+            clips.move_to(&main, &backup);
+            let mut st = status.lock_ok();
+            // (As it ends, the Recording saved card says it instead.)
+            let RecState::Recording { folder, .. } = &mut st.rec else { return };
+            if *folder != main {
+                return;
+            }
+            *folder = backup.clone();
+            let text = format!("The main recording drive stopped: {}. Recording carries on to the backup drive, in {}", s.why, backup.display());
+            st.push(LogLevel::Error, text.clone());
+            st.alerts.push(text);
+            drop(st);
+            waker();
+        });
     }
 
     /// Source `i` joined the show, or restarted, during the take: it gets
@@ -684,7 +746,10 @@ impl Engine {
             virt.stop_log();
         }
         let folder = take.folder.clone();
-        self.status.lock_ok().rec = RecState::Finalizing { folder: folder.clone(), step: "Catching the last frames".into(), done: 0.0 };
+        let drives = take.opts.drives.clone();
+        // (Where it's really being saved, if the main drive stopped.)
+        let saving_to = take.opts.backup_folder.clone().filter(|_| drives.main_stopped().is_some()).unwrap_or_else(|| folder.clone());
+        self.status.lock_ok().rec = RecState::Finalizing { folder: saving_to, step: "Catching the last frames".into(), done: 0.0 };
         drop(guard);
         self.clips.stop();
         for (_, a, _) in self.angles.lock_ok().drain(..) {
@@ -745,7 +810,7 @@ impl Engine {
                 }
                 let t0 = take.t0;
                 let wall = take.wall;
-                let side = SideFiles {
+                let mut side = SideFiles {
                     folder: folder.clone(),
                     backup: take.opts.backup_folder.clone(),
                     first_scene: take.first_scene.clone(),
@@ -756,9 +821,11 @@ impl Engine {
                     on_air: graphics.on_air(take.t0, t1),
                     rescued: None,
                     note_latest: true,
-                    short_backups: take.opts.short_backups.clone(),
+                    drives: drives.clone(),
+                    main_stopped: None,
                 };
                 let journal = take.journal.clone();
+                let (take_folder, take_backup) = (take.folder.clone(), take.opts.backup_folder.clone());
                 // What the window shows while it saves.
                 let saving = |what: String, done: f32| {
                     if let RecState::Finalizing { step, done: d, .. } = &mut status.lock_ok().rec {
@@ -784,6 +851,10 @@ impl Engine {
                 });
                 report.problems.extend(problems);
                 report.duration = Duration::from_nanos((t1 - t0).max(0) as u64);
+                // The main drive stopped on the way: from here on the take is
+                // the copy that goes furthest.
+                let moved = drives.main_stopped().and_then(|s| side.use_best_copy(&mut report, MainStopped { at: (s.when - t0).max(0), why: s.why, main: folder.clone(), backup: side.backup.clone()? }));
+                let folder = report.folder.clone();
                 report.markers = side.markers.iter().filter(|m| !m.clip).map(|m| (m.at as f64 / NS_PER_SEC as f64, m.name.clone())).collect();
                 report.podcast_pending = cfg.podcast.enabled && folder.join("Mix.wav").exists();
                 let events = switcher.events_between(t0 + VIDEO_LATENCY, t1 + VIDEO_LATENCY);
@@ -791,9 +862,21 @@ impl Engine {
                 let (written, problems, noted) = side.write(&cfg, &report, &summary, &events, t0, t1, wall, fps, (cw, ch), stream_since, cues.as_deref());
                 // (First: the card shows only a few, and this one says what to do.)
                 report.problems.splice(0..0, problems);
+                if let Some((said, left)) = moved {
+                    report.problems.insert(0, said);
+                    if left {
+                        side.note_main_copy(&cfg, &report, &summary, wall);
+                    }
+                }
                 // Saved: the journal kept for a rescue isn't needed. (Kept if
                 // a note couldn't be written: the next start writes them.)
                 if let Some(j) = journal {
+                    if drives.backup_silent() {
+                        take_backup.iter().for_each(|b| j.give_up(b));
+                    }
+                    if drives.main_silent() {
+                        j.give_up(&take_folder);
+                    }
                     if noted {
                         j.remove();
                     } else {
@@ -814,17 +897,33 @@ impl Engine {
                 }
                 st.rec = RecState::Idle;
                 let pending = report.podcast_pending;
+                if !pending {
+                    st.saved_takes.push(report.clone());
+                }
+                let mut ready = report.clone();
                 st.last_take = Some(report);
                 drop(st);
                 waker();
                 if pending {
-                    let (made, problem) = make_podcast(&cfg, &folder, side.backup.as_deref(), &side.markers, wall, &status, &waker, &podcast_stop);
+                    let backup = side.backup.as_deref().filter(|_| !drives.backup_silent());
+                    // (A bug here mustn't lose the recording's upload.)
+                    let made = crate::util::guard("making the podcast", || Ok(make_podcast(&cfg, &folder, backup, &side.markers, wall, &status, &waker, &podcast_stop)));
+                    let (made, problem) = made.unwrap_or_else(|e| {
+                        let mut st = status.lock_ok();
+                        st.background = None;
+                        st.push(LogLevel::Error, format!("{e:#}"));
+                        (None, None)
+                    });
+                    ready.podcast_pending = false;
+                    ready.podcast = made;
+                    ready.problems.extend(problem);
                     // Now uploads can go, with the podcast.
-                    if let Some(r) = status.lock_ok().last_take.as_mut().filter(|r| r.folder == folder) {
-                        r.podcast_pending = false;
-                        r.podcast = made;
-                        r.problems.extend(problem);
+                    let mut st = status.lock_ok();
+                    if let Some(r) = st.last_take.as_mut().filter(|r| r.folder == folder) {
+                        *r = ready.clone();
                     }
+                    st.saved_takes.push(ready);
+                    drop(st);
                     waker();
                 }
                 Ok(())
@@ -833,12 +932,6 @@ impl Engine {
                 let mut st = status2.lock_ok();
                 if matches!(st.rec, RecState::Finalizing { .. }) {
                     st.rec = RecState::Idle;
-                }
-                if st.background.as_ref().is_some_and(|b| b.0 == "Making the podcast") {
-                    st.background = None;
-                }
-                if let Some(r) = st.last_take.as_mut().filter(|r| r.folder == folder2) {
-                    r.podcast_pending = false;
                 }
                 st.push(LogLevel::Error, format!("{e:#}. The recording's files are in {}", folder2.display()));
                 drop(st);
@@ -938,8 +1031,51 @@ struct SideFiles {
     rescued: Option<Vec<String>>,
     /// Note this as the latest take (for the Resolve script).
     note_latest: bool,
-    /// Files whose backup copy stopped or didn't finish (see `FileOpts`).
-    short_backups: Arc<Mutex<Vec<PathBuf>>>,
+    /// How the take's two drives did (see `FileOpts`).
+    drives: Arc<Drives>,
+    /// The main drive stopped part way, and `folder` is the backup's (or,
+    /// for a rescue, either).
+    main_stopped: Option<MainStopped>,
+}
+
+/// In a take's backup folder: the main drive stopped, and this is the copy
+/// to use. Recordings goes by it, and so does the rescue.
+pub const FULL_COPY_NOTE: &str = "USE THIS COPY.txt";
+/// In the main folder of such a take.
+const MAIN_COPY_NOTE: &str = "MAIN COPY INCOMPLETE.txt";
+
+/// One of a take's notes, ready to write.
+enum Note {
+    Text(String),
+    Dawproject(Arc<super::sessions::Session>),
+}
+
+fn put_text(path: &std::path::Path, text: &str) -> bool {
+    #[cfg(test)]
+    if crate::media::mirror::bad_drive::room(path).is_err() {
+        // (As a full drive does: the file is made, and nothing fits in it.)
+        let _ = std::fs::write(path, "");
+        return false;
+    }
+    std::fs::write(path, text).is_ok()
+}
+
+impl Note {
+    fn write(&self, path: &std::path::Path) -> bool {
+        match self {
+            Note::Text(t) => put_text(path, t),
+            Note::Dawproject(s) => s.write_dawproject(path).is_ok(),
+        }
+    }
+}
+
+/// Writes a take's notes in `dir`: the names of the ones that failed.
+fn write_notes(dir: &std::path::Path, notes: &[(String, Note)]) -> Vec<String> {
+    let mut failed = Vec::new();
+    for (name, note) in notes {
+        write_note(dir, name, &mut failed, |p| note.write(p));
+    }
+    failed
 }
 
 impl SideFiles {
@@ -1047,12 +1183,10 @@ impl SideFiles {
         let have_mix = session.as_ref().is_some_and(|s| s.tracks.iter().any(|t| t.file == "Mix.wav"));
         let resolve_edit = live_edit.as_ref().map(|te| super::sessions::ResolveEdit::from_export(te, have_mix)).unwrap_or_default();
 
-        let (mut unwritten, mut backup_unwritten) = (Vec::new(), Vec::new());
-        for (dir, main) in std::iter::once((&self.folder, true)).chain(self.backup.iter().map(|b| (b, false))) {
-            let failed = if main { &mut unwritten } else { &mut backup_unwritten };
-            for (name, text) in &files {
-                write_note(dir, name, failed, |p| std::fs::write(p, text).is_ok());
-            }
+        let session = session.map(Arc::new);
+        // Every note but Take.txt, for the copy of the take in `dir`.
+        let notes_for = |dir: &std::path::Path| -> Vec<(String, Note)> {
+            let mut notes: Vec<(String, Note)> = files.iter().map(|(name, text)| (name.clone(), Note::Text(text.clone()))).collect();
             for (name, te) in &timelines {
                 // Point the timeline at the files next to it.
                 let mut te = te.clone();
@@ -1061,27 +1195,35 @@ impl SideFiles {
                         f.path = dir.join(n);
                     }
                 }
-                let text = if name.ends_with(".fcpxml") { export::fcpxml(&te) } else { export::premiere_xml(&te) };
-                write_note(dir, name, failed, |p| std::fs::write(p, text).is_ok());
+                notes.push((name.clone(), Note::Text(if name.ends_with(".fcpxml") { export::fcpxml(&te) } else { export::premiere_xml(&te) })));
             }
             if let Some(s) = &session {
                 if cfg.output.daw_sessions {
-                    write_note(dir, &format!("{take_name}.dawproject"), failed, |p| s.write_dawproject(p).is_ok());
+                    notes.push((format!("{take_name}.dawproject"), Note::Dawproject(s.clone())));
                 }
                 if cfg.output.resolve_project {
                     let timeline = timelines.iter().find(|t| t.0.ends_with(".fcpxml")).map(|t| t.0.as_str());
-                    write_note(dir, &format!("{take_name} (Resolve).lua"), failed, |p| std::fs::write(p, s.resolve_lua(dir, &videos, timeline, canvas, &resolve_edit)).is_ok());
+                    notes.push((format!("{take_name} (Resolve).lua"), Note::Text(s.resolve_lua(dir, &videos, timeline, canvas, &resolve_edit))));
                 }
             }
-            // Take.txt last: it says the take is finished, so not while any
-            // of the rest is missing. (The backup's says what's there anyway.)
-            if failed.is_empty() || !main {
-                write_note(dir, "Take.txt", failed, |p| std::fs::write(p, &info).is_ok());
-            }
+            notes
+        };
+        let mut notes = notes_for(&self.folder);
+        notes.extend(self.main_stopped.as_ref().map(|m| self.copy_note(m)));
+        let mut unwritten = write_notes(&self.folder, &notes);
+        // Take.txt last: it says the take is finished, so not while any
+        // of the rest is missing, or a file still needs mending.
+        let unmended = self.drives.unmended().iter().any(|p| p.starts_with(&self.folder));
+        if unwritten.is_empty() && !unmended {
+            write_note(&self.folder, "Take.txt", &mut unwritten, |p| put_text(p, &info));
         }
+        // (Where the next start looks again for it.)
+        let set_to = if self.main_stopped.as_ref().is_some_and(|m| m.backup == self.folder) { "backup folder" } else { "recording folder" };
         if !unwritten.is_empty() {
             extra.clear();
-            problems.push(format!("The recording's notes ({}) couldn't be written: is the drive full? Free up some space, then open Cutaway again: it writes them, and mends any file that needs it", unwritten.join(", ")));
+            problems.push(format!("The recording's notes ({}) couldn't be written: is the drive full? Free up some space, then open Cutaway again with the same {set_to}: it writes them, and mends any file that needs it", unwritten.join(", ")));
+        } else if unmended {
+            problems.push(format!("A file couldn't be repaired yet: is the drive full? Free up some space, then open Cutaway again with the same {set_to}: it mends the file"));
         }
         // The Resolve script starts at the latest take.
         if let Some(dir) = crate::config::default_config_path().parent().filter(|_| self.note_latest) {
@@ -1089,26 +1231,129 @@ impl SideFiles {
         }
         // The backup copy is only complete once every file arrived there.
         if let Some(b) = &self.backup {
-            let short = self.short_backups.lock_ok().clone();
-            let mut missing: Vec<String> = report
-                .files
-                .iter()
-                .filter_map(|(p, size)| {
-                    let rel = p.strip_prefix(&self.folder).ok()?;
-                    // (The right size isn't enough: one whose writing stopped is short.)
-                    let ok = !short.contains(p) && std::fs::metadata(b.join(rel)).is_ok_and(|m| m.len() == *size);
-                    (!ok).then(|| rel.to_string_lossy().to_string())
-                })
-                .collect();
-            missing.extend(backup_unwritten);
-            if !missing.is_empty() {
-                problems.push(format!("The backup copy didn't finish: {} of the files didn't fully reach {} (see BACKUP INCOMPLETE.txt there)", missing.len(), b.display()));
-                let _ = std::fs::write(b.join("BACKUP INCOMPLETE.txt"), format!("These files didn't fully reach the backup drive:\n{}\n\nThe main recording in {} is complete.\n", missing.join("\n"), self.folder.display()));
-            } else {
-                extra.push(format!("backup in {}", b.display()));
+            let sizes: Vec<(PathBuf, u64)> = report.files.iter().filter_map(|(p, size)| Some((p.strip_prefix(&self.folder).ok()?.to_path_buf(), *size))).collect();
+            // (Every one that stopped, also when its main file isn't listed.)
+            let short: Vec<PathBuf> = self.drives.short_backups().iter().filter_map(|p| Some(p.strip_prefix(&self.folder).ok()?.to_path_buf())).collect();
+            let (dir, main, notes) = (b.clone(), self.folder.clone(), notes_for(b));
+            // (With a limit: this drive may have stopped answering.)
+            let missing = self.drives.ask(true, move || {
+                // The right size isn't enough: one whose writing stopped is short.
+                let whole = |rel: &PathBuf, size: u64| std::fs::metadata(dir.join(rel)).is_ok_and(|m| m.len() == size);
+                let mut missing: Vec<String> = short.iter().chain(sizes.iter().filter(|(rel, size)| !short.contains(rel) && !whole(rel, *size)).map(|f| &f.0)).map(|rel| rel.to_string_lossy().to_string()).collect();
+                missing.extend(write_notes(&dir, &notes));
+                if !put_text(&dir.join("Take.txt"), &info) {
+                    // (Left as it is, even empty: the take is finished, so
+                    // the next start mustn't "rescue" this copy.)
+                    missing.push("Take.txt".into());
+                }
+                if !missing.is_empty() {
+                    put_text(&dir.join("BACKUP INCOMPLETE.txt"), &format!("These files didn't fully reach the backup drive:\n{}\n\nThe main recording is in {}.\n", missing.join("\n"), main.display()));
+                }
+                missing
+            });
+            match missing {
+                None => problems.push(format!("The backup drive stopped answering, so the backup copy in {} isn't complete", b.display())),
+                Some(m) if m.is_empty() => extra.push(format!("backup in {}", b.display())),
+                Some(m) => problems.push(format!("The backup copy didn't finish: {} of the files didn't fully reach {} (see BACKUP INCOMPLETE.txt there)", m.len(), b.display())),
             }
         }
-        (extra, problems, unwritten.is_empty())
+        (extra, problems, unwritten.is_empty() && !unmended)
+    }
+
+    /// The note for whichever copy of the take `folder` is, once the main
+    /// drive stopped.
+    fn copy_note(&self, m: &MainStopped) -> (String, Note) {
+        let at = fmt_duration(Duration::from_nanos(m.at.max(0) as u64));
+        let why = if m.why.is_empty() { String::new() } else { format!(" ({})", m.why) };
+        if self.folder == m.backup {
+            let (what, end) = if self.drives.both_stopped() { ("the most of", ", until this drive stopped too") } else { ("the complete", "") };
+            let text = format!("This folder has {what} recording.\n\nThe main recording drive stopped {at} into it{why}. From there on it was saved only here, on the backup drive{end}.\nThe files in {} stop about there: use the ones in this folder.\n", m.main.display());
+            (FULL_COPY_NOTE.into(), Note::Text(text))
+        } else {
+            (MAIN_COPY_NOTE.into(), Note::Text(format!("The files in this folder stop about {at} into the recording, when this drive stopped{why}.\nFrom there on it was saved only on the backup drive. Use the copy in {}\n", m.backup.display())))
+        }
+    }
+
+    /// The main drive stopped part way. The copy that goes furthest becomes
+    /// the take: its folder and files are what the report, the timelines, the
+    /// podcast and the uploads use. What to say about it, and whether that's
+    /// the backup (so the main folder is left behind).
+    fn use_best_copy(&mut self, report: &mut recorder::TakeReport, m: MainStopped) -> Option<(String, bool)> {
+        let ended = self.drives.ended();
+        let main: f64 = ended.iter().filter_map(|e| e.main).sum();
+        let copy: f64 = ended.iter().filter_map(|e| e.copy).sum();
+        let silent = self.drives.backup_silent();
+        // (As long as each other: the main drive only if it just filled up.)
+        let use_backup = !silent && (copy > main + 0.5 || (self.drives.main_lost() && copy > main - 0.5));
+        let (home, other) = if use_backup { (&m.backup, &m.main) } else { (&m.main, &m.backup) };
+        let mut files = Vec::new();
+        let mut further = Vec::new();
+        for e in &ended {
+            let Ok(rel) = e.path.strip_prefix(&m.main) else { continue };
+            let (here, there) = if use_backup { (e.copy, e.main) } else { (e.main, e.copy) };
+            if here.is_some() {
+                let p = home.join(rel);
+                let size = self.drives.ask(use_backup, { let p = p.clone(); move || std::fs::metadata(p).map(|m| m.len()).unwrap_or(0) }).unwrap_or(0);
+                files.push((p, size));
+            }
+            if there.unwrap_or(0.0) > here.unwrap_or(0.0) + 2.0 {
+                further.push(rel.display().to_string());
+            }
+        }
+        if !further.is_empty() {
+            report.problems.insert(0, format!("Some files go further in {}: {}", other.display(), further.join(", ")));
+        }
+        let at = fmt_duration(Duration::from_nanos(m.at.max(0) as u64));
+        let stopped = format!("The main recording drive stopped {at} into the recording ({})", m.why);
+        let said = if use_backup && self.drives.both_stopped() {
+            format!("{stopped}. The backup drive carried on until it stopped too. The most of it is on the backup drive, in {}", home.display())
+        } else if use_backup {
+            format!("{stopped}, and the backup drive carried on. The complete recording is on the backup drive, in {}", home.display())
+        } else if silent {
+            format!("{stopped}, and then the backup drive stopped answering. The recording up to there is in {}. If the backup drive has more, connect it and open Cutaway again: it's put right", home.display())
+        } else if self.drives.both_stopped() || copy < main - 0.5 {
+            format!("{stopped}, and the backup drive stopped too. What was recorded is in {}", home.display())
+        } else {
+            format!("The main recording drive filled up as the recording ended ({}). Its files were repaired and nothing was lost", m.why)
+        };
+        for f in &mut self.export_files {
+            if let Ok(rel) = f.path.strip_prefix(&m.main) {
+                f.path = home.join(rel);
+            }
+        }
+        (report.folder, report.files) = (home.clone(), files);
+        report.podcast_pending = false; // (asked again below, in this folder)
+        self.folder = home.clone();
+        self.backup = (!use_backup).then(|| m.backup.clone());
+        self.main_stopped = use_backup.then_some(m);
+        Some((said, use_backup))
+    }
+
+    /// What the main drive has of a take that carried on in the backup: said
+    /// there as far as that drive still takes it, so nobody edits it by
+    /// mistake.
+    fn note_main_copy(&self, cfg: &crate::config::Config, report: &recorder::TakeReport, setup: &str, recorded: chrono::DateTime<chrono::Local>) {
+        let Some(m) = &self.main_stopped else { return };
+        let mut here = recorder::TakeReport { folder: m.main.clone(), duration: Duration::from_nanos(m.at.max(0) as u64).min(report.duration), ..Default::default() };
+        here.problems.push(format!("The main recording drive stopped, so this copy isn't complete. The one to use is in {}", m.backup.display()));
+        let played: Vec<PathBuf> = self.drives.ended().iter().filter(|e| e.main.is_some()).map(|e| e.path.clone()).collect();
+        let mut cfg = cfg.clone();
+        (cfg.podcast.enabled, cfg.captions.transcript) = (false, false);
+        let markers: Vec<Marker> = self.markers.iter().filter(|k| k.at <= m.at).cloned().collect();
+        let (setup, tc) = (setup.to_string(), self.tc_seconds);
+        let (name, note) = SideFiles { folder: m.main.clone(), ..self.bare() }.copy_note(m);
+        let dir = m.main.clone();
+        self.drives.ask(false, move || {
+            here.files = played.into_iter().filter_map(|p| std::fs::metadata(&p).ok().map(|m| (p, m.len()))).collect();
+            note.write(&dir.join(name));
+            // (Left even if it's cut short: this copy isn't one to rescue.)
+            put_text(&dir.join("Take.txt"), &take_info(&setup, &here, &markers, tc, recorded, &cfg, false, false, None));
+        });
+    }
+
+    /// Nothing but the drives (for the parts that need no more).
+    fn bare(&self) -> SideFiles {
+        SideFiles { folder: PathBuf::new(), backup: None, first_scene: String::new(), first_angle: None, markers: Vec::new(), export_files: Vec::new(), tc_seconds: 0.0, on_air: Vec::new(), rescued: None, note_latest: false, drives: self.drives.clone(), main_stopped: None }
     }
 }
 
@@ -1179,7 +1424,10 @@ pub(crate) fn journal_file(f: &ExportFile) -> ExportFile {
 /// repaired (and their sizes), `length` how long the take is now,
 /// `repair` what was done to each file. False when a note couldn't be
 /// written (the journal is needed again).
-pub(crate) fn rebuild_from_journal(dir: &std::path::Path, r: &super::journal::Replay, files: Vec<(PathBuf, u64)>, length: Duration, repair: Vec<String>) -> bool {
+///
+/// `full_copy`: where all of the take is, when `dir` is only what the main
+/// drive had when it stopped.
+pub(crate) fn rebuild_from_journal(dir: &std::path::Path, r: &super::journal::Replay, full_copy: Option<&std::path::Path>, files: Vec<(PathBuf, u64)>, length: Duration, repair: Vec<String>, drives: Arc<Drives>) -> bool {
     let s = &r.start;
     let mut cfg = crate::config::Config::default();
     cfg.output = s.output.clone();
@@ -1191,7 +1439,17 @@ pub(crate) fn rebuild_from_journal(dir: &std::path::Path, r: &super::journal::Re
     let t1 = t0 + length.as_nanos().min(i64::MAX as u128) as Ns;
     let wall = chrono::DateTime::parse_from_rfc3339(&s.wall).map(|w| w.with_timezone(&chrono::Local)).unwrap_or_else(|_| chrono::Local::now());
     let export_files = r.files.iter().map(|f| ExportFile { path: dir.join(&f.path), ..f.clone() }).collect();
-    let report = recorder::TakeReport { folder: dir.to_path_buf(), files, duration: length, recorded_at: Some(wall), ..Default::default() };
+    let mut report = recorder::TakeReport { folder: dir.to_path_buf(), files, duration: length, recorded_at: Some(wall), ..Default::default() };
+    // The main drive stopped before the crash (so this is what it had, or
+    // the backup, with all of it).
+    let main_stopped = match full_copy {
+        Some(full) => {
+            report.problems.push(format!("The main recording drive stopped, so this copy isn't complete. The one to use is in {}", full.display()));
+            let known = r.main_stopped.clone();
+            Some(MainStopped { at: known.as_ref().map_or(t1 - t0, |m| m.at), why: known.map(|m| m.why).unwrap_or_default(), main: dir.to_path_buf(), backup: full.to_path_buf() })
+        }
+        None => r.main_stopped.clone().filter(|m| m.main != dir).map(|m| MainStopped { backup: dir.to_path_buf(), ..m }),
+    };
     // The same switches Stop takes (those showing in the program by the end).
     let events: Vec<switcher::SwitchEvent> = r.events.iter().filter(|e| e.at >= t0 + VIDEO_LATENCY && e.at <= t1 + VIDEO_LATENCY).cloned().collect();
     let side = SideFiles {
@@ -1205,7 +1463,8 @@ pub(crate) fn rebuild_from_journal(dir: &std::path::Path, r: &super::journal::Re
         on_air: Vec::new(),
         rescued: Some(repair),
         note_latest: false,
-        short_backups: Default::default(),
+        drives,
+        main_stopped,
     };
     side.write(&cfg, &report, &s.setup, &events, t0, t1, wall, fps, s.canvas, None, None).2
 }
@@ -1434,7 +1693,7 @@ mod tests {
         }
         let report_of = |dir: &std::path::Path| recorder::TakeReport { folder: dir.to_path_buf(), files: files_of(dir).iter().map(|f| (f.path.clone(), 1)).collect(), duration: length, recorded_at: Some(wall), ..Default::default() };
         // A normal Stop.
-        let side = SideFiles { folder: a.clone(), backup: None, first_scene: "Wide".into(), first_angle: Some(7), markers: markers.clone(), export_files: cut, tc_seconds: 72_252.0, on_air: Vec::new(), rescued: None, note_latest: false, short_backups: Default::default() };
+        let side = SideFiles { folder: a.clone(), backup: None, first_scene: "Wide".into(), first_angle: Some(7), markers: markers.clone(), export_files: cut, tc_seconds: 72_252.0, on_air: Vec::new(), rescued: None, note_latest: false, drives: Default::default(), main_stopped: None };
         side.write(&cfg, &report_of(&a), "Setup", &events, t0, t1, wall, 30, (1920, 1080), None, None);
         // The same take, from its journal (markers renamed and taken out on the way).
         let start = journal::Start {
@@ -1463,7 +1722,7 @@ mod tests {
         j.add(&Entry::Ends { source: 9, length: 100 * NS_PER_SEC });
         j.close();
         let replay = journal::read(&b).unwrap();
-        assert!(rebuild_from_journal(&b, &replay, report_of(&b).files, length, vec!["  Program.mp4: recovered 120.0 s".into()]));
+        assert!(rebuild_from_journal(&b, &replay, None, report_of(&b).files, length, vec!["  Program.mp4: recovered 120.0 s".into()], Default::default()));
 
         let read = |d: &std::path::Path, f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_else(|_| panic!("{f} missing in {}", d.display()));
         for f in ["Switches.csv", "Chapters.txt"] {
@@ -1504,7 +1763,7 @@ mod tests {
         let start = journal::Start { take: "Show".into(), t0: 0, fps: 30, canvas: (1920, 1080), wall: wall.to_rfc3339(), tc_seconds: 0.0, first_scene: "Wide".into(), first_angle: None, files: vec![journal_file(&file)], setup: String::new(), output: cfg.output.clone() };
         let j = Journal::create(&[dir.as_path()], start).unwrap();
         let report = recorder::TakeReport { folder: dir.clone(), files: vec![(dir.join("Program.mp4"), 1)], duration: Duration::from_secs(60), ..Default::default() };
-        let side = SideFiles { folder: dir.clone(), backup: Some(backup.clone()), first_scene: "Wide".into(), first_angle: None, markers: Vec::new(), export_files: vec![file], tc_seconds: 0.0, on_air: Vec::new(), rescued: None, note_latest: false, short_backups: Default::default() };
+        let side = SideFiles { folder: dir.clone(), backup: Some(backup.clone()), first_scene: "Wide".into(), first_angle: None, markers: Vec::new(), export_files: vec![file], tc_seconds: 0.0, on_air: Vec::new(), rescued: None, note_latest: false, drives: Default::default(), main_stopped: None };
         let write = || side.write(&cfg, &report, "", &[], 0, 60 * NS_PER_SEC, wall, 30, (1920, 1080), None, None);
         let (extra, problems, noted) = write();
         assert!(!noted && !extra.iter().any(|e| e.contains("timelines")), "{extra:?}");
@@ -1521,11 +1780,257 @@ mod tests {
         assert_eq!(rescue(), vec![true]);
         assert!(dir.join("Switches.csv").is_file() && dir.join("Take.txt").exists() && !dir.join(journal::FILE).exists());
         // A backup that stopped is said even at the right size.
-        side.short_backups.lock_ok().push(dir.join("Program.mp4"));
+        side.drives.backup_short(&dir.join("Program.mp4"));
         let (_, problems, noted) = write();
         assert!(noted && problems.len() == 1 && problems[0].contains("backup copy didn't finish"), "{problems:?}");
         assert!(std::fs::read_to_string(backup.join("BACKUP INCOMPLETE.txt")).unwrap().contains("Program.mp4"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A take of two minutes with a backup, in folders of its own: the main
+    /// one, the backup one, what Stop knows about it, and its journal.
+    struct Kit {
+        root: PathBuf,
+        main: PathBuf,
+        backup: PathBuf,
+        cfg: crate::config::Config,
+        side: SideFiles,
+        report: recorder::TakeReport,
+        journal: super::super::journal::Journal,
+        wall: chrono::DateTime<chrono::Local>,
+    }
+
+    const TWO_MINUTES: Ns = 120 * NS_PER_SEC;
+
+    impl Kit {
+        fn new(what: &str) -> Kit {
+            use super::super::journal::{Journal, Start};
+            let root = std::env::temp_dir().join(format!("cutaway-kit-{}-{what}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let name = "Show_2026-11-01_20-04-12";
+            let (main, backup) = (root.join("main").join(name), root.join("backup").join(name));
+            let mut cfg = crate::config::Config::default();
+            cfg.output.export_timelines = true;
+            cfg.output.resolve_project = true;
+            cfg.podcast.enabled = false;
+            (cfg.output.folder, cfg.output.backup_folder) = (root.join("main"), Some(root.join("backup")));
+            for d in [&main, &backup] {
+                std::fs::create_dir_all(d).unwrap();
+                for f in ["Program.mp4", "ISO_01_Wide.mp4"] {
+                    std::fs::write(d.join(f), if d == &main { "short" } else { "all of it" }).unwrap();
+                }
+            }
+            let file = |f: &str, source| ExportFile { path: main.join(f), name: f.into(), width: 1920, height: 1080, fps: 30, has_audio: true, source, tc_frame: None, length: None, clean: false, start: 0, crop: None };
+            let files = vec![file("Program.mp4", None), file("ISO_01_Wide.mp4", Some(7))];
+            let mk = |s: i64, n: &str| Marker { at: s * NS_PER_SEC, name: n.into(), scene: "Wide".into(), clip: false };
+            let markers = vec![mk(0, "Welcome"), mk(10, "News"), mk(70, "Guest")];
+            let wall = chrono::Local::now();
+            let start = Start { take: name.into(), t0: 0, fps: 30, canvas: (1920, 1080), wall: wall.to_rfc3339(), tc_seconds: 0.0, first_scene: "Wide".into(), first_angle: Some(7), files: files.iter().map(journal_file).collect(), setup: String::new(), output: cfg.output.clone() };
+            let journal = Journal::create(&[main.as_path(), backup.as_path()], start).unwrap();
+            let side = SideFiles { folder: main.clone(), backup: Some(backup.clone()), first_scene: "Wide".into(), first_angle: Some(7), markers, export_files: files, tc_seconds: 0.0, on_air: Vec::new(), rescued: None, note_latest: false, drives: Default::default(), main_stopped: None };
+            let report = recorder::TakeReport { folder: main.clone(), files: vec![(main.join("Program.mp4"), 5), (main.join("ISO_01_Wide.mp4"), 5)], duration: Duration::from_secs(120), recorded_at: Some(wall), ..Default::default() };
+            Kit { root, main, backup, cfg, side, report, journal, wall }
+        }
+
+        /// How far each file goes on each drive.
+        fn ended(&self, main: Option<f64>, copy: Option<f64>) {
+            for f in ["Program.mp4", "ISO_01_Wide.mp4"] {
+                self.side.drives.file_ended(&self.main.join(f), main, copy);
+            }
+        }
+
+        fn stopped(&self, secs: i64, why: &str) -> MainStopped {
+            MainStopped { at: secs * NS_PER_SEC, why: why.into(), main: self.main.clone(), backup: self.backup.clone() }
+        }
+
+        /// As Stop does, once the files are closed.
+        fn save(&mut self, stopped: Option<MainStopped>) -> bool {
+            let moved = stopped.and_then(|m| self.side.use_best_copy(&mut self.report, m));
+            let (_, problems, noted) = self.side.write(&self.cfg, &self.report, "", &[], 0, TWO_MINUTES, self.wall, 30, (1920, 1080), None, None);
+            self.report.problems.splice(0..0, problems);
+            if let Some((said, left)) = moved {
+                self.report.problems.insert(0, said);
+                if left {
+                    self.side.note_main_copy(&self.cfg, &self.report, "", self.wall);
+                }
+            }
+            noted
+        }
+
+        fn unfinished(&self) -> Vec<PathBuf> {
+            crate::recovery::folders(&self.cfg).iter().flat_map(|f| crate::recovery::find_unfinished(f, crate::recovery::Care::Holding)).map(|t| t.dir).collect()
+        }
+
+        fn read(&self, dir: &std::path::Path, f: &str) -> String {
+            std::fs::read_to_string(dir.join(f)).unwrap_or_else(|_| panic!("{f} missing in {}", dir.display()))
+        }
+    }
+
+    impl Drop for Kit {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// The main drive stops part way: everything after the show uses the
+    /// backup's copy, each folder says which one to use, and nothing is left
+    /// for a rescue.
+    #[test]
+    fn when_the_main_drive_stops_the_backup_is_the_recording() {
+        let mut k = Kit::new("over");
+        k.ended(Some(30.0), Some(120.0));
+        assert!(k.save(Some(k.stopped(30, "the drive isn't there"))));
+        assert_eq!(k.report.folder, k.backup);
+        assert!(k.report.files.len() == 2 && k.report.files.iter().all(|(p, size)| p.starts_with(&k.backup) && *size == 9), "{:?}", k.report.files);
+        // One message, which says where it is.
+        assert_eq!(k.report.problems.len(), 1, "{:?}", k.report.problems);
+        let said = &k.report.problems[0];
+        assert!(said.contains("stopped 00:00:30 into the recording (the drive isn't there)") && said.contains("complete recording is on the backup drive") && said.contains(&k.backup.display().to_string()), "{said}");
+        let full = k.read(&k.backup, FULL_COPY_NOTE);
+        assert!(full.starts_with("This folder has the complete recording") && full.contains("00:00:30"), "{full}");
+        // The timelines open the backup's files.
+        let name = "Show_2026-11-01_20-04-12";
+        for f in [format!("{name}.fcpxml"), format!("{name} (Premiere).xml"), format!("{name} (Resolve).lua")] {
+            let t = k.read(&k.backup, &f);
+            assert!(!t.contains(&k.main.display().to_string()) && t.contains("Program.mp4"), "{f}: {t}");
+        }
+        assert!(k.read(&k.backup, "Take.txt").contains("Guest") && !k.backup.join("BACKUP INCOMPLETE.txt").exists());
+        // What the main drive has, said there.
+        assert!(k.read(&k.main, MAIN_COPY_NOTE).contains(&k.backup.display().to_string()));
+        let left = k.read(&k.main, "Take.txt");
+        assert!(left.contains("Length: 00:00:30") && left.contains("News") && !left.contains("Guest"), "{left}");
+        assert!(!k.main.join(format!("{name}.fcpxml")).exists(), "nothing to edit from by mistake");
+        k.journal.remove();
+        assert_eq!(k.unfinished(), Vec::<PathBuf>::new());
+    }
+
+    /// The main drive stopped, and then the backup drive: the one that went
+    /// further is the recording, and it says it isn't all of it.
+    #[test]
+    fn when_both_drives_stop_the_longer_copy_is_the_recording() {
+        let mut k = Kit::new("both");
+        k.side.drives.set_both_stopped();
+        k.ended(Some(30.0), Some(90.0));
+        k.save(Some(k.stopped(30, "gone")));
+        assert_eq!(k.report.folder, k.backup);
+        assert!(k.report.problems[0].contains("until it stopped too") && !k.report.problems[0].contains("complete"), "{:?}", k.report.problems);
+        assert!(!k.read(&k.backup, FULL_COPY_NOTE).contains("complete"));
+
+        // The backup drive went quiet for good: the main one is what's left.
+        let mut k = Kit::new("quiet");
+        k.side.drives.set_backup_silent();
+        k.ended(Some(30.0), None);
+        k.side.drives.backup_short(&k.main.join("Program.mp4"));
+        k.save(Some(k.stopped(30, "gone")));
+        assert_eq!(k.report.folder, k.main);
+        assert!(k.report.problems[0].contains("backup drive stopped answering"), "{:?}", k.report.problems);
+        assert!(!k.backup.join("Take.txt").exists() && !k.backup.join(FULL_COPY_NOTE).exists(), "nothing more was asked of it");
+        assert!(k.main.join("Take.txt").exists() && !k.main.join(MAIN_COPY_NOTE).exists());
+    }
+
+    /// The main drive fills as the last file closes, and its files are put
+    /// right: nothing changes places.
+    #[test]
+    fn a_main_drive_that_fills_at_the_very_end_is_still_the_recording() {
+        let mut k = Kit::new("end");
+        for f in ["Program.mp4", "ISO_01_Wide.mp4"] {
+            std::fs::write(k.main.join(f), "all of it").unwrap();
+        }
+        k.ended(Some(120.0), Some(120.0));
+        assert!(k.save(Some(k.stopped(120, "the drive is full"))));
+        assert_eq!(k.report.folder, k.main);
+        assert!(k.report.problems.len() == 1 && k.report.problems[0].contains("nothing was lost"), "{:?}", k.report.problems);
+        assert!(k.backup.join("Take.txt").exists() && !k.backup.join(FULL_COPY_NOTE).exists());
+        // One that failed another way isn't trusted, though it's as long.
+        let mut k = Kit::new("end-lost");
+        k.side.drives.set_main_lost();
+        k.ended(Some(120.0), Some(120.0));
+        k.save(Some(k.stopped(120, "gone")));
+        assert_eq!(k.report.folder, k.backup);
+    }
+
+    /// Cutaway closes unexpectedly after the main drive stopped: the backup
+    /// is rescued as the whole recording, and the rest quietly put right.
+    #[test]
+    fn a_rescue_knows_the_backup_has_the_whole_recording() {
+        use super::super::journal::{self, Entry};
+        for main_heard in [true, false] {
+            let k = Kit::new(&format!("crash-{main_heard}"));
+            if !main_heard {
+                // (Its drive was gone, so its journal doesn't say so.)
+                std::fs::copy(k.main.join(journal::FILE), k.root.join("before")).unwrap();
+            }
+            k.journal.add(&Entry::MainStopped(k.stopped(30, "gone")));
+            k.journal.close();
+            if !main_heard {
+                std::fs::copy(k.root.join("before"), k.main.join(journal::FILE)).unwrap();
+            }
+            assert_eq!(k.unfinished().len(), 2);
+            let state = crate::recovery::start_rescue(&crate::recovery::folders(&k.cfg), crate::recovery::Care::Holding, Arc::new(|| {}));
+            let t0 = Instant::now();
+            while !(state.lock_ok().finished && k.unfinished().is_empty()) {
+                assert!(t0.elapsed() < Duration::from_secs(60), "{:?}", k.unfinished());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let st = state.lock_ok().clone();
+            assert!(st.takes == vec![k.backup.clone()] && st.rescued == st.takes, "only the whole one is news: {:?}", st.takes);
+            assert!(k.read(&k.backup, FULL_COPY_NOTE).contains("complete") && !k.backup.join(MAIN_COPY_NOTE).exists());
+            assert!(k.read(&k.main, "Take.txt").contains("The one to use is in") && k.main.join(MAIN_COPY_NOTE).exists() && !k.main.join(FULL_COPY_NOTE).exists());
+        }
+    }
+
+    /// A backup drive that's still full when the notes are written: said
+    /// once, and no start afterwards calls it a recording to rescue.
+    #[test]
+    fn a_full_backup_drive_isnt_rescued_at_every_start() {
+        use crate::media::mirror::bad_drive;
+        let mut k = Kit::new("full-backup");
+        std::fs::write(k.main.join("Program.mp4"), "all of it").unwrap();
+        std::fs::write(k.main.join("ISO_01_Wide.mp4"), "all of it").unwrap();
+        k.report.files.iter_mut().for_each(|f| f.1 = 9);
+        for f in ["Take.txt", "Switches.csv"] {
+            bad_drive::no_room(&k.backup.join(f), true);
+        }
+        // A file that stopped there and isn't among the main ones (it
+        // couldn't be put right) is listed all the same.
+        k.side.drives.backup_short(&k.main.join("ISO_02_Host.mp4"));
+        assert!(k.save(None), "the main folder has everything");
+        assert!(k.report.problems.len() == 1 && k.report.problems[0].contains("backup copy didn't finish"), "{:?}", k.report.problems);
+        let note = k.read(&k.backup, "BACKUP INCOMPLETE.txt");
+        assert!(note.contains("ISO_02_Host.mp4") && note.contains("Switches.csv") && note.contains("Take.txt") && !note.contains("Program.mp4"), "{note}");
+        assert!(note.contains(&format!("The main recording is in {}.", k.main.display())), "{note}");
+        k.journal.remove();
+        assert_eq!(k.unfinished(), Vec::<PathBuf>::new());
+    }
+
+    /// A file that couldn't be mended for lack of room: the take stays
+    /// unfinished, so the next start mends it, and it's said how.
+    #[test]
+    fn a_file_still_to_mend_keeps_the_recording_unfinished() {
+        let mut k = Kit::new("unmended");
+        k.side.drives.couldnt_mend(&k.main.join("Program.mp4"));
+        assert!(!k.save(None), "the journal is needed again");
+        k.journal.close();
+        assert!(k.report.problems[0].contains("couldn't be repaired yet") && k.report.problems[0].contains("same recording folder"), "{:?}", k.report.problems);
+        assert_eq!(k.unfinished(), vec![k.main.clone()], "only the main one");
+
+        // The next start, with a real file and still no room, then with some.
+        use crate::media::mirror::bad_drive;
+        use crate::media::mp4::{tests::fake_video_config, Brand, Mp4Writer};
+        let p = k.main.join("Program.mp4");
+        let mut w = Mp4Writer::create(&p, Brand::Mp4).unwrap();
+        let v = w.add_video(&fake_video_config(), 30);
+        for i in 0..90i64 {
+            w.write(v, i * NS_PER_SEC / 30, &[0, 0, 0, 1, 0x65], i % 30 == 0).unwrap();
+        }
+        drop(w);
+        let rescue = || crate::recovery::recover_unfinished(&k.root.join("main"), crate::recovery::Care::Holding);
+        bad_drive::no_room(&p, true);
+        assert!(rescue().is_empty() && !k.main.join("Take.txt").exists() && k.main.join(super::super::journal::FILE).exists());
+        bad_drive::no_room(&p, false);
+        assert_eq!(rescue(), vec![k.main.clone()]);
+        assert!(k.read(&k.main, "Take.txt").contains("Program.mp4: recovered"));
+        assert!(rescue().is_empty(), "once");
     }
 
     #[test]
@@ -1544,6 +2049,11 @@ mod tests {
         assert!(at("Recordings").unwrap().contains("isn't a full path"));
         assert!(at("~/Movies").is_some());
         assert_eq!(folder_problem(&std::env::temp_dir()), None);
+        // The backup copy's folder, when there is one.
+        let backup = |f: Option<&str>| backup_folder_problem(&crate::config::OutputConfig { backup_folder: f.map(PathBuf::from), ..Default::default() });
+        assert!(backup(None).is_none() && backup(Some(" ")).is_none());
+        assert!(backup(Some("Backups")).unwrap().contains("backup copy isn't a full path"));
+        assert_eq!(backup(std::env::temp_dir().to_str()), None);
     }
 
     #[test]
