@@ -918,6 +918,17 @@ impl GuestHub {
         Ok(())
     }
 
+    /// A guest's page says they left. `gen`: the number its connection was
+    /// given. If the link has a newer one by now (they joined again on
+    /// another device, then closed the old page), that one stays on.
+    fn leave(&self, id: &str, gen: Option<u64>) {
+        if gen.is_some_and(|g| self.inner.lock_ok().conns.get(id).is_some_and(|c| c.gen != g)) {
+            return;
+        }
+        self.kick(&screen_key(id));
+        self.kick(id);
+    }
+
     /// Disconnect a guest (or they left).
     pub fn kick(&self, id: &str) {
         let mut inner = self.inner.lock_ok();
@@ -1057,8 +1068,9 @@ impl GuestHub {
 
     // ---- connecting --------------------------------------------------------------------
 
-    /// A guest's offer in, Cutaway's answer out.
-    async fn negotiate(self: Arc<Self>, id: String, offer: String, guest_name: String) -> Result<String> {
+    /// A guest's offer in, Cutaway's answer out, with the number of this
+    /// connection (for `leave`).
+    async fn negotiate(self: Arc<Self>, id: String, offer: String, guest_name: String) -> Result<(String, u64)> {
         let (return_video, camera) = {
             let inner = self.inner.lock_ok();
             let Some(slot) = inner.slots.get(&id).filter(|_| inner.cfg.enabled) else {
@@ -1166,7 +1178,7 @@ impl GuestHub {
             self.ensure_program_feed();
         }
         self.wake();
-        Ok(sdp)
+        Ok((sdp, gen))
     }
 
     /// The program, encoded once for every guest who sees it.
@@ -1725,14 +1737,13 @@ fn handle(mut conn: TcpStream, hub: &Arc<GuestHub>) -> std::io::Result<()> {
             let h = hub.clone();
             let r = hub.rt().block_on(async move { tokio::time::timeout(Duration::from_secs(15), h.negotiate(id, sdp, name)).await });
             match r {
-                Ok(Ok(answer)) => respond(&mut conn, "200 OK", "application/json", serde_json::json!({ "sdp": answer }).to_string().as_bytes()),
+                Ok(Ok((answer, gen))) => respond(&mut conn, "200 OK", "application/json", serde_json::json!({ "sdp": answer, "conn": gen }).to_string().as_bytes()),
                 Ok(Err(e)) => respond(&mut conn, "409 Conflict", "application/json", serde_json::json!({ "error": format!("{e:#}") }).to_string().as_bytes()),
                 Err(_) => respond(&mut conn, "504 Timeout", "application/json", br#"{"error":"the show took too long to answer"}"#),
             }
         }
         ("POST", Some("leave")) => {
-            hub.kick(&screen_key(&id));
-            hub.kick(&id);
+            hub.leave(&id, query.get("conn").and_then(|n| n.parse().ok()));
             respond(&mut conn, "204 No Content", "text/plain", b"")
         }
         ("POST", Some("stats")) => {
@@ -2398,6 +2409,42 @@ mod tests {
 
         h.detach_engine();
         assert!(!on_air("airmaya"), "no show, not on air");
+        cfg.guests.enabled = false;
+        h.apply(&cfg, Arc::new(|| {}));
+        drop(running);
+    }
+
+    /// A guest joins on their phone, then closes the page still open on
+    /// their laptop: the phone, and the screen it shares, stay on.
+    #[test]
+    fn closing_an_old_page_leaves_the_newer_connection_on() {
+        let _turn = turn();
+        let port = crate::util::free_tcp_port();
+        let src = |name: &str, device: &str| SourceConfig { name: name.into(), device: device.into(), width: 320, height: 180, fps: 30, ..Default::default() };
+        let running: Vec<_> = [src("Guest L", "guest:leavel"), src("Guest L's screen", "guest-screen:leavel")].iter().map(|s| start_source(s, SourceSlot::new(0, 0, 0), AudioHub::new()).unwrap()).collect();
+        let mut cfg = guests_on(port, false);
+        let h = hub();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let number = || h.inner.lock_ok().conns.get("leavel").map(|c| c.gen);
+        let screen = || h.inner.lock_ok().conns.contains_key(&screen_key("leavel"));
+        joined(&h, &rt, "leavel", "Laptop");
+        let laptop = number().unwrap();
+        joined(&h, &rt, "leavel", "Phone");
+        joined(&h, &rt, &screen_key("leavel"), "Phone");
+        let phone = number().unwrap();
+        post(port, &format!("/g/leavel/leave?conn={laptop}"), b"");
+        assert_eq!(number(), Some(phone), "the laptop's page only hangs up the laptop");
+        assert!(screen());
+        post(port, &format!("/g/leavel/leave?conn={phone}"), b"");
+        assert!(number().is_none() && !screen(), "the phone's own page hangs up the phone");
+        // A page that doesn't say which (one opened before an update): as before.
+        joined(&h, &rt, "leavel", "Phone");
+        post(port, "/g/leavel/leave", b"");
+        assert_eq!(number(), None);
+        // The desk's own ✕ always works.
+        joined(&h, &rt, "leavel", "Phone");
+        h.kick("leavel");
+        assert_eq!(number(), None);
         cfg.guests.enabled = false;
         h.apply(&cfg, Arc::new(|| {}));
         drop(running);

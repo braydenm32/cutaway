@@ -85,7 +85,10 @@
 const id = location.pathname.split('/').filter(Boolean)[1];
 const base = '/g/' + id;
 let info = { iceServers: [], show: '', slot: '', returnVideo: true };
-let stream = null, pc = null, meterStop = null;
+// `connNo`: the number the show gave this page's connection, so leaving only
+// ever hangs up this one (not one made since on another device).
+let stream = null, pc = null, connNo = null, meterStop = null;
+const leaveUrl = () => base + '/leave' + (connNo === null ? '' : '?conn=' + connNo);
 const $ = (x) => document.getElementById(x);
 const say = (t, warn, where) => { const s = $(where || 'status'); s.textContent = t; s.className = 'note' + (warn ? ' warn' : ''); };
 
@@ -238,6 +241,7 @@ async function join() {
     const r = await fetch(base + '/offer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sdp: pc.localDescription.sdp, name }) });
     const body = await r.json().catch(() => ({ error: 'no answer from the show' }));
     if (!r.ok || !body.sdp) throw new Error(body.error || ('HTTP ' + r.status));
+    if (body.conn !== undefined) connNo = body.conn;
     await pc.setRemoteDescription({ type: 'answer', sdp: body.sdp });
   } catch (e) {
     say('Couldn\'t join: ' + e.message, true);
@@ -535,7 +539,7 @@ $('camoff').onclick = () => {
   $('camoff').textContent = t.enabled ? 'Camera off' : 'Camera on'; $('camoff').className = t.enabled ? '' : 'off';
 };
 $('leave').onclick = () => {
-  fetch(base + '/leave', { method: 'POST' }).catch(() => {});
+  fetch(leaveUrl(), { method: 'POST' }).catch(() => {});
   left = true;
   clearTimeout(noteTimer);
   clearInterval(linkTimer);
@@ -547,7 +551,7 @@ $('leave').onclick = () => {
   $('title').textContent = 'Thanks for joining!'; $('subtitle').textContent = 'You can close this page.';
   showBackup();
 };
-window.addEventListener('pagehide', () => { if (pc) navigator.sendBeacon(base + '/leave'); });
+window.addEventListener('pagehide', () => { if (pc) navigator.sendBeacon(leaveUrl()); });
 load();
 </script>
 </body>

@@ -50,8 +50,11 @@
 const id = location.pathname.split('/').filter(Boolean)[1];
 const base = '/g/' + id;
 const $ = (x) => document.getElementById(x);
-let info = { iceServers: [] }, stream = null, pc = null, wanted = true, retry = null, lock = null, facing = 'environment';
+// `connNo`: the number Cutaway gave this page's connection, so leaving only
+// ever hangs up this one (not one another phone has made since).
+let info = { iceServers: [] }, stream = null, pc = null, connNo = null, wanted = true, retry = null, lock = null, facing = 'environment';
 
+const leaveUrl = () => base + '/leave' + (connNo === null ? '' : '?conn=' + connNo);
 function say(t) { $('msg').textContent = t || ''; }
 function pill(t, cls) { $('state').textContent = t; $('state').className = 'pill' + (cls ? ' ' + cls : ''); }
 
@@ -131,6 +134,7 @@ async function connect() {
   clearTimeout(retry);
   if (!wanted || !stream) return;
   if (pc) { try { pc.close(); } catch (e) {} pc = null; }
+  connNo = null;
   pill('Connecting…');
   let mine;
   try { mine = new RTCPeerConnection({ iceServers: info.iceServers }); } catch (e) {
@@ -168,6 +172,7 @@ async function connect() {
     const body = await r.json().catch(() => ({ error: 'no answer from Cutaway' }));
     if (!r.ok || !body.sdp) throw new Error(body.error || ('HTTP ' + r.status));
     if (pc !== mine) return;
+    if (body.conn !== undefined) connNo = body.conn;
     await mine.setRemoteDescription({ type: 'answer', sdp: body.sdp });
     if (/^m=video 0 /m.test(body.sdp)) { mine.close(); pc = null; cantSend(); }
   } catch (e) {
@@ -242,7 +247,7 @@ setInterval(async () => {
 function stop() {
   wanted = false;
   clearTimeout(retry);
-  fetch(base + '/leave', { method: 'POST' }).catch(() => {});
+  fetch(leaveUrl(), { method: 'POST' }).catch(() => {});
   if (pc) { pc.close(); pc = null; }
   showAir();
   pill('Stopped');
@@ -293,7 +298,7 @@ document.addEventListener('visibilitychange', () => {
     if (wanted && stream && stream.getVideoTracks()[0].readyState !== 'live') openCamera().catch(e => say(e.message));
   }
 });
-addEventListener('pagehide', () => { if (pc) navigator.sendBeacon(base + '/leave'); });
+addEventListener('pagehide', () => { if (pc) navigator.sendBeacon(leaveUrl()); });
 showBar();
 load();
 </script>
