@@ -516,7 +516,7 @@ pub fn shot_fraction(s: Shot, src: (u32, u32), out: (u32, u32)) -> [f32; 4] {
     [r[0] / sw, r[1] / sh, r[2] / sw, r[3] / sh]
 }
 
-static WATCHER_IDS: AtomicU64 = AtomicU64::new(1 << 49);
+pub(super) static WATCHER_IDS: AtomicU64 = AtomicU64::new(1 << 49);
 
 struct VirtualRunning {
     stop: Arc<AtomicBool>,

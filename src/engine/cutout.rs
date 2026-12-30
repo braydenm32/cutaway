@@ -78,8 +78,9 @@ impl Drop for Cutout {
     }
 }
 
-/// Watcher ids (kept clear of the engine's tap ids and auto-framing's).
-static WATCHER_IDS: AtomicU64 = AtomicU64::new(1 << 49);
+/// Watcher ids (kept clear of the engine's tap ids, auto-framing's and the
+/// aimed close-ups': stopping one would stop the other's pictures too).
+static WATCHER_IDS: AtomicU64 = AtomicU64::new(1 << 50);
 
 /// Start making masks for `source`. `quality`: 0 fast, 1 balanced, 2 best.
 /// `failed` is told (once) if masks stop coming.
@@ -133,6 +134,16 @@ mod tests {
 
     fn mask(v: u8) -> Mask {
         Mask { width: 2, height: 2, data: vec![v; 4] }
+    }
+
+    /// Stopping a watcher stops every one of that number on the same camera,
+    /// so each feature counts from its own (audit B2: background removal
+    /// turned off froze the close-up).
+    #[test]
+    fn background_removal_shares_no_number_with_close_ups() {
+        let start = |a: &AtomicU64| a.load(Ordering::Relaxed) >> 48;
+        let all = [start(&WATCHER_IDS), start(&crate::engine::ptz::WATCHER_IDS), start(&crate::engine::framing::WATCHER_IDS)];
+        assert!(all[0] != all[1] && all[0] != all[2] && all[1] != all[2], "{all:?}");
     }
 
     #[test]
