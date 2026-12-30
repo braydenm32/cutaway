@@ -33,6 +33,16 @@ jobs:
             echo "::error::The tag is $TAG but Cargo.toml says $version"
             exit 1
           fi
+          # A tag that already exists must be this very code: the release page
+          # shows the tag's. (An annotated tag's own line comes first, then
+          # the commit it's on, marked ^{}.)
+          tagged=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          tagged=$(echo "$tagged" | tail -n 1 | cut -f1)
+          here=$(git rev-parse HEAD)
+          if [ -n "$tagged" ] && [ "$tagged" != "$here" ]; then
+            echo "::error::$TAG already exists and is on $tagged, but this would build $here. Run it from the tag itself, or make a new version."
+            exit 1
+          fi
 
   macos:
     needs: check
