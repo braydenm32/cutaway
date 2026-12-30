@@ -338,8 +338,8 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Program, "Frame rate") => "Frames per second of the program: 25 or 50 in PAL countries, 30 or 60 elsewhere, 24 for a film look. Sources at other rates are converted.",
         (Program, "Background colour") => "What shows where no source covers the picture: around picture-in-picture frames, or behind people with the background removed. Changing it restarts the cameras for a moment, so it waits for Apply at the bottom of the page.",
         (Program, "Background image") => "A picture behind everything instead of the colour (PNG or JPEG), filling the frame. Changing it restarts the cameras for a moment, so it waits for Apply at the bottom of the page.",
-        (Program, "Rounded corners") => "Rounds the corners of frames that don't fill the screen (picture in picture, side by side, grids), in pixels of the program picture. A new show starts at 16. Full-screen shots stay clean.",
-        (Program, "Border") => "A line around those frames, and its colour.",
+        (Program, "Rounded corners") => "Rounds the corners of frames that don't fill the screen (picture in picture, side by side, grids), in pixels of a 1080p picture (a 4K one gets twice as many, so it looks the same). A new show starts at 16. Full-screen shots stay clean.",
+        (Program, "Border") => "A line around those frames, as thick in every layout, and its colour. The width is in pixels of a 1080p picture, like the corners.",
         (Program, "Drop shadow") => "A soft shadow under those frames, so they lift off the background.",
 
         // ---- Graphics

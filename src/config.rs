@@ -1944,18 +1944,30 @@ impl Default for UiConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FrameStyle {
-    /// Corner rounding, in pixels of the program picture.
+    /// Corner rounding, in pixels of a 1080p picture (a 4K one has twice as
+    /// many), so it looks the same whatever size the program is.
     pub corner_radius: f32,
-    /// Border width in pixels (0 = none).
+    /// Border width, the same way (0 = none).
     pub border_width: f32,
     pub border_color: String,
     /// Drop shadow strength, 0..1 (0 = none).
     pub shadow: f32,
+    /// False in a file from when the sizes were pixels of the show's own
+    /// picture (see `Config::adopt_frame_sizes`).
+    #[serde(default)]
+    pub for_1080: bool,
+}
+
+impl FrameStyle {
+    /// A program picture's pixels for each of a 1080p one's.
+    pub fn scale(canvas: (u32, u32)) -> f32 {
+        (canvas.0.min(canvas.1) as f32 / 1080.0).max(0.1)
+    }
 }
 
 impl Default for FrameStyle {
     fn default() -> Self {
-        FrameStyle { corner_radius: 16.0, border_width: 0.0, border_color: "#ffffff".into(), shadow: 0.0 }
+        FrameStyle { corner_radius: 16.0, border_width: 0.0, border_color: "#ffffff".into(), shadow: 0.0, for_1080: true }
     }
 }
 
@@ -2918,7 +2930,21 @@ impl Config {
             eprintln!("{}: the saved value for {field} is missing", path.display());
         }
         cfg.adopt_srt_ids();
+        cfg.adopt_frame_sizes();
         Ok(cfg)
+    }
+
+    /// Corner and border sizes from when they were pixels of the show's own
+    /// picture: the same look, in today's sizes.
+    fn adopt_frame_sizes(&mut self) {
+        if self.style.for_1080 {
+            return;
+        }
+        let k = FrameStyle::scale((self.program.width, self.program.height));
+        for v in [&mut self.style.corner_radius, &mut self.style.border_width] {
+            *v = (*v / k * 100.0).round() / 100.0;
+        }
+        self.style.for_1080 = true;
     }
 
     /// SRT stream IDs from before they were kept as typed: what each was
@@ -2981,6 +3007,7 @@ impl Config {
         });
         cfg.held_secrets.clear();
         cfg.adopt_srt_ids();
+        cfg.adopt_frame_sizes();
         let mut notes = Vec::new();
         for s in &cfg.sources {
             if secret_in_address(&s.device).is_some_and(|x| crate::secrets::missing(&x.value)) {

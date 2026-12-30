@@ -427,7 +427,9 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   channel, with a minimum shot length, a wide shot for crosstalk or long
   shots, and a pause after you switch by hand.
 - **Frame styling:** rounded corners, borders and drop shadows on framed
-  sources (they disappear smoothly as a frame grows to full screen). They're
+  sources (they disappear smoothly as a frame grows to full screen). A border
+  is as thick in every layout, and sizes are in pixels of a 1080p picture, so
+  a 4K show looks the same as a 1080p one. They're
   in Scenes › Other ▾ › Program picture and apply as you change them; the
   program's size, frame rate and background there wait for **Apply
   (restarts cameras)**. How sharp the program monitor and the multiview are
