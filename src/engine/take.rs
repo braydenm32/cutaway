@@ -709,7 +709,7 @@ impl Engine {
         let stream_since = self.stream_started_at();
         let captions = self.captions().filter(|_| cfg.captions.enabled && cfg.captions.transcript);
         // Everything up to t1 has been captured, mixed and composited by then.
-        let settle = (VIDEO_LATENCY + 2 * NS_PER_SEC / fps as i64).max(self.audio_latency + audio::BLOCK_NS).max(300_000_000) + 100_000_000;
+        let settle = (VIDEO_LATENCY + 2 * NS_PER_SEC / fps as i64).max(audio::MIX_LATENCY + audio::BLOCK_NS).max(300_000_000) + 100_000_000;
         let (status2, waker2, folder2) = (status.clone(), waker.clone(), folder.clone());
         let podcast_stop = self.podcast_stop.clone();
         let handle = std::thread::spawn(move || {

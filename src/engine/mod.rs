@@ -497,7 +497,6 @@ pub struct Engine {
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
     waker: Waker,
-    audio_latency: Ns,
     pub mix: Arc<MixShared>,
     take_monitor: Arc<Mutex<Option<health::TakeMonitor>>>,
     pub auto: Arc<autoswitch::AutoShared>,
@@ -749,8 +748,6 @@ impl Engine {
             });
             audio.push(AudioHandle { uid: ac.uid, name: ac.name.clone(), record: ac.record, split: ac.split_channels, shared, input });
         }
-        let max_audio_delay = cfg.audio.iter().map(|a| a.delay_ms).max().unwrap_or(0) as i64 * 1_000_000;
-        let audio_latency = audio::mix_latency(max_audio_delay);
         let mix_taps: MixTaps = Arc::new(Mutex::new(Vec::new()));
         let mix = MixShared::new(&cfg.mix);
         mix.set_stream_shown(stream_meter_shown(&cfg));
@@ -763,7 +760,7 @@ impl Engine {
             threads.push(
                 std::thread::Builder::new()
                     .name("mixer".into())
-                    .spawn(move || audio::run_mixer(mix_inputs, names, taps, mix, status, stop, audio_latency))?,
+                    .spawn(move || audio::run_mixer(mix_inputs, names, taps, mix, status, stop, audio::MIX_LATENCY))?,
             );
         }
 
@@ -954,7 +951,6 @@ impl Engine {
             stop,
             threads,
             waker,
-            audio_latency,
             mix,
             take_monitor,
             auto,
@@ -3281,5 +3277,31 @@ mod tests {
         assert_eq!(grid_index(100_000_001, 30), 4);
         let k = grid_index(1_234_567_890_123, 60);
         assert!(grid_time(k, 60) >= 1_234_567_890_123 && grid_time(k - 1, 60) < 1_234_567_890_123);
+    }
+
+    /// An input's lip sync delay doesn't hold up the rest: headphones and
+    /// guests hear the mix as soon as without one.
+    #[test]
+    fn an_audio_delay_doesnt_make_the_mix_late() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.output.folder = std::env::temp_dir().join(format!("cutaway-late-{}", std::process::id()));
+        cfg.sources = vec![crate::config::SourceConfig { name: "Bars".into(), device: "test:smpte".into(), width: 320, height: 180, fps: 15, ..Default::default() }];
+        let tone = |name: &str, delay_ms| crate::config::AudioConfig { name: name.into(), device: "test".into(), delay_ms, ..Default::default() };
+        cfg.audio = vec![tone("Room", 0), tone("Camera sound", 150)];
+        let e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return;
+            }
+        };
+        let (tx, rx) = bounded(500);
+        e.mix_taps.lock_ok().push((0x1a7e, audio::MixKind::Feed { stream: false, minus: 0, talkback: true }, tx));
+        // (The quickest of many: this computer may be busy.)
+        let late = (0..100).map(|_| rx.recv_timeout(Duration::from_secs(10)).map(|b| clock::now() - b.pts).unwrap()).min().unwrap() / 1_000_000;
+        assert!((60..120).contains(&late), "sound leaves the mix {late} ms after its time");
     }
 }

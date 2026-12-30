@@ -620,9 +620,9 @@ pub struct MixLoudness {
 }
 
 /// How far behind real time the mix runs, so every input has delivered.
-pub fn mix_latency(max_delay: Ns) -> Ns {
-    60_000_000 + max_delay
-}
+/// (An input's own delay needs no more: it's given a later time, so its
+/// sound is ready early.)
+pub const MIX_LATENCY: Ns = 60_000_000;
 
 /// Master section of one mix.
 struct Master {
@@ -1460,6 +1460,59 @@ mod tests {
         // Switched off: nothing changes.
         let out = mix(&[0.3, 0.003], vec![mic(), mic()], tracks, |_| {});
         assert!((out[1][100] - 0.003).abs() < 1e-4, "{}", out[1][100]);
+    }
+
+    /// An input with a lip sync delay is heard that much later, to the
+    /// sample, and is whole with the usual wait: its sound is ready early.
+    #[test]
+    fn a_delayed_input_is_whole_without_a_longer_wait() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (now, later) = (InputShared::new(&input(false)), InputShared::new(&input(false)));
+        // Clicks every half second, arriving as they're captured.
+        let ((tx_a, rx_a), (tx_b, rx_b)) = (crossbeam_channel::unbounded(), crossbeam_channel::unbounded());
+        let s1 = stop.clone();
+        std::thread::spawn(move || {
+            let mut t = clock::now() / BLOCK_NS * BLOCK_NS;
+            while !s1.load(Ordering::Relaxed) {
+                clock::sleep_until(t + BLOCK_NS);
+                let b = AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: vec![if t % (NS_PER_SEC / 2) == 0 { 0.5 } else { 0.0 }; BLOCK * 2] };
+                let _ = (tx_a.send(b.clone()), tx_b.send(b));
+                t += BLOCK_NS;
+            }
+        });
+        let inputs = [(rx_a, 0, &now), (rx_b, 150_000_000, &later)].map(|(rx, delay, s)| MixInput { rx, left: 1, right: 2, delay, shared: s.clone(), gaps_expected: false });
+        let taps: MixTaps = Arc::new(Mutex::new(Vec::new()));
+        let rxs = [0, 1].map(|i| {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            taps.lock_ok().push((i as u64, MixKind::Track { input: i, post_fader: true }, tx));
+            rx
+        });
+        let master = MixShared::new(&crate::config::MixConfig { limiter: false, ..Default::default() });
+        let s2 = stop.clone();
+        let th = std::thread::spawn(move || run_mixer(inputs.into(), vec!["Now".into(), "Later".into()], taps, master, Arc::new(Mutex::new(Status::default())), s2, 60_000_000));
+        std::thread::sleep(std::time::Duration::from_millis(2_600));
+        stop.store(true, Ordering::Relaxed);
+        th.join().unwrap();
+        // Where each click starts, in samples since the clock's zero.
+        let clicks = rxs.map(|r| {
+            let (mut found, mut up) = (Vec::new(), false);
+            for b in r.try_iter() {
+                for (k, f) in b.samples.chunks_exact(2).enumerate() {
+                    if (f[0] > 0.25) != up {
+                        up = !up;
+                        if up {
+                            found.push(b.pts * MIX_RATE as i64 / NS_PER_SEC + k as i64);
+                        }
+                    }
+                }
+            }
+            found
+        });
+        let apart: Vec<i64> = clicks[1].iter().filter_map(|c| clicks[0].iter().find(|a| (c - *a - 7_200).abs() < 1_000).map(|a| c - a)).collect();
+        assert!(apart.len() >= 3, "every click in both: {clicks:?}");
+        assert!(apart.iter().all(|d| (d - 7_200).abs() <= 24), "150 ms is 7200 samples: {apart:?}");
+        // (A busy computer can make both late.)
+        assert!(later.resyncs() <= now.resyncs(), "{} {}", later.resyncs(), now.resyncs());
     }
 
     #[test]
