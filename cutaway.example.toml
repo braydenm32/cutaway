@@ -1,14 +1,14 @@
 # Cutaway settings — example.
 #
 # The app creates its own settings file on first run (with whatever cameras and
-# audio inputs it finds) and everything here can be changed in Settings.
+# audio inputs it finds) and everything here can be changed in the app.
 # Run `cutaway --list-devices` to see the exact device names.
 #
 #   ~/Library/Application Support/Cutaway/config.toml   (macOS)
 #   %APPDATA%\Cutaway\config.toml                       (Windows)
 #   or pass --config path/to/file.toml
 #
-# Saved shows (Settings → General & shows) are complete copies of this file in
+# Saved shows (More › Shows) are complete copies of this file in
 # the "profiles" folder next to it.
 
 [output]
@@ -80,7 +80,7 @@ preview_mode = false        # true = pick in preview, then Take (Space) / Cut (E
 #   "frame:Wide"              a close-up that follows people, from the "Wide" source,
 #                             following the people in it ([sources.framing])
 #   "vptz:Wide"               a close-up you aim, inside the "Wide" source
-#   "guest:<id>"              a remote guest spot (made in Settings → Remote guests)
+#   "guest:<id>"              a remote guest spot (made in Sources › Other ▾ › Guests)
 #   "phone:<id>"              a phone camera, joined by QR code
 # The device is set to this size/rate if it has it, otherwise scaled.
 
@@ -255,7 +255,7 @@ size = 0.045                # text height, fraction of the picture
 lines = 2
 place = "bottom"            # bottom | top
 transcript = true           # Transcript.txt, Captions.srt and Captions.vtt with each take
-model = "fast"              # Windows (Whisper): fast (57 MB) | accurate (181 MB); downloaded from Settings
+model = "fast"              # Windows (Whisper): fast (57 MB) | accurate (181 MB); downloaded in Graphics › Other ▾ › Captions
 
 # ---- automatic switching ------------------------------------------------------------
 
@@ -350,7 +350,7 @@ max_retries = 0             # 0 = keep trying
 record_when_live = false    # also start recording when you go live
 adaptive_bitrate = true     # ease the bitrate off while a connection can't keep up
 
-# Stream keys, passwords and tokens: type them here or in Settings. When
+# Stream keys, passwords and tokens: type them here or in the app. When
 # Cutaway saves, it moves them to the Keychain (Mac) or Credential Manager
 # (Windows) and leaves a placeholder like "@keychain:3f9a01c2b7de" here.
 [[streaming.destinations]]
@@ -387,14 +387,15 @@ vertical = true             # gets the vertical (9:16) version instead of the pr
 [display]
 output = "off"              # off | program | multiview | prompter — on another screen
 fullscreen = true
-virtual_camera = false      # turn the "Cutaway" webcam on at start (macOS, see README)
+virtual_camera = false      # turn the "Cutaway" webcam on at start (macOS and Windows 11; install it
+                            # first in Record & stream › Other ▾ › Screens & virtual camera)
 
 # ---- remote control ------------------------------------------------------------------
 
 [remote]
 enabled = false             # phone/tablet remote, Stream Deck and Companion over the network
 port = 8790
-pin = "4821"                # "" = no PIN (anyone on the network can control the show)
+pin = "4821"                # asked for before anything can control the show ("" = Cutaway makes a six-digit one)
 
 # OSC from show-control software (QLab, Companion, TouchOSC, lighting desks):
 # /cutaway/scene/2, /cutaway/take, /cutaway/record 1, /cutaway/fader/Mic 0.8 …
@@ -512,7 +513,7 @@ automatic = false           # upload as each take is saved (otherwise an Upload 
 # [[scenes]]
 # name = "Interview"
 # audio_on = ["Host mic", "Remote guest"]   # inputs this scene turns on…
-# audio_off = ["Clips"]                     # …and off, when it's taken
+# audio_off = ["DAW"]                       # …and off, when it's taken
 # [[scenes.layers]]
 # source = 1
 # x = 0.02
