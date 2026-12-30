@@ -321,7 +321,7 @@ fn replace_words(import: Option<&(String, String)>, open: &str, unnamed: Option<
             ],
         ),
     };
-    lines.push(format!("{} stay as they are on this computer: the phone remote and its PIN, the MIDI controller and the headphones.", if import.is_some() { "These" } else { "The recordings folder and these" }));
+    lines.push(format!("{} stay as they are on this computer: the phone remote (on or off, its port and PIN), the MIDI controller and the headphones.", if import.is_some() { "These" } else { "The recordings folder and these" }));
     if let Some(w) = waiting {
         lines.push(format!("Some changes are still waiting for Apply ({w}) and would be left out. To keep them, choose Keep these settings, go to the page with the orange dot, and press Apply there."));
     }
