@@ -961,11 +961,18 @@ async function poll() {
   try {
     const r = await fetch(api('/api/state'), { signal: within(3000) });
     if (r.status === 401) {
+      // An old link or home-screen icon: the PIN typed on this phone since
+      // may be the right one, so try that before asking.
+      const saved = stored('cutaway_pin');
+      if (!typed && saved && saved !== pin && pin === q.get('pin')) { pin = saved; return; }
       askPin(typed ? 'That PIN didn\'t work. The PIN is shown in Cutaway under More › Remote control.' : pin ? 'The PIN has changed. The new one is shown in Cutaway under More › Remote control.' : 'It\'s shown in Cutaway under More › Remote control.');
       return;
     }
     if (r.status === 429) { askPin('Too many wrong PINs: wait a minute, then type the PIN shown in Cutaway under More › Remote control.'); return; }
     typed = false;
+    // The address keeps the PIN that works, so the page opens straight away
+    // next time (a home-screen icon keeps the address it's made with).
+    if (q.get('pin') && q.get('pin') !== pin) { q.set('pin', pin); try { history.replaceState(null, '', location.pathname + '?' + q); } catch (e) {} }
     state = await r.json();
     heard();
     render();

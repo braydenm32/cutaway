@@ -45,7 +45,11 @@
 // it's rolling come with the show's state over the WebSocket. Between
 // messages it rolls on by itself so it stays smooth.
 const $ = (id) => document.getElementById(id);
-let pin = new URLSearchParams(location.search).get("pin") || (document.cookie.match(/cutaway_pin=([^;]+)/) || [])[1] || localStorage.getItem("cutaway_pin") || "";
+// The PIN from the address, or one this device has used: an old one that's
+// refused gives way to the next before the page asks.
+const query = new URLSearchParams(location.search);
+const pins = [...new Set([query.get("pin"), (document.cookie.match(/cutaway_pin=([^;]+)/) || [])[1], localStorage.getItem("cutaway_pin")])].filter(Boolean);
+let pin = pins.shift() || "";
 let st = null, stAt = 0, version = -1, textNode = null, ws = null;
 // While the PIN box is up nothing else asks Cutaway. `retry`: the one timer
 // that tries again. `note`: what the page has to say while it's connected.
@@ -77,10 +81,17 @@ async function loadScript() {
     r = await fetch("/api/prompter" + q(), { signal: stop.signal });
     if (r.ok) j = await r.json();
   } finally { clearTimeout(late); }
-  if (r.status === 401) { askPin(); return false; }
+  if (r.status === 401) {
+    if (pins.length) { pin = pins.shift(); return loadScript(); }
+    askPin();
+    return false;
+  }
   if (r.status === 429) { heard(); say("Too many wrong PINs: wait a minute"); }
   if (!r.ok) throw new Error("HTTP " + r.status);
   heard();
+  // The address keeps the PIN that works (a home-screen icon keeps the
+  // address it's made with).
+  if (query.get("pin") && query.get("pin") !== pin) { query.set("pin", pin); history.replaceState(null, "", location.pathname + "?" + query); }
   version = j.version;
   const el = $("text");
   el.textContent = j.text || "";
@@ -100,6 +111,7 @@ function askPin() {
 document.querySelector("#pin form").onsubmit = (e) => {
   e.preventDefault();
   pin = $("pinbox").value.trim();
+  pins.length = 0;
   localStorage.setItem("cutaway_pin", pin);
   $("pin").style.display = "none";
   needPin = false;
