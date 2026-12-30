@@ -129,15 +129,24 @@ that follows the person on the left, from the same camera.*
     has been on air in a recording or a stream, it keeps to that person
     wherever they go, even if two people cross. It tells them apart by where
     they are and the colours they're wearing, and never works out who anyone
-    is. When it can't tell, because two people dressed alike walked past each
-    other, it holds still or widens instead of guessing.
+    is. Someone who comes in while its person is away only gets the close-up
+    by sitting in that person's seat, and then without the name. When it can't
+    tell who's who, because two people dressed alike met or the lights changed
+    at the wrong moment, it goes by who sits where and shows no name.
   - **Names are only shown when it's sure.** A name title that follows people
     leaves this close-up's name off while its person is out of the picture, or
-    while someone else might be in it. The tile then says **looking for
-    them**.
+    while someone else might be in it, from the moment two people come close
+    enough to be mixed up. A missing name is better than a wrong one. The tile
+    then says **looking for them**, or **not sure who: choose again** when it
+    can't work it out by itself (**NOT SURE WHO** on a small tile).
+  - **Two people dressed alike**, in matching shirts for example, can't be
+    told apart by their colours. If they cross or leave the picture, the names
+    can stay off until you choose again.
   - **To give it to someone else** during the show, choose who it follows
     again from **⋯** on its tile, even if it's the same choice: it picks from
-    who's there now.
+    who's there now. That also brings the name back when the tile says **not
+    sure who**. If the picture is on the right person, changing the
+    close-up's name does the same.
   - The close-up uses the wide camera's frame rate and delay, and is
     recorded to its own file.
 - **Blur or replace the background, no green screen:** in a source's

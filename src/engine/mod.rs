@@ -697,7 +697,7 @@ impl Engine {
         let slots: Vec<Arc<SourceSlot>> = cfg.sources.iter().enumerate().map(|(i, sc)| SourceSlot::new(i, delay_of(sc), VIDEO_LATENCY)).collect();
         let peers: Arc<Vec<(String, Arc<SourceSlot>)>> = Arc::new(cfg.sources.iter().zip(&slots).map(|(sc, s)| (sc.name.clone(), s.clone())).collect());
         let camera_ids: sources::CameraIds = Arc::new(Mutex::new(sources::camera_ids_of(&cfg.sources)));
-        let inputs: Vec<Arc<inputs::VideoInput>> = cfg.sources.iter().enumerate().map(|(i, sc)| inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), hub.clone(), peers.clone(), camera_ids.clone())).collect();
+        let inputs: Vec<Arc<inputs::VideoInput>> = cfg.sources.iter().enumerate().map(|(i, sc)| inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), hub.clone(), peers.clone(), camera_ids.clone(), None)).collect();
         let devs: Vec<Vec<crate::devices::DeviceInfo>> = cfg.sources.iter().map(|sc| device_cache.video(&sc.device).to_vec()).collect();
         // Opened side by side: cameras can take a second or more each to
         // start, and the window waits for this.
@@ -1623,7 +1623,15 @@ impl Engine {
                 }
                 None => {
                     keep[i] = None;
-                    let input = inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), self.hub.clone(), peers.clone(), self.camera_ids.clone());
+                    // A close-up made again from the same camera goes on with
+                    // the people it knew.
+                    let wide = |all: &[crate::config::SourceConfig], s: &crate::config::SourceConfig| {
+                        let from = s.framed_from()?.trim().to_string();
+                        all.iter().find(|p| p.name.trim().eq_ignore_ascii_case(&from)).map(|p| (p.uid, p.device.trim().to_lowercase(), p.device_id.trim().to_string()))
+                    };
+                    let known = same[i].filter(|&j| old.sources.get(j).is_some_and(|o| wide(&old.sources, o).is_some_and(|w| Some(w) == wide(&new.sources, sc))));
+                    let known = known.and_then(|j| old_handles[j].as_ref()?.input.framing().cloned());
+                    let input = inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), self.hub.clone(), peers.clone(), self.camera_ids.clone(), known.as_deref());
                     to_open.push(input.clone());
                     sources.push(SourceHandle {
                         uid: sc.uid,
@@ -2505,10 +2513,10 @@ impl CompositorLoop {
                     }
                     // Name titles that follow the program name whoever fills it
                     // (mid-mix, the new scene's people from halfway).
-                    // Not a close-up whose person isn't in it.
-                    let mut leads = self.switcher.filling_now().main_sources();
-                    leads.retain(|i| self.slots.get(*i).is_none_or(|s| s.named.load(Ordering::Relaxed)));
-                    self.graphics.follow(&leads, t, &|id| guests::hub().guest_name(id));
+                    // Not while a close-up's person may not be in it.
+                    let leads = self.switcher.filling_now().main_sources();
+                    let unsure: Vec<usize> = leads.iter().copied().filter(|i| self.slots.get(*i).is_some_and(|s| !s.named.load(Ordering::Relaxed))).collect();
+                    self.graphics.follow_sure(&leads, &unsure, t, &|id| guests::hub().guest_name(id));
                     let mut graphics = self.graphics.layers(t);
                     // A scene that shows no graphics (captions stay).
                     graphics::fade_all(&mut graphics, self.switcher.graphics_shown());
