@@ -148,17 +148,29 @@ to always take, preview or cut; **Preview** and **Back** keys turn Preview
 mode on and off and go back to the last scene; a **Marker** key can carry a
 name (one of your quick marker names).
 
-A **Guest** key keeps to its guest: adding, removing or renaming other
-guests, shared screens or phone cameras doesn't move it to someone else. Pick
-the guest by name in the key's settings. If you make that guest a new link, the
-key finds them by the name. (Guest keys set up with an older plugin went by
-place in the list. The first time they connect to this version they keep to whoever is
-in that place, so check them once.)
+Pick a guest by name in a **Guest** key's settings and the key keeps to them:
+adding, removing or renaming other guests, shared screens or phone cameras
+doesn't move it to someone else. If you make that guest a new link, the
+key finds them by the name. Until you pick a name, the key goes by a place in
+the list (a new key is for the first guest), and so do Guest keys set up with an older
+plugin: they work as they always did.
 
-In a **Multi Action** nothing can be held, so a key that needs a hold works
-straight away there: Record stops a recording, Go Live goes live or ends the
-stream, Fade to Black goes to black, and a mic turns off. Talkback turns on, and off the next
-time. A "while held" pad plays to its end.
+**In a Multi Action**, each step that turns something on or off does one
+of the two, every time. Choose which from the list beside the step's title in the
+Stream Deck app: **Start recording** or **Stop recording**, **Go live** or
+**End stream**, **Fade back up** or **Fade to black**, and on or off (show or hide) for a mic,
+talkback, a graphic, Preview, auto-switching, captions and the virtual camera.
+Nothing needs a hold there, and pressing the Multi Action twice does no harm. For an **End of show**
+key, make a Multi Action with these three steps:
+
+1. **Fade to Black**, set to **Fade to black**
+2. **Record**, set to **Stop recording**
+3. **Go Live**, set to **End stream**
+
+Pressed again, the show is still over. In a Multi Action, a pad, a media player, a timer, the
+teleprompter, a comment or a replay only ever starts; to stop one, use a
+step whose button says so (**Pause**, **Stop**, **Hide**) or a **Command** key
+such as `pads:stop`. If you have Multi Actions from before, open each one and check what its steps are set to.
 
 ### OSC
 

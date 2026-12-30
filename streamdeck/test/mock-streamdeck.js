@@ -381,6 +381,32 @@ function check(ok, what) {
     key("keyDown", "k-ftb", "ftb");
     key("keyUp", "k-ftb", "ftb");
     await until("back up again", async () => !(await state()).black, 8000);
+    // "End of show" as a Multi Action, pressed twice: the second press starts nothing.
+    const multi = (kind, wanted) => {
+      appear(`m-${kind}`, kind, {});
+      for (const event of ["keyDown", "keyUp"]) key(event, `m-${kind}`, kind, { isInMultiAction: true, ...(wanted === undefined ? {} : { userDesiredState: wanted }) });
+    };
+    await until("the last take to be saved", async () => !(await state()).saving, 300000);
+    multi("record", 0);
+    await until("recording from a Multi Action", async () => (await state()).recording, 8000);
+    for (const press of ["", " again"]) {
+      multi("ftb", 1);
+      multi("record", 1);
+      multi("live", 1);
+      await until("the show to be over", async () => {
+        const s = await state();
+        return s.black && !s.recording && !s.live;
+      }, 8000);
+      await sleep(1000);
+      const s = await state();
+      check(s.black && !s.recording && !s.live, `End of show pressed${press}: black, not recording, not live`);
+    }
+    received.length = 0;
+    multi("record");
+    await until("the alert mark", () => last("showAlert", "m-record"));
+    check(!(await state()).recording, "a Multi Action step that isn't told which way does nothing, and says so");
+    multi("ftb", 0);
+    await until("back up from a Multi Action", async () => !(await state()).black, 8000);
     const sz = await state();
     if ((sz.macros || []).length) {
       appear("k-macro", "macro", { macro: "1" });

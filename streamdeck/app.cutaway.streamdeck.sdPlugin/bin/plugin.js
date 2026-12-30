@@ -367,7 +367,6 @@ function connect() {
     if (m.type === "state") {
       const first = !cutaway.state;
       cutaway.state = m.state;
-      noteGuests(m.state);
       renderAll(first);
     } else if (m.type === "reply") {
       const rel = cutaway.releasing.get(m.id);
@@ -415,7 +414,6 @@ setInterval(() => {
   }
   // A release not yet confirmed is sent again until it is.
   if (cutaway.owed.size) flushOwed();
-  rememberGuests();
 }, 1000);
 
 /** Let go of something held (a pad, talkback, a camera move). It is kept
@@ -483,47 +481,26 @@ function spots() {
   return (cutaway.state && cutaway.state.guests) || [];
 }
 
-/** The spot a Guest key is for. A key keeps to its guest by the spot's mark
- *  (or, in a show that has another spot by that name, its name), so nobody
- *  moves along when a screen, a phone or a guest is added or renamed. A key
- *  from an older plugin has only a place in the list, until `rememberGuests`. */
+/** The spot a Guest key is for. One whose guest was picked by name keeps to
+ *  them, by the spot's mark (or, in a show that has another spot by that
+ *  name, its name), so nobody moves along when a screen, a phone or a guest
+ *  is added or renamed. One from an older plugin has only a place in the
+ *  list, and goes on by it, in every show, until a name is picked: nobody
+ *  but the user knows who it was meant for. */
 function guestOf(s) {
   const all = spots();
-  if (s.guestId || s.guestName) {
+  if (byName(s)) {
     const name = String(s.guestName || "").toLowerCase();
-    const g = all.find((x) => x.id && x.id === s.guestId) || all.find((x) => name && String(x.name).toLowerCase() === name);
-    // (The same old key with another show open: that show's guest in the
-    // same place, as it always was. Never in the show it was set up with.)
-    if (g || !s.guest || !cutaway.state || s.guestShow === cutaway.state.show_name) return g;
+    return all.find((x) => x.id && x.id === s.guestId) || all.find((x) => name && String(x.name).toLowerCase() === name);
   }
-  // A new key starts at the first guest, not at a phone.
+  // Nothing picked: the first guest, not a phone.
   if (!s.guest) return all.find((x) => !x.kind || x.kind === "guest");
   return all[indexIn(all, s.guest)];
 }
 
-/** When the list last changed: it fills up one by one as Cutaway starts. */
-let guestList = "";
-let guestListAt = 0;
-function noteGuests(st) {
-  const now = JSON.stringify([st.show_name, (st.guests || []).map((g) => g.id)]);
-  if (now !== guestList) {
-    guestList = now;
-    guestListAt = Date.now();
-  }
-}
-
-/** Guest keys that only know a place in the list: from now on they keep to
- *  whoever is there (once the list has settled). */
-function rememberGuests() {
-  if (!cutaway.state || Date.now() - guestListAt < 3000) return;
-  for (const [ctx, k] of keys) {
-    if (k.kind !== "guest" || k.settings.guestId || k.settings.guestName) continue;
-    const g = guestOf(k.settings);
-    // (An older Cutaway gives no marks: the key goes on by its place.)
-    if (!g || !g.id) continue;
-    k.settings = { ...k.settings, guestId: g.id, guestName: g.name, guestShow: cutaway.state.show_name };
-    sdSend({ event: "setSettings", context: ctx, payload: k.settings });
-  }
+/** Whether a Guest key was given a guest by name (not a place in the list). */
+function byName(s) {
+  return !!(s.guestId || s.guestName);
 }
 
 // ---- pressing ---------------------------------------------------------------------------
@@ -555,20 +532,66 @@ function micPress(k, st) {
   return input ? `audio:${t}:${input.on ? "off" : "on"}` : `audio:${t}`;
 }
 
+/** What each on/off key does as a step of a Multi Action: the Stream Deck
+ *  app offers the manifest's two states by name, and says which was chosen
+ *  (`userDesiredState`, 0 or 1). A step always sends that, never "the other
+ *  way", so pressing "End of show" again can't start the show again.
+ *
+ *  The first is what a step starts at, and what one from an older plugin,
+ *  which had nothing to choose, will mean: so it's what those did. */
+const STEPS = {
+  record: () => ["record:on", "record:off"],
+  live: () => ["live:on", "live:off"],
+  ftb: () => ["ftb:off", "ftb:on"],
+  audio: (s) => onOff(`audio:${cmdTarget(s.input)}`),
+  talkback: () => onOff("talkback"),
+  graphic: (s) => onOff(`graphic:${cmdTarget(s.graphic)}`),
+  preview: () => onOff("preview"),
+  auto: () => onOff("auto"),
+  captions: () => onOff("captions"),
+  vcam: () => onOff("vcam"),
+};
+
+function onOff(command) {
+  return [`${command}:on`, `${command}:off`];
+}
+
+/** A key pressed as a step of a Multi Action. Nothing can be held there (the
+ *  Stream Deck sends "down" and "up" together), and nothing switches over.
+ *  False: it does what it does as a key of its own. */
+function step(ctx, k, wanted) {
+  const s = k.settings;
+  if (STEPS[k.kind]) {
+    const command = STEPS[k.kind](s)[wanted];
+    if (command) run(ctx, command);
+    else {
+      // (An older Stream Deck app doesn't say which: better nothing than a guess.)
+      log(`${k.kind} in a Multi Action: the Stream Deck app didn't say which way`);
+      sdSend({ event: "showAlert", context: ctx });
+    }
+    return true;
+  }
+  // A key that starts and stops only ever starts here (each has a button, or
+  // a command, that stops).
+  const button = s.button || "toggle";
+  if (k.kind === "pad") run(ctx, `pad:${cmdTarget(s.pad)}:play`);
+  else if (k.kind === "media" && button === "toggle") run(ctx, `media:${cmdTarget(s.player)}:play`);
+  else if (k.kind === "timer" && button === "toggle") run(ctx, `timer:${clockName(s.clock)}:start`);
+  else if (k.kind === "prompter" && button === "toggle" && cutaway.state && cutaway.state.prompter) run(ctx, "prompter:play");
+  else if (k.kind === "comment" && button === "toggle" && cutaway.state && cutaway.state.comments) run(ctx, "comment:next");
+  else if (k.kind === "replay" && cutaway.state && cutaway.state.replaying) log("replay in a Multi Action: one is playing already");
+  else return false;
+  return true;
+}
+
 function press(ctx, m) {
   const k = keys.get(ctx);
   if (!k) return;
   const st = cutaway.state;
   const s = k.settings;
-  // In a Multi Action the Stream Deck sends "down" and "up" together, so
-  // nothing can be held: what a hold does is done straight away (it was put
-  // in the Multi Action on purpose).
-  const multi = !!(m && m.payload && m.payload.isInMultiAction);
+  const p = (m && m.payload) || {};
+  if (p.isInMultiAction && step(ctx, k, p.userDesiredState)) return;
   if (holdNeeded(k, st)) {
-    if (multi) {
-      runHeld(ctx, k);
-      return;
-    }
     // Long press: guards against ending a recording or stream by accident.
     k.hold = { at: Date.now(), timer: setTimeout(() => finishHold(ctx), HOLD_MS) };
     render(ctx);
@@ -636,18 +659,14 @@ function press(ctx, m) {
       break;
     case "pad":
       // Sound starts on the press; "while held" pads stop on the release.
-      // (In a Multi Action they play to the end.)
       run(ctx, `pad:${cmdTarget(s.pad)}:press`);
-      if (!multi) holdDown(k, `pad:${cmdTarget(s.pad)}:release`);
+      holdDown(k, `pad:${cmdTarget(s.pad)}:release`);
       break;
     case "syrinscape":
       run(ctx, `syrinscape:${cmdTarget(s.button)}`);
       break;
     case "talkback":
-      if (multi && (s.mode || "hold") === "hold") {
-        // On, and off the next time.
-        run(ctx, st && st.talkback ? "talkback:off" : "talkback:on");
-      } else if ((s.mode || "hold") === "hold") {
+      if ((s.mode || "hold") === "hold") {
         run(ctx, "talkback:on");
         holdDown(k, "talkback:off");
       } else {
@@ -1126,7 +1145,7 @@ function draw(k) {
       if (button === "toggle") {
         return { image: svg(label(pr.playing ? "ROLLING" : "PAUSED", 70, 24, pr.playing ? "#111111" : C.text) + label(`${Math.round(pr.words_per_minute)} wpm`, 100, 16, pr.playing ? "#111111" : C.dim, 400), { bg: pr.playing ? C.green : C.bg }) };
       }
-      const words = { faster: "FASTER", slower: "SLOWER", top: "⏮ TOP", back: "◀ BACK", forward: "AHEAD ▶" };
+      const words = { pause: "PAUSE", faster: "FASTER", slower: "SLOWER", top: "⏮ TOP", back: "◀ BACK", forward: "AHEAD ▶" };
       return { image: svg(label(words[button] || button, 70, 22) + label(`${Math.round(pr.words_per_minute)} wpm`, 100, 15, C.dim, 400)) };
     }
     case "comment": {
@@ -1251,6 +1270,8 @@ function sendLists(ctx, action) {
   const { host, port } = hostPort();
   const key = keys.get(ctx);
   const mine = key && key.kind === "guest" && st ? guestOf(key.settings) : null;
+  // (`place`: where it is in the whole list, all an older Cutaway tells them apart by.)
+  const spot = (x) => ({ id: x.id || "", name: x.name, place: String(spots().indexOf(x) + 1) });
   sdSend({
     event: "sendToPropertyInspector",
     action,
@@ -1269,10 +1290,9 @@ function sendLists(ctx, action) {
       syrinscape: st ? (st.syrinscape || []).map((x) => x.name) : [],
       clocks: st ? (st.clocks || []).filter((x) => x.timer).map((x) => x.name) : [],
       // Guests only: a screen or a phone has its own Source key. (One that
-      // an older key is for stays in that key's list.)
-      guests: spots().filter((x) => !x.kind || x.kind === "guest" || x === mine).map((x) => ({ id: x.id || "", name: x.name })),
-      guest: mine ? { id: mine.id || "", name: mine.name } : null,
-      show: st ? st.show_name : "",
+      // a key is for stays in that key's list.)
+      guests: spots().filter((x) => !x.kind || x.kind === "guest" || x === mine).map(spot),
+      guest: mine ? spot(mine) : null,
       macros: st ? (st.macros || []).map((x) => x.name) : [],
       ptz: st ? (st.ptz || []).map((x) => x.name) : [],
       markerLabels: st ? st.marker_labels || [] : [],

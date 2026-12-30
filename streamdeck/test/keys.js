@@ -4,13 +4,14 @@
 //
 //   node test/keys.js
 //
-// Guest keys keep to their guest, and keys that need a hold run inside a
-// Multi Action.
+// Guest keys keep to their guest (once one is picked), and a step of a Multi
+// Action does what was chosen for it, however often it's pressed.
 
 "use strict";
 
 const net = require("net");
 const crypto = require("crypto");
+const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
 
@@ -70,6 +71,52 @@ function same(got, want, what) {
   if (!ok) failures++;
 }
 
+/** The settings panel for a key, in a stand-in for a browser, given the plugin's `lists`. */
+function inspector(action, set, lists) {
+  const html = fs.readFileSync(path.join(__dirname, "..", "app.cutaway.streamdeck.sdPlugin", "ui", "inspector.html"), "utf8");
+  const sent = [];
+  const make = (tagName, data = {}) => {
+    const el = { tagName, dataset: data, options: [], value: "", heard: {}, hidden: false };
+    el.appendChild = (o) => el.options.push(o);
+    el.addEventListener = (event, f) => (el.heard[event] = f);
+    el.closest = () => ({ hidden: false });
+    Object.defineProperty(el, "innerHTML", { set: () => (el.options.length = 0) });
+    return el;
+  };
+  const sel = make("SELECT", { setting: "guest", list: "guests" });
+  const others = {};
+  const document = {
+    getElementById: (id) => (others[id] = others[id] || make("DIV")),
+    createElement: make,
+    querySelectorAll: (q) => (/data-setting|data-list/.test(q) ? [sel] : []),
+  };
+  const window = {};
+  class WebSocket {
+    constructor() {
+      this.readyState = 1;
+      window.ws = this;
+    }
+    send(text) {
+      sent.push(JSON.parse(text));
+    }
+  }
+  new Function("document", "window", "WebSocket", html.split("<script>")[1].split("</script>")[0])(document, window, WebSocket);
+  window.connectElgatoStreamDeckSocket(1, "PI", "registerPropertyInspector", "{}", JSON.stringify({ action: `app.cutaway.streamdeck.${action}`, payload: { settings: set } }));
+  window.ws.onopen();
+  window.ws.onmessage({ data: JSON.stringify({ event: "sendToPropertyInspector", payload: lists }) });
+  const offers = () => sel.options.map((o) => o.textContent);
+  return {
+    offers,
+    shown: () => (sel.options.find((o) => o.value === sel.value) || {}).textContent,
+    /** Choose one by its words: what's saved for the key. */
+    pick(words) {
+      sel.value = sel.options.find((o) => o.textContent === words).value;
+      sel.heard.change();
+      return sent.filter((m) => m.event === "setSettings").pop().payload;
+    },
+  };
+}
+
 const spot = (name, source, kind = "guest", id = `mark-${name}`) => ({ name, source, kind, id, guest_name: "", connected: true, connecting: false });
 const source = (name) => ({ name, tally: "off", offline: false });
 
@@ -90,12 +137,18 @@ const source = (name) => ({ name, tally: "off", offline: false });
     sources: ["Wide", "Guest 1", "Guest 2"].map(source),
     inputs: [{ name: "Mic", on: true, gain_db: 0, level: -60 }],
     pads: [{ name: "Applause", color: "#3b6fd8", playing: false, progress: 0, remaining: 0 }],
+    clocks: [{ name: "Back in", timer: true, running: false, over: false, text: "5:00" }],
+    prompter: { playing: false, words_per_minute: 140 },
+    comments: { showing: false, waiting: 2 },
+    replaying: false,
     guests: [spot("Guest 1", 2), spot("Guest 2", 3)],
   };
   const show = (change) => {
     Object.assign(state, change);
     cut({ type: "state", state });
   };
+  // (Cutaway says something at least every 2 seconds.)
+  setInterval(() => cut && cut({ type: "tick" }), 1000).unref();
   const deck = await server((m) => received.push(m), (send) => (sd = send));
   const cutaway = await server(
     (m, send) => {
@@ -112,15 +165,23 @@ const source = (name) => ({ name, tally: "off", offline: false });
     settings[context] = [action, set];
     sd({ event: "willAppear", action: `app.cutaway.streamdeck.${action}`, context, payload: { settings: set, controller: "Keypad", isInMultiAction } });
   };
-  /** What pressing (and letting go of) a key runs. `multi`: as a step of a Multi Action. */
-  const press = async (context, multi = false) => {
+  /** What pressing (and letting go of) a key runs. `more`: the rest of what the Stream Deck says. */
+  const press = async (context, more = { isInMultiAction: false }) => {
     const [action] = settings[context];
     ran = [];
-    for (const event of ["keyDown", "keyUp"]) sd({ event, action: `app.cutaway.streamdeck.${action}`, context, payload: { settings: {}, isInMultiAction: multi } });
-    // (A Marker key's command comes back after everything the key sent.)
-    sd({ event: "keyDown", action: "app.cutaway.streamdeck.marker", context: "end", payload: { settings: {} } });
-    await until("the key's commands", () => ran.includes("marker"));
-    return ran.filter((c) => c !== "marker");
+    for (const event of ["keyDown", "keyUp"]) sd({ event, action: `app.cutaway.streamdeck.${action}`, context, payload: { settings: {}, ...more } });
+    // (This key's command comes back after everything the other sent.)
+    sd({ event: "keyDown", action: "app.cutaway.streamdeck.command", context: "end", payload: { settings: {} } });
+    await until("the key's commands", () => ran.includes("the end"));
+    return ran.filter((c) => c !== "the end");
+  };
+  /** As a step of a Multi Action, set to the manifest's first or second state (or not said). */
+  const step = (context, state) => press(context, { isInMultiAction: true, ...(state === undefined ? {} : { userDesiredState: state }) });
+  /** The one command that runs (undefined: none; more than one is a fault). */
+  const stepRuns = async (context, state) => {
+    const got = await step(context, state);
+    if (got.length > 1) throw new Error(`${context} ran ${got.join(", ")}`);
+    return got[0];
   };
   const picture = (context) => {
     const m = last("setImage", context);
@@ -130,63 +191,128 @@ const source = (name) => ({ name, tally: "off", offline: false });
     await until("the plugin", () => last("getGlobalSettings"));
     sd({ event: "didReceiveGlobalSettings", payload: { settings: { address: `127.0.0.1:${cutaway.address().port}`, pin: "1", thumbnails: "off" } } });
     await until("the connection", () => cut);
-    appear("end", "marker", {});
-    await until("the show", () => picture("end").includes("Marker"));
+    appear("end", "command", { command: "the end" });
+    await until("the show", () => picture("end").includes("the end"));
 
-    // ---- Guest keys keep to their guest ----
-    // One from an older plugin knows only "the second in the list".
+    // ---- Guest keys ----
+    // One from an older plugin has a place in the list ("2"), or nothing at
+    // all when it was left at the first choice.
     appear("old", "guest", { guest: "2", press: "source" });
+    appear("first", "guest", {});
     appear("new", "guest", { guestId: "mark-Guest 2", guestName: "Guest 2" });
-    same(await press("old"), ["source:#3"], "an old Guest key works as it did");
-    const kept = await until("the old key to remember its guest", () => last("setSettings", "old"));
-    same([kept.payload.guestId, kept.payload.guest, kept.payload.press], ["mark-Guest 2", "2", "source"], "and remembers who it's for, with its other settings");
+    same([await press("old"), await press("first"), await press("new")], [["source:#3"], ["source:#2"], ["source:#3"]], "old Guest keys work as they did, and a new one goes to its guest");
     // Guest 1 shares their screen and a phone joins: both sort before Guest 2.
     show({ sources: ["Wide", "Guest 1", "Guest 2", "Guest 1's screen", "A phone"].map(source), guests: [spot("A phone", 5, "phone"), spot("Guest 1", 2), spot("Guest 1's screen", 4, "screen"), spot("Guest 2", 3)] });
-    await until("the new list", () => picture("old").includes("Guest 2"));
-    same(await press("old"), ["source:#3"], "a screen and a phone added: the old key stays with its guest");
-    same(await press("new"), ["source:#3"], "and so does a new one");
-    appear("fresh", "guest", {});
-    same(await press("fresh"), ["source:#2"], "a key just made is for the first guest, not a phone");
+    await until("the new list", () => picture("old").includes("Guest 1"));
+    same(await press("new"), ["source:#3"], "a screen and a phone added: a new key stays with its guest");
+    same(await press("first"), ["source:#2"], "one with nothing picked is for the first guest, not a phone");
+    // The page with another old key opens only now, and the list stays as it is for a while.
+    appear("page 2", "guest", { guest: "4" });
+    await sleep(4500);
+    same(["old", "first", "page 2"].map((k) => !!last("setSettings", k)), [false, false, false], "nobody is tied to an old key without being asked");
+    show({ guests: [spot("Guest 1", 2), spot("Guest 2", 3)] });
+    await until("the usual list", () => picture("old").includes("Guest 2"));
+    same(await press("old"), ["source:#3"], "so when they've gone it's right again");
     // The settings panel offers guests only.
-    sd({ event: "propertyInspectorDidAppear", action: "app.cutaway.streamdeck.guest", context: "new" });
-    const lists = (await until("the lists", () => last("sendToPropertyInspector", "new"))).payload;
-    same([lists.guests.map((g) => g.name), lists.guest.name], [["Guest 1", "Guest 2"], "Guest 2"], "the settings panel lists the guests, not screens and phones");
+    show({ guests: [spot("A phone", 5, "phone"), spot("Guest 1", 2), spot("Guest 1's screen", 4, "screen"), spot("Guest 2", 3)] });
+    await until("the phone", () => picture("old").includes("Guest 1"));
+    const lists = async (context) => {
+      received.length = 0;
+      sd({ event: "propertyInspectorDidAppear", action: "app.cutaway.streamdeck.guest", context });
+      return (await until("the lists", () => last("sendToPropertyInspector", context))).payload;
+    };
+    const l = await lists("new");
+    same([l.guests.map((g) => g.name), l.guest.name], [["Guest 1", "Guest 2"], "Guest 2"], "the settings panel lists the guests, not screens and phones");
     // Renamed, and another guest before them.
     show({ guests: [spot("Aaron", 1), spot("Guest 1", 2), spot("Maya", 3, "guest", "mark-Guest 2")] });
     await until("the new name", () => picture("new").includes("Maya"));
-    same([await press("old"), await press("new")], [["source:#3"], ["source:#3"]], "renamed: both still show them");
+    same([await press("old"), await press("new")], [["source:#2"], ["source:#3"]], "renamed: a new key still shows them, an old one whoever is second");
+    // In the settings panel an old key says what it goes by, until a name is picked.
+    const panel = inspector("guest", { guest: "2", press: "source" }, await lists("old"));
+    same([panel.shown(), panel.offers()], ["Number 2 in the list (now Guest 1)", ["Number 2 in the list (now Guest 1)", "Aaron", "Guest 1", "Maya"]], "the settings panel says an old key goes by the list");
+    same(inspector("guest", {}, await lists("first")).shown(), "The first guest (now Aaron)", "and one with nothing picked by the first guest");
+    same(panel.pick("Maya"), { press: "source", guestId: "mark-Guest 2", guestName: "Maya" }, "picking a name makes it theirs");
+    same(panel.offers(), ["Aaron", "Guest 1", "Maya"], "and it no longer goes by the list");
     // Gone: the key does nothing rather than show somebody else.
     show({ guests: [spot("Aaron", 1), spot("Guest 1", 2)] });
     await until("the empty key", () => picture("new").includes("no guest spot"));
     received.length = 0;
-    same([await press("old"), await press("new")], [[], []], "their spot removed: nobody else goes on air");
-    same(!!last("showAlert", "old"), true, "and the key says so");
-    // Another show, whose spots have other marks: by name, and an old key by its place.
+    same(await press("new"), [], "their spot removed: nobody else goes on air");
+    same(!!last("showAlert", "new"), true, "and the key says so");
+    // Another show, whose spots have other marks: by name. Old keys by their place, whoever is there.
     show({ show_name: "Sunday", guests: [spot("Guest 1", 2, "guest", "x1"), spot("Guest 2", 1, "guest", "x2")] });
     await until("the other show", () => picture("new").includes("Guest 2"));
-    same([await press("old"), await press("new")], [["source:#1"], ["source:#1"]], "another show: the guest with that name");
+    same(await press("new"), ["source:#1"], "another show: the guest with that name");
     show({ guests: [spot("Host", 2, "guest", "x1"), spot("Panel", 1, "guest", "x2")] });
     await until("no such name", () => picture("new").includes("no guest spot"));
-    same([await press("old"), await press("new")], [["source:#1"], []], "no such name there: an old key goes by its place, a new one waits");
+    same([await press("old"), await press("first"), await press("new")], [["source:#1"], ["source:#2"], []], "no such name there: old keys still go by their place, a new one waits");
 
-    // ---- keys that need a hold, in a Multi Action ----
-    appear("rec", "record", {}, true);
-    appear("live", "live", {}, true);
-    appear("ftb", "ftb", {}, true);
-    appear("mic", "audio", { input: "Mic" }, true);
-    appear("talk", "talkback", {}, true);
-    appear("pad", "pad", { pad: "1" }, true);
-    for (const [k, does] of [["rec", "record:off"], ["live", "live:off"], ["ftb", "ftb:on"], ["mic", "audio:Mic:off"]]) {
-      same(await press(k, true), [does], `${does} runs in a Multi Action`);
-      same(await press(k), [], `and still takes a hold as a key of its own`);
+    // ---- a step of a Multi Action ----
+    const ids = [...fs.readFileSync(path.join(__dirname, "..", "app.cutaway.streamdeck.sdPlugin", "ui", "inspector.html"), "utf8").matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
+    same(ids.filter((id, i) => ids.indexOf(id) !== i), [], "nothing in the settings panel has another's id");
+    // The states' names in the manifest are what the Stream Deck offers there.
+    const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "app.cutaway.streamdeck.sdPlugin", "manifest.json"), "utf8"));
+    const named = (action) => manifest.Actions.find((a) => a.UUID === `app.cutaway.streamdeck.${action}`);
+    const steps = {
+      record: [{}, { "Start recording": "record:on", "Stop recording": "record:off" }],
+      live: [{}, { "Go live": "live:on", "End stream": "live:off" }],
+      ftb: [{}, { "Fade back up": "ftb:off", "Fade to black": "ftb:on" }],
+      audio: [{ input: "Mic" }, { "Turn on": "audio:Mic:on", "Turn off": "audio:Mic:off" }],
+      talkback: [{}, { "Turn on": "talkback:on", "Turn off": "talkback:off" }],
+      graphic: [{ graphic: "2" }, { Show: "graphic:#2:on", Hide: "graphic:#2:off" }],
+      preview: [{}, { "Preview on": "preview:on", "Preview off": "preview:off" }],
+      auto: [{}, { "Turn on": "auto:on", "Turn off": "auto:off" }],
+      captions: [{}, { "Turn on": "captions:on", "Turn off": "captions:off" }],
+      vcam: [{}, { "Turn on": "vcam:on", "Turn off": "vcam:off" }],
+    };
+    for (const [action, [set]] of Object.entries(steps)) appear(`step ${action}`, action, set, true);
+    same(
+      manifest.Actions.filter((a) => a.States.length > 1).map((a) => [a.UUID.split(".").pop(), a.States.length, a.States.every((x) => x.Image), a.DisableAutomaticStates]).sort(),
+      Object.keys(steps).map((k) => [k, 2, true, true]).sort(),
+      "the on/off keys have two states each, which only Cutaway changes"
+    );
+    for (const on of [true, false]) {
+      show({ recording: on, live: on, black: on, talkback: on, auto: on, captions: on, vcam: on, preview_mode: on, inputs: [{ name: "Mic", on, gain_db: 0, level: -60 }], graphics: [{ name: "Logo", on }, { name: "Title", on }] });
+      await until("the show to change", () => picture("step ftb").includes(on ? "BLACK" : "FTB"));
+      for (const [action, [, does]] of Object.entries(steps)) {
+        const got = {};
+        for (const [i, state] of named(action).States.entries()) got[state.Name] = await stepRuns(`step ${action}`, i);
+        same(got, does, `${action} in a Multi Action, with everything ${on ? "on" : "off"} already`);
+        for (const m of received) if (m.event === "showAlert") m.event = "seen";
+        same([await stepRuns(`step ${action}`), !!last("showAlert", `step ${action}`)], [undefined, true], `${action}: not told which, it does nothing and says so`);
+      }
     }
-    same(await press("talk", true), ["talkback:on"], "talkback goes on in a Multi Action, and stays on");
-    show({ talkback: true });
-    await until("talking", () => picture("talk").includes("talking"));
-    same(await press("talk", true), ["talkback:off"], "and off the next time");
-    same(await press("talk"), ["talkback:on", "talkback:off"], "as a key of its own it's on while held");
-    same(await press("pad", true), ["pad:#1:press"], "a pad plays to the end in a Multi Action");
-    same(await press("pad"), ["pad:#1:press", "pad:#1:release"], "as a key of its own it's let go");
+    // "End of show", pressed twice.
+    const endOfShow = async () => [await stepRuns("step ftb", 1), await stepRuns("step record", 1), await stepRuns("step live", 1)];
+    show({ recording: true, live: true, black: false });
+    await until("the show on", () => picture("step ftb").includes("FTB"));
+    same(await endOfShow(), ["ftb:on", "record:off", "live:off"], "End of show ends it");
+    show({ recording: false, live: false, black: true });
+    await until("the show over", () => picture("step ftb").includes("BLACK"));
+    same(await endOfShow(), ["ftb:on", "record:off", "live:off"], "and pressed again it's still over");
+
+    // Keys that start and stop only start there. Their other buttons do what they say.
+    show({ recording: true, live: true, black: false, talkback: false, inputs: [{ name: "Mic", on: true, gain_db: 0, level: -60 }] });
+    await until("the show on again", () => picture("step ftb").includes("FTB"));
+    appear("pad", "pad", { pad: "1" });
+    appear("player", "media", { player: "1" });
+    appear("player pause", "media", { player: "1", button: "pause" });
+    appear("timer", "timer", { clock: "1", button: "toggle" });
+    appear("timer stop", "timer", { clock: "1", button: "stop" });
+    appear("prompter", "prompter", {});
+    appear("comment", "comment", {});
+    appear("replay", "replay", {});
+    for (const [k, does] of Object.entries({ pad: "pad:#1:play", player: "media:#1:play", "player pause": "media:#1:pause", timer: "timer:Back in:start", "timer stop": "timer:Back in:stop", prompter: "prompter:play", comment: "comment:next", replay: "replay" })) {
+      same(await step(k), [does], `${does} in a Multi Action`);
+    }
+    show({ replaying: true });
+    await until("a replay", () => picture("replay").includes("press to stop"));
+    same([await step("replay"), await press("replay")], [[], ["replay:stop"]], "a replay is stopped by its own key, not by a Multi Action");
+
+    // ---- the same keys on their own ----
+    for (const action of ["record", "live", "ftb", "audio"]) same(await press(`step ${action}`), [], `${action} still takes a hold as a key of its own`);
+    same(await press("step talkback"), ["talkback:on", "talkback:off"], "talkback is on while held");
+    same(await press("pad"), ["pad:#1:press", "pad:#1:release"], "and a pad is let go");
   } catch (e) {
     console.log(`FAIL  ${e.message}`);
     failures++;
