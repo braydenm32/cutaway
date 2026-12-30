@@ -2259,6 +2259,13 @@ impl App {
         }
     }
 
+    /// What's on air and in preview, for the desk's own tiles.
+    fn tally(&self) -> control::state::Tally {
+        let live = self.live_scene().map(|s| s.sources()).unwrap_or_default();
+        let preview = self.engine.as_ref().and_then(|e| e.switcher.preview()).map(|p| p.sources()).unwrap_or_default();
+        control::state::Tally::new(&live, &preview, &self.cfg.sources)
+    }
+
     /// The show as controllers see it.
     fn show_state(&self) -> Option<ShowState> {
         let e = self.engine.as_ref()?;
@@ -2266,8 +2273,7 @@ impl App {
         let levels = e.input_levels();
         let live = e.switcher.live();
         let preview = e.switcher.preview();
-        let live_sources = live.sources();
-        let preview_sources = preview.as_ref().map(|p| p.sources()).unwrap_or_default();
+        let tally = control::state::Tally::new(&live.sources(), &preview.as_ref().map(|p| p.sources()).unwrap_or_default(), &self.cfg.sources);
         let st = e.status.lock_ok();
         let rec_seconds = match &st.rec {
             RecState::Recording { since, .. } => control::state::whole_seconds(since.elapsed().as_secs_f64()),
@@ -2297,7 +2303,6 @@ impl App {
         let stream = show::StreamState::from_status(&st.stream, e.is_streaming());
         let markers = st.markers;
         drop(st);
-        let tally = |i: usize| if live_sources.contains(&i) { "program" } else if preview_sources.contains(&i) { "preview" } else { "off" }.to_string();
         Some(ShowState {
             saving,
             version: env!("CARGO_PKG_VERSION").into(),
@@ -2346,7 +2351,7 @@ impl App {
                 .iter()
                 .map(|s| show::SceneState { name: s.name.clone(), program: s.name == live.name, preview: preview.as_ref().is_some_and(|p| p.name == s.name) })
                 .collect(),
-            sources: e.sources.iter().enumerate().map(|(i, s)| show::SourceState { name: s.name.clone(), tally: tally(i), offline: e.source_offline(i) }).collect(),
+            sources: e.sources.iter().enumerate().map(|(i, s)| show::SourceState { name: s.name.clone(), tally: tally.of(i).into(), offline: e.source_offline(i) }).collect(),
             graphics: e.graphics.list().into_iter().enumerate().map(|(i, (name, on, _))| show::GraphicState { name, on, names: self.cfg.graphics.get(i).is_some_and(|g| g.follow) }).collect(),
             rotations: e.rotations.list().into_iter().map(|r| show::RotationState { name: r.name, running: r.running, showing: r.showing }).collect(),
             inputs: e
@@ -4607,8 +4612,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let engine = self.engine.as_ref().unwrap();
         let n = engine.sources.len();
-        let live_sources = self.live_scene().map(|s| s.sources()).unwrap_or_default();
-        let preview_sources = engine.switcher.preview().map(|p| p.sources()).unwrap_or_default();
+        let tally = self.tally();
         let gap = 10.0;
         let label_h = 22.0;
         let mut best = (1usize, 0.0f32);
@@ -4703,8 +4707,8 @@ impl App {
                     resp.clone().on_hover_text(format!("{name}'s connection: {note}"));
                 }
             }
-            let on_air = live_sources.contains(&i);
-            let in_preview = preview_sources.contains(&i);
+            let on_air = tally.on_air(i);
+            let in_preview = tally.in_preview(i);
             let bar_text = if on_air || in_preview { Color32::WHITE } else { TEXT_STRONG() };
             let selected = !preview_mode && self.mv_selected == Some(i);
             let bar = Rect::from_min_size(pic.left_bottom(), vec2(tile_w, label_h));
@@ -6707,13 +6711,12 @@ impl App {
         let preview = self.textures.get("previewbus").map(|t| t.1.id());
         let engine = self.engine.as_ref().unwrap();
         let tiles: Vec<(String, Option<egui::TextureId>, f32, bool, bool)> = {
-            let live = self.live_scene().map(|s| s.sources()).unwrap_or_default();
-            let pv = engine.switcher.preview().map(|p| p.sources()).unwrap_or_default();
+            let tally = self.tally();
             engine
                 .sources
                 .iter()
                 .enumerate()
-                .map(|(i, s)| (s.name.clone(), self.textures.get(&format!("src{i}")).map(|t| t.1.id()), s.size.0 as f32 / s.size.1 as f32, live.contains(&i), pv.contains(&i)))
+                .map(|(i, s)| (s.name.clone(), self.textures.get(&format!("src{i}")).map(|t| t.1.id()), s.size.0 as f32 / s.size.1 as f32, tally.on_air(i), tally.in_preview(i)))
                 .collect()
         };
         let canvas_aspect = engine.info.canvas.0 as f32 / engine.info.canvas.1 as f32;

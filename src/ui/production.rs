@@ -252,12 +252,15 @@ impl App {
         if !self.section_heading(ui, "ptz", "CLOSE-UPS & PTZ", Section::Sources) {
             return;
         }
-        let live = self.live_scene().map(|s| s.sources()).unwrap_or_default();
+        let tally = self.tally();
         ui.horizontal_wrapped(|ui| {
             for (i, name) in &cams {
-                let on_air = live.contains(i);
-                let text = RichText::new(name).size(TEXT_BODY).color(if on_air && (palette().dark || self.ptz_cam != *i) { ON_AIR() } else if self.ptz_cam == *i { ON_SELECTION() } else { TEXT_STRONG() });
-                if ui.add(egui::Button::selectable(self.ptz_cam == *i, text)).on_hover_text(if on_air { "On air" } else { "" }).clicked() {
+                let on_air = tally.on_air(*i);
+                let picked = self.ptz_cam == *i;
+                let text = RichText::new(name).size(TEXT_BODY).color(if picked && on_air { Color32::WHITE } else if on_air { ON_AIR() } else if picked { ON_SELECTION() } else { TEXT_STRONG() });
+                let button = egui::Button::selectable(picked, text);
+                // (Red on the blue of a picked one can't be read.)
+                if ui.add(if picked && on_air { button.fill(ON_AIR()) } else { button }).on_hover_text(if on_air { "On air" } else { "" }).clicked() {
                     self.ptz_cam = *i;
                 }
             }
@@ -350,7 +353,7 @@ impl App {
         // Home: away from Zoom out. While this camera is on air it takes a
         // one-second hold, and a close-up made from a bigger picture can go
         // back with Undo.
-        let on_air = live.contains(&cam);
+        let on_air = tally.on_air(cam);
         let virt = self.engine.as_ref().and_then(|e| e.ptz(cam)).and_then(|p| p.virt.clone());
         let mut home = false;
         ui.horizontal(|ui| {
