@@ -15,7 +15,7 @@ impl SettingsUi {
             let mut remove = None;
             for (ri, r) in self.draft.rotations.iter_mut().enumerate() {
                 ui.add_space(6.0);
-                egui::Frame::new().fill(RAISED).corner_radius(6.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                     egui::Grid::new(("rotation", ri)).num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                         label(ui, "Group name");
                         ui.horizontal(|ui| {
@@ -24,12 +24,12 @@ impl SettingsUi {
                             match info.rotations_now.iter().find(|(name, _)| *name == r.name) {
                                 Some((name, running)) => {
                                     let (text, tip) = if *running { ("Stop", "Stop it taking turns now") } else { ("Start now", "Start it taking turns now") };
-                                    let b = egui::Button::new(RichText::new(text).color(if *running { Color32::BLACK } else { Color32::WHITE })).fill(if *running { AMBER } else { RAISED });
+                                    let b = egui::Button::new(RichText::new(text).color(if *running { Color32::BLACK } else { TEXT_STRONG() })).fill(if *running { AMBER_BRIGHT() } else { RAISED() });
                                     if ui.add(b).on_hover_text(tip).clicked() {
                                         run = Some(name.clone());
                                     }
                                     if *running {
-                                        ui.label(RichText::new("running").color(AMBER));
+                                        ui.label(RichText::new("running").color(AMBER()));
                                     }
                                 }
                                 None => hint(ui, "being saved…"),
@@ -51,7 +51,7 @@ impl SettingsUi {
                                     if names.contains(g) {
                                         ui.label(RichText::new(g).strong());
                                     } else {
-                                        ui.label(RichText::new(format!("⚠ {g}: there's no graphic called that now")).color(AMBER));
+                                        ui.label(RichText::new(format!("⚠ {g}: there's no graphic called that now")).color(AMBER()));
                                     }
                                     match row_buttons(ui, gi, len, true) {
                                         Some(RowEdit::Up) => up = Some(gi),

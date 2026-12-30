@@ -72,6 +72,9 @@ whether it started.
 The remote keeps working while the Cutaway window is minimised or hidden, but a
 minimised window can take up to a tenth of a second longer to act on a tap. For the quickest
 response, keep Cutaway open behind other windows rather than minimised.
+The remote is light on a phone set to light mode and dark on one set to dark
+mode: it goes by the phone's own setting, not by the Appearance chosen in
+Cutaway's window. Red, green and amber mean the same in both.
 The phone's screen is allowed to go dark as usual; to keep it on while the
 remote is open and showing, turn on **Keep screen on** on the More tab (it
 uses more battery). A tally light page always keeps its screen on. If nothing has come from

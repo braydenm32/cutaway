@@ -68,8 +68,8 @@ fn control_part(ui: &mut egui::Ui, id: &str, only: Option<&str>, name: &str, sta
         };
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
-            ui.painter().circle_filled(rect.center(), 4.5, if on { GREEN } else { TEXT_DIM });
-            ui.label(RichText::new(words).color(if on { Color32::WHITE } else { TEXT_DIM }));
+            ui.painter().circle_filled(rect.center(), 4.5, if on { GREEN() } else { TEXT_DIM() });
+            ui.label(RichText::new(words).color(if on { TEXT_STRONG() } else { TEXT_DIM() }));
         });
         ui.add_space(4.0);
     }
@@ -106,9 +106,9 @@ impl SettingsUi {
                         r.pin = crate::config::new_pin();
                     }
                     if r.enabled && r.pin.trim().is_empty() {
-                        ui.label(RichText::new("a PIN is made as it turns on").color(TEXT_DIM).size(TEXT_BODY));
+                        ui.label(RichText::new("a PIN is made as it turns on").color(TEXT_DIM()).size(TEXT_BODY));
                     } else if !r.pin.trim().is_empty() && r.pin.trim().chars().count() < 4 {
-                        ui.label(RichText::new("short PINs are easy to guess: use 4 or more").color(AMBER).size(TEXT_BODY));
+                        ui.label(RichText::new("short PINs are easy to guess: use 4 or more").color(AMBER()).size(TEXT_BODY));
                     }
                 });
                 ui.end_row();
@@ -124,7 +124,7 @@ impl SettingsUi {
             let url = format!("http://{ip}:{}", r.port);
             ui.horizontal(|ui| {
                 ui.label("Open");
-                ui.label(RichText::new(&url).monospace().color(ACCENT));
+                ui.label(RichText::new(&url).monospace().color(ACCENT()));
                 ui.label("on a phone or tablet on the same Wi-Fi.");
                 if ui.small_button("Copy").clicked() {
                     ui.ctx().copy_text(url.clone());
@@ -137,12 +137,12 @@ impl SettingsUi {
                 qr_code(ui, &remote_link(&url, &r.pin), 132.0);
                 ui.vertical(|ui| {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Scan with your phone's camera").size(TEXT_BODY).color(TEXT_DIM));
+                    ui.label(RichText::new("Scan with your phone's camera").size(TEXT_BODY).color(TEXT_DIM()));
                     hint(ui, "It opens the remote already signed in with the PIN.");
                 });
             });
             if info.remote_port.is_none() && self.original.remote.enabled {
-                ui.label(RichText::new("⚠ The remote isn't running (see the log: the port may be in use).").color(AMBER));
+                ui.label(RichText::new("⚠ The remote isn't running (see the log: the port may be in use).").color(AMBER()));
             }
             let pin_q = if r.pin.trim().is_empty() { String::new() } else { format!("&pin={}", r.pin.trim()) };
             ui.add_space(6.0);
@@ -164,7 +164,7 @@ impl SettingsUi {
                 hint(ui, "Any button that can open a web address can run a command:");
                 let pin = format!("&pin={}", if r.pin.trim().is_empty() { "PIN" } else { r.pin.trim() });
                 for (cmd, what) in [("scene:1", "take scene 1"), ("preview:2", "preview scene 2"), ("take", "take preview to program"), ("record", "record on/off"), ("marker", "add a marker"), ("graphic:1", "graphic 1 on/off")] {
-                    ui.label(RichText::new(format!("{url}/api/action?do={cmd}{pin}    ({what})")).monospace().size(TEXT_BODY).color(TEXT_DIM));
+                    ui.label(RichText::new(format!("{url}/api/action?do={cmd}{pin}    ({what})")).monospace().size(TEXT_BODY).color(TEXT_DIM()));
                 }
                 ui.add_space(4.0);
                 for (path, what) in [
@@ -175,8 +175,8 @@ impl SettingsUi {
                     ("/prompter", "the teleprompter page (More › Show tools › Teleprompter)"),
                 ] {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(format!("{url}{path}")).monospace().size(TEXT_BODY).color(TEXT_DIM));
-                        ui.label(RichText::new(what).size(TEXT_BODY).color(TEXT_DIM));
+                        ui.label(RichText::new(format!("{url}{path}")).monospace().size(TEXT_BODY).color(TEXT_DIM()));
+                        ui.label(RichText::new(what).size(TEXT_BODY).color(TEXT_DIM()));
                     });
                 }
                 hint(ui, "Each needs the PIN (pin=…). The full command list is in the manual (Remote control, Stream Deck, OSC and MIDI).");
@@ -204,7 +204,7 @@ impl SettingsUi {
                 }
             });
             if !remote_on {
-                ui.label(RichText::new("The plugin needs Remote control, the same switch as the phone remote: turn it on in More › Remote control › Phone remote.").color(AMBER));
+                ui.label(RichText::new("The plugin needs Remote control, the same switch as the phone remote: turn it on in More › Remote control › Phone remote.").color(AMBER()));
             } else {
                 let ip = crate::engine::netsrc::local_ip().unwrap_or_else(|| "this-computer".into());
                 hint(ui, &format!("In a key's settings, use address 127.0.0.1:{port} on this computer ({ip}:{port} from another one), and the PIN."));
@@ -214,8 +214,8 @@ impl SettingsUi {
             ui.label(RichText::new(format!("The plugin's {} keys", actions.len())).strong());
             egui::Grid::new("sd_actions").num_columns(2).spacing([14.0, 4.0]).striped(true).show(ui, |ui| {
                 for (name, what) in &actions {
-                    ui.label(RichText::new(name).size(TEXT_BODY).color(Color32::WHITE));
-                    ui.add(egui::Label::new(RichText::new(what).size(TEXT_BODY).color(TEXT_DIM)).wrap());
+                    ui.label(RichText::new(name).size(TEXT_BODY).color(TEXT_STRONG()));
+                    ui.add(egui::Label::new(RichText::new(what).size(TEXT_BODY).color(TEXT_DIM())).wrap());
                     ui.end_row();
                 }
             });
@@ -247,7 +247,7 @@ impl SettingsUi {
             });
             if o.enabled {
                 if info.osc_port.is_none() && self.original.osc.enabled {
-                    ui.label(RichText::new("⚠ OSC isn't running (see the log: the port may be in use).").color(AMBER));
+                    ui.label(RichText::new("⚠ OSC isn't running (see the log: the port may be in use).").color(AMBER()));
                 }
                 for (addr, what) in [
                     ("/cutaway/scene/2", "take scene 2 (or /cutaway/scene \"Host\")"),
@@ -258,8 +258,8 @@ impl SettingsUi {
                     ("/cutaway/marker \"Guest arrives\"  ·  /cutaway/source/3", "a marker; a source full screen"),
                 ] {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(addr).monospace().size(TEXT_BODY).color(TEXT_DIM));
-                        ui.label(RichText::new(what).size(TEXT_BODY).color(TEXT_DIM));
+                        ui.label(RichText::new(addr).monospace().size(TEXT_BODY).color(TEXT_DIM()));
+                        ui.label(RichText::new(what).size(TEXT_BODY).color(TEXT_DIM()));
                     });
                 }
                 hint(ui, "State goes back to the address above whenever it changes: /cutaway/scene/N and /cutaway/preview/N (1 or 0), /cutaway/record, /cutaway/live, /cutaway/graphic/N, /cutaway/audio/N, /cutaway/level/N (0–1), /cutaway/tally/N and more (see the README).");
@@ -358,7 +358,7 @@ impl SettingsUi {
         let current = self.draft.ui.profile.clone();
         let list = profiles::list(&dir);
         ui.add_space(4.0);
-        egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
+        egui::Frame::new().fill(BG()).inner_margin(egui::Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
             ui.set_width(ui.available_width().min(560.0));
             if list.is_empty() {
                 hint(ui, "No saved shows yet.");
@@ -388,23 +388,23 @@ impl SettingsUi {
                         }
                         return;
                     }
-                    ui.label(RichText::new(name).strong().color(if is_current { GREEN } else { Color32::WHITE }));
+                    ui.label(RichText::new(name).strong().color(if is_current { GREEN() } else { TEXT_STRONG() }));
                     if is_current {
-                        ui.label(RichText::new("(these settings)").size(TEXT_BODY).color(TEXT_DIM));
+                        ui.label(RichText::new("(these settings)").size(TEXT_BODY).color(TEXT_DIM()));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.deleting.as_deref() == Some(name.as_str()) {
                             if ui.small_button("Keep it").clicked() {
                                 self.deleting = None;
                             }
-                            if ui.add(egui::Button::new(RichText::new("Delete for good").color(Color32::WHITE)).fill(ERROR).small()).clicked() {
+                            if ui.add(egui::Button::new(RichText::new("Delete for good").color(Color32::WHITE)).fill(ERROR()).small()).clicked() {
                                 self.message = Some(match profiles::delete(&dir, name) {
                                     Ok(()) => (format!("Deleted \"{name}\""), false),
                                     Err(e) => (format!("{e:#}"), true),
                                 });
                                 self.deleting = None;
                             }
-                            ui.label(RichText::new("Delete this show?").color(AMBER));
+                            ui.label(RichText::new("Delete this show?").color(AMBER()));
                             return;
                         }
                         if ui.small_button("Delete").clicked() {

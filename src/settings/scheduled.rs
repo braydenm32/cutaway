@@ -99,7 +99,7 @@ impl SettingsUi {
                         Some(t) => hint(ui, &describe_start(t, self.draft.ui.clock_12h)),
                         None if s.start.trim().is_empty() => hint(ui, "Year-month-day and the time, on this computer's clock."),
                         None => {
-                            ui.label(RichText::new("⚠ Write it like 2026-10-30 19:30").color(AMBER));
+                            ui.label(RichText::new("⚠ Write it like 2026-10-30 19:30").color(AMBER()));
                         }
                     }
                 });
@@ -136,12 +136,12 @@ impl SettingsUi {
             ui.horizontal_wrapped(|ui| {
                 if busy {
                     ui.spinner();
-                    ui.label(RichText::new("Talking to YouTube…").color(TEXT_DIM));
+                    ui.label(RichText::new("Talking to YouTube…").color(TEXT_DIM()));
                 } else if u.client_id.trim().is_empty() || u.client_secret.trim().is_empty() {
                     hint(ui, "To make the YouTube page, set up your Google sign-in first (Record & stream › Upload, \"Setting up your Google sign-in\").");
                 } else if self.google.is_some() {
                     ui.spinner();
-                    ui.label(RichText::new("Finish signing in in your browser…").color(TEXT_DIM));
+                    ui.label(RichText::new("Finish signing in in your browser…").color(TEXT_DIM()));
                 } else if !u.signed_in() || !has("live") {
                     if ui.button("Allow Cutaway to schedule YouTube streams").on_hover_text("Signs in with Google again, asking to manage your YouTube live streams").clicked() {
                         allow = true;

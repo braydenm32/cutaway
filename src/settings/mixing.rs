@@ -217,7 +217,7 @@ impl SettingsUi {
     fn levels(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         if self.draft.audio.is_empty() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("No microphones or other inputs yet.").color(TEXT_DIM));
+                ui.label(RichText::new("No microphones or other inputs yet.").color(TEXT_DIM()));
                 if ui.link("Add one in Sound › Inputs").clicked() {
                     self.pending = Some(SettingsAction::Go("sound/inputs/inputs"));
                 }
@@ -239,13 +239,13 @@ impl SettingsUi {
                 match input_level(&self.original, &info.input_meters, a.uid) {
                     Some(db) => paint_level(ui, rect, db),
                     None => {
-                        ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, if running_input(&self.original, a.uid).is_some() { "not open" } else { "Apply (below) to hear it" }, egui::FontId::proportional(TEXT_SMALL), TEXT_DIM);
+                        ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, if running_input(&self.original, a.uid).is_some() { "not open" } else { "Apply (below) to hear it" }, egui::FontId::proportional(TEXT_SMALL), TEXT_DIM());
                     }
                 }
                 gain_slider(ui, &mut a.gain_db);
                 let on = a.in_program;
-                let b = egui::Button::new(RichText::new(if on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if on { Color32::BLACK } else { Color32::WHITE }))
-                    .fill(if on { GREEN } else { OFF })
+                let b = egui::Button::new(RichText::new(if on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if on { Color32::BLACK } else { TEXT_STRONG() }))
+                    .fill(if on { GREEN() } else { OFF() })
                     .min_size(vec2(48.0, 22.0));
                 if ui.add(b).on_hover_text(if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" }).clicked() {
                     a.in_program = !on;
@@ -347,7 +347,7 @@ impl SettingsUi {
             let mut remove = None;
             for i in 0..n_out {
                 let o = &mut self.draft.mix.outputs[i];
-                egui::Frame::new().fill(RAISED).corner_radius(4.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                egui::Frame::new().fill(RAISED()).corner_radius(4.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                     egui::Grid::new(("out", i)).num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                         label(ui, "Name");
                         ui.horizontal(|ui| {

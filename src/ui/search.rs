@@ -460,9 +460,9 @@ impl App {
     /// The magnifier in the top bar.
     pub(super) fn search_button(&mut self, ui: &mut egui::Ui) {
         let (rect, r) = ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::click());
-        let color = if r.hovered() || self.search.open { Color32::WHITE } else { TEXT_DIM };
+        let color = if r.hovered() || self.search.open { TEXT_STRONG() } else { TEXT_DIM() };
         if r.hovered() || self.search.open {
-            ui.painter().rect_filled(rect, 4.0, RAISED);
+            ui.painter().rect_filled(rect, 4.0, RAISED());
         }
         // Drawn, not a font glyph, so it's the same on every computer.
         let c = rect.center() - vec2(2.0, 2.0);
@@ -484,7 +484,7 @@ impl App {
         let width = (screen.width() - 32.0).min(600.0);
         let list_h = (screen.height() - super::shell::TOP_BAR - 150.0).clamp(120.0, 420.0);
         let area = egui::Modal::default_area(egui::Id::unique("search")).anchor(Align2::CENTER_TOP, vec2(0.0, super::shell::TOP_BAR + 6.0));
-        let frame = egui::Frame::popup(&ctx.global_style()).fill(PANEL).inner_margin(egui::Margin::same(12));
+        let frame = egui::Frame::popup(&ctx.global_style()).fill(PANEL()).inner_margin(egui::Margin::same(12));
         let mut chosen: Option<Hit> = None;
         let r = egui::Modal::new(egui::Id::unique("search")).area(area).frame(frame).backdrop_color(Color32::from_black_alpha(90)).show(ctx, |ui| {
             ui.set_width(width);
@@ -504,9 +504,9 @@ impl App {
             let hits = self.search.hits.clone();
             ui.add_space(6.0);
             if self.search.query.trim().is_empty() {
-                ui.label(RichText::new("Any setting by its name or what it does, any page, and the Show screen's buttons: try \"fade to black\", \"stream key\", \"headphones\" or \"12-hour\".").color(TEXT_DIM));
+                ui.label(RichText::new("Any setting by its name or what it does, any page, and the Show screen's buttons: try \"fade to black\", \"stream key\", \"headphones\" or \"12-hour\".").color(TEXT_DIM()));
             } else if hits.is_empty() {
-                ui.label(RichText::new(format!("Nothing found for \"{}\".", self.search.query.trim())).color(TEXT_DIM));
+                ui.label(RichText::new(format!("Nothing found for \"{}\".", self.search.query.trim())).color(TEXT_DIM()));
             } else {
                 if down {
                     self.search.sel = (self.search.sel + 1).min(hits.len() - 1);
@@ -519,8 +519,9 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     for (i, h) in hits.iter().enumerate() {
                         let mut job = egui::text::LayoutJob::default();
-                        job.append(&h.title, 0.0, egui::TextFormat::simple(FontId::proportional(TEXT_STATE), Color32::WHITE));
-                        job.append(&format!("   {}", h.place), 0.0, egui::TextFormat::simple(FontId::proportional(TEXT_BODY), TEXT_DIM));
+                        let picked = i == self.search.sel;
+                        job.append(&h.title, 0.0, egui::TextFormat::simple(FontId::proportional(TEXT_STATE), if picked { ON_SELECTION() } else { TEXT_STRONG() }));
+                        job.append(&format!("   {}", h.place), 0.0, egui::TextFormat::simple(FontId::proportional(TEXT_BODY), if picked { ON_SELECTION_DIM() } else { TEXT_DIM() }));
                         job.wrap.max_rows = 1;
                         job.wrap.break_anywhere = true;
                         job.wrap.max_width = width - 20.0;
@@ -541,7 +542,7 @@ impl App {
             ui.add_space(6.0);
             let key = self.key_label_or(Builtin::Search, "");
             let close = if key.is_empty() { "Esc to close".to_string() } else { format!("Esc or {key} to close") };
-            ui.label(RichText::new(format!("↑ ↓ to choose · Enter to go there · {close}. Going to a button never presses it.")).size(TEXT_SMALL).color(TEXT_DIM));
+            ui.label(RichText::new(format!("↑ ↓ to choose · Enter to go there · {close}. Going to a button never presses it.")).size(TEXT_SMALL).color(TEXT_DIM()));
         });
         if let Some(h) = chosen {
             self.search.open = false;

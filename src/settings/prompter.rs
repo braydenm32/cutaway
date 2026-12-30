@@ -57,7 +57,7 @@ impl SettingsUi {
             let url = format!("http://{ip}:{}/prompter", self.draft.remote.port);
             ui.horizontal_wrapped(|ui| {
                 ui.label("On a tablet or phone on the same Wi-Fi, open");
-                ui.label(RichText::new(&url).monospace().color(ACCENT));
+                ui.label(RichText::new(&url).monospace().color(ACCENT()));
                 if ui.small_button("Copy").clicked() {
                     ui.ctx().copy_text(url.clone());
                 }

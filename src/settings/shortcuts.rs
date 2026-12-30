@@ -67,7 +67,7 @@ impl SettingsUi {
         let map = Keymap::new(&self.draft.keys);
         // Problems with a key show on its row too (below); all of them here.
         for p in &map.problems {
-            ui.label(RichText::new(format!("⚠ {p}")).color(AMBER));
+            ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
         }
 
         subtitle(ui, "Built in");
@@ -79,10 +79,10 @@ impl SettingsUi {
                 ui.vertical(|ui| {
                     ui.label(b.describe());
                     for c in &taken {
-                        ui.label(RichText::new(format!("⚠ {} is taken by your own shortcut below, so it doesn't do this", c.label())).color(AMBER).size(TEXT_BODY));
+                        ui.label(RichText::new(format!("⚠ {} is taken by your own shortcut below, so it doesn't do this", c.label())).color(AMBER()).size(TEXT_BODY));
                     }
                     for p in map.problems.iter().filter(|p| p.contains(b.describe()) || p.contains(&b.describe().to_lowercase())) {
-                        ui.label(RichText::new(format!("⚠ {p}")).color(AMBER).size(TEXT_BODY));
+                        ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()).size(TEXT_BODY));
                     }
                 });
                 let keys = builtin_keys(&self.draft.keys, b);
@@ -93,7 +93,7 @@ impl SettingsUi {
                 };
                 let waiting = self.key_capture == Some(KeyCapture::Builtin(b));
                 let text = if waiting { "press a key…".to_string() } else { shown };
-                let rich = if keys.is_empty() && !waiting { RichText::new(text).monospace().color(TEXT_DIM) } else { RichText::new(text).monospace().strong() };
+                let rich = if keys.is_empty() && !waiting { RichText::new(text).monospace().color(TEXT_DIM()) } else { RichText::new(text).monospace().strong() };
                 ui.horizontal(|ui| {
                     let r = ui.add(egui::Button::new(rich).selected(waiting).min_size(vec2(110.0, 0.0))).on_hover_text("Click, then press the key (with ⌘/Ctrl, Shift or Alt if you like). Esc to give up.");
                     if r.clicked() {
@@ -155,10 +155,10 @@ impl SettingsUi {
                     ui.label("");
                     ui.vertical(|ui| {
                         for p in mine {
-                            ui.label(RichText::new(format!("⚠ {p}")).color(AMBER).size(TEXT_BODY));
+                            ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()).size(TEXT_BODY));
                         }
                         for b in taking {
-                            ui.label(RichText::new(format!("Replaces the built-in \"{}\" on this key", b.to_lowercase())).color(TEXT_DIM).size(TEXT_BODY));
+                            ui.label(RichText::new(format!("Replaces the built-in \"{}\" on this key", b.to_lowercase())).color(TEXT_DIM()).size(TEXT_BODY));
                         }
                     });
                     ui.end_row();

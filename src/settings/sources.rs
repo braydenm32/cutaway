@@ -351,7 +351,7 @@ impl SettingsUi {
                 if !first {
                     ui.add_space(4.0);
                 }
-                ui.label(RichText::new(text).size(TEXT_BODY).color(TEXT_DIM));
+                ui.label(RichText::new(text).size(TEXT_BODY).color(TEXT_DIM()));
             };
             group(ui, true, "Cameras and screens");
             let free = self.video.iter().any(|d| !self.draft.sources.iter().any(|s| devices::chosen(&s.device, &s.device_id, &self.video).is_some_and(|u| u.id == d.id)));
@@ -433,9 +433,9 @@ impl SettingsUi {
             let sel = self.draft.sources.get(self.sel_source).map(|s| s.name.clone()).unwrap_or_default();
             let cuts = self.draft.sources.iter().filter(|c| c.virtual_ptz_of().is_some_and(|f| f.trim().eq_ignore_ascii_case(sel.trim()))).count();
             ui.menu_button("Split into close-ups…", |ui| {
-                ui.label(RichText::new("Close-ups of the people in it, each its own source").color(TEXT_DIM).size(TEXT_BODY));
+                ui.label(RichText::new("Close-ups of the people in it, each its own source").color(TEXT_DIM()).size(TEXT_BODY));
                 if cuts > 0 {
-                    ui.label(RichText::new(format!("It has {cuts} close-ups already: these replace them.")).color(TEXT_DIM).size(TEXT_BODY));
+                    ui.label(RichText::new(format!("It has {cuts} close-ups already: these replace them.")).color(TEXT_DIM()).size(TEXT_BODY));
                 }
                 for n in [2, 3] {
                     if ui.button(split_text(cuts > 0, n)).clicked() {
@@ -606,26 +606,26 @@ impl SettingsUi {
         let mut add = None;
         let mut set_up_ptz = false;
         let mut hide = false;
-        egui::Frame::new().fill(RAISED).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+        egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width().min(760.0));
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Which one do I want?").strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new(RichText::new("✕").color(TEXT_DIM)).frame(false)).on_hover_text("Hide this. \"Which one?\" below brings it back").clicked() {
+                    if ui.add(egui::Button::new(RichText::new("✕").color(TEXT_DIM())).frame(false)).on_hover_text("Hide this. \"Which one?\" below brings it back").clicked() {
                         hide = true;
                     }
                 });
             });
             ui.add_space(2.0);
             // (Buttons that show as buttons on the card's own grey.)
-            ui.visuals_mut().widgets.inactive.weak_bg_fill = LINE;
+            ui.visuals_mut().widgets.inactive.weak_bg_fill = LINE();
             egui::Grid::new("which_closeup").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
                 ui.add_enabled_ui(has_wide, |ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     ui.menu_button("Split into close-ups…", |ui| {
-                        ui.label(RichText::new(format!("From {from_name} (change it under From, below)")).color(TEXT_DIM).size(TEXT_BODY));
+                        ui.label(RichText::new(format!("From {from_name} (change it under From, below)")).color(TEXT_DIM()).size(TEXT_BODY));
                         if aimed > 0 {
-                            ui.label(RichText::new(format!("It has {aimed} close-ups already: these replace them.")).color(TEXT_DIM).size(TEXT_BODY));
+                            ui.label(RichText::new(format!("It has {aimed} close-ups already: these replace them.")).color(TEXT_DIM()).size(TEXT_BODY));
                         }
                         for n in [2, 3] {
                             if ui.button(split_text(aimed > 0, n)).clicked() {
@@ -683,15 +683,15 @@ impl SettingsUi {
         let wides = self.closeup_wides();
         let help_hidden = self.original.ui.hide_closeup_help;
         let mut show_help = false;
-        egui::Frame::new().fill(RAISED).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+        egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width().min(760.0));
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Two or three people in one camera? Give each a close-up of their own").strong());
-                if help_hidden && ui.add(egui::Button::new(RichText::new("Which one?").size(TEXT_SMALL).color(ACCENT)).frame(false)).on_hover_text("The kinds of close-up and PTZ camera, and when to use each").clicked() {
+                if help_hidden && ui.add(egui::Button::new(RichText::new("Which one?").size(TEXT_SMALL).color(ACCENT())).frame(false)).on_hover_text("The kinds of close-up and PTZ camera, and when to use each").clicked() {
                     show_help = true;
                 }
             });
-            ui.label(RichText::new("1. Pick the camera and how many people.  2. Drag each box on its picture onto a person.  3. Apply: the close-ups start, with a scene of them side by side.").color(TEXT_DIM).size(TEXT_BODY));
+            ui.label(RichText::new("1. Pick the camera and how many people.  2. Drag each box on its picture onto a person.  3. Apply: the close-ups start, with a scene of them side by side.").color(TEXT_DIM()).size(TEXT_BODY));
             ui.add_space(4.0);
             if wides.is_empty() {
                 hint(ui, "Add a camera in All sources first.");
@@ -715,7 +715,7 @@ impl SettingsUi {
                     } else {
                         (format!("＋ {n} close-ups"), format!("{n} close-ups you aim, one box per person to drag into place"))
                     };
-                    let b = egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT.gamma_multiply(0.55));
+                    let b = egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT_FILL());
                     if ui.add(b).on_hover_text(tip).clicked() {
                         self.split_source(from, n);
                     }
@@ -732,7 +732,7 @@ impl SettingsUi {
         self.source_picture(ui, info);
         if let Some((size, detail)) = self.draft.sources.get(self.sel_source).and_then(|s| s.oversized(&self.draft.sources)) {
             let name = self.draft.sources[self.sel_source].name.clone();
-            ui.add(egui::Label::new(RichText::new(format!("⚠ {}.", crate::config::oversized_note(&name, size, detail))).color(AMBER)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("⚠ {}.", crate::config::oversized_note(&name, size, detail))).color(AMBER())).wrap());
         }
         let applied: Vec<String> = self.original.sources.iter().map(|s| s.device.trim().to_string()).collect();
         let mut guests_on = false;
@@ -785,15 +785,15 @@ impl SettingsUi {
             label(ui, "Name");
             if running {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&src.name).color(Color32::WHITE));
+                    ui.label(RichText::new(&src.name).color(TEXT_STRONG()));
                     let who = match (src.person.trim(), src.role.trim()) {
                         ("", _) if src.guest_id().is_some() => "the name the guest types".to_string(),
                         ("", _) => "nobody named".to_string(),
                         (p, "") => p.to_string(),
                         (p, r) => format!("{p}, {r}"),
                     };
-                    ui.label(RichText::new(format!("· {who}")).color(TEXT_DIM));
-                    if ui.add(egui::Button::new(RichText::new("Rename or name people ›").size(TEXT_SMALL).color(ACCENT)).frame(false)).on_hover_text("Names are changed in one place: Sources › People & names").clicked() {
+                    ui.label(RichText::new(format!("· {who}")).color(TEXT_DIM()));
+                    if ui.add(egui::Button::new(RichText::new("Rename or name people ›").size(TEXT_SMALL).color(ACCENT())).frame(false)).on_hover_text("Names are changed in one place: Sources › People & names").clicked() {
                         go_people = true;
                     }
                 });
@@ -803,7 +803,7 @@ impl SettingsUi {
             ui.end_row();
             if let Some(note) = &rename_note {
                 ui.label("");
-                ui.label(RichText::new(format!("⚠ {note}")).color(AMBER));
+                ui.label(RichText::new(format!("⚠ {note}")).color(AMBER()));
                 ui.end_row();
             }
 
@@ -815,7 +815,7 @@ impl SettingsUi {
                     if g > 0 {
                         ui.add_space(4.0);
                     }
-                    ui.label(RichText::new(*group).size(TEXT_BODY).color(TEXT_DIM));
+                    ui.label(RichText::new(*group).size(TEXT_BODY).color(TEXT_DIM()));
                     for &k in kinds.iter() {
                         let (on, text) = if k.is_network_feed() { (kind.is_network_feed(), "Network feed (SRT or RTMP)") } else { (k == kind, k.label()) };
                         let resp = ui.selectable_label(on, text);
@@ -922,7 +922,7 @@ impl SettingsUi {
                     if let Some(NetSpec::SrtListen { passphrase: Some(p), .. }) = netsrc::parse_spec(&src.device) {
                         if let Err(e) = crate::net::srt::check_passphrase(&p) {
                             ui.label("");
-                            ui.label(RichText::new(format!("⚠ {e}")).color(AMBER));
+                            ui.label(RichText::new(format!("⚠ {e}")).color(AMBER()));
                             ui.end_row();
                         }
                     }
@@ -968,13 +968,13 @@ impl SettingsUi {
                                     }
                                 }
                                 Some(Ok(_)) => {
-                                    ui.label(RichText::new("No NDI sources found on the network").color(TEXT_DIM));
+                                    ui.label(RichText::new("No NDI sources found on the network").color(TEXT_DIM()));
                                 }
                                 Some(Err(e)) => {
-                                    ui.label(RichText::new(e).color(AMBER));
+                                    ui.label(RichText::new(e).color(AMBER()));
                                 }
                                 None => {
-                                    ui.label(RichText::new("Press Find to look for sources").color(TEXT_DIM));
+                                    ui.label(RichText::new("Press Find to look for sources").color(TEXT_DIM()));
                                 }
                             }
                         });
@@ -991,7 +991,7 @@ impl SettingsUi {
                     label(ui, "Close-up of");
                     egui::ComboBox::from_id_salt("frame_from").selected_text(if from.is_empty() { "choose…" } else { &from }).width(240.0).show_ui(ui, |ui| {
                         if wides.is_empty() {
-                            ui.label(RichText::new("Add the wide camera first").color(TEXT_DIM));
+                            ui.label(RichText::new("Add the wide camera first").color(TEXT_DIM()));
                         }
                         for (name, _) in &wides {
                             if ui.selectable_label(name.eq_ignore_ascii_case(&from), name).clicked() {
@@ -1010,7 +1010,7 @@ impl SettingsUi {
                     label(ui, "Close-up of");
                     egui::ComboBox::from_id_salt("vptz_from").selected_text(if from.is_empty() { "choose…" } else { &from }).width(240.0).show_ui(ui, |ui| {
                         if wides.is_empty() {
-                            ui.label(RichText::new("Add the wide camera first").color(TEXT_DIM));
+                            ui.label(RichText::new("Add the wide camera first").color(TEXT_DIM()));
                         }
                         for (name, _) in &wides {
                             if ui.selectable_label(name.eq_ignore_ascii_case(&from), name).clicked() {
@@ -1089,7 +1089,7 @@ impl SettingsUi {
                                 .on_hover_text(format!("Lighter: no file of its own. The editor timelines use {wide}'s file, zoomed in to the same shot, so you can reframe it there"));
                         });
                         if src.save_as_crop && !wide_recorded {
-                            ui.label(RichText::new("⚠").color(AMBER)).on_hover_text(format!("{wide} isn't recorded, so this gets its own file"));
+                            ui.label(RichText::new("⚠").color(AMBER())).on_hover_text(format!("{wide} isn't recorded, so this gets its own file"));
                         }
                     }
                 });
@@ -1112,7 +1112,7 @@ impl SettingsUi {
                 if let Some(d) = crate::devices::find_camera(&src.device, &src.device_id, &claimed, &self.video).ok().filter(|_| !src.device.trim().is_empty()) {
                     hint(ui, &format!("Reports: {}", if d.summary.is_empty() { "no format details" } else { &d.summary }));
                 } else if !self.video.is_empty() {
-                    ui.label(RichText::new("⚠ This device isn't connected right now. It will connect by itself when plugged in.").color(AMBER));
+                    ui.label(RichText::new("⚠ This device isn't connected right now. It will connect by itself when plugged in.").color(AMBER()));
                 }
             }
             SourceKind::Screen => {
@@ -1129,7 +1129,7 @@ impl SettingsUi {
                     // Next, restart and the rest, as the tile and the `media` command do.
                     use crate::control::MediaCmd as M;
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Now").color(TEXT_DIM));
+                        ui.label(RichText::new("Now").color(TEXT_DIM()));
                         for (text, tip, cmd) in [("⏮", "Previous", M::Previous), ("⏯", "Play or pause", M::Toggle), ("⏭", "Next", M::Next), ("⇤", "From the beginning", M::Restart)] {
                             if ui.add(egui::Button::new(text).min_size(vec2(36.0, 28.0))).on_hover_text(tip).clicked() {
                                 media_cmd = Some(cmd);
@@ -1144,17 +1144,17 @@ impl SettingsUi {
             SourceKind::SrtListen | SourceKind::Rtmp => {
                 if let Some((srt, port)) = listen_port(&src.device).filter(|l| listeners.contains(l)) {
                     let what = if srt { "SRT" } else { "RTMP" };
-                    ui.label(RichText::new(format!("⚠ Another source already listens for {what} on port {port}, so this one can't start. Pick another port.")).color(AMBER));
+                    ui.label(RichText::new(format!("⚠ Another source already listens for {what} on port {port}, so this one can't start. Pick another port.")).color(AMBER()));
                 }
                 if let Some(spec) = netsrc::parse_spec(&src.device) {
                     ui.label(RichText::new("Send to:").strong());
-                    ui.label(RichText::new(netsrc::sender_address(&spec)).monospace().color(ACCENT));
+                    ui.label(RichText::new(netsrc::sender_address(&spec)).monospace().color(ACCENT()));
                 }
                 hint(ui, &format!("For OBS, a phone app (e.g. Larix), a hardware encoder or another computer: H.264 or HEVC with AAC sound. To hear it, add an audio input set to \"Sound from {}\".", src.name));
             }
             SourceKind::Framed => {
                 if let Some(p) = crate::platform::vision::problem() {
-                    ui.label(RichText::new(format!("⚠ Following people isn't available here: {p}. The whole picture is shown instead.")).color(AMBER));
+                    ui.label(RichText::new(format!("⚠ Following people isn't available here: {p}. The whole picture is shown instead.")).color(AMBER()));
                 }
                 let from = src.framed_from().unwrap_or("the wide camera");
                 hint(ui, &format!(
@@ -1190,7 +1190,7 @@ impl SettingsUi {
                         hint(ui, "A phone joins through the guest link, which is why Guests is switched on (Sources › Guests).");
                     } else {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("⚠ Guests is switched off (Sources › Guests), so a phone can't join.").color(AMBER));
+                            ui.label(RichText::new("⚠ Guests is switched off (Sources › Guests), so a phone can't join.").color(AMBER()));
                             if ui.small_button("Switch Guests on").clicked() {
                                 guests_on = true;
                             }
@@ -1430,7 +1430,7 @@ fn ptz_editor(ui: &mut egui::Ui, p: &mut crate::config::PtzConfig, is_virtual: b
     let mut remove = None;
     for (i, pr) in p.presets.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{}.", i + 1)).color(TEXT_DIM));
+            ui.label(RichText::new(format!("{}.", i + 1)).color(TEXT_DIM()));
             ui.add_sized([180.0, 22.0], egui::TextEdit::singleline(&mut pr.name));
             if is_virtual {
                 hint(ui, &format!("{:.0}% across, {:.0}% down, {:.1}×", pr.x * 100.0, pr.y * 100.0, pr.zoom));
@@ -1488,7 +1488,7 @@ fn media_editor(ui: &mut egui::Ui, m: &mut MediaConfig, uid: u64) {
     subtitle(ui, "Playlist");
     let mut remove = None;
     let mut swap = None;
-    egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
+    egui::Frame::new().fill(BG()).inner_margin(egui::Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
         ui.set_width(ui.available_width().min(520.0));
         if m.files.is_empty() {
             hint(ui, "Empty. Add MP4/MOV videos (H.264, HEVC or ProRes, with AAC sound) or PNG/JPEG images.");
@@ -1496,12 +1496,12 @@ fn media_editor(ui: &mut egui::Ui, m: &mut MediaConfig, uid: u64) {
         let n = m.files.len();
         for (i, f) in m.files.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{}.", i + 1)).color(TEXT_DIM));
+                ui.label(RichText::new(format!("{}.", i + 1)).color(TEXT_DIM()));
                 let name = f.file_name().unwrap_or_default().to_string_lossy().to_string();
                 let missing = !crate::util::exists_recent(f);
-                ui.label(RichText::new(&name).color(if missing { AMBER } else { Color32::WHITE })).on_hover_text(f.display().to_string());
+                ui.label(RichText::new(&name).color(if missing { AMBER() } else { TEXT_STRONG() })).on_hover_text(f.display().to_string());
                 if missing {
-                    ui.label(RichText::new("missing").color(AMBER).size(TEXT_BODY));
+                    ui.label(RichText::new("missing").color(AMBER()).size(TEXT_BODY));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| match row_buttons(ui, i, n, true) {
                     Some(RowEdit::Up) => swap = Some((i, i - 1)),
@@ -1711,7 +1711,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
                         hint(ui, what);
                     }
                     Err(e) => {
-                        ui.label(RichText::new(format!("⚠ {e}")).color(AMBER));
+                        ui.label(RichText::new(format!("⚠ {e}")).color(AMBER()));
                     }
                 }
             }
@@ -1754,7 +1754,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
                         });
                         if let Some(p) = &l.background_image {
                             if !crate::util::exists_recent(p) {
-                                ui.label(RichText::new("⚠ That file isn't there any more; the background is blurred instead.").color(AMBER));
+                                ui.label(RichText::new("⚠ That file isn't there any more; the background is blurred instead.").color(AMBER()));
                             }
                         }
                     }
@@ -1769,7 +1769,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
             ui.label("");
             match crate::platform::vision::problem() {
                 Some(p) => {
-                    ui.label(RichText::new(format!("⚠ Not available here: {p}.")).color(AMBER));
+                    ui.label(RichText::new(format!("⚠ Not available here: {p}.")).color(AMBER()));
                 }
                 None => {
                     if !cfg!(target_os = "macos") {

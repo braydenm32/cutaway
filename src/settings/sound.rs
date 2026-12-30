@@ -24,7 +24,7 @@ impl SettingsUi {
         title(ui, "Sound pads", "Jingles, stings, applause and music beds on buttons, F1–F12, the Stream Deck, MIDI pads and the remote.");
         if !self.draft.audio.iter().any(|a| a.is_pads()) {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("⚠ Pads play through a \"Sound pads\" audio input, which this show doesn't have yet.").color(AMBER));
+                ui.label(RichText::new("⚠ Pads play through a \"Sound pads\" audio input, which this show doesn't have yet.").color(AMBER()));
                 if ui.button("Add it").clicked() {
                     let mut a = pads_input();
                     a.name = unique(self.draft.audio.iter().map(|a| a.name.clone()).collect(), "Sound pads");
@@ -65,7 +65,7 @@ impl SettingsUi {
                 ui.horizontal(|ui| {
                     let shown = p.file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "choose a file".into());
                     let missing = !p.file.as_os_str().is_empty() && !crate::util::exists_recent(&p.file);
-                    ui.add(egui::Label::new(RichText::new(shown).color(if missing { AMBER } else { Color32::WHITE })).truncate()).on_hover_text(if missing { format!("⚠ {} is missing", p.file.display()) } else { p.file.display().to_string() });
+                    ui.add(egui::Label::new(RichText::new(shown).color(if missing { AMBER() } else { TEXT_STRONG() })).truncate()).on_hover_text(if missing { format!("⚠ {} is missing", p.file.display()) } else { p.file.display().to_string() });
                     let key = format!("pad-{i}-{}", p.name);
                     if let Some(f) = super::picks::take_one(&key) {
                         p.file = f;
@@ -140,9 +140,9 @@ impl SettingsUi {
             if st.busy {
                 ui.spinner();
             } else if let Some(p) = &st.problem {
-                ui.label(RichText::new(format!("⚠ {p}")).color(AMBER));
+                ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
             } else if self.syrin_tested {
-                ui.label(RichText::new("✓ Connected").color(GREEN));
+                ui.label(RichText::new("✓ Connected").color(GREEN()));
             }
         });
 
@@ -177,7 +177,7 @@ impl SettingsUi {
             }
         });
         if let Some(p) = &now.problem {
-            ui.label(RichText::new(format!("⚠ {p}")).color(AMBER));
+            ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
         }
 
         ui.add_space(14.0);
@@ -199,8 +199,8 @@ impl SettingsUi {
                     (SyrinKind::Mood, false) => ("▶", "Play this mood now"),
                     (_, false) => ("▶", "Play this sound now"),
                 };
-                let fill = if playing { Color32::from_rgb(150, 110, 220) } else { RAISED };
-                if ui.add(egui::Button::new(RichText::new(text).color(if playing { Color32::BLACK } else { Color32::WHITE })).fill(fill).min_size(vec2(32.0, 22.0))).on_hover_text(tip).clicked() {
+                let fill = if playing { Color32::from_rgb(150, 110, 220) } else { RAISED() };
+                if ui.add(egui::Button::new(RichText::new(text).color(if playing { Color32::BLACK } else { TEXT_STRONG() })).fill(fill).min_size(vec2(32.0, 22.0))).on_hover_text(tip).clicked() {
                     run = Some(match (b.kind, playing) {
                         (SyrinKind::StopAll, _) => SyrinCmd::StopAll,
                         (k, true) => SyrinCmd::Stop(k, b.id),
@@ -214,7 +214,7 @@ impl SettingsUi {
                     SyrinKind::Element => format!("sound {}", b.id),
                     SyrinKind::StopAll => "stop everything".into(),
                 };
-                ui.label(RichText::new(if b.soundset.is_empty() { what } else { format!("{what} · {}", b.soundset) }).color(TEXT_DIM));
+                ui.label(RichText::new(if b.soundset.is_empty() { what } else { format!("{what} · {}", b.soundset) }).color(TEXT_DIM()));
                 match row_buttons(ui, i, n, true) {
                     Some(RowEdit::Up) => swap = Some((i, i - 1)),
                     Some(RowEdit::Down) => swap = Some((i, i + 1)),
@@ -266,7 +266,7 @@ impl SettingsUi {
         match &st.soundsets {
             None => {}
             Some(Err(e)) => {
-                ui.label(RichText::new(format!("⚠ {e}")).color(AMBER));
+                ui.label(RichText::new(format!("⚠ {e}")).color(AMBER()));
             }
             Some(Ok(sets)) => {
                 ui.horizontal(|ui| {
@@ -291,7 +291,7 @@ impl SettingsUi {
                 };
                 match items {
                     Err(e) => {
-                        ui.label(RichText::new(format!("⚠ {e}")).color(AMBER));
+                        ui.label(RichText::new(format!("⚠ {e}")).color(AMBER()));
                     }
                     Ok(items) => {
                         let have: Vec<(SyrinKind, u64)> = self.draft.syrinscape.buttons.iter().map(|b| (b.kind, b.id)).collect();
@@ -299,7 +299,7 @@ impl SettingsUi {
                             egui::Grid::new("items").num_columns(3).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
                                 for it in items {
                                     let kind = if it.kind == SyrinKind::Mood { "mood".to_string() } else if it.what.is_empty() { "sound".to_string() } else { it.what.clone() };
-                                    ui.label(RichText::new(kind).color(TEXT_DIM).size(TEXT_BODY));
+                                    ui.label(RichText::new(kind).color(TEXT_DIM()).size(TEXT_BODY));
                                     ui.label(&it.name);
                                     let added = have.contains(&(it.kind, it.id));
                                     if ui.add_enabled(!added, egui::Button::new(if added { "added" } else { "＋ Add" }).small()).clicked() {

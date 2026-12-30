@@ -1,0 +1,384 @@
+//! Cutaway's colours and text sizes.
+//!
+//! The colours belong to the look that's chosen (More › App › General ›
+//! Appearance): today's dark, light, or charcoal grey. Each colour is a function
+//! (`BG()`, `ACCENT()`, …) that reads the chosen look's palette, so nothing
+//! that draws needs to know which look is on. They keep their capital-letter
+//! names from when they were constants.
+//!
+//! The same in every look: red is on air and recording, green is preview,
+//! amber is something to check, and pictures and meters sit on black. Text
+//! drawn over a picture or a coloured fill stays white; text on a panel is
+//! `TEXT_STRONG()`.
+#![allow(non_snake_case)]
+use eframe::egui::Color32;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+macro_rules! palette {
+    ($($(#[$doc:meta])* $field:ident $name:ident),* $(,)?) => {
+        /// One look's colours.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct Palette {
+            /// Dark looks start from egui's dark widgets, light from its light ones.
+            pub dark: bool,
+            $($(#[$doc])* pub $field: Color32,)*
+        }
+        $($(#[$doc])* pub fn $name() -> Color32 { palette().$field })*
+    };
+}
+
+palette! {
+    /// The page behind everything (and the darkest surface in a dark look).
+    bg BG,
+    /// Bars, the rail, the column, windows and pop-ups.
+    panel PANEL,
+    /// Buttons, cards, scene buttons, a camera's name bar.
+    raised RAISED,
+    /// Dividers and outlines.
+    line LINE,
+    /// Ordinary text on a panel (egui's labels).
+    text TEXT,
+    /// Text that matters on a panel: names, values, headings. White in the
+    /// dark looks. Not for text over a picture or a coloured fill (white).
+    text_strong TEXT_STRONG,
+    /// A form's field names in Settings.
+    text_label TEXT_LABEL,
+    text_dim TEXT_DIM,
+    /// A box you type in: set apart from the page (BG) and panels (PANEL)
+    /// so an empty one doesn't look like a blank row.
+    field FIELD,
+    /// Grey example text in an empty box: readable on FIELD, plainly not
+    /// what's typed.
+    placeholder PLACEHOLDER,
+    /// A button under the pointer.
+    hover HOVER,
+    /// The chosen tab, list row or toggle; selected text.
+    selection SELECTION,
+    /// On air: the program, the scene and sources on it, tally. Red means
+    /// this and recording, nothing else that sits beside it (REC is a solid
+    /// red pill while recording and grey otherwise, LIVE has its own pink,
+    /// buttons like TAKE and FTB aren't red).
+    on_air ON_AIR,
+    /// A deep red: fills under white text, the program's outline when
+    /// nothing is recording.
+    on_air_dim ON_AIR_DIM,
+    /// Recording: the REC pill is solid this red while a take runs (and
+    /// grey, with a grey dot, when it isn't), as is the ● REC chip on the
+    /// program picture.
+    rec_live REC_LIVE,
+    /// A red recording dot.
+    rec_dot REC_DOT,
+    rec_edge REC_EDGE,
+    /// Pressed-and-held across the REC pill (to stop): a see-through dark.
+    rec_hold REC_HOLD,
+    /// Pressed-and-held across the other hold buttons (Fade to black, a mic
+    /// OFF, disconnecting a guest): see-through, not red.
+    hold_fill HOLD_FILL,
+    /// TAKE: the main switching action (CUT is a plain button).
+    take TAKE,
+    take_hover TAKE_HOVER,
+    neutral_hover NEUTRAL_HOVER,
+    /// An input that's off (not heard in the mixes).
+    off OFF,
+    /// Something to check: text, dots and outlines on a panel.
+    amber AMBER,
+    /// A soft amber fill, under TEXT_STRONG.
+    amber_dim AMBER_DIM,
+    /// Amber where it has to glow: a lit button's fill (under black text),
+    /// and marks on black (meters, pictures). AMBER in the dark looks.
+    amber_bright AMBER_BRIGHT,
+    /// Preview, fine, on: text, dots and outlines on a panel.
+    green GREEN,
+    /// A deep green fill, under white text (PREVIEW).
+    green_dim GREEN_DIM,
+    /// Green on black (meters, pictures) and under black text.
+    green_bright GREEN_BRIGHT,
+    accent ACCENT,
+    /// A filled accent button, under white text.
+    accent_fill ACCENT_FILL,
+    /// "On air" for streaming, so it reads differently from recording red.
+    live LIVE,
+    /// GOING LIVE pulses between these; the GO LIVE button's edge.
+    live_dim LIVE_DIM,
+    live_glow LIVE_GLOW,
+    live_edge LIVE_EDGE,
+    /// Text about going live ("Connecting to YouTube").
+    live_soft LIVE_SOFT,
+    /// Live, but a destination isn't.
+    live_trouble LIVE_TROUBLE,
+}
+
+/// A one-off shade: in the first dark look, the exact colour that spot has
+/// always had (`was`); in the other looks, the nearest of their own colours.
+pub fn legacy(was: Color32, now: Color32) -> Color32 {
+    if CURRENT.load(Ordering::Relaxed) == 0 { was } else { now }
+}
+/// Text on a selected row (the blue [`SELECTION`] fill): white in every look.
+pub fn ON_SELECTION() -> Color32 {
+    Color32::WHITE
+}
+/// The quieter second line on a selected row. The dark looks keep their
+/// usual dim grey; on the light look's brighter blue it's a soft white.
+pub fn ON_SELECTION_DIM() -> Color32 {
+    if palette().dark { TEXT_DIM() } else { Color32::from_white_alpha(215) }
+}
+/// Errors, failures, clipping and things that can't be undone (the same
+/// red as on air: never next to the on-air ones in a way that mixes them up).
+pub fn ERROR() -> Color32 {
+    ON_AIR()
+}
+pub fn ERROR_DIM() -> Color32 {
+    ON_AIR_DIM()
+}
+/// Second-line text on a camera's name bar while it's in preview (the bar
+/// is GREEN_DIM): the usual dim grey in the dark looks, near-white in light.
+pub fn DIM_ON_PREVIEW() -> Color32 {
+    if palette().dark {
+        TEXT_DIM()
+    } else {
+        Color32::from_white_alpha(220)
+    }
+}
+
+/// Dark: Cutaway's look since the start, cool blue-grey.
+pub const DARK: Palette = Palette {
+    dark: true,
+    bg: rgb(14, 16, 20),
+    panel: rgb(22, 25, 31),
+    raised: rgb(34, 38, 46),
+    line: rgb(52, 57, 68),
+    text: rgb(140, 140, 140),
+    text_strong: Color32::WHITE,
+    text_label: rgb(200, 205, 214),
+    text_dim: rgb(140, 147, 160),
+    field: rgb(27, 31, 39),
+    placeholder: rgb(118, 124, 136),
+    hover: rgb(48, 54, 66),
+    selection: rgb(40, 90, 160),
+    on_air: rgb(232, 52, 64),
+    on_air_dim: rgb(120, 30, 38),
+    rec_live: rgb(204, 38, 48),
+    rec_dot: rgb(255, 64, 64),
+    rec_edge: rgb(255, 110, 110),
+    rec_hold: Color32::from_rgba_premultiplied(0, 0, 0, 110),
+    hold_fill: Color32::from_rgba_premultiplied(70, 70, 70, 70),
+    take: rgb(52, 112, 204),
+    take_hover: rgb(76, 136, 228),
+    neutral_hover: rgb(60, 66, 80),
+    off: rgb(58, 62, 74),
+    amber: rgb(245, 166, 35),
+    amber_dim: rgb(110, 72, 16),
+    amber_bright: rgb(245, 166, 35),
+    green: rgb(58, 196, 112),
+    green_dim: rgb(28, 96, 58),
+    green_bright: rgb(58, 196, 112),
+    accent: rgb(90, 160, 255),
+    // ACCENT at 55%, as the "＋ Make a name title" buttons always were.
+    accent_fill: Color32::from_rgba_premultiplied(50, 88, 140, 140),
+    live: rgb(214, 40, 120),
+    live_dim: rgb(60, 24, 44),
+    live_glow: rgb(150, 30, 90),
+    live_edge: rgb(110, 30, 70),
+    live_soft: rgb(230, 120, 170),
+    live_trouble: rgb(170, 90, 20),
+};
+
+/// Charcoal grey: plain grey with no colour of its own, like an edit suite,
+/// so pictures are judged against a neutral surround.
+pub const CHARCOAL: Palette = Palette {
+    bg: rgb(22, 22, 22),
+    panel: rgb(34, 34, 34),
+    raised: rgb(50, 50, 50),
+    line: rgb(74, 74, 74),
+    text: rgb(158, 158, 158),
+    text_label: rgb(208, 208, 208),
+    text_dim: rgb(150, 150, 150),
+    field: rgb(42, 42, 42),
+    placeholder: rgb(124, 124, 124),
+    hover: rgb(66, 66, 66),
+    selection: rgb(70, 92, 124),
+    neutral_hover: rgb(78, 78, 78),
+    off: rgb(72, 72, 72),
+    take: rgb(64, 114, 190),
+    take_hover: rgb(86, 136, 212),
+    accent: rgb(122, 170, 236),
+    accent_fill: Color32::from_rgba_premultiplied(67, 94, 130, 140),
+    ..DARK
+};
+
+/// Light: pale grey panels and white buttons, for bright rooms and daytime.
+pub const LIGHT: Palette = Palette {
+    dark: false,
+    bg: rgb(226, 229, 235),
+    panel: rgb(240, 242, 245),
+    raised: rgb(252, 252, 253),
+    line: rgb(192, 198, 209),
+    text: rgb(58, 64, 76),
+    text_strong: rgb(16, 19, 25),
+    text_label: rgb(58, 64, 76),
+    text_dim: rgb(98, 106, 120),
+    field: rgb(255, 255, 255),
+    placeholder: rgb(142, 149, 162),
+    hover: rgb(238, 242, 248),
+    selection: rgb(52, 116, 220),
+    on_air: rgb(220, 38, 52),
+    on_air_dim: rgb(176, 44, 54),
+    rec_live: rgb(204, 38, 48),
+    rec_dot: rgb(226, 40, 50),
+    rec_edge: rgb(240, 120, 126),
+    rec_hold: Color32::from_rgba_premultiplied(0, 0, 0, 110),
+    hold_fill: Color32::from_rgba_premultiplied(0, 0, 0, 40),
+    take: rgb(40, 104, 210),
+    take_hover: rgb(62, 126, 230),
+    neutral_hover: rgb(228, 233, 242),
+    off: rgb(186, 192, 203),
+    amber: rgb(178, 104, 0),
+    amber_dim: rgb(244, 214, 160),
+    amber_bright: rgb(245, 166, 35),
+    green: rgb(20, 148, 80),
+    green_dim: rgb(24, 122, 68),
+    green_bright: rgb(58, 196, 112),
+    accent: rgb(28, 104, 214),
+    accent_fill: rgb(28, 104, 214),
+    live: rgb(204, 30, 110),
+    live_dim: rgb(150, 40, 96),
+    live_glow: rgb(204, 30, 110),
+    live_edge: rgb(214, 110, 160),
+    live_soft: rgb(176, 40, 104),
+    live_trouble: rgb(170, 90, 20),
+};
+
+const ALL: [Palette; 3] = [DARK, LIGHT, CHARCOAL];
+static CURRENT: AtomicUsize = AtomicUsize::new(0);
+
+/// The chosen look's colours.
+pub fn palette() -> &'static Palette {
+    &ALL[CURRENT.load(Ordering::Relaxed).min(ALL.len() - 1)]
+}
+
+/// Which palette a look is: `Look::Match` goes by the computer's own
+/// light or dark appearance (dark when it doesn't say).
+pub fn palette_for(look: crate::config::Look, system_dark: Option<bool>) -> usize {
+    use crate::config::Look;
+    match look {
+        Look::Dark => 0,
+        Look::Light => 1,
+        Look::Charcoal => 2,
+        Look::Match => {
+            if system_dark == Some(false) {
+                1
+            } else {
+                0
+            }
+        }
+    }
+}
+
+/// Makes palette `index` the one the colours come from. True if it changed
+/// (the caller then restyles the window).
+pub fn choose(index: usize) -> bool {
+    CURRENT.swap(index.min(ALL.len() - 1), Ordering::Relaxed) != index.min(ALL.len() - 1)
+}
+
+/// Text sizes: every label in Cutaway is one of these five.
+/// Hints, tags and second lines.
+pub const TEXT_SMALL: f32 = 11.5;
+/// Buttons, lists and most labels.
+pub const TEXT_BODY: f32 = 13.0;
+/// What's going on now: the REC and LIVE pills, ON/OFF, loudness,
+/// levels, the scene and source names on the monitors.
+pub const TEXT_STATE: f32 = 14.0;
+/// A window's or card's heading.
+pub const TEXT_HEADING: f32 = 16.0;
+/// Big: clocks, "The engine couldn't start", the clap.
+pub const TEXT_TITLE: f32 = 22.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Look;
+
+    /// How strongly two colours stand apart (the WCAG contrast ratio: 1 is
+    /// none, 21 is black on white).
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        fn lum(c: Color32) -> f32 {
+            let f = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+        }
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn dark_is_the_look_cutaway_always_had() {
+        // The colours Cutaway had before it had looks (0.9.14). Changing one
+        // of these changes what everyone on the default sees.
+        let d = &DARK;
+        assert!(d.dark);
+        let was = [
+            (d.bg, (14, 16, 20)), (d.panel, (22, 25, 31)), (d.raised, (34, 38, 46)), (d.line, (52, 57, 68)),
+            (d.text_strong, (255, 255, 255)), (d.text_dim, (140, 147, 160)), (d.field, (27, 31, 39)), (d.placeholder, (118, 124, 136)),
+            (d.on_air, (232, 52, 64)), (d.on_air_dim, (120, 30, 38)), (d.rec_live, (204, 38, 48)), (d.rec_dot, (255, 64, 64)), (d.rec_edge, (255, 110, 110)),
+            (d.take, (52, 112, 204)), (d.take_hover, (76, 136, 228)), (d.neutral_hover, (60, 66, 80)), (d.off, (58, 62, 74)),
+            (d.amber, (245, 166, 35)), (d.amber_dim, (110, 72, 16)), (d.amber_bright, (245, 166, 35)),
+            (d.green, (58, 196, 112)), (d.green_dim, (28, 96, 58)), (d.green_bright, (58, 196, 112)), (d.accent, (90, 160, 255)),
+            (d.live, (214, 40, 120)), (d.live_dim, (60, 24, 44)), (d.live_glow, (150, 30, 90)), (d.live_edge, (110, 30, 70)), (d.live_soft, (230, 120, 170)), (d.live_trouble, (170, 90, 20)),
+        ];
+        for (i, (now, (r, g, b))) in was.into_iter().enumerate() {
+            assert_eq!(now, Color32::from_rgb(r, g, b), "colour {i} of the dark look changed");
+        }
+        assert_eq!(d.rec_hold, Color32::from_rgba_premultiplied(0, 0, 0, 110));
+        assert_eq!(d.hold_fill, Color32::from_rgba_premultiplied(70, 70, 70, 70));
+        assert_eq!(d.accent_fill, d.accent.gamma_multiply(0.55));
+    }
+
+    #[test]
+    fn every_look_can_be_read() {
+        for (name, p) in [("dark", &DARK), ("light", &LIGHT), ("charcoal", &CHARCOAL)] {
+            let check = |what: &str, a: Color32, b: Color32, least: f32| {
+                let c = contrast(a, b);
+                assert!(c >= least, "{name}: {what} has contrast {c:.2}, under {least}");
+            };
+            for (surface, s) in [("the page", p.bg), ("a panel", p.panel), ("a button", p.raised), ("a text box", p.field)] {
+                check(&format!("strong text on {surface}"), p.text_strong, s, 7.0);
+                check(&format!("text on {surface}"), p.text, s, 4.5);
+                check(&format!("form labels on {surface}"), p.text_label, s, 4.5);
+                check(&format!("dim text on {surface}"), p.text_dim, s, 4.0);
+                check(&format!("a link on {surface}"), p.accent, s, 3.5);
+                check(&format!("on-air red on {surface}"), p.on_air, s, 3.0);
+                check(&format!("green on {surface}"), p.green, s, 3.0);
+                check(&format!("amber on {surface}"), p.amber, s, 3.0);
+            }
+            // White text sits on these fills in every look.
+            for (fill, f) in [("the selection", p.selection), ("Take", p.take), ("on air", p.on_air), ("the on-air bar", p.on_air_dim), ("the preview bar", p.green_dim), ("the live pill", p.live_dim), ("the REC pill", p.rec_live)] {
+                check(&format!("white on {fill}"), Color32::WHITE, f, 3.0);
+            }
+            // Black text sits on the lit fills, and they show on black pictures.
+            for (fill, f) in [("lit amber", p.amber_bright), ("lit green", p.green_bright)] {
+                check(&format!("black on {fill}"), Color32::BLACK, f, 7.0);
+            }
+            check("strong text on the soft amber fill", p.text_strong, p.amber_dim, 4.5);
+            // A button stands off its panel by its fill or, in the light look, its outline.
+            check("a line on a panel", p.line, p.panel, 1.3);
+        }
+    }
+
+    #[test]
+    fn a_look_picks_its_colours() {
+        assert_eq!(palette_for(Look::Dark, Some(false)), 0);
+        assert!(!ALL[palette_for(Look::Light, Some(true))].dark);
+        assert!(ALL[palette_for(Look::Charcoal, Some(false))].dark);
+        assert_eq!(ALL[palette_for(Look::Charcoal, None)].bg, CHARCOAL.bg);
+        // Match my computer: light only when the computer says light.
+        assert!(!ALL[palette_for(Look::Match, Some(false))].dark);
+        assert_eq!(palette_for(Look::Match, Some(true)), 0);
+        assert_eq!(palette_for(Look::Match, None), 0);
+    }
+}

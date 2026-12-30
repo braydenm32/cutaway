@@ -18,7 +18,7 @@ impl SettingsUi {
             ui.end_row();
         });
         if !c.youtube.trim().is_empty() && crate::net::chat::youtube_video_id(&c.youtube).is_none() {
-            ui.label(RichText::new("⚠ That doesn't look like a YouTube video or stream address.").color(AMBER));
+            ui.label(RichText::new("⚠ That doesn't look like a YouTube video or stream address.").color(AMBER()));
         }
         ui.add_space(12.0);
         subtitle(ui, "On screen");

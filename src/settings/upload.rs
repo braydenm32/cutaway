@@ -61,13 +61,13 @@ impl SettingsUi {
             ui.horizontal(|ui| {
                 if signing_in {
                     ui.spinner();
-                    ui.label(RichText::new("Finish signing in in your browser…").color(TEXT_DIM));
+                    ui.label(RichText::new("Finish signing in in your browser…").color(TEXT_DIM()));
                     if ui.small_button("Cancel").clicked() {
                         cancel = true;
                     }
                 } else {
                     if u.signed_in() {
-                        ui.label(RichText::new(format!("✓ {}", if u.account.is_empty() { "signed in" } else { &u.account })).color(GREEN));
+                        ui.label(RichText::new(format!("✓ {}", if u.account.is_empty() { "signed in" } else { &u.account })).color(GREEN()));
                     }
                     let ready = !u.client_id.trim().is_empty() && !u.client_secret.trim().is_empty() && (u.youtube || u.drive);
                     let text = if u.signed_in() { "Sign in again" } else { "Sign in with Google" };
@@ -109,7 +109,7 @@ impl SettingsUi {
             }
         });
         if u.youtube && u.signed_in() && !granted("youtube") {
-            ui.label(RichText::new("⚠ Sign in again to allow YouTube.").color(AMBER));
+            ui.label(RichText::new("⚠ Sign in again to allow YouTube.").color(AMBER()));
         }
 
         ui.add_space(12.0);
@@ -131,7 +131,7 @@ impl SettingsUi {
             }
         });
         if u.drive && u.signed_in() && !granted("drive") {
-            ui.label(RichText::new("⚠ Sign in again to allow Google Drive.").color(AMBER));
+            ui.label(RichText::new("⚠ Sign in again to allow Google Drive.").color(AMBER()));
         }
 
         ui.add_space(12.0);
