@@ -971,6 +971,12 @@ impl GuestHub {
         later.filter(|f| f.file_name() == folder.file_name()).last().cloned()
     }
 
+    /// Whether another recording than `take` is being made now. (Its folder
+    /// can't be written to any more, then: they chose another one.)
+    fn another_records(inner: &mut Inner, take: &str) -> bool {
+        Self::recording(inner).is_some_and(|r| r.0 != take)
+    }
+
     /// Whether guests' own recordings, or parts of them, are in this
     /// recording's `folder`.
     pub fn has_backups_in(&self, folder: &std::path::Path) -> bool {
@@ -1003,9 +1009,13 @@ impl GuestHub {
                     }
                     // (None of it has come yet: all of it can go where the
                     // recording is now.)
-                    let folder = Self::moved_to(&mut inner, &folder).unwrap_or(folder);
+                    let moved = Self::moved_to(&mut inner, &folder);
+                    let elsewhere = moved.is_none() && Self::another_records(&mut inner, take);
+                    let folder = moved.unwrap_or(folder);
                     let dir = folder.join("Guests");
-                    std::fs::create_dir_all(&dir).map_err(|e| ("500 Error", format!("can't make {}: {e}", dir.display())))?;
+                    if let Err(e) = std::fs::create_dir_all(&dir) {
+                        return Err(if elsewhere { (GIVEN_UP.0, GIVEN_UP.1.into()) } else { ("500 Error", format!("can't make {}: {e}", dir.display())) });
+                    }
                     let base = crate::util::safe_file_name(&source);
                     let taken: Vec<std::path::PathBuf> = inner.backups.values().map(|b| b.path.clone()).collect();
                     let path = (1..)
@@ -1048,12 +1058,13 @@ impl GuestHub {
             // Not when the recording has left it: what's behind this piece
             // would never come.)
             let folder = path.parent().and_then(|g| g.parent()).unwrap_or(&path);
-            let gone = written.is_err() && Self::moved_to(&mut inner, folder).is_some();
+            let moved = written.is_err() && Self::moved_to(&mut inner, folder).is_some();
+            let gone = moved || (written.is_err() && Self::another_records(&mut inner, take));
             if gone && next == 0 {
                 // (Nothing of it was kept there: sent again, it starts in
-                // the other folder.)
+                // the other folder, if the recording moved to one.)
                 inner.backups.remove(&key);
-                return Err(("500 Error", "the recording has just moved to another folder".into()));
+                return Err(if moved { ("500 Error", "the recording has just moved to another folder".into()) } else { (GIVEN_UP.0, GIVEN_UP.1.into()) });
             }
             if let Some(b) = inner.backups.get_mut(&key) {
                 b.writing = false;
@@ -1066,7 +1077,11 @@ impl GuestHub {
                 drop(inner);
                 if given_up {
                     let file = path.file_name().unwrap_or_default().to_string_lossy();
-                    self.log(LogLevel::Warning, format!("{source}'s own recording ({file}) stops where the main recording drive did. It carries on in a new file on the backup drive"));
+                    self.log(LogLevel::Warning, if moved {
+                        format!("{source}'s own recording ({file}) stops where the main recording drive did. It carries on in a new file on the backup drive")
+                    } else {
+                        format!("{source}'s own recording ({file}) stops where its drive did")
+                    });
                 }
                 self.wake();
                 return Err((GIVEN_UP.0, GIVEN_UP.1.into()));
@@ -3164,7 +3179,31 @@ mod tests {
         // The backup drive goes too: there's nowhere further, so its pieces wait.
         std::fs::remove_dir_all(&backup).unwrap();
         std::fs::write(&backup, "in the way").unwrap();
-        assert_eq!(code(piece(&after, "four", 2, b"666")), "500");
+        for (part, seq) in [("four", 2), ("five", 0)] {
+            assert_eq!(code(piece(&after, part, seq, b"666")), "500");
+        }
+        // They record again, on another drive: what was meant for the old one
+        // is let go of, also a part that hadn't started, so that the new
+        // recording gets its own.
+        let elsewhere = root.join("other").join("Take 8");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        recording_to(&elsewhere);
+        for (part, seq) in [("four", 2), ("four", 3), ("five", 0)] {
+            assert_eq!(code(piece(&after, part, seq, b"666")), "410", "{part} {seq}");
+        }
+        // (Also when its folder is there, and only the file can't be made.)
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&backup).unwrap();
+            std::fs::create_dir_all(backup.join("Guests")).unwrap();
+            for n in 2..9 {
+                std::os::unix::fs::symlink(root.join("nowhere").join("x"), backup.join("Guests").join(format!("Guest_M_backup_{n}.webm"))).unwrap();
+            }
+            assert_eq!(code(piece(&after, "seven", 0, b"888")), "410");
+        }
+        assert_eq!(status.lock_ok().log.iter().filter(|l| l.text.ends_with("stops where its drive did")).count(), 1, "said once");
+        assert_eq!(code(piece(&token(), "six", 0, b"777")), "204");
+        assert_eq!(std::fs::read(elsewhere.join("Guests").join("Guest_M_backup.webm")).unwrap(), b"777");
 
         h.detach_engine();
         cfg.guests.enabled = false;

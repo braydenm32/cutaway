@@ -282,10 +282,32 @@ pub mod bad_encoder {
         pub ran: Vec<&'static str>,
         /// Called as one is let go of.
         pub dropped: Option<Arc<dyn Fn() + Send + Sync>>,
+        /// How it stops answering, without an error: the first one started
+        /// as the first says, and so on.
+        pub goes_silent: Vec<Silent>,
         /// How many have started.
         pub started: u32,
         /// The one running fails at its next picture.
         pub now: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Silent {
+        No,
+        /// After this many pictures it takes more, and gives nothing back.
+        Swallows(u32),
+        /// It never comes back from the picture after so many.
+        Hangs(u32),
+        /// It never starts.
+        AtTheStart,
+        /// It never finishes.
+        AtTheEnd,
+    }
+
+    fn never() -> ! {
+        loop {
+            std::thread::park();
+        }
     }
 
     impl Bad {
@@ -415,13 +437,17 @@ pub mod bad_encoder {
         Ok(())
     }
 
-    struct Video(Box<dyn VideoEncoder>, Option<(u32, bool)>, u32);
+    struct Video(Box<dyn VideoEncoder>, Option<(u32, bool)>, u32, Silent);
 
     pub(super) fn wrap(kbps: u32, backend: &str, enc: Box<dyn VideoEncoder>) -> Box<dyn VideoEncoder> {
         if with(kbps, |b| b.is(backend)) != Some(true) {
             return enc;
         }
-        Box::new(Video(enc, next_limit(kbps), kbps))
+        let silent = with(kbps, |b| if b.goes_silent.is_empty() { Silent::No } else { b.goes_silent.remove(0) }).unwrap();
+        if silent == Silent::AtTheStart {
+            never();
+        }
+        Box::new(Video(enc, next_limit(kbps), kbps, silent))
     }
 
     impl Video {
@@ -434,9 +460,18 @@ pub mod bad_encoder {
         fn encode(&mut self, frame: &VideoFrame, pts: Ns, force_keyframe: bool) -> Result<()> {
             anyhow::ensure!(with(self.2, |b| std::mem::take(&mut b.now)) != Some(true), "the driver was reset");
             count(&mut self.1)?;
+            match &mut self.3 {
+                Silent::Swallows(0) => return Ok(()),
+                Silent::Hangs(0) => never(),
+                Silent::Swallows(n) | Silent::Hangs(n) => *n -= 1,
+                _ => {}
+            }
             self.0.encode(frame, pts, force_keyframe)
         }
         fn finish(&mut self) -> Result<()> {
+            if self.3 == Silent::AtTheEnd {
+                never();
+            }
             self.0.finish()?;
             if let Some(w) = self.way() {
                 w.late.lock_ok().drain(..).for_each(|p| (w.out)(p));

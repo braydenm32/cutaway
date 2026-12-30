@@ -188,7 +188,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   the timelines. One you restart while recording carries on at once in a new
   file, which shows its last picture until it's back.
 - **If an encoder stops mid-recording** (the graphics card's encoder reports
-  an error, say), recording carries on by itself: that file ends there and plays up to that
+  an error, say, or gives nothing back for 10 seconds), recording carries on by itself: that file ends there and plays up to that
   moment, and the rest goes into a new one named for when it starts
   (`Program (from 00-12-03).mp4`). Usually nothing is missing between them. A
   message says so once, `Take.txt` lists the files and any gap, and the
@@ -223,16 +223,21 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   be written to. If a file's backup had stopped earlier, the message and the
   note say **most of the recording** instead of all of it, and name the files
   that go further on the main drive. Clips and guests' own recordings from
-  before the main drive stopped are only there: they have no backup copy. A
+  before the main drive stopped are only there: they have no backup copy.
+  Whatever a guest on a slow connection hadn't yet sent when the main drive
+  stopped is missing from that guest's own recording. A
   file that has left the main drive doesn't go back to it during that
   recording, even if you plug it in again. A file on a full drive that can't
   be repaired yet is kept, and repaired when you next open Cutaway with some
-  space there. Starting a recording still needs the main drive to be there,
+  space there. If the backup drive stopped answering too, Cutaway looks at its
+  copy when you next open it with that drive connected, and uses it if it's
+  the longer one. Starting a recording still needs the main drive to be there,
   and a main drive that hangs without giving an error can't be told from a
   slow one.
 - **A file that can't be saved on either drive** stops on its own while the
   others carry on. A message says which, and the status light stays amber
-  and names it until you stop. If nothing is being saved any more, the
+  and names it until you stop, or until it's recorded again in a new file (after
+  you restart that camera, say). If nothing is being saved any more, the
   recording stops and says so.
 - **Timecode:** every file is stamped with time-of-day timecode (and the WAVs
   with Broadcast WAV timestamps), so editors line them up automatically.
@@ -318,7 +323,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   done (the button says **then records**); press it again to call that off.
   Switching to another show calls it off too, and says so. If a slow drive has
   the only copy (the other one stopped), saving waits for it, and the top bar
-  says how many megabytes are still to go.
+  says how many megabytes are still to go. A drive that does nothing at all
+  for 5 minutes isn't waited for any longer: connect it and open Cutaway
+  again, and it finishes the recording.
 - **Recording saved:** once it's done, a card under the Record button says how
   long the recording is, how big (the files it recorded), how many markers it has
   (click them to see them in **Record & stream › Recordings**), and either ✓ All files

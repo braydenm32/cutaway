@@ -892,6 +892,7 @@ impl Engine {
                 last_frames: Vec::new(),
                 seen: 0,
                 silence: Default::default(),
+                space: Default::default(),
                 backup_space: Default::default(),
                 outputs: playing.clone(),
                 outputs_down: Default::default(),
@@ -3373,7 +3374,7 @@ mod tests {
         let report = e.status.lock_ok().last_take.clone().expect("a recording");
         assert_eq!(report.folder, backup, "{:?}", report.problems);
         assert_eq!(e.status.lock_ok().saved_takes.iter().map(|t| t.folder.clone()).collect::<Vec<_>>(), vec![backup.clone()], "the upload gets this copy, once");
-        assert!(report.problems[0].contains("complete recording is on the backup drive"), "{:?}", report.problems);
+        assert!(report.problems[0].contains("Everything that was recorded is on the backup drive"), "{:?}", report.problems);
         let seconds = |p: &std::path::Path| match p.extension().and_then(|e| e.to_str()) {
             Some("wav") => crate::media::wav::WavReader::open(p).map(|r| r.frames as f64 / r.rate as f64).unwrap_or(0.0),
             _ => crate::media::mp4::duration_secs(p).unwrap_or(0.0),
@@ -3696,7 +3697,7 @@ mod tests {
         e.wait_finalized();
         let report = e.status.lock_ok().last_take.clone().expect("a recording");
         assert_eq!(report.folder, backup, "{:?}", report.problems);
-        assert!(report.problems[0].contains("complete recording is on the backup drive"), "{:?}", report.problems);
+        assert!(report.problems[0].contains("Everything that was recorded is on the backup drive"), "{:?}", report.problems);
         let name = |p: &std::path::Path| p.file_name().unwrap().to_string_lossy().to_string();
         let program: Vec<PathBuf> = report.files.iter().map(|f| f.0.clone()).filter(|p| name(p).starts_with("Program")).collect();
         assert!(program.len() == 2 && report.files.iter().all(|f| f.0.starts_with(&backup) && f.1 > 0), "{:?}", report.files);

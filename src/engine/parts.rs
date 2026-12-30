@@ -21,7 +21,7 @@ use crate::media::mp4::Brand;
 use crate::media::{AudioConfig, Ns, VideoFrame, VideoPacket, NS_PER_SEC};
 use crate::util::LockExt;
 use anyhow::{anyhow, Result};
-use crossbeam_channel::{unbounded, Sender};
+use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,6 +54,11 @@ const SAME_AGAIN: u32 = 3;
 /// The pictures an encoder is still working on are kept so the next one can
 /// have them if it fails, up to this many. (More than any was seen to hold.)
 const KEPT: usize = 16;
+
+/// An encoder that takes pictures and gives nothing back for this long has
+/// failed: some drivers go silent without an error. (Three times as long to
+/// start, and to finish: Windows' own limit for that is 10 seconds.)
+const SILENT: Duration = Duration::from_secs(10);
 
 /// How long to wait for a broken encoder to be let go of: its driver may
 /// never answer.
@@ -308,6 +313,7 @@ impl TakeFiles {
         } else {
             self.made(pic, &path, at, p.size);
         }
+        self.opts.drives.file_starts(&label);
         let opts = FileOpts { starts_at: at, tc_seconds: self.opts.tc_seconds.map(|t| t + secs(at)), ..self.opts.clone() };
         let (tx, rx) = unbounded();
         let writer = recorder::spawn_mp4(path, self.brand, pic.fps, pic.audio.clone(), pic.tracks.clone(), rx, self.status.clone(), label.clone(), opts);
@@ -471,6 +477,12 @@ struct PartState {
     over: bool,
     /// The pictures its encoder has and hasn't handed over yet, by number.
     inside: BTreeMap<i64, VideoFrame>,
+    /// How many pictures came out of the encoder, how many it has taken since
+    /// the last one, over how long, and when it took the last.
+    came: u64,
+    waiting: usize,
+    quiet: Duration,
+    taken: Option<Instant>,
 }
 
 /// How a file stops getting pictures.
@@ -490,6 +502,7 @@ impl Part {
         if st.over {
             return;
         }
+        (st.came, st.waiting, st.quiet) = (st.came + 1, 0, Duration::ZERO);
         if let Some(c) = self.picture.clips.as_ref().filter(|_| !self.proxy) {
             c.push(&MuxMsg::Video(p.clone()));
         }
@@ -517,6 +530,23 @@ impl Part {
         }
     }
 
+    /// The encoder has taken a picture: an error once nothing has come out for
+    /// `limit`, though it has more than any keeps inside. (No picture counts
+    /// for more than a second: there may have been none to give it for a
+    /// while, or the computer slept.)
+    fn taken(&self, limit: Duration) -> Result<()> {
+        let mut st = self.st.lock_ok();
+        let now = Instant::now();
+        let since = st.taken.replace(now).map_or(Duration::ZERO, |t| now - t);
+        st.waiting += 1;
+        st.quiet += since.min(Duration::from_secs(1));
+        if st.waiting > KEPT && st.quiet >= limit { Err(silent(limit)) } else { Ok(()) }
+    }
+
+    fn came(&self) -> u64 {
+        self.st.lock_ok().came
+    }
+
     /// No more pictures: where they ended, if there were any.
     fn finish(&self, how: Ends) -> Option<Ns> {
         let mut st = self.st.lock_ok();
@@ -537,6 +567,101 @@ impl Part {
             self.files.ended(&self.files.opts.take_folder.join(&self.file), self.picture.clock + end);
         }
         Some(end)
+    }
+}
+
+fn silent(limit: Duration) -> anyhow::Error {
+    anyhow!("no video came back for {} seconds", limit.as_secs())
+}
+
+/// An encoder on a thread of its own, where it's started, used and let go of:
+/// a driver that never answers keeps that thread, not the recording's.
+struct Apart {
+    ask: Option<Sender<Job>>,
+    answers: Receiver<Result<()>>,
+    thread: Option<JoinHandle<()>>,
+    part: Arc<Part>,
+    limit: Duration,
+}
+
+enum Job {
+    Encode(VideoFrame, Ns, bool),
+    Finish,
+}
+
+impl Apart {
+    /// Starts one for `part`, which fails once it's `SILENT` for `limit`.
+    fn start(part: Arc<Part>, limit: Duration, start: impl FnOnce() -> Result<encode::Started> + Send + 'static) -> Result<encode::Started> {
+        let (ask, jobs) = unbounded();
+        let (answer, answers) = unbounded();
+        let (started, start_said) = unbounded();
+        let thread = std::thread::Builder::new().name("encoder".into()).spawn(move || {
+            let mut enc = match crate::util::guard("the encoder", start) {
+                Ok((enc, on, note)) => {
+                    let _ = started.send(Ok((on, note)));
+                    enc
+                }
+                Err(e) => return drop(started.send(Err(e))),
+            };
+            for job in jobs {
+                // (The picture is let go of before the answer.)
+                let _ = answer.send(crate::util::guard("the encoder", || match job {
+                    Job::Encode(f, pts, whole) => enc.encode(&f, pts, whole),
+                    Job::Finish => enc.finish(),
+                }));
+            }
+            let _ = crate::util::guard("the encoder", || {
+                drop(enc);
+                Ok(())
+            });
+        })?;
+        let (on, note) = Self::wait(&start_said, limit * 3, &part)??;
+        Ok((Box::new(Apart { ask: Some(ask), answers, thread: Some(thread), part, limit }), on, note))
+    }
+
+    /// The answer, unless there's none for `limit`, and no picture either.
+    /// (In short steps: a computer that sleeps meanwhile adds only one.)
+    fn wait<T>(from: &Receiver<T>, limit: Duration, part: &Part) -> Result<T> {
+        let (mut waited, mut came) = (Duration::ZERO, part.came());
+        while waited < limit {
+            let step = (limit - waited).min(Duration::from_millis(250));
+            match from.recv_timeout(step) {
+                Ok(t) => return Ok(t),
+                Err(RecvTimeoutError::Timeout) => waited += step,
+                Err(RecvTimeoutError::Disconnected) => anyhow::bail!("it stopped unexpectedly"),
+            }
+            let now = part.came();
+            if now != came {
+                (waited, came) = (Duration::ZERO, now);
+            }
+        }
+        Err(silent(limit))
+    }
+
+    fn ask(&self, job: Job, limit: Duration) -> Result<()> {
+        let _ = self.ask.as_ref().map(|a| a.send(job));
+        Self::wait(&self.answers, limit, &self.part)?
+    }
+}
+
+impl VideoEncoder for Apart {
+    fn encode(&mut self, frame: &VideoFrame, pts: Ns, force_keyframe: bool) -> Result<()> {
+        self.ask(Job::Encode(frame.clone(), pts, force_keyframe), self.limit)?;
+        self.part.taken(self.limit)
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        self.ask(Job::Finish, self.limit * 3)
+    }
+}
+
+impl Drop for Apart {
+    /// Waits until the encoder is gone (see `let_go`).
+    fn drop(&mut self) {
+        self.ask = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
     }
 }
 
@@ -590,6 +715,8 @@ pub struct Encoding {
     outage: Option<Outage>,
     /// What stopped it for good.
     over: Option<anyhow::Error>,
+    /// `SILENT` (less in tests).
+    silent: Duration,
     /// For the notes: the first failure, how many, and what's missing.
     first_stop: Option<(Ns, String)>,
     stops: u32,
@@ -619,6 +746,7 @@ impl Encoding {
             next_try: None,
             outage: None,
             over: None,
+            silent: SILENT,
             first_stop: None,
             stops: 0,
             missing: 0,
@@ -669,7 +797,8 @@ impl Encoding {
     fn start_encoder(&self, part: &Arc<Part>) -> Result<encode::Started> {
         let p = part.clone();
         let sink = Arc::new(move |k| p.packet(k));
-        let (Some(was), true) = (self.ran_on, encode::is_auto(&self.settings.backend)) else { return encode::start_video(&self.settings, sink) };
+        let s = self.settings.clone();
+        let (Some(was), true) = (self.ran_on, encode::is_auto(&s.backend)) else { return Apart::start(part.clone(), self.silent, move || encode::start_video(&s, sink)) };
         let mut list = encode::auto_backends(&self.settings);
         if self.tries <= SAME_AGAIN && self.tries > 0 {
             list = vec![was];
@@ -677,7 +806,7 @@ impl Encoding {
             list.retain(|b| *b != was);
             list.push(was);
         }
-        encode::start_video_on(&self.settings, &list, sink)
+        Apart::start(part.clone(), self.silent, move || encode::start_video_on(&s, &list, sink))
     }
 
     fn start(&mut self, f: &VideoFrame, from: Ns) -> Result<()> {
@@ -766,7 +895,8 @@ impl Encoding {
             let p = part.clone();
             let s = &mut self.proxy.as_mut().unwrap().settings;
             (s.width, s.height) = (small.width, small.height);
-            let enc = encode::create_video_noting(s, Arc::new(move |k| p.packet(k)))?.0;
+            let s = s.clone();
+            let enc = Apart::start(part.clone(), self.silent, move || encode::start_video(&s, Arc::new(move |k| p.packet(k))))?.0;
             self.now.as_mut().unwrap().proxy = Some((enc, part));
         }
         self.now.as_mut().unwrap().proxy.as_mut().unwrap().0.encode(&small, pts, false)
@@ -910,9 +1040,6 @@ fn let_go(encoders: impl IntoIterator<Item = Box<dyn VideoEncoder>>) {
     for enc in encoders {
         let done = done.clone();
         let _ = std::thread::Builder::new().name("let go of an encoder".into()).spawn(move || {
-            // (Media Foundation is used from this thread now.)
-            #[cfg(windows)]
-            let _ = crate::platform::win::mf();
             let _ = crate::util::guard("the encoder", || {
                 drop(enc);
                 Ok(())
@@ -928,7 +1055,7 @@ fn let_go(encoders: impl IntoIterator<Item = Box<dyn VideoEncoder>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::encode::bad_encoder::{self, Bad};
+    use crate::engine::encode::bad_encoder::{self, Bad, Silent};
     use crate::engine::encode::create_aac;
     use crate::engine::decode::{create_video_decoder, DecoderSetup};
     use crate::engine::recorder::{spawn_audio, spawn_video, video_settings, Marker, Retimer};
@@ -1452,6 +1579,99 @@ mod tests {
         assert_eq!(rig.close().len(), 2);
         assert_eq!(rig.once_each(0), after + 20);
         drop(free);
+    }
+
+    /// An encoder whose driver goes silent, without an error: it takes
+    /// pictures and gives nothing back, or never comes back at all. The
+    /// recording carries on in a new file, as after any other failure.
+    #[test]
+    fn an_encoder_that_goes_silent_has_failed() {
+        for (kbps, silent) in [(951, vec![Silent::Swallows(20)]), (952, vec![Silent::Hangs(20)]), (953, vec![Silent::Hangs(20), Silent::AtTheStart])] {
+            let rig = Rig::new(&format!("silent-{kbps}"));
+            let (mut e, stats) = rig.encoding(rig.program(None), kbps);
+            e.silent = Duration::from_millis(600);
+            bad_encoder::set(kbps, Bad { goes_silent: silent.clone(), ..Default::default() });
+            let begun = Instant::now();
+            let mut k = 0;
+            while e.now.is_none() || k < 20 || e.outage.is_some() || e.made.is_empty() {
+                assert!(begun.elapsed() < Duration::from_secs(60), "{silent:?}: {k} pictures in, {:?}", rig.alerts());
+                e.frame(&picture(k, slot(k)), slot(k), true);
+                if k == 10 {
+                    // (It was said to have stopped, on another drive.)
+                    rig.files.opts.drives.file_stopped("Program");
+                }
+                k += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            for _ in 0..10 {
+                e.frame(&picture(k, slot(k)), slot(k), true);
+                k += 1;
+            }
+            assert!(!stats.failed.load(Ordering::Relaxed), "it's recording again");
+            e.finish(None).unwrap();
+            assert_eq!(bad_encoder::started(kbps) as usize, silent.len() + 1);
+            assert_eq!(rig.alerts().iter().filter(|a| a.contains("carried on by itself in a new file")).count(), 1, "{:?}", rig.alerts());
+            assert!(rig.files.take_problems()[0].contains("(no video came back for"));
+            assert!(rig.files.opts.drives.still_stopped().is_empty(), "its new file is being recorded");
+            let got = rig.close();
+            assert_eq!((got.len(), got[0].clone()), (2, ("Program.mp4".to_string(), 20)));
+            let second = &rig.files.export()[1];
+            assert_eq!(numbers(&second.path).last(), Some(&(k - 1)), "{silent:?}");
+            // It goes on with the picture that was waited for, or the first
+            // that's still there. (A short hole before it is filled.)
+            match silent[..] {
+                [Silent::Hangs(_)] => assert_eq!(rig.once_each(0), k, "nothing is missing"),
+                [Silent::Swallows(_)] => assert!((slot(20)..=slot(numbers(&second.path)[0])).contains(&second.start)),
+                _ => assert_eq!(second.start, slot(20)),
+            }
+        }
+    }
+
+    /// Nor does one that never finishes keep the recording from being saved.
+    #[test]
+    fn an_encoder_that_never_finishes_isnt_waited_for() {
+        let rig = Rig::new("never-finishes");
+        let (mut e, _) = rig.encoding(rig.program(None), 954);
+        e.silent = Duration::from_millis(200);
+        bad_encoder::set(954, Bad { goes_silent: vec![Silent::AtTheEnd], ..Default::default() });
+        for k in 0..30 {
+            e.frame(&picture(k, slot(k)), slot(k), true);
+        }
+        let begun = Instant::now();
+        assert!(e.finish(None).unwrap_err().to_string().contains("no video came back"));
+        assert!(begun.elapsed() < Duration::from_secs(60), "{:?}", begun.elapsed());
+        assert_eq!(rig.close(), [("Program.mp4".to_string(), 30)]);
+    }
+
+    /// An encoder that keeps as many pictures inside as any may isn't taken
+    /// for a silent one: not while it fills up slowly, nor when there's
+    /// nothing to give it for a while (or the computer slept) and it goes on.
+    #[test]
+    fn a_slow_start_or_a_pause_isnt_silence() {
+        let rig = Rig::new("pauses");
+        let (mut e, _) = rig.encoding(rig.program(None), 955);
+        e.silent = Duration::from_millis(100);
+        let inside = KEPT - keeps_back() as usize;
+        bad_encoder::set(955, Bad { takes_with_it: inside, ..Default::default() });
+        for k in 0..60 {
+            if k < 20 || k % 20 == 0 {
+                std::thread::sleep(Duration::from_millis(if k < 20 { 20 } else { 300 }));
+            }
+            e.frame(&picture(k, slot(k)), slot(k), true);
+        }
+        e.finish(None).unwrap();
+        assert_eq!(bad_encoder::started(955), 1);
+        assert_eq!(rig.close(), [("Program.mp4".to_string(), 60)]);
+        // Each picture counts for a second at most, however long it was.
+        let part = rig.files.picture("Cam".into(), "Cam".into(), FPS, None, Vec::new(), 0, None);
+        let part = Part { files: rig.files.clone(), picture: part, file: String::new(), proxy: false, start: 0, size: (320, 180), st: Default::default() };
+        for _ in 0..KEPT + 4 {
+            part.taken(SILENT).unwrap();
+        }
+        part.st.lock_ok().taken = Instant::now().checked_sub(Duration::from_secs(3600));
+        part.taken(SILENT).unwrap();
+        part.st.lock_ok().quiet = SILENT;
+        assert!(part.taken(SILENT).is_err(), "and then it has failed");
     }
 
     /// The Program's encoder only starts a few seconds in, so its one file
