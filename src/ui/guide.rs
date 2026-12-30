@@ -404,7 +404,8 @@ impl App {
             self.open_page(section, Some(part));
         }
         if edit_layout {
-            self.edit_mode = true;
+            // (From an area's page too, where it was switched on out of sight.)
+            self.go("show/edit/canvas");
         }
         if check_cameras {
             self.open_camera_check();
