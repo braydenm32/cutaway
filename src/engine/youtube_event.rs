@@ -8,10 +8,10 @@ use super::Waker;
 use crate::config::Config;
 use crate::net::google::{Auth, Client, Endpoints};
 use crate::net::open_events::{OpenEvent, OpenEvents};
-use crate::net::youtube_live::{self, Ended, Meanwhile, Patience, Stage, IN_STUDIO};
+use crate::net::youtube_live::{self, Ended, Meanwhile, Patience, Stage, Stuck, IN_STUDIO};
 use crate::util::LockExt;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -34,9 +34,12 @@ pub struct YoutubeEvent {
     /// ended is left alone once it's live again. (Not when something else is:
     /// another event, or a stream that doesn't go to YouTube.)
     uses: Mutex<HashMap<String, u64>>,
-    /// The event there was at Go live (another may be scheduled meanwhile),
-    /// and what it's called.
-    at_start: Mutex<(String, String)>,
+    /// The event there was at Go live (another may be scheduled meanwhile).
+    at_start: Mutex<AtStart>,
+    /// Live on YouTube from here, with an event or without.
+    on_youtube: AtomicBool,
+    /// Goes up at every Go live and Stop: what was watching the last show ends.
+    turn: AtomicU64,
     closing: AtomicBool,
     ending: Mutex<Vec<JoinHandle<()>>>,
     news: Mutex<Vec<EventNews>>,
@@ -46,6 +49,14 @@ pub struct YoutubeEvent {
     ep: Endpoints,
 }
 
+#[derive(Default)]
+struct AtStart {
+    id: String,
+    title: String,
+    /// What was known of it before (it may never have ended last time).
+    before: Option<OpenEvent>,
+}
+
 /// Still open on YouTube, and why.
 fn still_open(e: &OpenEvent, why: &str) -> String {
     format!("{} is still open: {why}. {IN_STUDIO}.", capital(&e.name()))
@@ -53,6 +64,15 @@ fn still_open(e: &OpenEvent, why: &str) -> String {
 
 fn cant_find(e: &OpenEvent) -> String {
     format!("Cutaway can't find {} on the account it's signed in to. If it's still open, end it in YouTube Studio.", e.name())
+}
+
+/// On another account than the one signed in to now. (Which is on the
+/// Scheduled stream page: what's said here goes in the Log, and that can go
+/// in a problem report.)
+const AWAY: &str = "it's on another Google account than the one Cutaway is signed in to";
+
+fn away(e: &OpenEvent) -> String {
+    format!("{} may still be open: {AWAY}. Cutaway looks again when it starts with a show signed in to that account. You can also end it in YouTube Studio.", capital(&e.name()))
 }
 
 fn capital(s: &str) -> String {
@@ -92,19 +112,30 @@ impl YoutubeEvent {
         let s = &cfg.schedule;
         let youtube = cfg.streaming.destinations.iter().any(|d| d.enabled && d.service == crate::config::Service::Youtube);
         let id = if s.youtube_done || !youtube { String::new() } else { s.youtube_id.clone() };
-        *self.at_start.lock_ok() = (id.clone(), s.event_title().to_string());
+        let title = s.event_title().to_string();
+        *self.at_start.lock_ok() = AtStart { id: id.clone(), title: title.clone(), before: self.open.get(&id) };
+        self.on_youtube.store(youtube, Ordering::SeqCst);
+        self.turn.fetch_add(1, Ordering::SeqCst);
         if id.is_empty() {
+            if youtube {
+                self.look_along(cfg, waker, None, true);
+            }
             return;
         }
         *self.uses.lock_ok().entry(id.clone()).or_default() += 1;
-        self.open.live(&id, s.event_title());
+        self.open.live(&id, &title, cfg.upload.account.trim());
+        self.look_along(cfg, waker, Some(&id), true);
+        let event = self.open.get(&id).unwrap_or_default();
+        let elsewhere = event.away(&cfg.upload);
         let (me, auth, waker) = (self.clone(), self.auth(cfg), waker.clone());
-        let event = OpenEvent { id: id.clone(), title: s.event_title().into(), ..Default::default() };
         let _ = std::thread::Builder::new().name("youtube event".into()).spawn(move || {
             let cant = |why: &str| Some((format!("When you stop, end this YouTube event in YouTube Studio: Cutaway can't ({why})."), true));
             let Some(mut auth) = auth else {
                 return me.tell(&waker, EventNews { id, say: cant("it's signed out of Google: sign in again in Record & stream › Upload"), ..Default::default() });
             };
+            if elsewhere {
+                return me.tell(&waker, EventNews { id, say: cant(AWAY), ..Default::default() });
+            }
             match youtube_live::going_live(&mut auth, &id) {
                 Ok(Stage::Over) => {
                     me.open.over(&id);
@@ -119,54 +150,185 @@ impl YoutubeEvent {
         });
     }
 
-    /// The stream has stopped, and it had been live on YouTube: end the event
-    /// in the background.
+    /// You've stopped the stream, and it had been live on YouTube: end the
+    /// event in the background. Only this show's: others that started along
+    /// with it are looked for, and said.
     pub fn stopped(self: &Arc<Self>, cfg: &Config, waker: &Waker) {
         // (Held throughout: `busy` never finds it between the two.)
         let mut jobs = self.ending.lock_ok();
-        let mut ids = vec![std::mem::take(&mut *self.at_start.lock_ok())];
-        let s = &cfg.schedule;
-        if !s.youtube_done && ids[0].0 != s.youtube_id {
-            ids.push((s.youtube_id.clone(), s.event_title().to_string()));
+        let AtStart { id, title, .. } = self.off_air();
+        self.look_along(cfg, waker, (!id.is_empty()).then_some(id.as_str()), false);
+        if id.is_empty() {
+            return;
         }
-        for (id, title) in ids.into_iter().filter(|(id, _)| !id.is_empty()) {
-            // (Written down first: whatever happens now, it's not forgotten.)
-            self.open.stopped(&id, &title);
-            self.end(OpenEvent { id, title, stopped: true, ..Default::default() }, self.auth(cfg), waker, false, &mut jobs);
+        // (Written down first: whatever happens now, it's not forgotten.)
+        self.open.stopped(&id, &title, cfg.upload.account.trim());
+        if let Some(event) = self.open.get(&id) {
+            self.end(event, cfg, waker, false, true, &mut jobs);
         }
     }
 
-    /// The stream has stopped without ever reaching YouTube: nothing to end.
-    pub fn never_arrived(&self) {
-        *self.at_start.lock_ok() = Default::default();
+    /// You've stopped the stream, and it never reached YouTube. An event that
+    /// was still to be ended from before is ended after all; any other is
+    /// back to how it was.
+    pub fn never_arrived(self: &Arc<Self>, cfg: &Config, waker: &Waker) {
+        let mut jobs = self.ending.lock_ok();
+        let AtStart { id, title, before } = self.off_air();
+        if id.is_empty() {
+            return;
+        }
+        match before {
+            Some(was) if !was.watched => {
+                self.open.stopped(&id, &title, "");
+                if let Some(event) = self.open.get(&id) {
+                    self.end(event, cfg, waker, false, false, &mut jobs);
+                }
+            }
+            Some(was) => self.open.put_back(was),
+            None => self.open.watch(&id),
+        }
+    }
+
+    /// The computer is shutting down in the middle of the show: nobody has
+    /// stopped it, so it may go on. The event is left as it is, and the next
+    /// start says so.
+    pub fn cut_short(&self, been_on_youtube: bool) {
+        let AtStart { id, before, .. } = self.off_air();
+        if !id.is_empty() && !been_on_youtube {
+            match before {
+                Some(was) => self.open.put_back(was),
+                None => self.open.watch(&id),
+            }
+        }
+    }
+
+    fn off_air(&self) -> AtStart {
+        self.on_youtube.store(false, Ordering::SeqCst);
+        self.turn.fetch_add(1, Ordering::SeqCst);
+        std::mem::take(&mut *self.at_start.lock_ok())
+    }
+
+    /// YouTube starts every event waiting on a stream key, not only the
+    /// show's own. Look for others that started along with it, `live` or once
+    /// it has stopped, and say so. They're another show's, so nothing is done
+    /// to them. (Nothing is asked of YouTube without any event.)
+    fn look_along(self: &Arc<Self>, cfg: &Config, waker: &Waker, own: Option<&str>, live: bool) {
+        let watched = || -> Vec<OpenEvent> { self.open.all().into_iter().filter(|e| e.watched && Some(e.id.as_str()) != own && !e.away(&cfg.upload)).collect() };
+        if own.is_none() && watched().is_empty() {
+            return;
+        }
+        let keys: Vec<String> = cfg.streaming.destinations.iter().filter(|d| d.enabled && d.service == crate::config::Service::Youtube && !d.key.trim().is_empty()).map(|d| d.key.trim().to_string()).collect();
+        let unsure = |watched: &[OpenEvent], why: &str| -> Option<String> {
+            let names: Vec<String> = watched.iter().map(|e| e.name()).collect();
+            (!names.is_empty()).then(|| format!("Cutaway couldn't check whether {} started along with this show ({why}). Look in YouTube Studio, and end it there if it did.", names.join(" or ")))
+        };
+        let Some(mut auth) = self.auth(cfg) else {
+            if let Some(text) = unsure(&watched(), SIGNED_OUT).filter(|_| !live) {
+                self.tell(waker, EventNews { say: Some((text, true)), ..Default::default() });
+            }
+            return;
+        };
+        let (me, waker, own) = (self.clone(), waker.clone(), own.map(str::to_string));
+        let (upload, turn) = (cfg.upload.clone(), self.turn.load(Ordering::SeqCst));
+        let _ = std::thread::Builder::new().name("youtube events".into()).spawn(move || {
+            let over = || me.turn.load(Ordering::SeqCst) != turn || me.closing.load(Ordering::SeqCst);
+            let mut said: Vec<String> = Vec::new();
+            let mut trouble = None;
+            for wait in if live { &me.patience.along } else { &me.patience.along_after } {
+                let until = Instant::now() + *wait;
+                while Instant::now() < until && !over() {
+                    std::thread::sleep(Duration::from_millis(50).min(*wait));
+                }
+                if over() {
+                    return;
+                }
+                // (As they are now: some may have been made or ended since.)
+                let all = me.open.all();
+                let watched: Vec<OpenEvent> = all.iter().filter(|e| e.watched && Some(&e.id) != own.as_ref() && !e.away(&upload)).cloned().collect();
+                let known: Vec<String> = all.iter().map(|e| e.id.clone()).chain(own.clone()).collect();
+                let found = match youtube_live::along(&mut auth, &keys, &watched, &known) {
+                    Ok(found) => found,
+                    Err(e) => {
+                        trouble = trouble.or(unsure(&watched, &format!("{e:#}")));
+                        continue;
+                    }
+                };
+                if over() {
+                    return;
+                }
+                trouble = None;
+                for id in &found.over {
+                    if let Some(e) = watched.iter().find(|e| e.id == *id) {
+                        me.over(id.clone(), e, &waker, false);
+                    }
+                }
+                for (id, title) in found.on_air {
+                    if said.contains(&id) {
+                        continue;
+                    }
+                    // (One made elsewhere is remembered from now on.)
+                    me.open.made(&id, &title, upload.account.trim());
+                    me.open.told(&id, false);
+                    let name = capital(&OpenEvent { title, ..Default::default() }.name());
+                    let text = if live {
+                        format!("{name} is on air too, with this show's picture: YouTube started both, as they use the same stream key. It isn't this show's, so Cutaway won't end it. When you've stopped, end it in YouTube Studio.")
+                    } else {
+                        format!("{name} started along with this show, as both use the same stream key, and it's still open. It isn't this show's, so Cutaway won't end it: end it in YouTube Studio, then schedule it again.")
+                    };
+                    me.tell(&waker, EventNews { id: id.clone(), say: Some((text, true)), ..Default::default() });
+                    said.push(id);
+                }
+            }
+            if let Some(text) = trouble.filter(|_| !live) {
+                me.tell(&waker, EventNews { say: Some((text, true)), ..Default::default() });
+            }
+        });
     }
 
     /// Cutaway has started: the events left open last time. One whose show
-    /// was stopped is ended now; one that was live when Cutaway closed
-    /// unexpectedly is only said (the show may go on).
+    /// was stopped is ended, once it's sure that no other computer has it; one
+    /// that was live when Cutaway closed unexpectedly, or that was only
+    /// waiting, is looked at and said (the show may go on).
     pub fn left_open(self: &Arc<Self>, cfg: &Config, waker: &Waker) {
         let mut jobs = self.ending.lock_ok();
         for e in self.open.all() {
-            self.end(e, self.auth(cfg), waker, true, &mut jobs);
+            self.end(e, cfg, waker, true, false, &mut jobs);
         }
     }
 
     /// End `event` in the background, or say why it can't be. `at_start`:
-    /// it's from last time.
-    fn end(self: &Arc<Self>, event: OpenEvent, auth: Option<Auth>, waker: &Waker, at_start: bool, jobs: &mut Vec<JoinHandle<()>>) {
-        let (me, waker, uses) = (self.clone(), waker.clone(), self.uses(&event.id));
+    /// Cutaway has just started. `just_now`: its show was on until now.
+    fn end(self: &Arc<Self>, event: OpenEvent, cfg: &Config, waker: &Waker, at_start: bool, just_now: bool, jobs: &mut Vec<JoinHandle<()>>) {
+        let (me, waker, uses, auth) = (self.clone(), waker.clone(), self.uses(&event.id), self.auth(cfg));
+        let away = event.away(&cfg.upload).then(|| away(&event));
         let job = std::thread::Builder::new().name("youtube event".into()).spawn(move || {
             let id = event.id.clone();
             // (Said once at a start, not at every one.)
             let quiet = at_start && event.said_at_start;
             let again = || me.uses(&id) != uses;
+            let say = |text: String, quiet: bool| {
+                me.tell(&waker, EventNews { id: id.clone(), say: (!quiet).then_some((text, true)), ..Default::default() });
+            };
             let trouble = |text: String| {
                 if again() {
                     return;
                 }
                 me.open.told(&id, at_start);
-                me.tell(&waker, EventNews { id: id.clone(), say: (!quiet).then_some((text, true)), ..Default::default() });
+                say(text, quiet);
             };
+            // One that's only waiting, as far as anyone knows.
+            let waiting = event.watched && !event.trouble;
+            // On another account: YouTube isn't even asked.
+            if let Some(text) = away {
+                if !waiting {
+                    me.open.told_away(&id);
+                    say(text, at_start && event.said_away);
+                }
+                return;
+            }
+            if auth.is_none() && waiting {
+                return;
+            }
             let Some(mut auth) = auth else {
                 return trouble(still_open(&event, SIGNED_OUT));
             };
@@ -175,31 +337,50 @@ impl YoutubeEvent {
                     Meanwhile::LiveAgain
                 } else if me.closing.load(Ordering::SeqCst) {
                     Meanwhile::Closing
+                } else if me.on_youtube.load(Ordering::SeqCst) {
+                    Meanwhile::OtherShow
                 } else {
                     Meanwhile::Carry
                 }
             };
             if !event.stopped {
-                return match youtube_live::stage_of(&mut auth, &id) {
-                    Ok(Stage::OnAir | Stage::Starting) => trouble(format!("{} is still open: Cutaway closed while it was live. Go live again to carry on with it, or end it in YouTube Studio.", capital(&event.name()))),
+                let name = capital(&event.name());
+                return match youtube_live::stage_and_picture(&mut auth, &id) {
+                    // (Somebody's showing it: nothing's wrong.)
+                    Ok((Stage::OnAir, true)) if event.watched => {}
+                    Ok((Stage::OnAir | Stage::Starting, _)) if event.watched => trouble(format!("{name} is open on YouTube. Cutaway can't tell whether its show is over, so it left it alone. If it's over, end it in YouTube Studio.")),
+                    Ok((Stage::OnAir, true)) => trouble(format!("{name} is still open, and a picture is still arriving. If another computer has carried on with the show, end it there. If not, go live again to carry on with it, or end it in YouTube Studio.")),
+                    Ok((Stage::OnAir | Stage::Starting, _)) => trouble(format!("{name} is still open: Cutaway closed while it was live. Go live again to carry on with it, or end it in YouTube Studio.")),
                     // (It never started, so it's still there for next time.)
-                    Ok(Stage::Waiting) if !again() => me.open.over(&id),
-                    Ok(Stage::Over) => me.over(id, &event, &waker, false),
-                    Ok(Stage::Missing) => me.missing(id, &event, &waker),
-                    Ok(Stage::Waiting) => {}
-                    Err(e) => trouble(format!("{} may still be open, and Cutaway couldn't check: {e:#}. If it is, end it in YouTube Studio.", capital(&event.name()))),
+                    Ok((Stage::Waiting, _)) if !again() => me.open.watch(&id),
+                    Ok((Stage::Waiting, _)) => {}
+                    Ok((Stage::Over, _)) => me.over(id, &event, &waker, false),
+                    Ok((Stage::Missing, _)) => me.missing(id, &event, &waker, quiet || waiting, at_start),
+                    Err(e) if waiting => eprintln!("YouTube event {id}: {e:#}"),
+                    Err(e) => trouble(format!("{name} may still be open, and Cutaway couldn't check: {e:#}. If it is, end it in YouTube Studio.")),
                 };
             }
             let stuck = std::cell::Cell::new(false);
-            let r = youtube_live::end_event(&mut auth, &id, &me.patience, &now, &mut |e| {
+            let r = youtube_live::end_event(&mut auth, &id, !just_now, &me.patience, &now, &mut |why| {
                 stuck.set(true);
-                trouble(format!("{} is still open: {e:#}. Cutaway keeps trying to end it until you quit. You can also end it in YouTube Studio.", capital(&event.name())));
+                let name = capital(&event.name());
+                trouble(match why {
+                    Stuck::NoAnswer(e) => format!("{name} is still open: {e:#}. Cutaway keeps trying to end it until you quit. You can also end it in YouTube Studio."),
+                    Stuck::OtherShow => format!("{name} is still open, and the show that's on now is on its page too: both use the same stream key. Cutaway ends it once you've stopped."),
+                });
             });
             match r {
                 Ok(Ended::Over) => me.over(id, &event, &waker, stuck.get() || event.trouble),
-                Ok(Ended::NotStarted) => me.open.over(&id),
-                Ok(Ended::LeftOpen) => {}
-                Ok(Ended::Missing) => me.missing(id, &event, &waker),
+                // (Another show on the same stream key could still start it.)
+                Ok(Ended::NotStarted) if !again() => me.open.watch(&id),
+                Ok(Ended::NotStarted | Ended::LeftOpen) => {}
+                Ok(Ended::Elsewhere) if again() => {}
+                Ok(Ended::Elsewhere) => {
+                    me.open.watch(&id);
+                    me.open.told(&id, false);
+                    say(format!("{} is still open, and a picture is still arriving, maybe from another computer. So Cutaway left it alone. When its show is over, end it there or in YouTube Studio.", capital(&event.name())), false);
+                }
+                Ok(Ended::Missing) => me.missing(id, &event, &waker, quiet, at_start),
                 // (Closing, and still no internet: that's been said.)
                 Err(e) if stuck.get() && youtube_live::no_answer(&e) => {}
                 Err(e) => trouble(still_open(&event, &format!("{e:#}"))),
@@ -216,13 +397,15 @@ impl YoutubeEvent {
         self.tell(waker, EventNews { id, over: true, say: said.then(|| (text.clone(), false)), log: Some(text) });
     }
 
-    /// Not on this account: nothing more Cutaway can do, once that's been
-    /// said. (Closing, nobody sees it: said at the next start.)
-    fn missing(&self, id: String, event: &OpenEvent, waker: &Waker) {
-        if !self.closing.load(Ordering::SeqCst) {
+    /// YouTube doesn't know it: deleted, or on another channel (one Google
+    /// account can have several). Said, and kept for a while in case.
+    fn missing(&self, id: String, event: &OpenEvent, waker: &Waker, quiet: bool, at_start: bool) {
+        if event.given_up() {
             self.open.over(&id);
+        } else if !event.watched || event.trouble {
+            self.open.told(&id, at_start);
         }
-        self.tell(waker, EventNews { id, say: Some((cant_find(event), true)), ..Default::default() });
+        self.tell(waker, EventNews { id, say: (!quiet).then(|| (cant_find(event), true)), ..Default::default() });
     }
 
     /// Cutaway is closing: an event is still ended, without waiting long.
@@ -233,16 +416,17 @@ impl YoutubeEvent {
     /// An event is still to be ended, or will be once the stream stops.
     pub fn busy(&self) -> bool {
         let jobs = self.ending.lock_ok();
-        !self.at_start.lock_ok().0.is_empty() || jobs.iter().any(|j| !j.is_finished())
+        !self.at_start.lock_ok().id.is_empty() || jobs.iter().any(|j| !j.is_finished())
     }
 
-    /// Wait for the event to be ended, up to `most`.
-    pub fn wait_ended(&self, most: Duration) {
+    /// Wait for the event to be ended, up to `most`. Whether that's done.
+    pub fn wait_ended(&self, most: Duration) -> bool {
         let until = Instant::now() + most;
         let jobs = std::mem::take(&mut *self.ending.lock_ok());
         while Instant::now() < until && jobs.iter().any(|j| !j.is_finished()) {
             std::thread::sleep(Duration::from_millis(20));
         }
+        jobs.iter().all(|j| j.is_finished())
     }
 }
 
@@ -250,7 +434,7 @@ impl YoutubeEvent {
 pub mod tests {
     use super::*;
     use crate::config::{Service, StreamDestination};
-    use crate::net::youtube_live::tests::{ends, fake_event, quick};
+    use crate::net::youtube_live::tests::{changes, channel, ends, fake_channel, fake_event, quick};
 
     pub fn show(service: Service) -> Config {
         let mut c = Config::default();
@@ -323,7 +507,7 @@ pub mod tests {
         e.going_live(&cfg, &waker());
         e.wait_ended(LONG);
         assert_eq!((ends(&log), e.take_news()), (0, vec![]));
-        assert_eq!(open.all(), [OpenEvent { id: "ev1".into(), title: "Show 12".into(), ..Default::default() }]);
+        assert!(open.get("ev1").is_some_and(|e| !e.stopped && !e.trouble), "live, as if never stopped");
     }
 
     /// Live again, but not with this event (to Twitch only, or to another
@@ -334,7 +518,7 @@ pub mod tests {
             let (port, log, _) = fake_event(serde_json::json!({"items": []}), &["busy", "live"]);
             let e = event(port, OpenEvents::default(), Patience { first: Duration::ZERO, again: vec![Duration::from_millis(300)], ..quick() });
             let mut cfg = show(Service::Youtube);
-            *e.at_start.lock_ok() = ("ev1".into(), "Show 12".into());
+            *e.at_start.lock_ok() = AtStart { id: "ev1".into(), title: "Show 12".into(), before: None };
             e.stopped(&cfg, &waker());
             assert!(said(&e).contains("keeps trying"));
             cfg.streaming.destinations[0].service = service;
@@ -382,6 +566,7 @@ pub mod tests {
         let news = e.take_news();
         assert!(news.iter().all(|n| !n.over && n.log.is_none()), "{news:?}");
         studio(news[0].say.clone().unwrap().0);
+        assert!(e.open.get("ev1").is_some_and(|e| e.stopped), "and it isn't forgotten");
     }
 
     /// Cutaway closed offline with an event still open: the next start ends
@@ -428,16 +613,285 @@ pub mod tests {
     /// next start only says the event is open. One that's over is let go.
     #[test]
     fn after_a_crash_the_event_is_said_not_ended() {
-        for (life, says, kept) in [("live", true, true), ("complete", false, false), ("ready", false, false), ("gone", true, false)] {
-            let (port, log, _) = fake_event(serde_json::json!({"items": []}), &[life]);
+        for (life, picture, says, kept) in [("live", "inactive", "Cutaway closed while it was live", true), ("live", "active", "another computer", true), ("complete", "inactive", "", false), ("ready", "inactive", "", true), ("gone", "inactive", "can't find", true)] {
+            let (port, log, _) = fake_channel(serde_json::json!({"items": []}), &[life], channel(&[picture], &[]));
             let open = OpenEvents::default();
-            open.live("ev1", "Show 12");
+            open.live("ev1", "Show 12", "");
             let e = event(port, open.clone(), quick());
             e.left_open(&show(Service::Youtube), &waker());
             e.wait_ended(LONG);
-            assert_eq!((ends(&log), open.all().len()), (0, kept as usize), "{life}");
-            let news = e.take_news();
-            assert_eq!(news.iter().any(|n| n.say.as_ref().is_some_and(|(t, p)| *p && t.contains("YouTube Studio"))), says, "{life}: {news:?}");
+            assert_eq!((changes(&log).len(), open.all().len()), (0, kept as usize), "{life}");
+            let said: Vec<(String, bool)> = e.take_news().into_iter().filter_map(|n| n.say).collect();
+            assert_eq!(said.len(), !says.is_empty() as usize, "{life}: {said:?}");
+            assert!(said.iter().all(|(t, problem)| *problem && t.contains(says) && t.contains("YouTube Studio")), "{life}: {said:?}");
         }
+    }
+
+    /// Until `what` is so (a slow machine may take a while).
+    fn until(what: &str, so: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !so() {
+            assert!(Instant::now() < end, "never: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Friday's and Sunday's events share a stream key, so YouTube starts
+    /// both. Friday's is ended at Stop. Sunday's isn't touched, and it's said
+    /// in red, by name: during the show, after it, and at the next start.
+    #[test]
+    fn another_event_that_starts_along_is_named_and_left_alone() {
+        let on = channel(&["active"], &[("sun", "live")]);
+        let (port, log, _) = fake_channel(serde_json::json!({"items": []}), &["live"], on.clone());
+        let open = OpenEvents::default();
+        open.made("sun", "Sunday", "");
+        let e = event(port, open.clone(), quick());
+        let cfg = show(Service::Youtube);
+        e.going_live(&cfg, &waker());
+        let text = said(&e);
+        assert!(text.contains("\"Sunday\" is on air too") && text.contains("YouTube Studio"), "{text}");
+        *on.picture.lock_ok() = vec!["inactive".into()];
+        e.stopped(&cfg, &waker());
+        let text = said(&e);
+        assert!(text.contains("\"Sunday\" started along with this show") && text.contains("YouTube Studio"), "{text}");
+        e.wait_ended(LONG);
+        assert_eq!(changes(&log).iter().filter(|c| c.contains("transition")).collect::<Vec<_>>(), ["POST /yt/liveBroadcasts/transition?broadcastStatus=complete&id=ev1&part=id,status"]);
+        assert!(!changes(&log).iter().any(|c| c.contains("sun")));
+        let left = open.get("sun").unwrap();
+        assert!(left.trouble && left.watched && !left.stopped, "the page goes on saying it");
+        // The next start says it too, and still leaves it alone.
+        let e = event(port, open.clone(), quick());
+        e.left_open(&cfg, &waker());
+        assert!(said(&e).contains("\"Sunday\" is open on YouTube"));
+        e.wait_ended(LONG);
+        assert!(!changes(&log).iter().any(|c| c.contains("sun")));
+        // Ended in YouTube Studio: off the list.
+        on.others.lock_ok()[0].1 = "complete".into();
+        e.left_open(&cfg, &waker());
+        e.wait_ended(LONG);
+        assert!(open.all().is_empty() && e.take_news().iter().all(|n| n.say.is_none()));
+    }
+
+    /// The same for a show with no event of its own, and for an event made
+    /// somewhere else (YouTube Studio, another computer).
+    #[test]
+    fn events_from_anywhere_are_noticed() {
+        for own in [true, false] {
+            let on = channel(&["inactive"], &[("sun", "live")]);
+            let (port, log, _) = fake_channel(serde_json::json!({"items": []}), &["complete"], on);
+            let open = OpenEvents::default();
+            let mut cfg = show(Service::Youtube);
+            if !own {
+                cfg.schedule.youtube_id.clear();
+                open.made("sun", "Title of sun", "");
+            }
+            let e = event(port, open.clone(), quick());
+            e.on_youtube.store(true, Ordering::SeqCst);
+            e.at_start.lock_ok().id = cfg.schedule.youtube_id.clone();
+            e.stopped(&cfg, &waker());
+            assert!(said(&e).contains("\"Title of sun\" started along"), "{own}");
+            e.wait_ended(LONG);
+            assert!(changes(&log).is_empty(), "{:?}", changes(&log));
+            assert!(open.get("sun").is_some_and(|e| e.trouble && e.watched));
+        }
+    }
+
+    /// Another event on another stream key, or still waiting, is nobody's
+    /// trouble. If YouTube can't be asked, that's said once it's over.
+    #[test]
+    fn only_events_on_the_same_key_are_named() {
+        for (key, life, port_is, says) in [("other", "live", true, None), ("k", "ready", true, None), ("k", "live", false, Some("couldn't check whether the YouTube event \"Sunday\""))] {
+            let (port, log, _) = fake_channel(serde_json::json!({"items": []}), &["complete"], channel(&["inactive"], &[("sun", life)]));
+            let open = OpenEvents::default();
+            open.made("sun", "Sunday", "");
+            let e = event(if port_is { port } else { nobody() }, open.clone(), quick());
+            let mut cfg = show(Service::Youtube);
+            cfg.schedule.youtube_id.clear();
+            cfg.streaming.destinations[0].key = key.into();
+            e.stopped(&cfg, &waker());
+            match says {
+                Some(says) => assert!(said(&e).contains(says)),
+                None => {
+                    until("three looks", || log.lock_ok().iter().filter(|r| r.1.contains("broadcastStatus=active")).count() == 3);
+                    assert!(e.take_news().is_empty(), "{key} {life}");
+                }
+            }
+            assert!(changes(&log).is_empty() && open.get("sun").is_some_and(|e| !e.stopped));
+        }
+    }
+
+    /// Without scheduled events, going live and stopping ask nothing of
+    /// YouTube, signed in or not, and quitting waits for nothing.
+    #[test]
+    fn without_an_event_youtube_is_never_asked() {
+        let (port, log, _) = fake_event(serde_json::json!({"items": []}), &["live"]);
+        for (token, arrived) in [("r1", true), ("", true), ("r1", false)] {
+            let mut cfg = show(Service::Youtube);
+            cfg.schedule = Default::default();
+            cfg.upload.refresh_token = token.into();
+            let open = OpenEvents::default();
+            let e = event(port, open.clone(), quick());
+            e.left_open(&cfg, &waker());
+            e.going_live(&cfg, &waker());
+            assert!(!e.busy());
+            if arrived {
+                e.stopped(&cfg, &waker());
+            } else {
+                e.never_arrived(&cfg, &waker());
+            }
+            assert!(!e.busy() && e.ending.lock_ok().is_empty() && open.all().is_empty() && e.take_news().is_empty());
+            // (Nothing else holds on to it: no thread was started.)
+            assert_eq!(Arc::strong_count(&e), 1);
+        }
+        assert!(log.lock_ok().is_empty());
+    }
+
+    /// Stopped offline, live again without ever getting through, stopped: the
+    /// event from before is still ended once the internet is back.
+    #[test]
+    fn going_live_again_in_vain_doesnt_lose_the_event() {
+        let cfg = show(Service::Youtube);
+        let open = OpenEvents::default();
+        let e = event(nobody(), open.clone(), quick());
+        e.going_live(&cfg, &waker());
+        e.stopped(&cfg, &waker());
+        assert!(said(&e).contains("keeps trying"));
+        e.going_live(&cfg, &waker());
+        e.wait_ended(LONG);
+        assert!(open.get("ev1").is_some_and(|e| !e.stopped));
+        e.never_arrived(&cfg, &waker());
+        assert!(e.busy() && open.get("ev1").is_some_and(|e| e.stopped));
+        e.closing();
+        e.wait_ended(LONG);
+        // Another run of Cutaway, with the internet back.
+        let (port, log, _) = fake_event(serde_json::json!({"items": []}), &["live"]);
+        let e = event(port, open.clone(), quick());
+        e.going_live(&cfg, &waker());
+        e.never_arrived(&cfg, &waker());
+        e.wait_ended(LONG);
+        assert_eq!((ends(&log), open.all().len()), (1, 0));
+    }
+
+    /// Never through, and it hadn't been live before: this computer never put
+    /// it on air, so it isn't called open.
+    #[test]
+    fn an_event_that_never_went_live_isnt_called_open() {
+        let (port, log, _) = fake_event(serde_json::json!({"items": []}), &["ready"]);
+        let cfg = show(Service::Youtube);
+        for made in [true, false] {
+            let open = OpenEvents::default();
+            if made {
+                open.made("ev1", "Show 12", "");
+            }
+            let e = event(port, open.clone(), quick());
+            e.going_live(&cfg, &waker());
+            assert!(open.get("ev1").is_some_and(|e| !e.watched));
+            e.never_arrived(&cfg, &waker());
+            assert!(!e.busy() && open.get("ev1").is_some_and(|e| e.watched && !e.stopped && !e.trouble));
+            // Offline at the next start: nothing to say.
+            let e = event(nobody(), open, quick());
+            e.left_open(&cfg, &waker());
+            e.wait_ended(LONG);
+            assert!(e.take_news().is_empty());
+        }
+        assert_eq!(ends(&log), 0);
+    }
+
+    /// The show is on from another computer: a retry here, or the next start
+    /// here, leaves it on air and says so.
+    #[test]
+    fn a_show_carried_on_elsewhere_is_left_on_air() {
+        for next_start in [true, false] {
+            let (port, log, _) = fake_channel(serde_json::json!({"items": []}), if next_start { &["live"] } else { &["busy", "live"] }, channel(&["active"], &[]));
+            let open = OpenEvents::default();
+            let e = event(port, open.clone(), Patience { lag: Duration::ZERO, ..quick() });
+            let cfg = show(Service::Youtube);
+            if next_start {
+                open.stopped("ev1", "Show 12", "");
+                e.left_open(&cfg, &waker());
+            } else {
+                e.at_start.lock_ok().id = "ev1".into();
+                e.stopped(&cfg, &waker());
+                assert!(said(&e).contains("keeps trying"));
+            }
+            let text = said(&e);
+            assert!(text.contains("left it alone") && text.contains("another computer"), "{text}");
+            e.wait_ended(LONG);
+            assert!(open.get("ev1").is_some_and(|e| e.watched && !e.stopped));
+            assert!(changes(&log).is_empty());
+        }
+    }
+
+    /// Windows restarts in the middle of the show: nobody stopped it, so the
+    /// next start only says it's still open.
+    #[test]
+    fn a_shutdown_mid_show_isnt_a_stop() {
+        let (port, log, _) = fake_event(serde_json::json!({"items": []}), &["live"]);
+        let cfg = show(Service::Youtube);
+        let open = OpenEvents::default();
+        let e = event(port, open.clone(), quick());
+        e.going_live(&cfg, &waker());
+        e.cut_short(true);
+        assert!(!e.busy() && open.get("ev1").is_some_and(|e| !e.stopped && !e.watched));
+        let e = event(port, open.clone(), quick());
+        e.left_open(&cfg, &waker());
+        assert!(said(&e).contains("Go live again to carry on"));
+        e.wait_ended(LONG);
+        assert_eq!((ends(&log), open.all().len()), (0, 1));
+        // Stopped before, live again in vain, then the shutdown: still to be
+        // ended, as before.
+        open.stopped("ev1", "", "");
+        e.going_live(&cfg, &waker());
+        e.cut_short(false);
+        assert!(open.get("ev1").is_some_and(|e| e.stopped));
+    }
+
+    /// Another show is open, signed in to another channel: the event is kept
+    /// for its own, YouTube isn't asked, and a start with the right one ends it.
+    #[test]
+    fn an_event_waits_for_its_own_account() {
+        let (port, log, _) = fake_event(serde_json::json!({"items": []}), &["live"]);
+        let mut club = show(Service::Youtube);
+        club.upload.account = "club@example.com".into();
+        let mut mine = club.clone();
+        mine.upload.account = "me@example.com".into();
+        let open = OpenEvents::default();
+        open.live("ev1", "Show 12", "club@example.com");
+        open.stopped("ev1", "", "");
+        for says in [true, false] {
+            let e = event(port, open.clone(), quick());
+            e.left_open(&mine, &waker());
+            e.wait_ended(LONG);
+            let said: Vec<String> = e.take_news().into_iter().filter_map(|n| n.say).map(|(t, _)| t).collect();
+            assert_eq!(said.len(), says as usize, "once");
+            assert!(said.iter().all(|t| t.contains("another Google account") && t.contains("YouTube Studio") && !t.contains("@")), "{said:?}");
+        }
+        // Live to it, and stopped, signed in to the wrong one: the same.
+        let e = event(port, open.clone(), quick());
+        e.going_live(&mine, &waker());
+        assert!(said(&e).contains("another Google account"));
+        e.stopped(&mine, &waker());
+        assert!(said(&e).contains("another Google account"));
+        e.wait_ended(LONG);
+        assert!(!log.lock_ok().iter().any(|r| r.1.contains("id=ev1")), "YouTube wasn't asked about it: {:?}", log.lock_ok());
+        let e = event(port, open.clone(), quick());
+        e.left_open(&club, &waker());
+        e.wait_ended(LONG);
+        assert_eq!((ends(&log), open.all().len()), (1, 0));
+    }
+
+    /// Stuck on its way to being live: said, and kept for the next start.
+    #[test]
+    fn an_event_stuck_starting_is_said() {
+        let (port, log, _) = fake_event(serde_json::json!({"items": []}), &["liveStarting"]);
+        let open = OpenEvents::default();
+        let e = event(port, open.clone(), quick());
+        let cfg = show(Service::Youtube);
+        e.at_start.lock_ok().id = "ev1".into();
+        e.stopped(&cfg, &waker());
+        let text = said(&e);
+        assert!(text.contains("still starting it") && text.contains("YouTube Studio"), "{text}");
+        e.wait_ended(LONG);
+        assert!(changes(&log).is_empty() && open.get("ev1").is_some_and(|e| e.stopped));
     }
 }

@@ -18,7 +18,7 @@ Privacy Principles (the APPs) in mind, and applies wherever you use Cutaway.
 | The log (what Cutaway did, which can include guests' names and file names), and a small note that Cutaway is open, so it can tell if it closed unexpectedly | The log folder | A month at most; the note goes when Cutaway closes |
 | A problem report made for you to email | `Problem reports`, in the log folder | Until the next one, or a month at most |
 | Uploads still to go | `uploads.json`, beside the settings | Until they're sent or cancelled |
-| Scheduled YouTube events that may still be open (the event's title and its YouTube ID) | `youtube-events.json`, beside the settings | Until the event is over |
+| Scheduled YouTube events that aren't over yet (the event's title and YouTube ID, the name of the Google account it's on, and when it was made or last live) | `youtube-events.json`, beside the settings | Until the event is over or deleted, or after three months if YouTube no longer has it |
 | A copy of a settings file Cutaway couldn't open, named "(couldn't open …)" and the date | Beside the settings. Its stream keys and passwords are moved to the Keychain or Credential Manager, as for the settings | Until you delete it, or remove your settings |
 | A remote guest's backup recording, if you turn it on | The recording's own folder, in `Guests` | Until you delete it |
 
@@ -97,7 +97,7 @@ voice and name, so it's worth telling them:
 **More › App › Diagnostics → Remove my settings and keys…** closes Cutaway,
 then removes your settings (the remote's PIN too) and every saved show, the stream keys and
 passwords in the Keychain or Credential Manager, the log, the lists of
-uploads still to go and YouTube events still open, and Cutaway's own downloads (the guest tunnel program).
+uploads still to go and YouTube events not over yet, and Cutaway's own downloads (the guest tunnel program).
 Your recordings and Cutaway itself stay. To keep a copy of your settings,
 export them first (**More › Shows → Export settings…**).
 
