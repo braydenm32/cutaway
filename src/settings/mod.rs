@@ -2345,6 +2345,24 @@ pub(super) fn file_text(ui: &mut egui::Ui, name: String) {
     short_label(ui, RichText::new(name), room);
 }
 
+/// Names to tick in a table's cell, side by side, on as many lines as they
+/// need. (Straight in the cell, only the first line counts towards the
+/// row's height and the rest is drawn over the next row.) `body` is given
+/// the most a name can take, for `tick_name`.
+pub(super) fn tick_names(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui, f32)) {
+    ui.vertical(|ui| {
+        let room = ui.available_width() - ui.spacing().icon_width - ui.spacing().icon_spacing * 2.0;
+        ui.horizontal_wrapped(|ui| body(ui, room));
+    });
+}
+
+pub(super) fn tick_name(ui: &mut egui::Ui, on: &mut bool, name: &str, room: f32) -> egui::Response {
+    let shown = shorten(ui, name, egui::TextStyle::Button.resolve(ui.style()), room);
+    let cut = shown != name;
+    let r = ui.checkbox(on, shown);
+    if cut { r.on_hover_text(name) } else { r }
+}
+
 /// A part of a page that folds away, with how it's set when folded.
 pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, name: &str, state: &str, open: bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
     let mut job = egui::text::LayoutJob::default();

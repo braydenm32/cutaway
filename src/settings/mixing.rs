@@ -160,9 +160,9 @@ impl SettingsUi {
                 ui.checkbox(&mut self.draft.mix.automix, "share the level between the mics below");
                 ui.end_row();
                 label(ui, "Mics");
-                ui.horizontal_wrapped(|ui| {
+                tick_names(ui, |ui, room| {
                     for a in self.draft.audio.iter_mut().filter(|a| !a.is_pads()) {
-                        ui.checkbox(&mut a.automix, &a.name);
+                        tick_name(ui, &mut a.automix, &a.name, room);
                     }
                     if self.draft.audio.is_empty() {
                         hint(ui, "No audio inputs yet.");
@@ -197,9 +197,9 @@ impl SettingsUi {
                     ui.add(egui::DragValue::new(&mut m.duck_release_ms).range(100..=5000).speed(10).suffix(" ms of quiet"));
                     ui.end_row();
                     label(ui, "These go down");
-                    ui.horizontal_wrapped(|ui| {
+                    tick_names(ui, |ui, room| {
                         for a in self.draft.audio.iter_mut() {
-                            ui.checkbox(&mut a.duck, &a.name);
+                            tick_name(ui, &mut a.duck, &a.name, room);
                         }
                         if self.draft.audio.is_empty() {
                             hint(ui, "No audio inputs yet.");
@@ -388,10 +388,10 @@ impl SettingsUi {
                         });
                         ui.end_row();
                         label(ui, "Leave out");
-                        ui.horizontal_wrapped(|ui| {
+                        tick_names(ui, |ui, room| {
                             for n in &inputs {
                                 let mut out = o.minus.iter().any(|m| m.eq_ignore_ascii_case(n));
-                                if ui.checkbox(&mut out, n).changed() {
+                                if tick_name(ui, &mut out, n, room).changed() {
                                     o.minus.retain(|m| !m.eq_ignore_ascii_case(n));
                                     if out {
                                         o.minus.push(n.clone());
