@@ -135,12 +135,19 @@ struct BgGpu {
     aspect: f32,
 }
 
-/// A picture for behind a source's people (at most 1920 wide).
+/// The size a picture for behind a source's people is kept at: at most 1920
+/// wide, and no taller than a graphics card can take.
+fn bg_size((w, h): (u32, u32)) -> (u32, u32) {
+    let (w, h) = if w > 1920 { (1920, (h as u64 * 1920 / w as u64).max(1) as u32) } else { (w, h) };
+    super::graphics::fit_within((w, h), 4096)
+}
+
+/// A picture for behind a source's people.
 fn load_bg(device: &wgpu::Device, queue: &wgpu::Queue, path: &std::path::Path) -> Result<BgGpu> {
     let mut img = image::open(path).with_context(|| format!("can't open {}", path.display()))?.to_rgba8();
-    if img.width() > 1920 {
-        let h = (img.height() as u64 * 1920 / img.width() as u64).max(1) as u32;
-        img = image::imageops::resize(&img, 1920, h, image::imageops::FilterType::Triangle);
+    let (w, h) = bg_size(img.dimensions());
+    if (w, h) != img.dimensions() {
+        img = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
     }
     let tex = device.create_texture_with_data(
         queue,

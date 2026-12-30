@@ -907,7 +907,7 @@ fn load_image(path: &Path) -> Result<RgbaImage, String> {
 }
 
 /// A picture made smaller, all round, if a side is over `max`.
-fn shrunk(img: RgbaImage, max: u32) -> RgbaImage {
+pub(super) fn shrunk(img: RgbaImage, max: u32) -> RgbaImage {
     let (w, h) = fit_within(img.dimensions(), max);
     if (w, h) == img.dimensions() {
         return img;
@@ -930,9 +930,9 @@ pub(super) fn rgb_of(s: &str, fallback: u32) -> [u8; 3] {
     [(c >> 16) as u8, (c >> 8) as u8, c as u8]
 }
 
-/// The widest a title or clock is drawn. They're within the picture, and a
+/// The widest a title, clock or caption is drawn. They're within the picture, and a
 /// graphics card can't take one much wider: the whole program would stop.
-const WIDEST: u32 = 8192;
+pub(super) const WIDEST: u32 = 8192;
 
 /// A lower-third name title, in its look: a box with the name and a smaller
 /// line under it, or one of the ready-made ones (`title_looks`).

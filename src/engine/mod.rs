@@ -2779,6 +2779,19 @@ mod tests {
         let _turn = guests::test_turn();
         let _gpu = compositor::test_gpu_turn();
         let dir = std::env::temp_dir().join(format!("cutaway-models-{}", std::process::id()));
+        // (Put back at the end, also when it fails: other things look there.)
+        struct PutBack([(&'static str, Option<std::ffi::OsString>); 2]);
+        impl Drop for PutBack {
+            fn drop(&mut self) {
+                for (k, was) in &self.0 {
+                    match was {
+                        Some(v) => std::env::set_var(k, v),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+        }
+        let _env = PutBack(["XDG_DATA_HOME", "LOCALAPPDATA"].map(|k| (k, std::env::var_os(k))));
         std::env::set_var("XDG_DATA_HOME", &dir);
         std::env::set_var("LOCALAPPDATA", &dir);
         let Some((cfg, e, _rx)) = small_engine(vec![small("Bars", "test:smpte")]) else { return };
