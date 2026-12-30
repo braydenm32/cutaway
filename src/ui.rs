@@ -6717,6 +6717,9 @@ impl App {
         if new.scenes.is_empty() {
             new.scenes = self.cfg.scenes.clone();
         }
+        // (The blank ones stay blank, rather than going with those that lose
+        // their last picture. A show's own scenes all stay.)
+        let blank: Vec<String> = new.scenes.iter().filter(|s| own_scenes || s.layers.is_empty()).map(|s| s.name.clone()).collect();
         let old_uids: Vec<u64> = self.cfg.sources.iter().map(|s| s.uid).collect();
         let new_uids: Vec<u64> = new.sources.iter().map(|s| s.uid).collect();
         if old_uids != new_uids && !own_scenes {
@@ -6734,6 +6737,7 @@ impl App {
             }
         }
         let mut notes = Vec::new();
+        let shown = self.engine.as_ref().map(|e| (e.switcher.live(), e.switcher.preview()));
         if !restart {
             if let Some(e) = self.engine.as_mut() {
                 e.check_config(&new).map_err(|e| format!("{e:#}"))?;
@@ -6771,9 +6775,12 @@ impl App {
         if sources_changed {
             // (A show's own scenes already go with its sources: nothing is new.)
             let new_uids: Vec<u64> = self.cfg.sources.iter().map(|s| s.uid).filter(|u| !own_scenes && !old_uids.contains(u)).collect();
-            self.reconcile_scenes(&new_uids);
+            self.reconcile_scenes(&new_uids, &blank);
             if let Some(e) = &self.engine {
                 e.set_scenes(&self.cfg.scenes);
+            }
+            if let (Some((live, preview)), false) = (shown, restart) {
+                self.leave_emptied_scenes(&live, preview.as_ref());
             }
         }
         ctx.set_zoom_factor(self.cfg.ui.scale.clamp(0.5, 3.0));
@@ -6804,18 +6811,35 @@ impl App {
     /// Keep user scenes valid after sources were added/removed/renamed:
     /// the sources new in this change (by identity) get a scene at the end
     /// of the bank, and commands that take a scene by number follow any
-    /// that moved (a scene left empty goes).
-    fn reconcile_scenes(&mut self, new_uids: &[u64]) {
+    /// that moved (a scene left empty goes, but not one in `blank`, which
+    /// was before).
+    fn reconcile_scenes(&mut self, new_uids: &[u64], blank: &[String]) {
         if self.cfg.scenes.is_empty() {
             self.scenes = self.cfg.effective_scenes();
             return;
         }
         let before = self.scene_names();
         let is_new = |i: usize| self.cfg.sources.get(i).is_some_and(|s| new_uids.contains(&s.uid));
-        let scenes = crate::scene::reconcile(&self.cfg.sources, &self.cfg.scenes, &is_new);
+        let scenes = crate::scene::reconcile(&self.cfg.sources, &self.cfg.scenes, blank, &is_new);
         self.scenes = scenes;
         self.cfg.scenes = self.scenes.clone();
         self.scenes_moved(&before);
+    }
+
+    /// Sources went (`live` and `preview`: what was showing before): a scene
+    /// on air that lost everything in it is replaced by the first that shows
+    /// something, Preview on or off, rather than leaving the program blank.
+    /// The one in preview the same.
+    fn leave_emptied_scenes(&mut self, live: &Scene, preview: Option<&Scene>) {
+        let Some(e) = &self.engine else { return };
+        if let (Some(was), Some(now)) = (preview, e.switcher.preview()) {
+            if let Some(s) = crate::scene::after_emptied(was, &now, &self.scenes) {
+                e.switcher.set_preview(Some(s.clone()));
+            }
+        }
+        if let Some(s) = crate::scene::after_emptied(live, &e.switcher.live(), &self.scenes).cloned() {
+            self.take_scene(&s, true);
+        }
     }
 }
 

@@ -5,7 +5,7 @@
 //! says which part of the picture shows, and how close.
 
 use crate::config::{VerticalConfig, VerticalMode};
-use crate::scene::Scene;
+use crate::scene::{mix_order, Scene};
 
 /// One source in the tall picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,22 +124,25 @@ fn ease(t: f32) -> f32 {
 pub fn compose(from: Option<&[TallFrame]>, to: &[TallFrame], t: f32) -> Vec<TallFrame> {
     let Some(from) = from.filter(|_| t < 1.0) else { return to.to_vec() };
     let e = ease(t);
+    let placed = |all: &[TallFrame]| all.iter().map(|f| (f.source, f.rect)).collect::<Vec<_>>();
+    let (was, now) = (placed(from), placed(to));
+    let order = |source: usize| mix_order(&was, &now, source);
     let mut out = Vec::new();
-    for (k, a) in from.iter().enumerate() {
+    for a in from {
         if !to.iter().any(|b| b.source == a.source) {
-            out.push(TallFrame { alpha: a.alpha * (1.0 - e), z: 10 + k as u32, ..*a });
+            out.push(TallFrame { alpha: a.alpha * (1.0 - e), z: order(a.source), ..*a });
         }
     }
-    for (k, b) in to.iter().enumerate() {
+    for b in to {
         match from.iter().find(|a| a.source == b.source) {
             Some(a) => {
                 let mut rect = [0.0; 4];
                 for i in 0..4 {
                     rect[i] = a.rect[i] + (b.rect[i] - a.rect[i]) * e;
                 }
-                out.push(TallFrame { rect, z: 100 + k as u32, ..*b });
+                out.push(TallFrame { rect, z: order(b.source), ..*b });
             }
-            None => out.push(TallFrame { alpha: b.alpha * e, z: 200 + k as u32, ..*b }),
+            None => out.push(TallFrame { alpha: b.alpha * e, z: order(b.source), ..*b }),
         }
     }
     out.sort_by_key(|f| f.z);
@@ -254,6 +257,22 @@ mod tests {
         let back = compose(Some(&sbs), &full, 0.25);
         let gone = back.iter().find(|x| x.source == 1).unwrap();
         assert!(gone.alpha < 1.0 && gone.alpha > 0.0 && gone.z < back.iter().find(|x| x.source == 0).unwrap().z);
+    }
+
+    /// As the program: an inset stays over the big picture for the whole mix.
+    #[test]
+    fn an_inset_stays_on_top_through_a_mix() {
+        let p = presets(&names(2));
+        let f = vec![([0.5, 0.5], 1.0); 2];
+        let tall = |s: &Scene| frames(s, VerticalMode::Auto, None, TALL, &f);
+        let pip = tall(p.iter().find(|s| s.name == "Picture in picture").unwrap());
+        let z = |v: &[TallFrame], s: usize| v.iter().find(|x| x.source == s).unwrap().z;
+        for t in [0.02, 0.5, 0.98] {
+            let leaving = compose(Some(&pip), &tall(&p[0]), t);
+            assert!(z(&leaving, 1) > z(&leaving, 0), "at {t}");
+            let becoming = compose(Some(&tall(&p[1])), &pip, t);
+            assert!(z(&becoming, 1) > z(&becoming, 0), "at {t}");
+        }
     }
 
     #[test]

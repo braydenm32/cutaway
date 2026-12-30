@@ -284,6 +284,14 @@ impl Status {
             self.log.pop_front();
         }
     }
+
+    /// What was reported as fatal (`said`) works again. Something else
+    /// that's fatal stays.
+    fn recovered(&mut self, said: &str) {
+        if self.fatal.as_deref() == Some(said) {
+            self.fatal = None;
+        }
+    }
 }
 
 /// A source's recent pictures for replays (see `Engine::angles`).
@@ -392,6 +400,10 @@ pub fn next_boundary(fps: u32) -> Ns {
     grid_time(grid_index(clock::now() + 20_000_000, fps), fps)
 }
 
+/// The longest side of the program's background picture (a bigger one is
+/// made smaller as it's loaded).
+const MAX_BACKGROUND: u32 = 8192;
+
 /// Crop/colour/key per source and the frame style, as the compositor uses them.
 pub struct LookState {
     pub generation: u64,
@@ -438,8 +450,10 @@ fn restart_players(switcher: &Switcher, cfg: &Config, scene: &crate::scene::Scen
 /// between frames (with the switcher, so what's on air follows).
 struct CompLineup {
     generation: u64,
-    /// For each source now: the number it had (None: new).
+    /// For each source now: the number it had (None: new, or restarted).
     from: Vec<Option<usize>>,
+    /// The same, for the scenes: a source that restarts keeps its place in them.
+    same: Vec<Option<usize>>,
     sizes: Vec<(u32, u32)>,
     slots: Vec<Arc<SourceSlot>>,
     thumbs: Vec<Arc<FrameSlot>>,
@@ -623,6 +637,8 @@ impl Engine {
         let bg = parse_color(&cfg.program.background_color).unwrap_or(0xff10131a);
         let background_image = match &cfg.program.background_image {
             Some(p) if !p.as_os_str().is_empty() => match image::open(p) {
+                // (Graphics cards refuse a picture past a size: 16384 across on most.)
+                Ok(img) if img.width().max(img.height()) > MAX_BACKGROUND => Some(img.resize(MAX_BACKGROUND, MAX_BACKGROUND, image::imageops::FilterType::Triangle).to_rgba8()),
                 Ok(img) => Some(img.to_rgba8()),
                 Err(e) => {
                     status.lock_ok().push(LogLevel::Warning, format!("Background image {}: {e}", p.display()));
@@ -856,6 +872,19 @@ impl Engine {
                             (s.stream.since.is_some(), matches!(s.rec, RecState::Recording { .. }))
                         };
                         r.tick(&rots, &g, live, recording, Instant::now());
+                    })
+                }, {
+                    let (lineup, st) = (lineup.clone(), status.clone());
+                    Box::new(move || {
+                        // Media files a player skipped.
+                        let video = lineup.lock_ok().video.clone();
+                        for v in video {
+                            let Some(p) = v.player.lock_ok().clone() else { continue };
+                            let skipped = std::mem::take(&mut p.state.lock_ok().unplayable);
+                            for why in skipped {
+                                st.lock_ok().push(LogLevel::Warning, format!("{}: skipped a file it couldn't play ({why})", v.name()));
+                            }
+                        }
                     })
                 }],
             };
@@ -1401,7 +1430,9 @@ impl Engine {
                 }
             }
         }
-        *self.cfg.lock_ok() = new.clone();
+        // (Close-ups at their camera's rate, as `apply_lineup` compares them:
+        // or one saved with another rate restarts at the next change.)
+        *self.cfg.lock_ok() = new.with_framed_rates();
         Ok(())
     }
 
@@ -1433,6 +1464,7 @@ impl Engine {
                 old.sources.get(j).filter(|o| source_key(o) == source_key(sc) || (!recording && sources::carries_on(o, sc, &old.sources, &new.sources))).map(|_| j)
             })
             .collect();
+        let same: Vec<Option<usize>> = new.sources.iter().map(|sc| self.sources.iter().position(|h| h.uid == sc.uid)).collect();
         // A close-up or virtual camera follows its wide source when that's remade.
         loop {
             let mut again = false;
@@ -1557,6 +1589,7 @@ impl Engine {
         *self.comp_lineup.lock_ok() = Some(CompLineup {
             generation,
             from: keep.clone(),
+            same,
             sizes: new.sources.iter().map(|s| (s.width, s.height)).collect(),
             slots: self.sources.iter().map(|s| s.slot.clone()).collect(),
             thumbs: self.sources.iter().map(|s| s.preview.clone()).collect(),
@@ -2166,9 +2199,13 @@ impl CompositorLoop {
         let mut serial = 0u64;
         // (A bug in one frame drops that frame, not the picture for the rest of the show.)
         let mut steady = Steady::new("The compositor");
+        // Pictures that couldn't be drawn, in a row, and what was said about it.
+        let mut undrawn = 0u32;
+        let mut undrawn_said: Option<String> = None;
         let status = self.status.clone();
         while !self.stop.load(Ordering::Relaxed) {
-            let ok = steady.step(&status, || {
+            let ok = steady.step_if(&status, || {
+                let mut drew = false;
                 let t = grid_time(k, fps);
                 clock::sleep_until(t + VIDEO_LATENCY);
                 // Sources added, removed or moved: everything follows at once,
@@ -2179,7 +2216,7 @@ impl CompositorLoop {
                     for (i, why) in self.comp.set_looks(&l.looks, &l.style) {
                         self.status.lock_ok().push(LogLevel::Warning, format!("Source {}: {why}", i + 1));
                     }
-                    self.switcher.remap_sources(&l.from, l.aspects, l.uids);
+                    self.switcher.remap_sources(&l.same, l.aspects, l.uids);
                     self.slots = l.slots;
                     self.thumbs = l.thumbs;
                     // (New tiles get their thumbnails even if the picture
@@ -2347,6 +2384,11 @@ impl CompositorLoop {
                     serial += 1;
                     match self.comp.render(&layout, bus.as_deref(), &graphics, t, serial, &wants) {
                         Ok(r) => {
+                            drew = true;
+                            undrawn = 0;
+                            if let Some(said) = undrawn_said.take() {
+                                self.status.lock_ok().recovered(&said);
+                            }
                             let mut stream_frame = r.stream;
                             if let Some(p) = r.program {
                                 if stream_is_program {
@@ -2418,7 +2460,15 @@ impl CompositorLoop {
                         Err(e) => {
                             let mut st = self.status.lock_ok();
                             st.push(LogLevel::Error, format!("Compositor: {e:#}"));
-                            st.fatal = Some(format!("the GPU compositor stopped: {e:#}"));
+                            undrawn += 1;
+                            if undrawn >= DRAW_GIVE_UP {
+                                if undrawn == DRAW_GIVE_UP {
+                                    st.alerts.push(stopped_working("The compositor"));
+                                }
+                                let said = format!("the GPU compositor stopped: {e:#}");
+                                st.fatal = Some(said.clone());
+                                undrawn_said = Some(said);
+                            }
                             drop(st);
                             (self.waker)();
                             std::thread::sleep(Duration::from_secs(1));
@@ -2436,6 +2486,7 @@ impl CompositorLoop {
                         self.status.lock_ok().push(LogLevel::Warning, "The compositor fell behind and skipped frames (is the computer overloaded?)");
                     }
                 }
+                drew
             });
             if !ok {
                 k += 1;
@@ -2483,6 +2534,8 @@ fn sources_drawn(n: usize, layout: &switcher::Layout, bus: Option<&[crate::scene
 pub struct Steady {
     what: &'static str,
     in_a_row: u32,
+    /// What it reported as fatal (taken back when it works again).
+    said: Option<String>,
     logged: Option<Instant>,
     /// The pause after a failure, per failure in a row.
     backoff: Duration,
@@ -2491,25 +2544,54 @@ pub struct Steady {
 /// Steps failing one after another before it's reported as fatal.
 const STEADY_GIVE_UP: u32 = 50;
 
+/// Program pictures that couldn't be drawn, one after another (a second
+/// apart), before it's reported as fatal.
+const DRAW_GIVE_UP: u32 = 3;
+
+/// What's put on screen when one of the engine's threads fails for good.
+fn stopped_working(what: &str) -> String {
+    let what = if what == "The compositor" { "The program picture" } else { what };
+    format!("{what} has stopped working. Save what you can and restart Cutaway.")
+}
+
 impl Steady {
     pub fn new(what: &'static str) -> Self {
-        Steady { what, in_a_row: 0, logged: None, backoff: Duration::from_millis(5) }
+        Steady { what, in_a_row: 0, said: None, logged: None, backoff: Duration::from_millis(5) }
     }
 
     /// Run one step of the loop. False if it failed (it was dropped).
     pub fn step(&mut self, status: &Mutex<Status>, f: impl FnOnce()) -> bool {
-        let Err(e) = crate::util::guard(self.what, || {
+        self.step_if(status, || {
             f();
-            Ok(())
-        }) else {
-            self.in_a_row = 0;
-            return true;
+            true
+        })
+    }
+
+    /// The same, where not every step does the work that can fail (the
+    /// compositor draws only when a picture is wanted): `f` says whether
+    /// this one did, and only those count as working again.
+    pub fn step_if(&mut self, status: &Mutex<Status>, f: impl FnOnce() -> bool) -> bool {
+        let e = match crate::util::guard(self.what, || Ok(f())) {
+            Ok(false) => return true,
+            Ok(true) => {
+                self.in_a_row = 0;
+                if let Some(said) = self.said.take() {
+                    status.lock_ok().recovered(&said);
+                }
+                return true;
+            }
+            Err(e) => e,
         };
         self.in_a_row += 1;
         let mut st = status.lock_ok();
-        if self.in_a_row == STEADY_GIVE_UP {
-            st.push(LogLevel::Error, format!("{e:#}, again and again. Save what you can and restart Cutaway."));
-            st.fatal = Some(format!("{} keeps failing: {e:#}", self.what.to_lowercase()));
+        if self.in_a_row >= STEADY_GIVE_UP {
+            let said = format!("{} keeps failing: {e:#}", self.what.to_lowercase());
+            if self.in_a_row == STEADY_GIVE_UP {
+                st.push(LogLevel::Error, format!("{e:#}, again and again. Save what you can and restart Cutaway."));
+                st.alerts.push(stopped_working(self.what));
+            }
+            st.fatal = Some(said.clone());
+            self.said = Some(said);
         } else if self.logged.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
             self.logged = Some(Instant::now());
             st.push(LogLevel::Error, format!("{e:#}. It carried on."));
@@ -2555,6 +2637,262 @@ mod tests {
         let st = status.lock_ok();
         assert!(st.fatal.as_deref().is_some_and(|f| f.starts_with("the sound mixer keeps failing")), "{:?}", st.fatal);
         assert!(st.log.len() <= 4, "not a line per failure: {}", st.log.len());
+        assert_eq!(st.alerts.len(), 1, "said on screen, once: {:?}", st.alerts);
+        drop(st);
+        // Still failing much later: never "It carried on".
+        steady.logged = None;
+        assert!(!steady.step(&status, || panic!("always")));
+        assert!(!status.lock_ok().log.back().unwrap().text.contains("carried on"), "{:?}", status.lock_ok().log.back());
+        // Working again: the problem goes, but not one something else reported.
+        assert!(steady.step(&status, || ()));
+        assert!(status.lock_ok().fatal.is_none());
+        for _ in 0..STEADY_GIVE_UP {
+            steady.step(&status, || panic!("always"));
+        }
+        status.lock_ok().fatal = Some("something else".into());
+        assert!(steady.step(&status, || ()));
+        assert_eq!(status.lock_ok().fatal.as_deref(), Some("something else"));
+    }
+
+    /// An engine with small test sources, and its program pictures as they
+    /// come out (None where it can't start).
+    fn small_engine(sources: Vec<crate::config::SourceConfig>) -> Option<(Config, Engine, crossbeam_channel::Receiver<VideoFrame>)> {
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.output.folder = std::env::temp_dir().join(format!("cutaway-small-{}", std::process::id()));
+        cfg.sources = sources;
+        cfg.assign_uids();
+        let e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return None;
+            }
+        };
+        let (tx, rx) = bounded::<VideoFrame>(64);
+        e.video_taps.lock_ok().listeners.push((999, tx));
+        Some((cfg, e, rx))
+    }
+
+    fn small(name: &str, device: &str) -> crate::config::SourceConfig {
+        crate::config::SourceConfig { name: name.into(), device: device.into(), width: 320, height: 180, fps: 15, ..Default::default() }
+    }
+
+    fn mean_luma(f: &VideoFrame) -> f64 {
+        f.pixels.with_planes(|p| (0..p.y.len()).step_by(97).map(|i| p.y[i] as f64).sum::<f64>() / (p.y.len() / 97) as f64)
+    }
+
+    /// How bright the program is `ms` from now.
+    fn program_luma(rx: &crossbeam_channel::Receiver<VideoFrame>, ms: u64) -> f64 {
+        std::thread::sleep(Duration::from_millis(ms));
+        mean_luma(&rx.try_iter().last().expect("program frames"))
+    }
+
+    /// A camera changed while it's on air (its delay, size, rate, device or,
+    /// during a recording, its name) restarts, and is still in the scene
+    /// when it's back.
+    #[test]
+    fn changing_a_camera_on_air_keeps_it_in_the_program() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let Some((cfg, mut e, rx)) = small_engine(vec![small("Bars", "test:smpte"), small("Dark", "test:ball")]) else { return };
+        let scenes = cfg.effective_scenes();
+        e.take_scene(&scenes[1], TransitionMode::Cut, 0);
+        e.take_scene(&scenes[0], TransitionMode::Cut, 0);
+        e.switcher.set_preview(Some(scenes[0].clone()));
+        let on_air = program_luma(&rx, 800);
+        assert!(on_air > 40.0, "the bars: {on_air}");
+        let mut now = cfg.clone();
+        type Edit = fn(&mut crate::config::SourceConfig);
+        let edits: [(&str, Edit); 4] = [
+            ("delay", |s| s.delay_ms = 40),
+            ("size", |s| (s.width, s.height) = (640, 360)),
+            ("frame rate", |s| s.fps = 30),
+            ("device", |s| s.device = "test:gradient".into()),
+        ];
+        for (what, edit) in edits {
+            let before = e.sources[0].input.clone();
+            edit(&mut now.sources[0]);
+            e.apply_lineup(&now);
+            e.update_config(&now).unwrap();
+            assert!(!Arc::ptr_eq(&before, &e.sources[0].input), "{what}: it restarts");
+            let shows = |s: &crate::scene::Scene| s.layers.iter().map(|l| l.source).collect::<Vec<_>>();
+            assert_eq!(shows(&e.switcher.live()), vec![0], "{what}: still on air");
+            assert_eq!(shows(&e.switcher.preview().unwrap()), vec![0], "{what}: still in preview");
+            let back = program_luma(&rx, 1200);
+            assert!(back > 40.0, "{what}: its picture is back by itself: {on_air} then {back}");
+        }
+        if e.start_recording().is_ok() {
+            let before = e.sources[0].input.clone();
+            now.rename_source(0, "Stage").unwrap();
+            e.apply_lineup(&now);
+            e.update_config(&now).unwrap();
+            assert!(!Arc::ptr_eq(&before, &e.sources[0].input), "renamed while recording: it restarts");
+            let back = program_luma(&rx, 1200);
+            assert!(back > 40.0, "renamed while recording: {back}");
+            e.stop_recording();
+            e.wait_finalized();
+        }
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.output.folder);
+    }
+
+    /// A close-up saved with another frame rate than its camera's runs at
+    /// the camera's, and isn't restarted when something unrelated changes.
+    #[test]
+    fn a_close_up_carries_on_when_something_else_changes() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let Some((cfg, mut e, rx)) = small_engine(vec![small("Wide", "test:smpte"), small("Close", "vptz:Wide"), small("Other", "test:snow")]) else { return };
+        // The camera's rate changes; the close-up's settings still say 15.
+        let mut now = cfg.clone();
+        now.sources[0].fps = 30;
+        e.apply_lineup(&now);
+        e.update_config(&now).unwrap();
+        let close = cfg.effective_scenes()[1].clone();
+        e.take_scene(&close, TransitionMode::Cut, 0);
+        let on_air = program_luma(&rx, 1000);
+        assert!(on_air > 40.0, "the close-up of the bars: {on_air}");
+        let running = e.sources[1].input.clone();
+        now.sources[2].delay_ms = 40;
+        e.apply_lineup(&now);
+        e.update_config(&now).unwrap();
+        assert!(Arc::ptr_eq(&running, &e.sources[1].input), "the close-up is untouched");
+        assert!(program_luma(&rx, 400) > 40.0);
+        e.shutdown();
+    }
+
+    /// Every step of a Mix between two full-screen cameras of the same grey
+    /// is that grey: nothing of the background shows through.
+    #[test]
+    fn a_mix_between_two_cameras_never_dips() {
+        use crate::scene::PadState;
+        let _gpu = compositor::test_gpu_turn();
+        let settings = compositor::CompositorSettings { canvas: (320, 180), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let Ok(mut c) = Compositor::new(&settings) else {
+            eprintln!("skipping: no GPU here");
+            return;
+        };
+        let grey = |w: u32, y: u8| VideoFrame::new_nv12(w, 36, 0, vec![y; (w * 36) as usize], vec![128; (w * 18) as usize], 1);
+        let aspects = vec![16.0 / 9.0, 16.0 / 9.0, 4.0 / 3.0];
+        for (i, w) in [64u32, 64, 48].into_iter().enumerate() {
+            c.add_source(w, 36);
+            c.upload(i, &grey(w, 180));
+        }
+        let p = crate::scene::presets(&["Cam 1".to_string(), "Cam 2".to_string(), "Old camera".to_string()]);
+        let mut draw = |l: &switcher::Layout, x: usize, y: usize| {
+            let r = c.render(l, None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+            r.program.unwrap().pixels.with_planes(|pl| pl.y[y * pl.y_stride + x] as i32)
+        };
+        let sw = Switcher::new((320, 180), aspects.clone(), p[0].clone());
+        sw.take(p[1].clone(), TransitionMode::Mix, 1000);
+        let started = Instant::now();
+        let mut seen = Vec::new();
+        while started.elapsed() < Duration::from_millis(1100) {
+            let l = sw.layout();
+            seen.push((started.elapsed().as_millis(), draw(&l, 160, 90)));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        println!("a Mix between two greys, (ms, brightness): {seen:?}");
+        assert!(seen.iter().all(|(_, y)| (y - 180).abs() <= 2), "{seen:?}");
+        // To a picture with bars at its sides: the old one has gone from the
+        // bars by the end, rather than staying solid and vanishing.
+        let shown = |s: &crate::scene::Scene| -> Vec<PadState> { crate::scene::compose(None, s, 1.0, (320, 180), &aspects) };
+        let at = |t: f32| switcher::Layout::Two { from: shown(&p[0]), to: shown(&p[2]), mode: TransitionMode::Mix, t, direction: [1.0, 0.0], dip: [1.0; 3] };
+        let (half, end) = (draw(&at(0.5), 4, 90), draw(&at(0.99), 4, 90));
+        assert!((half - 98).abs() <= 3 && end <= 20, "in the bars: {half} halfway, {end} at the end");
+        // An inset, on air already or leaving, is there from the first frame to the last.
+        let mut pip = p[1].clone();
+        pip.layers.push(crate::scene::Layer::at(0, 0.70, 0.68, 0.27, 0.27));
+        for (from, to, what) in [(&p[0], &pip, "becoming the inset"), (&pip, &p[1], "the inset leaving")] {
+            for (i, y) in [(0, 180), (1, 60)] {
+                c.upload(i, &VideoFrame::new_nv12(64, 36, 0, vec![y; 64 * 36], vec![128; 64 * 18], 2));
+            }
+            let mut inset = |t: f32| {
+                let l = switcher::Layout::One(crate::scene::compose(Some(from), to, t, (320, 180), &aspects));
+                let r = c.render(&l, None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+                r.program.unwrap().pixels.with_planes(|pl| pl.y[146 * pl.y_stride + 267] as i32)
+            };
+            let v: Vec<i32> = [0.02, 0.25, 0.5, 0.75, 0.98].map(&mut inset).to_vec();
+            println!("{what}, brightness where it is: {v:?}");
+            if what == "becoming the inset" {
+                assert!(v.iter().all(|y| (y - 180).abs() <= 3), "{what}: {v:?}");
+            } else {
+                assert!((v[0] - 180).abs() <= 3 && v[2] > 100 && v[2] < 140 && v[4] < 65, "{what}: {v:?}");
+            }
+        }
+    }
+
+    /// The source on air is removed: the scene that lost everything gives
+    /// way to one that shows something, whatever the bank calls it now.
+    #[test]
+    fn removing_the_source_on_air_moves_to_another_scene() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let Some((cfg, mut e, rx)) = small_engine(vec![small("Bars", "test:smpte"), small("Snow", "test:snow")]) else { return };
+        let mut bank = cfg.effective_scenes();
+        bank.insert(0, crate::scene::new_scene(None, &bank));
+        e.take_scene(&bank[2], TransitionMode::Cut, 0);
+        assert!(program_luma(&rx, 800) > 20.0);
+        // Snow goes, and another comes in its place.
+        let mut now = cfg.clone();
+        now.sources[1] = small("Camera 1", "test:gradient");
+        now.assign_uids();
+        let was = e.switcher.live();
+        e.apply_lineup(&now);
+        e.update_config(&now).unwrap();
+        for s in &mut bank {
+            s.remap_sources(&|old| (old == 0).then_some(0));
+        }
+        let bank = crate::scene::reconcile(&now.sources, &bank, &["New scene".to_string()], &|i| i == 1);
+        let next = crate::scene::after_emptied(&was, &e.switcher.live(), &bank).cloned();
+        let next = next.expect("the scene on air lost everything");
+        assert_eq!(next.name, "Bars", "the first that shows something");
+        e.take_scene(&next, TransitionMode::Cut, 0);
+        assert!(program_luma(&rx, 600) > 40.0);
+        // A scene that lost one of its pictures, or was blank all along, stays.
+        let two = bank.iter().find(|s| s.name == "Bars").map(|s| crate::scene::Scene { layers: vec![s.layers[0], crate::scene::Layer::at(1, 0.5, 0.5, 0.5, 0.5)], ..s.clone() }).unwrap();
+        assert!(crate::scene::after_emptied(&two, &bank[1], &bank).is_none());
+        assert!(crate::scene::after_emptied(&bank[0], &bank[0], &bank).is_none());
+        e.shutdown();
+    }
+
+    /// A media file that can't be played is named in the Log, once, however
+    /// often the playlist comes round to it.
+    #[test]
+    fn a_media_file_that_cant_be_played_is_in_the_log_once() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let mut media = small("Player", "media");
+        media.media.files = vec![std::path::PathBuf::from("/nowhere/intro.mp4")];
+        let Some((_, mut e, _rx)) = small_engine(vec![media]) else { return };
+        std::thread::sleep(Duration::from_millis(5500));
+        let said: Vec<String> = e.status.lock_ok().log.iter().filter(|l| l.text.contains("intro.mp4")).map(|l| l.text.clone()).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("Player: "), "{said:?}");
+        e.shutdown();
+    }
+
+    /// A background picture bigger than the graphics card takes is made
+    /// smaller, rather than stopping the show from starting.
+    #[test]
+    fn a_huge_background_picture_doesnt_stop_the_show() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.sources = vec![small("Bars", "test:smpte")];
+        // (Where the engine can't start at all, there's nothing to see.)
+        match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(mut e) => e.shutdown(),
+            Err(err) => return eprintln!("skipping: the engine can't start here ({err:#})"),
+        }
+        let p = std::env::temp_dir().join(format!("cutaway-huge-{}.png", std::process::id()));
+        image::RgbaImage::from_pixel(40_000, 40, image::Rgba([90, 90, 90, 255])).save(&p).unwrap();
+        cfg.program.background_image = Some(p.clone());
+        let e = Engine::start(&cfg, Arc::new(|| {}));
+        let _ = std::fs::remove_file(&p);
+        e.map(|mut e| e.shutdown()).expect("the show starts");
     }
 
     fn tiny() -> Frame {

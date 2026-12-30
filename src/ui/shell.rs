@@ -981,6 +981,9 @@ impl App {
         }
         let Some(e) = &self.engine else { return (problems, 0) };
         let st = e.status.lock_ok();
+        if let Some(f) = &st.fatal {
+            problems.push(format!("Save what you can and restart Cutaway: {f}"));
+        }
         problems.extend(st.health.problems());
         if let Some(r) = &st.rec_failed {
             problems.push(format!("Recording: {r}"));

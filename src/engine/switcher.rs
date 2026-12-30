@@ -25,7 +25,7 @@ pub struct SwitchEvent {
 pub enum Layout {
     /// One arrangement of sources (including mid-mix glides).
     One(Vec<PadState>),
-    /// Two whole scenes combined by a wipe, push or dip.
+    /// Two whole scenes combined by a mix, wipe, push or dip.
     Two { from: Vec<PadState>, to: Vec<PadState>, mode: TransitionMode, t: f32, direction: [f32; 2], dip: [f32; 3] },
     /// A stinger playing over a scene: `elapsed` since it started.
     Stinger { states: Vec<PadState>, elapsed: Ns },
@@ -302,7 +302,10 @@ impl Switcher {
                 let scene = if elapsed < a.cut { &a.from } else { &a.to };
                 Layout::Stinger { states: compose(None, scene, 1.0, self.canvas, &st.aspects), elapsed: elapsed.as_nanos() as Ns }
             }
-            TransitionMode::Cut | TransitionMode::Mix => Layout::One(compose(Some(&a.from), &a.to, t, self.canvas, &st.aspects)),
+            // A source in both scenes glides. (With none, the two finished
+            // scenes are blended below: fading each camera on its own would
+            // let the background through halfway.)
+            TransitionMode::Cut | TransitionMode::Mix if a.from.layers.iter().any(|l| a.to.layer_for(l.source).is_some()) => Layout::One(compose(Some(&a.from), &a.to, t, self.canvas, &st.aspects)),
             mode => Layout::Two {
                 from: compose(None, &a.from, 1.0, self.canvas, &st.aspects),
                 to: compose(None, &a.to, 1.0, self.canvas, &st.aspects),
@@ -497,7 +500,29 @@ mod tests {
         assert_eq!(ev[0].mode, TransitionMode::Stinger);
         // A plain take asking for a stinger mixes instead.
         sw.take(a, TransitionMode::Stinger, 100);
-        assert!(matches!(sw.layout(), Layout::One(_)));
+        assert!(matches!(sw.layout(), Layout::Two { mode: TransitionMode::Mix, .. }));
+    }
+
+    /// A Mix blends two whole scenes, unless a source is in both: then its
+    /// frame glides, in one arrangement.
+    #[test]
+    fn a_mix_blends_the_scenes_unless_a_source_is_in_both() {
+        let scenes = presets(&["A".to_string(), "B".to_string()]);
+        let pip = scenes.iter().find(|s| s.name == "Picture in picture").unwrap();
+        let sw = Switcher::new((1280, 720), vec![16.0 / 9.0; 2], scenes[0].clone());
+        sw.take(scenes[1].clone(), TransitionMode::Mix, 60_000);
+        match sw.layout() {
+            Layout::Two { from, to, mode: TransitionMode::Mix, .. } => {
+                assert!(from[0].alpha == 1.0 && from[1].alpha == 0.0 && to[0].alpha == 0.0 && to[1].alpha == 1.0, "each whole and solid");
+            }
+            _ => panic!("two scenes"),
+        }
+        sw.take(pip.clone(), TransitionMode::Mix, 60_000);
+        assert!(matches!(sw.layout(), Layout::One(_)), "B glides to its corner");
+        // From nothing at all, the scene fades in.
+        let sw = Switcher::new((1280, 720), vec![16.0 / 9.0; 2], Scene::default());
+        sw.take(scenes[1].clone(), TransitionMode::Mix, 60_000);
+        assert!(matches!(sw.layout(), Layout::Two { .. }));
     }
 
     #[test]
