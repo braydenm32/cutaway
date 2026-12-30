@@ -180,6 +180,9 @@ mod tests {
 
         let mut files = Vec::new();
         rust_files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        // (These two are about other languages' letters on the picture, drawn
+        // with the computer's fonts; nothing in them is the app's own words.)
+        files.retain(|f| !f.ends_with("engine/text.rs") && !f.ends_with("engine/shaping.rs"));
         files.sort();
         let mut missing = Vec::new();
         for path in files {

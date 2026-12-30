@@ -50,6 +50,7 @@ pub mod podcast;
 pub mod precheck;
 pub mod recorder;
 pub mod sessions;
+pub mod shaping;
 pub mod sources;
 pub mod stinger;
 pub mod streamer;

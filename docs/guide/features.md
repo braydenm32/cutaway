@@ -413,7 +413,10 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   edge), **Two-tone** (the name on one colour, the second line on another
   under it) or **Bold banner** (large text on a band right across the
   picture). They work for name titles too, with one line or two and with
-  any way of coming on, and a long name gets smaller to fit.
+  any way of coming on, and a long name gets a wider box, not smaller words.
+- **Names in any language:** titles, comments and tickers can be in Chinese,
+  Japanese, Korean, Arabic, Hebrew, Hindi, Thai, Greek, Russian and more, and
+  can have emoji.
 - **Show colours, set once:** a show has three colours of its own (text,
   background and accent) at the top of **Graphics › All graphics**. Every
   title, ticker and clock set to **Show colours** changes with them at once,

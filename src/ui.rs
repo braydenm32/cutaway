@@ -38,7 +38,7 @@ mod routes;
 mod shell;
 mod hold;
 mod search;
-mod fonts;
+pub(crate) mod fonts;
 
 pub mod theme;
 use theme::*;
