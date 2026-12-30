@@ -688,7 +688,7 @@ impl SettingsUi {
             if let Some(i) = ptz_cam {
                 self.sel_source = i;
                 self.sel_picked = true;
-                super::help::open_part(&format!("{:?}", ("ptz", i)));
+                super::help::open_part(("ptz", i));
             }
             self.pending = Some(SettingsAction::Go("sources/cameras/list"));
         }

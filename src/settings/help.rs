@@ -19,7 +19,7 @@ thread_local! {
 }
 
 /// Unfold the part drawn with this id when its page next shows it.
-pub(super) fn open_part(id: &str) {
+pub(super) fn open_part(id: impl std::fmt::Debug) {
     OPEN_PART.with(|p| *p.borrow_mut() = Some(format!("{id:?}")));
 }
 
@@ -597,6 +597,20 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "no help for: {missing:?}");
+    }
+
+    /// A fold asked for opens, whatever it's drawn with: "A real PTZ
+    /// camera ›" asked for the picked camera's in a way that never matched.
+    #[test]
+    fn a_fold_asked_for_opens() {
+        fn opens(ask: impl FnOnce(), drawn: impl std::fmt::Debug) -> bool {
+            ask();
+            take_open_part(&format!("{drawn:?}"))
+        }
+        assert!(opens(|| open_part(("ptz", 2)), ("ptz", 2_usize)));
+        assert!(!opens(|| open_part(("ptz", 1)), ("ptz", 2_usize)));
+        assert!(opens(|| open_part("turn"), "turn"));
+        assert!(!take_open_part("\"turn\""), "once");
     }
 
     /// PARTS is what the pages draw: every `label(ui, "…")` inside a
