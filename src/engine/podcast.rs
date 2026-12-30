@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Debug, Clone)]
 pub struct PodcastReport {
     pub size: u64,
+    /// Its backup copy stopped, or didn't finish.
+    pub backup_problem: Option<String>,
     /// Loudness of the mix as recorded, and the gain applied.
     pub measured_lufs: f64,
     pub gain_db: f64,
@@ -122,9 +124,17 @@ pub fn make(wav: &Path, out: &Path, backup: Option<&Path>, cfg: &PodcastConfig, 
     write(&mut w, aac.finish()?)?;
     let seconds = total as f64 / 48_000.0;
     w.set_duration(track, (seconds * NS_PER_SEC as f64) as Ns);
-    let size = w.finish().context("writing the podcast file")?;
+    let closed = w.close();
+    let ended = w.end_backup();
+    let backup_problem = w.take_backup_error();
+    drop(w);
+    let size = closed.context("writing the podcast file")?;
+    // A backup copy that stopped part way still plays that far.
+    if let Some(b) = backup.filter(|b| backup_problem.is_some() && ended && b.exists()) {
+        let _ = crate::media::mp4::recover(b);
+    }
     progress(1.0);
-    Ok(PodcastReport { size, measured_lufs: measured, gain_db, seconds })
+    Ok(PodcastReport { size, backup_problem, measured_lufs: measured, gain_db, seconds })
 }
 
 #[cfg(test)]

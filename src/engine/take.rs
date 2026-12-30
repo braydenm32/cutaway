@@ -188,6 +188,7 @@ impl Engine {
             tc_date: (wall.format("%Y-%m-%d").to_string(), wall.format("%H:%M:%S").to_string()),
             markers: markers.clone(),
             starts_at: 0,
+            short_backups: Default::default(),
         };
         let tc_for = |fps: u32| out.timecode.then(|| recorder::tc_frame(tc_secs, fps));
         let container = out.effective_container();
@@ -755,6 +756,7 @@ impl Engine {
                     on_air: graphics.on_air(take.t0, t1),
                     rescued: None,
                     note_latest: true,
+                    short_backups: take.opts.short_backups.clone(),
                 };
                 let journal = take.journal.clone();
                 // What the window shows while it saves.
@@ -786,11 +788,17 @@ impl Engine {
                 report.podcast_pending = cfg.podcast.enabled && folder.join("Mix.wav").exists();
                 let events = switcher.events_between(t0 + VIDEO_LATENCY, t1 + VIDEO_LATENCY);
                 saving("Writing the timeline and notes".into(), 0.95);
-                let (written, backup_problem) = side.write(&cfg, &report, &summary, &events, t0, t1, wall, fps, (cw, ch), stream_since, cues.as_deref());
-                report.problems.extend(backup_problem);
-                // Saved: the journal kept for a rescue isn't needed.
+                let (written, problems, noted) = side.write(&cfg, &report, &summary, &events, t0, t1, wall, fps, (cw, ch), stream_since, cues.as_deref());
+                // (First: the card shows only a few, and this one says what to do.)
+                report.problems.splice(0..0, problems);
+                // Saved: the journal kept for a rescue isn't needed. (Kept if
+                // a note couldn't be written: the next start writes them.)
                 if let Some(j) = journal {
-                    j.remove();
+                    if noted {
+                        j.remove();
+                    } else {
+                        j.close();
+                    }
                 }
                 let mut st = status.lock_ok();
                 let total: u64 = report.files.iter().map(|f| f.1).sum();
@@ -810,11 +818,12 @@ impl Engine {
                 drop(st);
                 waker();
                 if pending {
-                    let made = make_podcast(&cfg, &folder, side.backup.as_deref(), &side.markers, wall, &status, &waker, &podcast_stop);
+                    let (made, problem) = make_podcast(&cfg, &folder, side.backup.as_deref(), &side.markers, wall, &status, &waker, &podcast_stop);
                     // Now uploads can go, with the podcast.
                     if let Some(r) = status.lock_ok().last_take.as_mut().filter(|r| r.folder == folder) {
                         r.podcast_pending = false;
                         r.podcast = made;
+                        r.problems.extend(problem);
                     }
                     waker();
                 }
@@ -841,12 +850,12 @@ impl Engine {
 }
 
 /// The podcast copy, made from the mix WAV after the take is saved.
-/// Returns the file, when made.
+/// Returns the file, when made, and what went wrong with its backup copy.
 #[allow(clippy::too_many_arguments)]
-fn make_podcast(cfg: &crate::config::Config, folder: &std::path::Path, backup: Option<&std::path::Path>, markers: &[Marker], recorded: chrono::DateTime<chrono::Local>, status: &Arc<Mutex<super::Status>>, waker: &super::Waker, stop: &AtomicBool) -> Option<PathBuf> {
+fn make_podcast(cfg: &crate::config::Config, folder: &std::path::Path, backup: Option<&std::path::Path>, markers: &[Marker], recorded: chrono::DateTime<chrono::Local>, status: &Arc<Mutex<super::Status>>, waker: &super::Waker, stop: &AtomicBool) -> (Option<PathBuf>, Option<String>) {
     let wav = folder.join("Mix.wav");
     if !wav.exists() {
-        return None;
+        return (None, None);
     }
     let take_name = folder.file_name().unwrap_or_default().to_string_lossy().to_string();
     let file = format!("{take_name} (Podcast).m4a");
@@ -876,12 +885,18 @@ fn make_podcast(cfg: &crate::config::Config, folder: &std::path::Path, backup: O
     }, stop);
     let mut st = status.lock_ok();
     st.background = None;
+    let mut problem = None;
     let made = match result {
         Ok(r) => {
             st.push(
                 LogLevel::Info,
                 format!("Podcast saved: {file} ({}, {}; the mix was {:.1} LUFS, levelled {:+.1} dB)", human_size(r.size), fmt_duration(Duration::from_secs_f64(r.seconds)), r.measured_lufs, r.gain_db),
             );
+            if let Some(e) = r.backup_problem {
+                let e = format!("The podcast's backup copy is incomplete: {e}");
+                st.push(LogLevel::Warning, e.clone());
+                problem = Some(e);
+            }
             Some(folder.join(&file))
         }
         Err(_) if stop.load(Ordering::Relaxed) => {
@@ -895,7 +910,17 @@ fn make_podcast(cfg: &crate::config::Config, folder: &std::path::Path, backup: O
     };
     drop(st);
     waker();
-    made
+    (made, problem)
+}
+
+/// Writes one of a take's notes; one that can't be written (a full drive)
+/// isn't left half there, and its name goes in `failed`.
+fn write_note(dir: &std::path::Path, name: &str, failed: &mut Vec<String>, write: impl FnOnce(&std::path::Path) -> bool) {
+    let path = dir.join(name);
+    if !write(&path) {
+        let _ = std::fs::remove_file(&path);
+        failed.push(name.to_string());
+    }
 }
 
 /// What's needed to write a take's side files once its media is done.
@@ -913,11 +938,15 @@ struct SideFiles {
     rescued: Option<Vec<String>>,
     /// Note this as the latest take (for the Resolve script).
     note_latest: bool,
+    /// Files whose backup copy stopped or didn't finish (see `FileOpts`).
+    short_backups: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 impl SideFiles {
     /// Writes the side files (and copies them to the backup). Returns the
-    /// names of the optional ones written, and what went wrong with the backup.
+    /// names of the optional ones written, what went wrong, and whether every
+    /// one is in the take's folder. If not, Take.txt isn't either, so with
+    /// its journal kept the next start's rescue writes them all.
     #[allow(clippy::too_many_arguments)]
     fn write(
         &self,
@@ -932,9 +961,9 @@ impl SideFiles {
         canvas: (u32, u32),
         stream_since: Option<Ns>,
         cues: Option<&[super::captions::Cue]>,
-    ) -> (Vec<String>, Option<String>) {
+    ) -> (Vec<String>, Vec<String>, bool) {
         let mut extra = Vec::new();
-        let mut backup_problem = None;
+        let mut problems = Vec::new();
         let mut files: Vec<(String, String)> = Vec::new();
         files.push(("Switches.csv".into(), switch_log(t0, fps, &self.first_scene, events)));
         if !self.on_air.is_empty() {
@@ -995,7 +1024,7 @@ impl SideFiles {
                 live_edit = Some(te);
             }
         }
-        files.push(("Take.txt".into(), take_info(setup, report, &self.markers, self.tc_seconds, recorded, cfg, !timelines.is_empty(), chapters.is_some(), self.rescued.as_deref())));
+        let info = take_info(setup, report, &self.markers, self.tc_seconds, recorded, cfg, !timelines.is_empty(), chapters.is_some(), self.rescued.as_deref());
 
         // Projects for audio software and Resolve.
         let session = if cfg.output.daw_sessions || cfg.output.resolve_project {
@@ -1018,9 +1047,11 @@ impl SideFiles {
         let have_mix = session.as_ref().is_some_and(|s| s.tracks.iter().any(|t| t.file == "Mix.wav"));
         let resolve_edit = live_edit.as_ref().map(|te| super::sessions::ResolveEdit::from_export(te, have_mix)).unwrap_or_default();
 
-        for dir in std::iter::once(&self.folder).chain(self.backup.iter()) {
+        let (mut unwritten, mut backup_unwritten) = (Vec::new(), Vec::new());
+        for (dir, main) in std::iter::once((&self.folder, true)).chain(self.backup.iter().map(|b| (b, false))) {
+            let failed = if main { &mut unwritten } else { &mut backup_unwritten };
             for (name, text) in &files {
-                let _ = std::fs::write(dir.join(name), text);
+                write_note(dir, name, failed, |p| std::fs::write(p, text).is_ok());
             }
             for (name, te) in &timelines {
                 // Point the timeline at the files next to it.
@@ -1031,17 +1062,26 @@ impl SideFiles {
                     }
                 }
                 let text = if name.ends_with(".fcpxml") { export::fcpxml(&te) } else { export::premiere_xml(&te) };
-                let _ = std::fs::write(dir.join(name), text);
+                write_note(dir, name, failed, |p| std::fs::write(p, text).is_ok());
             }
             if let Some(s) = &session {
                 if cfg.output.daw_sessions {
-                    let _ = s.write_dawproject(&dir.join(format!("{take_name}.dawproject")));
+                    write_note(dir, &format!("{take_name}.dawproject"), failed, |p| s.write_dawproject(p).is_ok());
                 }
                 if cfg.output.resolve_project {
                     let timeline = timelines.iter().find(|t| t.0.ends_with(".fcpxml")).map(|t| t.0.as_str());
-                    let _ = std::fs::write(dir.join(format!("{take_name} (Resolve).lua")), s.resolve_lua(dir, &videos, timeline, canvas, &resolve_edit));
+                    write_note(dir, &format!("{take_name} (Resolve).lua"), failed, |p| std::fs::write(p, s.resolve_lua(dir, &videos, timeline, canvas, &resolve_edit)).is_ok());
                 }
             }
+            // Take.txt last: it says the take is finished, so not while any
+            // of the rest is missing. (The backup's says what's there anyway.)
+            if failed.is_empty() || !main {
+                write_note(dir, "Take.txt", failed, |p| std::fs::write(p, &info).is_ok());
+            }
+        }
+        if !unwritten.is_empty() {
+            extra.clear();
+            problems.push(format!("The recording's notes ({}) couldn't be written: is the drive full? Free up some space, then open Cutaway again: it writes them, and mends any file that needs it", unwritten.join(", ")));
         }
         // The Resolve script starts at the latest take.
         if let Some(dir) = crate::config::default_config_path().parent().filter(|_| self.note_latest) {
@@ -1049,23 +1089,26 @@ impl SideFiles {
         }
         // The backup copy is only complete once every file arrived there.
         if let Some(b) = &self.backup {
-            let missing: Vec<String> = report
+            let short = self.short_backups.lock_ok().clone();
+            let mut missing: Vec<String> = report
                 .files
                 .iter()
                 .filter_map(|(p, size)| {
                     let rel = p.strip_prefix(&self.folder).ok()?;
-                    let ok = std::fs::metadata(b.join(rel)).is_ok_and(|m| m.len() == *size);
+                    // (The right size isn't enough: one whose writing stopped is short.)
+                    let ok = !short.contains(p) && std::fs::metadata(b.join(rel)).is_ok_and(|m| m.len() == *size);
                     (!ok).then(|| rel.to_string_lossy().to_string())
                 })
                 .collect();
+            missing.extend(backup_unwritten);
             if !missing.is_empty() {
-                backup_problem = Some(format!("The backup copy didn't finish: {} of the files didn't fully reach {} (see BACKUP INCOMPLETE.txt there)", missing.len(), b.display()));
+                problems.push(format!("The backup copy didn't finish: {} of the files didn't fully reach {} (see BACKUP INCOMPLETE.txt there)", missing.len(), b.display()));
                 let _ = std::fs::write(b.join("BACKUP INCOMPLETE.txt"), format!("These files didn't fully reach the backup drive:\n{}\n\nThe main recording in {} is complete.\n", missing.join("\n"), self.folder.display()));
             } else {
                 extra.push(format!("backup in {}", b.display()));
             }
         }
-        (extra, backup_problem)
+        (extra, problems, unwritten.is_empty())
     }
 }
 
@@ -1134,8 +1177,9 @@ pub(crate) fn journal_file(f: &ExportFile) -> ExportFile {
 /// timelines, Resolve take file, chapters and markers a normal Stop
 /// writes, as far as the files go. `files` are the media files that were
 /// repaired (and their sizes), `length` how long the take is now,
-/// `repair` what was done to each file. Returns what was written.
-pub(crate) fn rebuild_from_journal(dir: &std::path::Path, r: &super::journal::Replay, files: Vec<(PathBuf, u64)>, length: Duration, repair: Vec<String>) -> Vec<String> {
+/// `repair` what was done to each file. False when a note couldn't be
+/// written (the journal is needed again).
+pub(crate) fn rebuild_from_journal(dir: &std::path::Path, r: &super::journal::Replay, files: Vec<(PathBuf, u64)>, length: Duration, repair: Vec<String>) -> bool {
     let s = &r.start;
     let mut cfg = crate::config::Config::default();
     cfg.output = s.output.clone();
@@ -1161,8 +1205,9 @@ pub(crate) fn rebuild_from_journal(dir: &std::path::Path, r: &super::journal::Re
         on_air: Vec::new(),
         rescued: Some(repair),
         note_latest: false,
+        short_backups: Default::default(),
     };
-    side.write(&cfg, &report, &s.setup, &events, t0, t1, wall, fps, s.canvas, None, None).0
+    side.write(&cfg, &report, &s.setup, &events, t0, t1, wall, fps, s.canvas, None, None).2
 }
 
 pub(crate) fn timecode(ns: u64, fps: u32) -> String {
@@ -1389,7 +1434,7 @@ mod tests {
         }
         let report_of = |dir: &std::path::Path| recorder::TakeReport { folder: dir.to_path_buf(), files: files_of(dir).iter().map(|f| (f.path.clone(), 1)).collect(), duration: length, recorded_at: Some(wall), ..Default::default() };
         // A normal Stop.
-        let side = SideFiles { folder: a.clone(), backup: None, first_scene: "Wide".into(), first_angle: Some(7), markers: markers.clone(), export_files: cut, tc_seconds: 72_252.0, on_air: Vec::new(), rescued: None, note_latest: false };
+        let side = SideFiles { folder: a.clone(), backup: None, first_scene: "Wide".into(), first_angle: Some(7), markers: markers.clone(), export_files: cut, tc_seconds: 72_252.0, on_air: Vec::new(), rescued: None, note_latest: false, short_backups: Default::default() };
         side.write(&cfg, &report_of(&a), "Setup", &events, t0, t1, wall, 30, (1920, 1080), None, None);
         // The same take, from its journal (markers renamed and taken out on the way).
         let start = journal::Start {
@@ -1418,7 +1463,7 @@ mod tests {
         j.add(&Entry::Ends { source: 9, length: 100 * NS_PER_SEC });
         j.close();
         let replay = journal::read(&b).unwrap();
-        rebuild_from_journal(&b, &replay, report_of(&b).files, length, vec!["  Program.mp4: recovered 120.0 s".into()]);
+        assert!(rebuild_from_journal(&b, &replay, report_of(&b).files, length, vec!["  Program.mp4: recovered 120.0 s".into()]));
 
         let read = |d: &std::path::Path, f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_else(|_| panic!("{f} missing in {}", d.display()));
         for f in ["Switches.csv", "Chapters.txt"] {
@@ -1435,6 +1480,51 @@ mod tests {
         assert_eq!(markers_of(&stopped), markers_of(&rescued));
         assert!(rescued.starts_with("Cutaway take (recovered)\nRecorded: ") && rescued.contains("Length: ") && rescued.contains("Repair:\n  Program.mp4: recovered"), "{rescued}");
         assert!(rescued.contains("  ISO_01_Wide.mp4  ("), "the files are listed with their sizes: {rescued}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A note that can't be written (a full drive) is said, and the take isn't
+    /// marked finished, so the next start's rescue writes it from the journal.
+    #[test]
+    fn a_note_that_fails_keeps_the_journal_and_is_said() {
+        use super::super::journal::{self, Journal};
+        let root = std::env::temp_dir().join(format!("cutaway-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, backup) = (root.join("Show_2026-11-01_20-04-12"), root.join("backup"));
+        for d in [&dir, &backup] {
+            std::fs::create_dir_all(d).unwrap();
+            // (Something in the way of one note stands in for a full drive.)
+            std::fs::write(d.join("Program.mp4"), b"x").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("Switches.csv")).unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.podcast.enabled = false;
+        let file = ExportFile { path: dir.join("Program.mp4"), name: "Program".into(), width: 1920, height: 1080, fps: 30, has_audio: true, source: None, tc_frame: None, length: None, clean: false, start: 0, crop: None };
+        let wall = chrono::Local::now();
+        let start = journal::Start { take: "Show".into(), t0: 0, fps: 30, canvas: (1920, 1080), wall: wall.to_rfc3339(), tc_seconds: 0.0, first_scene: "Wide".into(), first_angle: None, files: vec![journal_file(&file)], setup: String::new(), output: cfg.output.clone() };
+        let j = Journal::create(&[dir.as_path()], start).unwrap();
+        let report = recorder::TakeReport { folder: dir.clone(), files: vec![(dir.join("Program.mp4"), 1)], duration: Duration::from_secs(60), ..Default::default() };
+        let side = SideFiles { folder: dir.clone(), backup: Some(backup.clone()), first_scene: "Wide".into(), first_angle: None, markers: Vec::new(), export_files: vec![file], tc_seconds: 0.0, on_air: Vec::new(), rescued: None, note_latest: false, short_backups: Default::default() };
+        let write = || side.write(&cfg, &report, "", &[], 0, 60 * NS_PER_SEC, wall, 30, (1920, 1080), None, None);
+        let (extra, problems, noted) = write();
+        assert!(!noted && !extra.iter().any(|e| e.contains("timelines")), "{extra:?}");
+        assert!(problems.len() == 1 && problems[0].contains("Switches.csv") && problems[0].contains("open Cutaway again"), "{problems:?}");
+        assert!(!dir.join("Take.txt").exists() && backup.join("Take.txt").exists() && !backup.join("BACKUP INCOMPLETE.txt").exists());
+        j.close();
+        // The next start: still no room, so it stays as it was...
+        let rescue = || crate::recovery::find_unfinished(&root, crate::recovery::Care::Holding).iter().map(|t| crate::recovery::repair(t, |_, _| {})).collect::<Vec<_>>();
+        // (The stand-in file is no video, so nothing is listed as recovered.)
+        assert_eq!(rescue(), vec![false]);
+        assert!(dir.join(journal::FILE).exists() && !dir.join("Take.txt").exists());
+        // ...then there is.
+        std::fs::remove_dir_all(dir.join("Switches.csv")).unwrap();
+        assert_eq!(rescue(), vec![true]);
+        assert!(dir.join("Switches.csv").is_file() && dir.join("Take.txt").exists() && !dir.join(journal::FILE).exists());
+        // A backup that stopped is said even at the right size.
+        side.short_backups.lock_ok().push(dir.join("Program.mp4"));
+        let (_, problems, noted) = write();
+        assert!(noted && problems.len() == 1 && problems[0].contains("backup copy didn't finish"), "{problems:?}");
+        assert!(std::fs::read_to_string(backup.join("BACKUP INCOMPLETE.txt")).unwrap().contains("Program.mp4"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
