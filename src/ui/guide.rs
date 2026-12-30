@@ -256,7 +256,7 @@ impl App {
 
                 if let Some(people_state) = people_state {
                     let people_text = format!(
-                        "Who is in each picture, for the name titles that follow whoever is on air ({named} of {} named{}). Saved as you type; a new camera name restarts that camera for a moment. Two people on one camera? Give each a close-up.",
+                        "Who is in each picture, for the name titles that follow whoever is on air ({named} of {} named{}). Saved as you type; a new name for a camera when you press Enter or click elsewhere. Two people on one camera? Give each a close-up.",
                         people.len(),
                         if name_title { "" } else { "; there's no name title yet" }
                     );
