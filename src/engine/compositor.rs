@@ -146,6 +146,27 @@ fn align(n: u32) -> u32 {
     n.div_ceil(COPY_ALIGN) * COPY_ALIGN
 }
 
+/// Tells `fs_rgba` that a picture's colours are multiplied by its alpha.
+const MULTIPLIED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// A graphic's pixels with their colours multiplied by their alpha, so that
+/// when it's made smaller, what's see-through (stored as black in most
+/// logos) doesn't darken its edges.
+fn multiplied(img: &image::RgbaImage) -> std::borrow::Cow<'_, [u8]> {
+    let raw = img.as_raw();
+    if raw.chunks_exact(4).all(|p| p[3] == 255) {
+        return raw.into();
+    }
+    let mut out = raw.clone();
+    for p in out.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        for c in &mut p[..3] {
+            *c = ((*c as u32 * a + 127) / 255) as u8;
+        }
+    }
+    out.into()
+}
+
 /// Taps per axis to cover a reduction factor, and the footprint in uv.
 fn reduction(src: (u32, u32), dst: (u32, u32)) -> (f32, [f32; 2]) {
     let fx = src.0 as f32 / dst.0 as f32;
@@ -1211,7 +1232,7 @@ impl Compositor {
                         view_formats: &[],
                     },
                     wgpu::util::TextureDataOrder::LayerMajor,
-                    img.as_raw(),
+                    &multiplied(img),
                 );
                 let view = tex.create_view(&Default::default());
                 let program = self.bind(Quad::full(0.0, 1.0, [0.0, 0.0]), &view, &view);
@@ -1241,6 +1262,7 @@ impl Compositor {
                     rect: [x * 2.0 - 1.0, 1.0 - y * 2.0, (x + w) * 2.0 - 1.0, 1.0 - (y + h) * 2.0],
                     params: [alpha, taps, foot[0], foot[1]],
                     uv: l.uv,
+                    style: MULTIPLIED,
                     ..Default::default()
                 };
                 self.queue.write_buffer(buf, 0, bytemuck::bytes_of(&q));
@@ -1257,6 +1279,7 @@ impl Compositor {
                     rect: [r[0] * 2.0 - 1.0, 1.0 - r[1] * 2.0, (r[0] + r[2]) * 2.0 - 1.0, 1.0 - (r[1] + r[3]) * 2.0],
                     params: [alpha, taps, foot[0] * uw, foot[1] * vh],
                     uv: l.uv,
+                    style: MULTIPLIED,
                     ..Default::default()
                 };
                 self.queue.write_buffer(buf, 0, bytemuck::bytes_of(&q));
@@ -2065,6 +2088,35 @@ mod tests {
         let r = c.render(&Layout::One(vec![tile]), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
         let brightest = r.program.unwrap().pixels.with_planes(|p| p.y.iter().copied().max().unwrap());
         assert!(brightest <= 17, "a black picture on black, at its brightest: {brightest}");
+    }
+
+    /// A white logo with black where it's see-through, made smaller over
+    /// grey: no pixel darker than the grey (audit M9), and white
+    /// still white.
+    #[test]
+    fn logos_have_no_dark_edge() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (320, 180), background_rgb: [128, 128, 128], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        let img = image::RgbaImage::from_fn(300, 300, |x, y| {
+            let d = ((x as f32 - 150.0).powi(2) + (y as f32 - 150.0).powi(2)).sqrt();
+            let a = (120.5 - d).clamp(0.0, 1.0) * 255.0;
+            if a > 0.0 { image::Rgba([255, 255, 255, a as u8]) } else { image::Rgba([0, 0, 0, 0]) }
+        });
+        let g = GraphicLayer { key: (0, 1), image: Arc::new(img), rect: [0.21, 0.13, 0.25, 0.25 * 16.0 / 9.0], alpha: 1.0, stream_only: false, uv: [0.0, 0.0, 1.0, 1.0] };
+        let r = c.render(&Layout::One(Vec::new()), None, std::slice::from_ref(&g), 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+        let (least, most) = r.program.unwrap().pixels.with_planes(|p| {
+            let seen = || p.y.chunks(p.y_stride).flat_map(|row| &row[..320]);
+            (*seen().min().unwrap(), *seen().max().unwrap())
+        });
+        let grey = rgb_to_yuv(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0).0;
+        assert!(least + 2 >= grey && most >= 233, "darkest {least} on {grey}, brightest {most}");
     }
 
     /// Sources moved, removed and added while it runs keep their pictures.
