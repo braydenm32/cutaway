@@ -278,7 +278,7 @@ impl SettingsUi {
                         ui.label(RichText::new(what).size(TEXT_BODY).color(TEXT_DIM()));
                     });
                 }
-                hint(ui, "State goes back to the address above whenever it changes: /cutaway/scene/N and /cutaway/preview/N (1 or 0), /cutaway/record, /cutaway/live, /cutaway/graphic/N, /cutaway/audio/N, /cutaway/level/N (0–1), /cutaway/tally/N and more (see the README).");
+                hint(ui, "State goes back to the address above whenever it changes: /cutaway/scene/N and /cutaway/preview/N (1 or 0), /cutaway/record, /cutaway/live, /cutaway/graphic/N, /cutaway/audio/N, /cutaway/level/N (0–1), /cutaway/tally/N and more (see the manual: Remote control, Stream Deck, OSC and MIDI).");
             }
         });
         if !midi::available() {

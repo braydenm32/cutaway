@@ -20,6 +20,7 @@
 
 use super::state::{clock, ShowState};
 use super::{fader_db, Action, Request};
+use crate::config::TransitionMode;
 use crate::engine::Waker;
 use anyhow::{Context, Result};
 use crossbeam_channel::Sender;
@@ -236,7 +237,7 @@ pub fn state_messages(s: &ShowState) -> Vec<Message> {
         msg("/cutaway/stream".into(), Arg::Str(s.stream.state.clone())),
         msg("/cutaway/stream/live".into(), Arg::Str(if s.stream.total > 0 { format!("{} of {}", s.stream.live_count, s.stream.total) } else { String::new() })),
     ];
-    for t in ["cut", "mix", "wipe", "push", "dip"] {
+    for t in TransitionMode::ALL.iter().map(|t| t.name()) {
         v.push(msg(format!("/cutaway/transition/{t}"), f(s.transition == t)));
     }
     for (i, sc) in s.scenes.iter().enumerate() {
@@ -414,6 +415,14 @@ mod tests {
         assert_eq!(cmd("/cutaway/transition/wipe", vec![]), Some(Action::Transition(crate::config::TransitionMode::Wipe)));
         assert_eq!(cmd("/scene/2", vec![]), Some(Action::Scene(Target::Index(1))));
         assert!(command_for(&m("/cutaway/explode", vec![])).unwrap().is_err());
+    }
+
+    #[test]
+    fn every_transition_says_whether_its_chosen() {
+        let said = state_messages(&ShowState { transition: "stinger".into(), ..Default::default() });
+        let on = |t: &str| said.iter().find(|m| m.addr == format!("/cutaway/transition/{t}")).map(|m| m.args.clone());
+        assert_eq!(on("stinger"), Some(vec![Arg::Float(1.0)]));
+        assert_eq!(on("mix"), Some(vec![Arg::Float(0.0)]));
     }
 
     #[test]

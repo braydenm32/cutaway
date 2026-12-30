@@ -249,6 +249,7 @@ async function join() {
     return;
   }
   $('setup').hidden = true; $('onair').hidden = false;
+  $('subtitle').textContent = 'Keep this page open while you\'re on.';
   $('self').classList.toggle('big', !info.returnVideo);
   if (!info.returnVideo) $('program').hidden = true;
   followShow();
