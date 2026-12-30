@@ -4849,17 +4849,17 @@ impl App {
             let person = self.cfg.sources.get(i).map(|c| c.person.trim().to_string()).unwrap_or_default();
             let mut job = egui::text::LayoutJob::default();
             let body = FontId::proportional(TEXT_BODY);
-            if person.is_empty() {
-                job.append(name, 0.0, egui::TextFormat::simple(body, bar_text));
-            } else if person.to_lowercase().starts_with(&name.to_lowercase()) {
-                // "Maya" showing Maya Chen: the full name says both.
-                job.append(&person, 0.0, egui::TextFormat::simple(body, bar_text));
+            // (No room beside a player's buttons on a small tile: its tip says it.)
+            let room = right - bar.left() - 12.0;
+            // "Maya" showing Maya Chen: the full name says both.
+            let main = if person.to_lowercase().starts_with(&name.to_lowercase()) { &person } else { name };
+            let short = crate::settings::shorten(ui, main, body.clone(), room);
+            if person.is_empty() || main == &person || short != *main {
+                job.append(&short, 0.0, egui::TextFormat::simple(body, bar_text));
             } else {
                 job.append(name, 0.0, egui::TextFormat::simple(body.clone(), bar_text));
                 job.append(&format!("  ·  {person}"), 0.0, egui::TextFormat::simple(body, if on_air { Color32::from_white_alpha(220) } else if in_preview { DIM_ON_PREVIEW() } else { TEXT_DIM() }));
             }
-            // (No room beside a player's buttons on a small tile: its tip says it.)
-            let room = right - bar.left() - 12.0;
             if room >= 14.0 {
                 job.wrap = egui::text::TextWrapping::truncate_at_width(room);
                 let galley = ui.fonts_mut(|f| f.layout_job(job));
@@ -5395,11 +5395,10 @@ impl App {
             name_right = right - 2.0;
             name_y = f32::NAN;
         }
-        // The name, cut short with "…" when it's long (the whole of it is in the hover text).
-        let mut job = egui::text::LayoutJob::simple_singleline(s.name.clone(), FontId::proportional(TEXT_BODY), name_color);
-        job.wrap = egui::text::TextWrapping::truncate_at_width((name_right - name_left).max(10.0));
-        let galley = ui.fonts_mut(|f| f.layout_job(job));
-        let elided = galley.elided;
+        // The name, its middle cut with "…" when it's long (the whole of it is in the hover text).
+        let shown = crate::settings::shorten(ui, &s.name, FontId::proportional(TEXT_BODY), (name_right - name_left).max(10.0));
+        let elided = shown != s.name;
+        let galley = painter.layout_no_wrap(shown, FontId::proportional(TEXT_BODY), name_color);
         let top = if name_y.is_nan() { rect.center().y - galley.size().y / 2.0 } else { name_y - galley.size().y };
         painter.galley(pos2(name_left, top), galley, name_color);
         let press = resp.clicked().then(|| (i, ui.input(|inp| inp.modifiers.shift)));

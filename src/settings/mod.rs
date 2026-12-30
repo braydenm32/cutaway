@@ -2469,24 +2469,59 @@ fn path_text(ui: &mut egui::Ui, path: &std::path::Path) {
     });
 }
 
-/// `text` cut with … where it's wider than `width`, for a name that would
-/// otherwise push what's beside it out of the window.
+/// `text` cut with … in its middle where it's wider than `width`, for a name
+/// that would otherwise push what's beside it out of the window. Its end
+/// stays: "CamStream 4K 2" and "CamStream 4K 3" differ there.
 pub(crate) fn shorten(ui: &egui::Ui, text: &str, font: egui::FontId, width: f32) -> String {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, Color32::WHITE);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
-    let g = ui.painter().layout_job(job);
-    if g.elided { g.rows.first().map(|r| r.text()).unwrap_or_default() } else { text.to_string() }
+    let painter = ui.painter();
+    cut_middle(text, width, &|t| painter.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x)
 }
 
-/// A name at most `width` wide: a longer one ends in …, with all of it on
-/// hover, so what comes after it keeps its place.
+/// `shorten`, given how wide a text is. The end that stays is the last word
+/// or words, as far as they fit in under half the room (or, with a long last
+/// word, its last letters).
+fn cut_middle(text: &str, width: f32, wide: &dyn Fn(&str) -> f32) -> String {
+    if wide(text) <= width {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.trim().chars().collect();
+    let part = |r: &[char]| r.iter().collect::<String>();
+    let room = (width - wide("…")).max(0.0);
+    // The most letters from the end that fit in their share…
+    let share = room * 0.45;
+    let mut end = 0;
+    while end + 1 < chars.len() && wide(&part(&chars[chars.len() - end - 1..])) <= share {
+        end += 1;
+    }
+    // …from the start of a word, if one starts there.
+    let tail = &chars[chars.len() - end..];
+    let end = tail.iter().position(|c| c.is_whitespace()).map_or(end, |at| end - at);
+    let tail = part(&chars[chars.len() - end..]);
+    let with = |start: usize| format!("{}…{tail}", part(&chars[..start]).trim_end());
+    // The most from the start that fits beside it.
+    let (mut fits, mut over) = (0, chars.len() - end);
+    while fits + 1 < over {
+        let try_ = (fits + over) / 2;
+        if wide(&with(try_)) <= width { fits = try_ } else { over = try_ }
+    }
+    with(fits)
+}
+
+/// A name at most `width` wide: a longer one is cut in its middle (see
+/// `shorten`), with all of it on hover, so what comes after it keeps its place.
 pub(super) fn short_label(ui: &mut egui::Ui, text: RichText, width: f32) -> egui::Response {
-    let text = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Truncate), width.max(40.0), egui::TextStyle::Body);
-    ui.add(egui::Label::new(text))
+    let width = width.max(40.0);
+    let whole = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body);
+    let Some(format) = whole.job.sections.first().map(|s| s.format.clone()).filter(|_| whole.size().x > width) else {
+        return ui.add(egui::Label::new(whole));
+    };
+    let shown = shorten(ui, whole.text(), format.font_id.clone(), width);
+    let cut = ui.painter().layout_job(egui::text::LayoutJob::single_section(shown, format));
+    ui.add(egui::Label::new(cut)).on_hover_text(whole.text())
 }
 
 /// A dropdown of names, `width` wide or a little more (`most`) for a long
-/// one, which then ends in … with all of it on hover. (On its own a
+/// one, which is then cut (see `shorten`) with all of it on hover. (On its own a
 /// dropdown grows with the name, and pushes what's after it away.)
 pub(super) fn dropdown<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, picked: &str, width: f32, most: f32, list: impl FnOnce(&mut egui::Ui) -> R) -> egui::Response {
     let s = ui.spacing();
@@ -3480,6 +3515,29 @@ mod tests {
             drawn(ctx, 900.0, vec![egui::Event::Text(text.into())], &mut body);
         }
         drawn(ctx, 900.0, vec![enter(true), enter(false)], &mut body);
+    }
+
+    /// Three of the same capture card stay tellable apart on a small button
+    /// (audit L3): the end of the name, where they differ, is what stays.
+    #[test]
+    fn a_long_name_keeps_its_end() {
+        let wide = |t: &str| t.chars().count() as f32;
+        let cut = |t: &str, w: f32| cut_middle(t, w, &wide);
+        let cards = ["CamStream 4K", "CamStream 4K 2", "CamStream 4K 3"];
+        assert_eq!(cards.map(|c| cut(c, 8.0)), ["CamS… 4K", "CamSt… 2", "CamSt… 3"]);
+        assert_eq!(cards.map(|c| cut(c, 14.0)), cards, "all of it where it fits");
+        for w in 5..14 {
+            let shown = cards.map(|c| cut(c, w as f32));
+            assert!(shown.iter().all(|s| wide(s) <= w as f32), "{shown:?}");
+            assert!(shown[0] != shown[1] && shown[1] != shown[2], "{w}: {shown:?}");
+        }
+        // No words: its last letters. A long last word: some of it.
+        assert_eq!(cut("Friday_2026-12-30_Program.mp4", 13.0), "Friday_…m.mp4");
+        assert_eq!(cut("Guest and Host side by side", 14.0), "Guest an… side");
+        // Hardly any room, and none.
+        assert_eq!(cut("CamStream 4K 2", 2.0), "C…");
+        assert_eq!(cut("CamStream 4K 2", 0.0), "…");
+        assert_eq!(cut("", 0.0), "");
     }
 
     /// A percentage's box takes a percentage: 40 is 40%, not the most there
