@@ -79,7 +79,7 @@ pub fn action_for(m: &MidiMapping, msg: Msg, value: u8) -> Option<Action> {
     if pressed {
         Action::parse(a).ok()
     } else {
-        // Letting go: hold pads and talkback stop, as with a held key.
+        // Letting go: hold pads, talkback and a moving camera stop, as with a held key.
         super::shortcuts::release_of(a)
     }
 }

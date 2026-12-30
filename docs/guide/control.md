@@ -189,17 +189,19 @@ Addresses follow the commands (the `/cutaway` prefix is optional):
 | `/cutaway/ftb/on`, `/cutaway/ftb/off` | To black, and back up. Each does the same thing however often it's sent |
 | `/cutaway/ftb` | Fade to black or back, whichever it isn't now. A button's 0 (letting go) does nothing |
 | `/cutaway/graphic/1`, `/cutaway/audio/Mic 0` | Graphics, inputs |
+| `/cutaway/ptz/Cam 2/left 1` | Move a camera. A button sending 1 then 0 moves it while it's held |
 | `/cutaway/fader/Mic 0.8` | An input's level from a fader (0…1) |
 | `/cutaway/gain/Mic -6` | An input's level in dB |
 
 Set **Send state to** and Cutaway sends `/cutaway/program`, `/preview`,
 `/record`, `/live`, `/tally/N`, `/scene/N`, `/graphic/N`, `/audio/N`,
-`/level/N`, `/ftb` and the clocks as they change (and everything every 5 seconds),
+`/level/N`, `/ftb/on`, `/ftb/off` and the clocks as they change (and everything every 5 seconds),
 for button feedback. `/live` is on from Go live; `/stream` says how it's
 really going, as the phone does (`connecting`, `live`, `trouble` while some
 destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
-While it's black, `/ftb` and `/ftb/on` are 1 and `/ftb/off` is 0, so each
-button of a pair can light by itself.
+While it's black, `/ftb/on` is 1 and `/ftb/off` is 0, so each button of a pair
+can light by itself. (Nothing is sent to plain `/ftb`: it switches over, so a
+controller that repeats what it hears would bring the picture straight back up.)
 
 ### Every command
 
@@ -240,7 +242,7 @@ Settings, Cutaway says below the box what it does, or what's wrong with it.
 | `replay:Cam 2`, `replay:quad:slow`, `replay:program` | Replay from one camera, every angle at once, or the program |
 | `macro:2`, `macro:Open the show` | Run a macro |
 | `wait:2.5` | In macros and cues: wait 2.5 seconds before the next command |
-| `ptz:Cam 2:preset:1`, `ptz:2:home`, `ptz:2:left:0.5`, `ptz:2:in`, `ptz:2:stop`, `ptz:2:store:3` | PTZ cameras: presets, home, moves (`left`, `right`, `up`, `down`, `in`, `out`, with a speed) until `stop` |
+| `ptz:Cam 2:preset:1`, `ptz:2:home`, `ptz:2:left:0.5`, `ptz:2:in`, `ptz:2:stop`, `ptz:2:store:3` | PTZ cameras: presets, home, moves (`left`, `right`, `up`, `down`, `in`, `out`, with a speed) until `stop`. From your own keys, MIDI pads and OSC buttons the camera moves while you hold, and stops when you let go |
 | `prompter`, `prompter:faster`, `prompter:slower`, `prompter:back`, `prompter:forward`, `prompter:top` | The teleprompter |
 | `comment:next`, `comment:hide`, `comment`, `comment:<n>` | Viewer comments on screen (`<n>` is a comment's number from `/api/state`) |
 | `precheck:start`, `precheck:cancel` | Answer the pre-show check open on the computer: start (anyway) or cancel |
@@ -278,7 +280,7 @@ it's taken: by hand, from a controller, or by automatic switching.
 computer whichever show is open; the mappings go with the show), then **＋ Add a mapping**, press
 **Learn** and hit the pad, key or fader. Choose what it does from the list, or
 pick **Type a command…** and type [any command above](#every-command)
-(a "while held" sound pad or `talkback:on` stops when you let go);
+(a "while held" sound pad, `talkback:on` or a camera move stops when you let go);
 faders (CC) can set an input's level. Pads light up for the scene on air, the
 one in preview, recording, live, auto, graphics and inputs that are on. A
 controller can be plugged in, or unplugged and plugged back in, at any time:
