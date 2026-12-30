@@ -573,6 +573,28 @@ mod tests {
         d.app.engine.take().unwrap().shutdown();
     }
 
+    /// The Mac logs out while the window is up for YouTube: the event still
+    /// gets its few seconds to end. (Not on Windows, which never waits for it:
+    /// its own test of a shutdown shares `SESSION` with this one.)
+    #[cfg(not(windows))]
+    #[test]
+    fn logging_out_while_youtube_is_told_still_ends_the_event() {
+        use crate::engine::youtube_event::tests::{event, show};
+        use crate::net::youtube_live::{tests::{ends, fake_event, quick}, Patience};
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let Some(mut d) = Desk::new(a_show()) else { return };
+        let (port, log, _) = fake_event(serde_json::json!({"items": []}), &["live"]);
+        d.app.youtube = event(port, Default::default(), Patience { first: Duration::from_millis(500), ..quick() });
+        let cfg = show(crate::config::Service::Youtube);
+        d.app.youtube.going_live(&cfg, &d.app.waker);
+        d.app.youtube.stopped(&cfg, &d.app.waker);
+        d.app.leaving = Some(Default::default());
+        d.app.leave_youtube();
+        assert_eq!((ends(&log), d.app.youtube.busy()), (1, false));
+        d.app.engine.take().unwrap().shutdown();
+    }
+
     /// Undoing "Switch to…" while YouTube is still being asked about this
     /// show's event waits too, as switching does: the answer would go in the
     /// other show.

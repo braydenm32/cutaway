@@ -196,9 +196,10 @@ impl App {
     /// The window has gone, and the recording and the settings are safe: the
     /// last of what YouTube has to be told, and what came of it kept.
     pub(super) fn leave_youtube(&mut self) {
-        // (With the window it has had its time already; Windows shutting
-        // down doesn't wait for the internet.)
-        if self.leaving.is_none() && !SESSION.is_ending() && !crate::forget::wanted() {
+        // (With the window it has had its time already, unless a Mac logging
+        // out cut that short; Windows shutting down doesn't wait for the
+        // internet.)
+        if !self.leaving.as_ref().is_some_and(|l| l.done) && !SESSION.is_ending() && !crate::forget::wanted() {
             self.youtube.closing();
             let until = Instant::now() + AT_EXIT;
             while self.youtube_waits() && !SESSION.is_ending() && Instant::now() < until {
