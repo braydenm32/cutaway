@@ -679,6 +679,16 @@ impl Graphics {
         places.filter(|r| r[2] * r[3] < 0.4).collect()
     }
 
+    /// Where the show's logos, clocks and web pages in the top half go, on
+    /// or not (so what keeps clear of them doesn't move each time one comes
+    /// on). Not ones too big to keep clear of.
+    pub fn corner_places(&self) -> Vec<[f32; 4]> {
+        let items = self.items.lock_ok();
+        let corner = |i: &&Item| matches!(i.cfg.kind, GraphicKind::Image | GraphicKind::Clock | GraphicKind::Web);
+        let places = items.iter().filter(corner).filter_map(|i| Some(place(&i.cfg, i.image.as_ref()?.dimensions(), self.canvas)));
+        places.filter(|r| r[1] + r[3] / 2.0 < 0.5 && r[2] * r[3] < 0.25).collect()
+    }
+
     /// What captions keep clear of at `t`: the graphics that are up, and a
     /// viewer comment.
     pub fn in_the_way(&self, t: Ns) -> Vec<[f32; 4]> {

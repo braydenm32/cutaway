@@ -2757,7 +2757,7 @@ mod tests {
         let wants = Wants { tall: true, tall_preview: true, ..Default::default() };
         let tall = |c: &mut Compositor, scene: &crate::scene::Scene, focus: f32| {
             let framing = vec![([focus, 0.5], 1.0); 2];
-            c.set_tall_frames(vertical::frames(scene, VerticalMode::Auto, None, tw as f32 / th as f32, &framing));
+            c.set_tall_frames(vertical::frames(scene, VerticalMode::Auto, None, tw as f32 / th as f32, &framing, &[]));
             c.render(&Layout::One(Vec::new()), None, &[], 0, 1, &wants).unwrap()
         };
         // Side by side becomes a over b.
