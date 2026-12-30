@@ -4372,7 +4372,8 @@ impl App {
             let (r, c) = (i / cols, i % cols);
             let tile_h = tile_w * inv_aspect;
             let x = left + c as f32 * (tile_w + gap);
-            let y = area.top() + r as f32 * (tile_h + label_h + gap);
+            // (Rows as tall as the tallest shape, so none runs into the next.)
+            let y = area.top() + r as f32 * (tile_w / min_aspect + label_h + gap);
             let pic = Rect::from_min_size(pos2(x, y), vec2(tile_w, tile_h));
             let full = Rect::from_min_size(pic.min, vec2(tile_w, tile_h + label_h));
             // In Edit layout a tile can be dragged onto a frame, to show it
