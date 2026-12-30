@@ -53,7 +53,21 @@ const $ = (id) => document.getElementById(id);
 // The PIN from the address, or one this device has used: an old one that's
 // refused gives way to the next before the page asks.
 const query = new URLSearchParams(location.search);
-const pins = [...new Set([query.get("pin"), (document.cookie.match(/cutaway_pin=([^;]+)/) || [])[1], localStorage.getItem("cutaway_pin")])].filter(Boolean);
+// (The browser's storage can be blocked: the page works without it.)
+function kept() {
+  let cookie = null, saved = null;
+  try { cookie = (document.cookie.match(/cutaway_pin=([^;]+)/) || [])[1]; } catch (e) {}
+  try { saved = localStorage.getItem("cutaway_pin"); } catch (e) {}
+  return { cookie, saved };
+}
+// A kept PIN that's refused is forgotten: trying two old ones on every load
+// would soon count as guessing, and Cutaway makes a guesser wait a minute.
+function forget(old) {
+  const { cookie, saved } = kept();
+  try { if (cookie === old) document.cookie = "cutaway_pin=; Path=/; Max-Age=0"; } catch (e) {}
+  try { if (saved === old) localStorage.removeItem("cutaway_pin"); } catch (e) {}
+}
+const pins = [...new Set([query.get("pin"), kept().cookie, kept().saved])].filter(Boolean);
 let pin = pins.shift() || "";
 let st = null, stAt = 0, version = -1, textNode = null, ws = null;
 // While the PIN box is up nothing else asks Cutaway. `retry`: the one timer
@@ -87,6 +101,7 @@ async function loadScript() {
     if (r.ok) j = await r.json();
   } finally { clearTimeout(late); }
   if (r.status === 401) {
+    forget(pin);
     if (pins.length) { pin = pins.shift(); return loadScript(); }
     askPin();
     return false;
@@ -117,7 +132,7 @@ document.querySelector("#pin form").onsubmit = (e) => {
   e.preventDefault();
   pin = $("pinbox").value.trim();
   pins.length = 0;
-  localStorage.setItem("cutaway_pin", pin);
+  try { localStorage.setItem("cutaway_pin", pin); } catch (e) {}
   $("pin").style.display = "none";
   needPin = false;
   lastHeard = Date.now();

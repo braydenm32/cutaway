@@ -354,6 +354,12 @@ let seqCounter = 0;
 function family(cmd) { const p = cmd.toLowerCase().split(':'); return /^(pad|ptz)$/.test(p[0]) ? p.slice(0, 2).join(':') : p[0]; }
 // `mine` is the number of an earlier send being tried again.
 async function act(cmd, mine) {
+// A kept PIN that's refused is forgotten: trying two old ones on every load
+// would soon count as guessing, and Cutaway makes a guesser wait a minute.
+function forget(old) {
+  try { if (localStorage.getItem('cutaway_pin') === old) localStorage.removeItem('cutaway_pin'); } catch (e) {}
+  try { if ((document.cookie.match(/cutaway_pin=([^;]+)/) || [])[1] === old) document.cookie = 'cutaway_pin=; Path=/; Max-Age=0'; } catch (e) {}
+}
   const again = mine !== undefined, fam = family(cmd);
   if (!again) mine = sentSeq[fam] = ++seqCounter;
   else if (sentSeq[fam] !== mine) return false;
@@ -946,7 +952,8 @@ function renderTally() {
   // Nothing heard for a while: grey, never a red or green that may be old.
   if (document.body.classList.contains('stale')) { t.style.background = '#33373f'; $('tstate').textContent = 'No connection to Cutaway'; return; }
   const src = state.sources[parseInt(tallySource) - 1];
-  if (!src) { $('tname').textContent = 'No source ' + tallySource; return; }
+  // The source is gone: grey, never the red or green it had.
+  if (!src) { t.style.background = '#33373f'; $('tname').textContent = 'No source ' + tallySource; $('tstate').textContent = ''; return; }
   t.style.background = src.tally === 'program' ? '#e01020' : src.tally === 'preview' ? '#10a040' : '#111';
   $('tname').textContent = src.name;
   $('tstate').textContent = src.tally === 'program' ? 'ON AIR' : src.tally === 'preview' ? 'PREVIEW' : '';
@@ -1010,6 +1017,7 @@ function connectWs() {
     else if (m.type === 'tick') frozen(m.age_ms > 2000);
     else if (m.type === 'reply' && !m.ok) flash(m.message, true);
   };
+      forget(pin);
   ws.onopen = () => resendOwed();
   ws.onclose = () => { wsLive = false; if (!needPin) { clearTimeout(wsTimer); wsTimer = setTimeout(connectWs, 3000); } };
 }

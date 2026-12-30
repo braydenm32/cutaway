@@ -1104,6 +1104,21 @@ mod tests {
         assert_eq!(who(mapped), "192.168.1.5".parse::<IpAddr>().unwrap());
     }
 
+    /// Both pages work in a browser that blocks storage, and forget a kept PIN
+    /// that's refused (two old ones on every load would soon be a lock-out).
+    #[test]
+    fn the_pages_guard_storage_and_forget_an_old_pin() {
+        for page in [PAGE, PROMPTER_PAGE] {
+            for line in page.lines().filter(|l| l.contains("localStorage.") || l.contains("document.cookie")) {
+                assert!(line.contains("try {"), "not guarded: {line}");
+            }
+            assert!(page.contains("forget(pin);") && page.contains("localStorage.removeItem('cutaway_pin')") | page.contains("localStorage.removeItem(\"cutaway_pin\")"));
+        }
+        // A tally light whose source has gone doesn't stay red or green.
+        let gone = PAGE.lines().find(|l| l.contains("'No source '")).unwrap();
+        assert!(gone.contains("style.background"), "{gone}");
+    }
+
     #[test]
     fn a_page_from_another_site_cant_guess_or_lock_out() {
         let (tx, _rx) = crossbeam_channel::unbounded::<Request>();
@@ -1152,6 +1167,14 @@ mod tests {
         seen
     }
 
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn ws_open(port: u16, pin: &str) -> TcpStream {
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -1167,14 +1190,6 @@ mod tests {
     }
 
     /// Whether a command sent on a WebSocket is answered (false: it's been closed).
-    fn wait_for(what: &str, done: impl Fn() -> bool) {
-        let start = Instant::now();
-        while !done() {
-            assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
     fn ws_run(c: &mut TcpStream, cmd: &str) -> bool {
         let _ = c.write_all(&ws::client_frame(0x1, cmd.as_bytes()));
         loop {
