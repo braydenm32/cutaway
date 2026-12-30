@@ -565,6 +565,7 @@ impl App {
                     };
                     let what = match b.kind {
                         SyrinKind::Mood => "mood",
+                        SyrinKind::Element if b.oneshot => "sound (plays once at every press)",
                         SyrinKind::Element => "sound (press again to stop)",
                         SyrinKind::StopAll => "stops everything",
                     };
@@ -596,7 +597,7 @@ impl App {
                 self.talk_held = down;
                 self.act(Action::Talkback(if down { crate::control::Toggle::On } else { crate::control::Toggle::Off }));
             }
-            resp.on_hover_text("Your mic in the presenters' (and guests') ears while held — never in the recording or stream");
+            resp.on_hover_text("Your mic in the presenters' (and guests') ears while held: never in the recording's or the stream's mix (its own WAV file still records it)");
         }
     }
 

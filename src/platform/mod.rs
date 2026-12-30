@@ -34,6 +34,7 @@ pub type AudioSink = Arc<dyn Fn(AudioBlock) + Send + Sync>;
 mod audio_in;
 #[cfg(any(target_os = "macos", windows))]
 mod audio_out;
+pub mod audio_play;
 #[cfg(any(target_os = "macos", windows))]
 pub use audio_in::{list_audio_devices, open_audio_input};
 #[cfg(any(target_os = "macos", windows))]
@@ -96,12 +97,18 @@ mod none {
         Vec::new()
     }
     pub fn open_audio_output(
-        _name: &str,
-        _channels: (u32, u32),
-        _rx: crossbeam_channel::Receiver<crate::media::AudioBlock>,
-        _volume: Arc<std::sync::atomic::AtomicU32>,
-    ) -> Result<Box<dyn Running>> {
-        bail!("audio outputs need macOS or Windows")
+        name: &str,
+        channels: (u32, u32),
+        rx: crossbeam_channel::Receiver<crate::media::AudioBlock>,
+        volume: Arc<std::sync::atomic::AtomicU32>,
+    ) -> Result<super::audio_play::Playing> {
+        // Made-up headphones, plugged in while this file exists (to see what
+        // happens when they go and come back).
+        let Some(plug) = std::env::var_os("CUTAWAY_UI_TEST_HEADPHONES").map(std::path::PathBuf::from) else {
+            bail!("audio outputs need macOS or Windows");
+        };
+        let wanted = name.to_string();
+        super::audio_play::play(name, channels, rx, volume, move || Box::new(move |fill, pulse| super::audio_play::pretend(&wanted, plug.clone(), fill, pulse)))
     }
     pub fn request_permissions() {}
     pub fn permissions_changed() -> bool {

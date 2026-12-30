@@ -275,7 +275,7 @@ pub fn run(cfg: Config, save_path: Option<PathBuf>, self_test: bool, made_pin: b
                 let pin = format!("The remote now needs a PIN: {} (More › Remote control › Phone remote)", app.cfg.remote.pin);
                 // Up for half a minute rather than the usual few seconds:
                 // phones and the Stream Deck stop working until it's typed in.
-                app.toasts.push(Toast { text: pin, until: Some(Instant::now() + Duration::from_secs(30)), error: false, kept: true });
+                app.toasts.push(Toast { text: pin, until: Some(Instant::now() + Duration::from_secs(30)), error: false, kept: true, offer: None });
             }
             if self_test {
                 app.self_test = Some((Instant::now(), 0));
@@ -501,6 +501,8 @@ pub struct App {
     dropped: Option<HashSet<String>>,
     /// Each source (by number): no signal now.
     offline_sources: Vec<bool>,
+    /// Inputs already asked about being heard on one side only (by uid).
+    one_side_asked: HashSet<u64>,
     /// The scheduled start this session already went live for.
     scheduled_done: Option<String>,
     /// Slow motion ticked in the Replay button's menu.
@@ -645,6 +647,7 @@ impl App {
             mv_selected_at: None,
             dropped: None,
             offline_sources: Vec::new(),
+            one_side_asked: HashSet::new(),
             scheduled_done: None,
             replay_slow: false,
             qr_for: None,
@@ -961,6 +964,7 @@ impl App {
     /// restarts what changed).
     fn apply_services(&mut self) {
         self.syrinscape.set_token(&self.cfg.syrinscape.token);
+        self.syrinscape.set_buttons(&self.cfg.syrinscape.buttons);
         crate::engine::guests::hub().apply(&self.cfg, self.waker.clone());
         self.apply_chat();
     }
@@ -1205,7 +1209,7 @@ impl App {
         // pictures for the rest of the show (they're in the Log, and the
         // status light keeps them).
         let until = Some(Instant::now() + Duration::from_secs(if error { 30 } else { 6 }));
-        self.toasts.push(Toast { text, until, error, kept: false });
+        self.toasts.push(Toast { text, until, error, kept: false, offer: None });
     }
 
     fn toasts(&mut self, ctx: &egui::Context) {
@@ -1215,6 +1219,7 @@ impl App {
         }
         let mut gone = None;
         let mut go = None;
+        let mut centre = None;
         egui::Area::new(egui::Id::unique("toasts")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -120.0)).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             for (i, t) in self.toasts.iter().enumerate() {
@@ -1233,6 +1238,16 @@ impl App {
                             let text = RichText::new(&t.text).color(if t.error { Color32::WHITE } else { TEXT_STRONG() });
                             let text = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), room, egui::TextStyle::Body);
                             ui.add(egui::Label::new(text));
+                            if let Some((uid, channel)) = t.offer {
+                                if ui.button("Put it in the middle").on_hover_text("Heard on both sides from now on. Its own WAV file stays as it is").clicked() {
+                                    centre = Some((uid, Some(channel)));
+                                    gone = Some(i);
+                                }
+                                if ui.button("Leave it").on_hover_text("It's meant to be on one side: don't ask about this input again").clicked() {
+                                    centre = Some((uid, None));
+                                    gone = Some(i);
+                                }
+                            }
                             if let Some((label, at)) = place {
                                 if ui.button(format!("{label} ›")).on_hover_text("Go there").clicked() {
                                     go = Some(at);
@@ -1263,7 +1278,57 @@ impl App {
         if let Some((a, t, s)) = go {
             self.go_to(a, t, s);
         }
+        if let Some((uid, channel)) = centre {
+            self.answer_one_side(uid, channel);
+        }
         ctx.request_repaint_after(Duration::from_millis(500));
+    }
+
+    /// An input that's been heard on one side only for a while (one mic in a
+    /// two-input interface): say so, and offer to put it in the middle. Once
+    /// for each input.
+    fn offer_centre(&mut self) {
+        let Some(e) = &self.engine else { return };
+        let found: Vec<(String, u64, u32, bool)> = e
+            .audio
+            .iter()
+            .zip(&self.cfg.audio)
+            .enumerate()
+            .filter(|(i, (h, a))| !a.one_side_ok && Some(*i) != e.mix.talkback_input() && !self.one_side_asked.contains(&h.uid))
+            .filter_map(|(_, (h, a))| h.shared.one_sided().map(|c| (a.name.clone(), h.uid, c, c == a.program_left)))
+            .collect();
+        for (name, uid, channel, left) in found {
+            self.one_side_asked.insert(uid);
+            let side = if left { "left" } else { "right" };
+            if let Some(e) = &self.engine {
+                e.status.lock_ok().push(LogLevel::Warning, format!("{name} is heard in the {side} ear only. Sound › Inputs › Advanced › Program left / right puts it in the middle"));
+            }
+            self.toasts.push(Toast {
+                text: format!("{name} is heard in the {side} ear only, as one mic in a two-input interface is. Put it in the middle?"),
+                until: Some(Instant::now() + Duration::from_secs(60)),
+                error: false,
+                kept: true,
+                offer: Some((uid, channel)),
+            });
+        }
+    }
+
+    /// The answer: that channel on both sides, or (None) leave it as it is.
+    fn answer_one_side(&mut self, uid: u64, channel: Option<u32>) {
+        let Some(i) = self.cfg.audio.iter().position(|a| a.uid == uid) else { return };
+        let name = self.cfg.audio[i].name.clone();
+        match channel {
+            Some(c) => {
+                self.remember(undo::Kind::Settings, format!("{name} in the middle"));
+                (self.cfg.audio[i].program_left, self.cfg.audio[i].program_right) = (c, c);
+                if let Some(e) = &self.engine {
+                    e.centre_input(i, c);
+                }
+                self.toast(format!("{name} is heard on both sides now"), false);
+            }
+            None => self.cfg.audio[i].one_side_ok = true,
+        }
+        self.cfg_dirty = true;
     }
 
     // ---- undo ---------------------------------------------------------------------------
@@ -5780,6 +5845,7 @@ impl App {
         let offline: Vec<bool> = (0..engine.audio.len()).map(|i| engine.input_offline(i)).collect();
         let strips: Vec<(String, String, bool, f32)> = engine.audio.iter().map(|a| (a.name.clone(), a.description(), a.shared.is_on(), a.shared.reduction_db())).collect();
         let automix: Vec<Option<f32>> = engine.audio.iter().map(|a| a.shared.automix_db()).collect();
+        let talk_mic = engine.mix.talkback_input();
         let monitoring = !self.cfg.mix.monitor_device.is_empty();
         let ducking = engine.mix.ducking_db();
         let recording = engine.is_recording();
@@ -5852,10 +5918,18 @@ impl App {
                         });
                         if let Some(ac) = self.cfg.audio.get_mut(i) {
                             ui.add(egui::Label::new(RichText::new(format!("{:+.1} dB", ac.gain_db)).size(TEXT_BODY).color(TEXT_DIM())).truncate());
-                            let btn = egui::Button::new(RichText::new(if *on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if *on { Color32::BLACK } else { TEXT_STRONG() }))
-                                .fill(if *on { GREEN() } else { OFF() })
+                            // The talkback mic isn't in the mixes, ON or OFF:
+                            // its button doesn't look as if it were.
+                            let talk = talk_mic == Some(i);
+                            let lit = *on && !talk;
+                            let btn = egui::Button::new(RichText::new(if *on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if talk { TEXT_DIM() } else { TEXT_STRONG() }))
+                                .fill(if lit { GREEN() } else if talk { RAISED() } else { OFF() })
                                 .min_size(vec2(strip_w.min(56.0), 24.0));
-                            if *on && (recording || live) {
+                            if talk {
+                                if ui.add(btn).on_hover_text(TALKBACK_MIC).clicked() {
+                                    on_changes.push((i, !*on));
+                                }
+                            } else if *on && (recording || live) {
                                 // While recording or live, turning a mic off takes a
                                 // one-second hold (as on the phone and the Stream
                                 // Deck); turning one on stays a click.
@@ -5879,6 +5953,9 @@ impl App {
                                     } else {
                                         set_up_phones = true;
                                     }
+                                }
+                                if talk {
+                                    ui.label(RichText::new("TB").strong().size(TEXT_BODY).color(AMBER())).on_hover_text(TALKBACK_MIC);
                                 }
                                 let mut tags = String::new();
                                 if ac.processing.enabled {
@@ -6755,6 +6832,7 @@ impl App {
                 let st = self.syrinscape.state.lock_ok();
                 crate::control::syrinscape::SyrinState { mood: st.mood, elements: st.elements.clone(), volume: st.volume, problem: st.problem.clone(), busy: st.busy, ..Default::default() }
             },
+            cut_pads: self.engine.as_ref().map(|e| e.pads.cut_files()).unwrap_or_default(),
             stinger: self.engine.as_ref().map(|e| e.stinger.info()),
             guest_reach: crate::engine::guests::hub().reach(),
             guest_base: crate::engine::guests::hub().base_url(),
@@ -7146,6 +7224,7 @@ impl App {
         for a in alerts {
             self.toast(a, true);
         }
+        self.offer_centre();
         self.guest_notes();
         self.was_typing = ctx.text_edit_focused();
         // (Last in the frame: whatever it changed in the bank.)
@@ -7387,6 +7466,9 @@ impl eframe::App for App {
     }
 }
 
+/// What the talkback mic's strip says about it.
+pub(crate) const TALKBACK_MIC: &str = "TB: your talkback mic. It's left out of the recording, the stream and what guests hear, whether it says ON or OFF: only outputs with Talkback ticked hear it, while you hold TALK. If you present with this mic, pick another in Sound › Other › Headphones & talkback";
+
 struct Toast {
     text: String,
     /// When it goes; None stays until clicked.
@@ -7394,6 +7476,9 @@ struct Toast {
     error: bool,
     /// Stays its whole time, as an error does, whatever's said meanwhile.
     kept: bool,
+    /// An input (its uid) heard on one side only, and the channel it's on:
+    /// offers to put it in the middle.
+    offer: Option<(u64, u32)>,
 }
 
 impl Toast {
@@ -8304,7 +8389,7 @@ mod desk_tests {
     #[test]
     fn a_message_meant_to_stay_outlasts_passing_ones() {
         use super::Toast;
-        let toast = |text: &str, error, kept| Toast { text: text.into(), until: None, error, kept };
+        let toast = |text: &str, error, kept| Toast { text: text.into(), until: None, error, kept, offer: None };
         assert!(toast("The remote now needs a PIN: 1234", false, true).stays_for("Undone: Move Cam 1"));
         assert!(toast("Cam 1 dropped", true, false).stays_for("Undone: Move Cam 1"));
         assert!(!toast("Maya joined", false, false).stays_for("Undone: Move Cam 1"));

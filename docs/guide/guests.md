@@ -27,7 +27,10 @@
    Two things are off until you turn them on:
    - **Hearing your talkback:** in **Sound › Other ▾ › Headphones & talkback**,
      under **Talkback**, choose **Your mic** and tick **remote guests too**
-     (beside **Guests hear it**).
+     (beside **Guests hear it**). Choose a mic you use only for talkback: it's
+     left out of the recording and the stream all the time, and guests hear it
+     only while you hold **TALK**. If you're on the show yourself, guests already hear your show mic,
+     so you don't need this to talk to them.
    - **Seeing the program:** in **Sources › Other ▾ › Guests**, tick
      **the program** (beside **Guests see**).
 

@@ -198,6 +198,8 @@ pub struct SyrinButton {
     pub id: u64,
     /// Its soundset (for display).
     pub soundset: String,
+    /// A sound that plays once and stops by itself: every press plays it.
+    pub oneshot: bool,
 }
 
 
@@ -1267,6 +1269,7 @@ pub fn audio_key(a: &AudioConfig) -> AudioConfig {
         automix: false,
         record: true,
         split_channels: false,
+        one_side_ok: false,
         ..a.clone()
     }
 }
@@ -1341,6 +1344,10 @@ pub struct AudioConfig {
     /// One of the mics the automatic mixer shares out (whoever's talking
     /// is up, the others go down).
     pub automix: bool,
+    /// Heard on one side only, and that's how it should be: not asked about
+    /// again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub one_side_ok: bool,
     /// Which input this is while Cutaway runs (never saved), as for sources.
     #[serde(skip)]
     pub uid: u64,
@@ -1459,6 +1466,7 @@ impl Default for AudioConfig {
             processing: VoiceProcessing::default(),
             duck: false,
             automix: false,
+            one_side_ok: false,
             uid: 0,
         }
     }
@@ -3804,6 +3812,22 @@ mod tests {
         assert!(pasted.problem().unwrap().contains("whole address"));
         let spaced = StreamDestination { key: "abcd 1234".into(), ..Default::default() };
         assert!(spaced.problem().unwrap().contains("space"));
+    }
+
+    /// Inputs and Syrinscape buttons saved before one-sided mics and
+    /// one-shots were noticed load as they were, and answering about a side
+    /// doesn't reopen the input.
+    #[test]
+    fn older_inputs_and_syrinscape_buttons_still_load() {
+        let old: Config = toml::from_str("[[audio]]\nname = \"Host\"\ndevice = \"default\"\n[[syrinscape.buttons]]\nname = \"Thunder\"\nkind = \"element\"\nid = 7\n").unwrap();
+        assert!(!old.audio[0].one_side_ok && !old.syrinscape.buttons[0].oneshot);
+        assert_eq!((old.audio[0].program_left, old.audio[0].program_right), (1, 2));
+        assert!(!toml::to_string(&old).unwrap().contains("one_side_ok"), "nothing new in the file until it's answered");
+        let mut answered = old.clone();
+        answered.audio[0].one_side_ok = true;
+        assert!(!old.lineup_changed(&answered));
+        let back: Config = toml::from_str(&toml::to_string(&answered).unwrap()).unwrap();
+        assert!(back.audio[0].one_side_ok);
     }
 
     #[test]

@@ -8,8 +8,9 @@ use super::{LogLevel, Status};
 use crate::config::Config;
 use crate::engine::encode;
 use crate::media::mirror::Drives;
+use crate::platform::audio_play::{OutputWatch, Trouble, TroubleKind};
 use crate::util::human_size;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -401,7 +402,13 @@ pub struct Health {
     /// The main recording drive stopped: this recording is only being saved
     /// to the backup drive.
     pub on_backup: bool,
+    /// Headphones, presenters' feeds and returns that aren't being heard,
+    /// and why.
+    pub outputs: Vec<(String, String)>,
 }
+
+/// The headphones and outputs by name, with how each is doing.
+pub type Outputs = Arc<Mutex<Vec<(String, OutputWatch)>>>;
 
 /// Quieter than this (peak, dBFS) counts as no sound at all: well under
 /// any room or mic noise, so it means muted, unplugged or the wrong input.
@@ -523,6 +530,9 @@ impl Health {
         if let Some(s) = self.silent_secs.filter(|s| *s >= SILENT_ALERT_SECS) {
             out.push(format!("Recording: no sound for {}", silent_text(s)));
         }
+        for (name, why) in &self.outputs {
+            out.push(format!("{name}: no sound ({why})"));
+        }
         out
     }
 }
@@ -625,6 +635,26 @@ pub struct HealthMonitor {
     pub seen: u64,
     pub silence: SilenceWatch,
     pub backup_space: PatientSpace,
+    pub outputs: Outputs,
+    /// Those that aren't being heard, as already said in the log.
+    pub outputs_down: HashSet<String>,
+}
+
+/// What to say as an output goes or comes back, given what's wrong with it
+/// now (`down`: those already said). True: it goes on screen, not just in
+/// the log.
+fn output_news(name: &str, trouble: Option<&Trouble>, down: &mut HashSet<String>) -> Option<(LogLevel, String, bool)> {
+    let Some(t) = trouble else {
+        return down.remove(name).then(|| (LogLevel::Info, format!("{name}: the sound is back"), false));
+    };
+    if !down.insert(name.to_string()) {
+        return None;
+    }
+    Some(match t.kind {
+        TroubleKind::Lost => (LogLevel::Warning, format!("{name}: the sound stopped ({}). It comes back by itself when the device does", t.why), true),
+        TroubleKind::Waiting => (LogLevel::Warning, format!("{name}: no sound yet ({}). It starts by itself when the device is there", t.why), false),
+        TroubleKind::Channels => (LogLevel::Warning, format!("{name}: no sound ({}). Pick other channels in Sound › Other › Headphones & talkback", t.why), false),
+    })
 }
 
 impl HealthMonitor {
@@ -660,6 +690,24 @@ impl HealthMonitor {
         for a in &audio {
             // Sound from a media player or network input comes and goes.
             health.audio.push(AudioHealth { name: a.cfg.name.clone(), alive: a.alive() || a.from_source(), resyncs: a.shared.resyncs() });
+        }
+
+        // Headphones and the other outputs (each opens again by itself).
+        // Two with the same name are taken as one.
+        let mut outputs: Vec<(String, Option<Trouble>)> = Vec::new();
+        for (name, w) in self.outputs.lock_ok().iter() {
+            match outputs.iter_mut().find(|(n, _)| n == name) {
+                Some((_, t)) => *t = t.take().or_else(|| w.trouble()),
+                None => outputs.push((name.clone(), w.trouble())),
+            }
+        }
+        let mut news = Vec::new();
+        self.outputs_down.retain(|d| outputs.iter().any(|(n, _)| n == d));
+        for (name, trouble) in outputs {
+            news.extend(output_news(&name, trouble.as_ref(), &mut self.outputs_down));
+            if let Some(t) = trouble {
+                health.outputs.push((name, t.why));
+            }
         }
 
         // The take: files and disk.
@@ -753,6 +801,12 @@ impl HealthMonitor {
             st.alerts.push(w);
         }
         st.health = health;
+        for (level, text, on_screen) in news {
+            st.push(level, text.clone());
+            if on_screen {
+                st.alerts.push(text);
+            }
+        }
         st.disk = disk;
         st.backup_disk = backup;
         for w in warnings {
@@ -881,6 +935,24 @@ mod tests {
         let h = Health { silent_secs: Some(130.0), ..Default::default() };
         assert_eq!(h.problems(), vec!["Recording: no sound for 2 min".to_string()]);
         assert_eq!(silent_text(45.9), "45 s");
+    }
+
+    /// Headphones that go are said once in the log and on screen, stay in
+    /// the status light while they're gone, and are said again when back.
+    #[test]
+    fn an_output_that_goes_is_said_once() {
+        let mut down = HashSet::new();
+        let t = |kind| Trouble { why: "Desk phones isn't connected".into(), kind };
+        assert_eq!(output_news("Headphones", None, &mut down), None);
+        let (level, text, on_screen) = output_news("Headphones", Some(&t(TroubleKind::Lost)), &mut down).unwrap();
+        assert_eq!((level, on_screen), (LogLevel::Warning, true));
+        assert_eq!(text, "Headphones: the sound stopped (Desk phones isn't connected). It comes back by itself when the device does");
+        assert_eq!(output_news("Headphones", Some(&t(TroubleKind::Lost)), &mut down), None);
+        assert_eq!(output_news("Headphones", None, &mut down).unwrap().1, "Headphones: the sound is back");
+        assert_eq!(output_news("Headphones", None, &mut down), None);
+        assert!(!output_news("Caller", Some(&t(TroubleKind::Waiting)), &mut down).unwrap().2, "never there: the log only");
+        let h = Health { outputs: vec![("Headphones".into(), "Desk phones isn't connected".into())], ..Default::default() };
+        assert_eq!(h.problems(), vec!["Headphones: no sound (Desk phones isn't connected)".to_string()]);
     }
 
     /// Health: no false "0 fps" before there's anything to measure, and

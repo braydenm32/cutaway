@@ -80,7 +80,8 @@
 ## Sound pads, Syrinscape and talkback
 
 - **Sound pads:** **Sound › Pads → ＋ Add sounds…** (WAV, AIFF,
-  MP3, AAC/M4A, FLAC, Ogg or CAF). Each pad has a name, colour, how it plays
+  MP3, AAC/M4A, FLAC, Ogg or CAF). A pad plays the first 10 minutes of its
+  file (5 for one at 192 kHz), and a longer file says so on its row. Each pad has a name, colour, how it plays
   (once, loop, or while held), a level and a fade-out. Cutaway adds a **Sound
   pads** audio input for them, with its own fader, meter and WAV file (it
   waits for **Apply** on the bar, as a new input does). Tick
@@ -88,13 +89,18 @@
 - **Syrinscape:** **Sound › Other ▾ › Syrinscape:** paste your Syrinscape key (the auth
   token from syrinscape.com/account/auth-token), press **Test**, then **Load my
   soundsets** and **＋ Add** the moods and sounds you want as buttons (or
-  paste a remote-control link). Keep the Syrinscape Online player open. To
+  paste a remote-control link). A sound that goes on is stopped by a second
+  press; one that plays once (a one-shot, like a thunderclap) plays at every
+  press. If an older button, or one from a link, still stops at the second
+  press, choose its soundset once in the list there. Keep the Syrinscape Online player open. To
   hear it in Cutaway, add an audio input set to **Sound from an app** → your
   browser or the Syrinscape app (on a Mac, allow Screen Recording when
   asked), or route the player to a virtual cable. ▶ beside a button plays
   it now (■ stops it), and **Volume** sets Syrinscape's own volume.
 - **Talkback:** **Sound › Other ▾ › Headphones & talkback → Talkback:** choose your
-  mic. Add the presenters' headphones under **More outputs** (tick
+  mic: one you use only for talkback, as it's left out of the recording, the
+  stream and what guests hear (its strip says **TB**). Its own WAV file, if it
+  records one, still has everything said on it. Add the presenters' headphones under **More outputs** (tick
   **Talkback**). Hold **TALK** or `B` to speak to them. Remote guests don't
   hear it until you tick **remote guests too** (beside **Guests hear it**),
   best done before they join: a guest who's already on has to reload their page.

@@ -116,6 +116,7 @@ impl Biquad {
     }
 }
 
+#[derive(Clone)]
 struct Gate {
     open_lin: f64,
     close_lin: f64,
@@ -165,6 +166,7 @@ impl Gate {
     }
 }
 
+#[derive(Clone)]
 struct Compressor {
     threshold: f64,
     ratio: f64,
@@ -213,6 +215,7 @@ impl Compressor {
 }
 
 /// Turns down the "s" band when it gets loud.
+#[derive(Clone)]
 struct DeEsser {
     split: Biquad,
     detect: Biquad,
@@ -248,6 +251,7 @@ impl DeEsser {
 /// that turns down everything that isn't a voice. It works on 10 ms frames
 /// at 48 kHz (stereo: each side on its own; a mono mic on both sides is
 /// cleaned once) and delays the input by 10 ms.
+#[derive(Clone)]
 pub struct Denoiser {
     states: [Box<nnnoiseless::DenoiseState<'static>>; 2],
     amount: f32,
@@ -337,11 +341,13 @@ impl Denoiser {
 }
 
 /// One input's processing chain, built from its settings.
+#[derive(Clone)]
 pub struct VoiceChain {
     hpf: Option<Biquad>,
     denoise: Option<Denoiser>,
     gate: Option<Gate>,
-    eq: Vec<Biquad>,
+    /// Low, middle and high.
+    eq: [Option<Biquad>; 3],
     comp: Option<Compressor>,
     de_esser: Option<DeEsser>,
 }
@@ -352,16 +358,16 @@ impl VoiceChain {
         if !p.enabled {
             return None;
         }
-        let mut eq = Vec::new();
+        let mut eq = [None, None, None];
         if p.eq {
             if p.eq_low_db.abs() > 0.05 {
-                eq.push(Biquad::low_shelf(120.0, p.eq_low_db as f64));
+                eq[0] = Some(Biquad::low_shelf(120.0, p.eq_low_db as f64));
             }
             if p.eq_mid_db.abs() > 0.05 {
-                eq.push(Biquad::peaking((p.eq_mid_hz as f64).clamp(200.0, 8000.0), 1.0, p.eq_mid_db as f64));
+                eq[1] = Some(Biquad::peaking((p.eq_mid_hz as f64).clamp(200.0, 8000.0), 1.0, p.eq_mid_db as f64));
             }
             if p.eq_high_db.abs() > 0.05 {
-                eq.push(Biquad::high_shelf(8000.0, p.eq_high_db as f64));
+                eq[2] = Some(Biquad::high_shelf(8000.0, p.eq_high_db as f64));
             }
         }
         Some(VoiceChain {
@@ -374,6 +380,39 @@ impl VoiceChain {
         })
     }
 
+    /// The chain for new settings, carrying on from `was` (None: there was
+    /// no processing): each stage that was on keeps what it knows (how loud
+    /// the voice is, what the room sounds like), rather than starting again.
+    fn changed(was: Option<&VoiceChain>, p: &VoiceProcessing) -> Option<VoiceChain> {
+        let mut c = VoiceChain::new(p)?;
+        let from = |new: &mut Option<Biquad>, old: Option<&Biquad>| {
+            if let (Some(n), Some(o)) = (new, old) {
+                (n.z1, n.z2) = (o.z1, o.z2);
+            }
+        };
+        from(&mut c.hpf, was.and_then(|w| w.hpf.as_ref()));
+        for (k, b) in c.eq.iter_mut().enumerate() {
+            from(b, was.and_then(|w| w.eq[k].as_ref()));
+        }
+        if let (Some(n), Some(o)) = (&mut c.denoise, was.and_then(|w| w.denoise.as_ref())) {
+            *n = Denoiser { amount: n.amount, ..o.clone() };
+        }
+        if let Some(n) = &mut c.gate {
+            match was.and_then(|w| w.gate.as_ref()) {
+                Some(o) => *n = Gate { open_lin: n.open_lin, close_lin: n.close_lin, ..o.clone() },
+                // (Just turned on: open, as the mic was.)
+                None => (n.open, n.gain) = (true, 1.0),
+            }
+        }
+        if let (Some(n), Some(o)) = (&mut c.comp, was.and_then(|w| w.comp.as_ref())) {
+            *n = Compressor { threshold: n.threshold, ratio: n.ratio, makeup: n.makeup, ..o.clone() };
+        }
+        if let (Some(n), Some(o)) = (&mut c.de_esser, was.and_then(|w| w.de_esser.as_ref())) {
+            *n = DeEsser { threshold: n.threshold, ..o.clone() };
+        }
+        Some(c)
+    }
+
     pub fn process(&mut self, buf: &mut [f32]) {
         if let Some(h) = &mut self.hpf {
             h.process(buf);
@@ -384,7 +423,7 @@ impl VoiceChain {
         if let Some(g) = &mut self.gate {
             g.process(buf);
         }
-        for b in &mut self.eq {
+        for b in self.eq.iter_mut().flatten() {
             b.process(buf);
         }
         if let Some(c) = &mut self.comp {
@@ -398,6 +437,68 @@ impl VoiceChain {
     /// Compressor gain reduction in the last block (dB).
     pub fn reduction_db(&self) -> f32 {
         self.comp.as_ref().map(|c| c.reduction_db as f32).unwrap_or(0.0)
+    }
+}
+
+/// An input's voice processing, whose settings can change while the mic is
+/// on air without a gap or a jump.
+pub struct VoiceStrip {
+    chain: Option<VoiceChain>,
+    /// The chain before a change, still heard while the new one settles, and
+    /// for how many more blocks.
+    was: Option<(Option<VoiceChain>, u32)>,
+    scratch: Vec<f32>,
+}
+
+/// Blocks a new chain runs unheard before it's faded to (over one more).
+const SETTLE: u32 = 3;
+
+impl VoiceStrip {
+    pub fn new(p: &VoiceProcessing) -> Self {
+        VoiceStrip { chain: VoiceChain::new(p), was: None, scratch: Vec::new() }
+    }
+
+    /// Whether the last change is still being faded to (the next one waits).
+    pub fn changing(&self) -> bool {
+        self.was.is_some()
+    }
+
+    /// New settings.
+    pub fn change(&mut self, p: &VoiceProcessing) {
+        let new = VoiceChain::changed(self.chain.as_ref(), p);
+        self.was = Some((std::mem::replace(&mut self.chain, new), SETTLE));
+    }
+
+    pub fn process(&mut self, buf: &mut [f32]) {
+        let Some((mut was, left)) = self.was.take() else {
+            if let Some(c) = &mut self.chain {
+                c.process(buf);
+            }
+            return;
+        };
+        self.scratch.clear();
+        self.scratch.extend_from_slice(buf);
+        if let Some(c) = &mut was {
+            c.process(buf);
+        }
+        if let Some(c) = &mut self.chain {
+            c.process(&mut self.scratch);
+        }
+        if left > 0 {
+            self.was = Some((was, left - 1));
+            return;
+        }
+        let n = (buf.len() / 2).max(1) as f32;
+        for (k, (old, new)) in buf.chunks_exact_mut(2).zip(self.scratch.chunks_exact(2)).enumerate() {
+            let t = (k + 1) as f32 / n;
+            old[0] += (new[0] - old[0]) * t;
+            old[1] += (new[1] - old[1]) * t;
+        }
+    }
+
+    /// Compressor gain reduction in the last block (dB).
+    pub fn reduction_db(&self) -> f32 {
+        self.chain.as_ref().map_or(0.0, VoiceChain::reduction_db)
     }
 }
 
@@ -820,6 +921,47 @@ mod tests {
         }
         assert!(lin_to_db(peak(&hiss[40000..])) < -95.0);
         assert!(VoiceChain::new(&VoiceProcessing::default()).is_none(), "off by default");
+    }
+
+    /// Moving a mic's processing sliders on air (up to four times a second)
+    /// leaves its level steady: no gap, no jump.
+    #[test]
+    fn changing_a_mics_processing_on_air_leaves_no_gap() {
+        // The level of each 10 ms, with the settings changed every 200 ms.
+        let ride = |first: VoiceProcessing, change: &dyn Fn(&mut VoiceProcessing, usize)| -> Vec<f64> {
+            let mut p = first;
+            let mut strip = VoiceStrip::new(&p);
+            let mut out = Vec::new();
+            for (k, b) in sine(500.0, 0.25, 4.0).chunks(960).enumerate() {
+                if k >= 200 && k % 20 == 0 {
+                    change(&mut p, k);
+                    strip.change(&p);
+                }
+                let mut b = b.to_vec();
+                strip.process(&mut b);
+                out.push(b.iter().map(|v| (*v as f64).powi(2)).sum::<f64>().sqrt() / (b.len() as f64).sqrt());
+            }
+            out
+        };
+        let spread = |l: &[f64]| lin_to_db(l.iter().cloned().fold(0.0, f64::max) / l.iter().cloned().fold(f64::MAX, f64::min));
+        let on = VoiceProcessing { enabled: true, compressor: true, gate: true, gate_threshold_db: -40.0, noise_reduction: true, ..Default::default() };
+        // A tenth of a decibel at a time: every part of it carries on.
+        let l = ride(on.clone(), &|p, k| p.comp_makeup_db += if k % 40 == 0 { 0.1 } else { -0.1 });
+        assert!(spread(&l[150..]) < 1.0, "make-up gain: {:.1} dB between the loudest and quietest 10 ms", spread(&l[150..]));
+        let l = ride(on.clone(), &|p, k| p.eq_mid_hz = if k % 40 == 0 { 2000.0 } else { 2600.0 });
+        assert!(spread(&l[150..]) < 1.0, "EQ: {:.1} dB", spread(&l[150..]));
+        // A gate and an EQ turned on and off again.
+        let plain = VoiceProcessing { enabled: true, compressor: false, ..Default::default() };
+        let l = ride(plain.clone(), &|p, _| p.gate = !p.gate);
+        assert!(spread(&l[150..]) < 0.5, "gate on and off: {:.1} dB", spread(&l[150..]));
+        // Processing itself turned on and off, with nothing to change the level.
+        let l = ride(plain, &|p, _| p.enabled = !p.enabled);
+        assert!(spread(&l[150..]) < 0.5, "on and off: {:.1} dB", spread(&l[150..]));
+        // (Starting again each time, as it once did, is what this is about.)
+        let mut c = VoiceChain::new(&on).unwrap();
+        let mut again = sine(500.0, 0.25, 0.01);
+        c.process(&mut again);
+        assert!(peak(&again) < 0.05, "a new chain starts almost silent: {}", peak(&again));
     }
 
     #[test]

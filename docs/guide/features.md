@@ -582,7 +582,7 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   three-band EQ, compressor and de-esser, with a gain-reduction meter on the
   strip.
 - **Two mixes:** the recording mix and the stream mix. Each input can go to
-  both or just one (e.g. a talkback mic that's recorded but never streamed).
+  both or just one (e.g. music that's streamed but left out of the recording, to add in the edit).
 - **Loudness:** LUFS meters (momentary, short-term and integrated) for both
   mixes (integrated, "I", counts from the start of each recording, or from going
   live for the stream, and shows — until then), a safety limiter, and optional **stream levelling** that slowly
@@ -591,14 +591,21 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   break scene that mutes the mics and brings up the music), in sync with the
   picture (Edit layout → Audio).
 - **Headphones:** listen to either mix, or solo any input, on any output
-  device, in sync with the program picture.
+  device, in sync with the program picture, however long the show. If they're
+  unplugged or switched off, the status light says so, and the sound comes back
+  by itself when they do. **System output** follows the computer when you pick
+  another output there.
 - **More outputs and mix-minus:** feed presenters' headphones, or a caller
   on a phone hybrid or video call a mix with their own voice left out, on
-  any output channels.
+  any output channels. They come back by themselves too.
 - **Talkback:** hold **TALK** (or `B`, or a Stream Deck key) and your mic
   goes to the presenters' headphones, and to remote guests if you tick that
-  (it's off to start with). It never goes to the recording or the stream, and
-  the rest is dipped while you talk. Headphones, talkback and
+  (it's off to start with), while the rest is dipped. Use a mic of its own for
+  this: the talkback mic is left out of the recording's and the stream's sound
+  (and what guests hear) all the time, not just while you talk. Cutaway warns
+  you if you pick one that's on in the show, and its strip says **TB**. What
+  you say is still saved if that mic records its own WAV file, or has its own
+  track in the program video. Headphones, talkback and
   more outputs are set in **Sound › Other ▾ › Headphones & talkback**, which
   shows the talkback key as it's set now.
 - **Automatic mic mixing:** for panels and round tables. The mics you tick
@@ -613,8 +620,12 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   in Sound › Mixer).
 - **Sound pads:** jingles, stings, applause and music beds on buttons,
   F1–F12, the Stream Deck, MIDI pads and the remote: play once, loop, or
-  play while held, each with its level and fade. They play through their
+  play while held, each with its level and fade. A pad plays the first 10
+  minutes of its file. They play through their
   own input strip, so they're recorded and can duck.
+- **One-ear mics noticed:** one mic in a two-input interface is heard only in
+  the left ear. After about half a minute of talking Cutaway points it out and
+  offers to put it in the middle, once for each input.
 - **Syrinscape:** start your Syrinscape Online moods and sounds from
   Cutaway's sound panel, scenes, the rundown, the Stream Deck and MIDI, or
   with ▶ beside each button in **Sound › Other ▾ › Syrinscape**, which also

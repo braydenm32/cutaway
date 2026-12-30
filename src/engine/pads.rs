@@ -35,7 +35,8 @@ struct Voice {
 enum Loaded {
     None,
     Loading(PathBuf),
-    Ready(PathBuf, Arc<Vec<f32>>),
+    /// (True: the file is longer than is kept.)
+    Ready(PathBuf, Arc<Vec<f32>>, bool),
     Failed(PathBuf, String),
 }
 
@@ -81,7 +82,7 @@ impl PadBank {
             for p in pads {
                 // Keep a sound already loaded from the same file, wherever it was.
                 let same = old.iter().find(|l| match l {
-                    Loaded::Ready(f, _) | Loaded::Loading(f) => *f == p.file,
+                    Loaded::Ready(f, ..) | Loaded::Loading(f) => *f == p.file,
                     Loaded::Failed(..) | Loaded::None => false,
                 });
                 let l = match same {
@@ -108,8 +109,8 @@ impl PadBank {
     fn load(&self, file: PathBuf) {
         let bank = self.bank.clone();
         let _ = std::thread::Builder::new().name("loading a pad".into()).spawn(move || {
-            let result = match crate::media::audiofile::load(&file) {
-                Ok(s) => Loaded::Ready(file.clone(), Arc::new(s)),
+            let result = match crate::media::audiofile::load_told(&file) {
+                Ok((s, cut)) => Loaded::Ready(file.clone(), Arc::new(s), cut),
                 Err(e) => Loaded::Failed(file.clone(), format!("{e:#}")),
             };
             // (Pads may have moved or gone meanwhile: found by their file.)
@@ -130,6 +131,12 @@ impl PadBank {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         false
+    }
+
+    /// The pads' files that are longer than is kept, and how many minutes
+    /// of each play.
+    pub fn cut_files(&self) -> Vec<(PathBuf, usize)> {
+        self.bank.lock_ok().sounds.iter().filter_map(|l| if let Loaded::Ready(f, s, true) = l { Some((f.clone(), (s.len() / 2 + RATE) / (RATE * 60))) } else { None }).collect()
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -167,7 +174,7 @@ impl PadBank {
         let mut b = self.bank.lock_ok();
         let pad = b.pads.get(i).cloned().ok_or("there's no such pad")?;
         let sound = match b.sounds.get(i) {
-            Some(Loaded::Ready(_, s)) => s.clone(),
+            Some(Loaded::Ready(_, s, _)) => s.clone(),
             Some(Loaded::Loading(_)) => return Err(format!("{} is still loading", pad.name)),
             Some(Loaded::Failed(f, e)) => {
                 // Its drive may be plugged in by now: try it again, for the next press.
@@ -318,7 +325,7 @@ mod tests {
     fn bank_with(sounds: Vec<(PadMode, Vec<f32>)>) -> Arc<PadBank> {
         let pads: Vec<Pad> = sounds.iter().enumerate().map(|(i, (m, _))| Pad { name: format!("P{i}"), file: PathBuf::from(format!("/x{i}.wav")), mode: *m, fade_ms: 10, ..Default::default() }).collect();
         let bank = PadBank { bank: Arc::new(Mutex::new(Bank { pads: pads.clone(), sounds: Vec::new(), voices: Vec::new() })) };
-        bank.bank.lock_ok().sounds = sounds.into_iter().zip(pads).map(|((_, s), p)| Loaded::Ready(p.file, Arc::new(s))).collect();
+        bank.bank.lock_ok().sounds = sounds.into_iter().zip(pads).map(|((_, s), p)| Loaded::Ready(p.file, Arc::new(s), false)).collect();
         Arc::new(bank)
     }
 

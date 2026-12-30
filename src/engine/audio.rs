@@ -8,7 +8,7 @@
 //! capture timestamps.
 
 use crate::util::LockExt;
-use super::dsp::{Leveller, Limiter, LoudnessMeter, VoiceChain};
+use super::dsp::{Leveller, Limiter, LoudnessMeter, VoiceStrip};
 use super::{Meter, Status};
 use crate::config::VoiceProcessing;
 use crate::media::{clock, AudioBlock, Ns, NS_PER_SEC};
@@ -296,6 +296,41 @@ pub struct InputShared {
     automix: AtomicBool,
     /// How far the automatic mixer has it down right now (dB, for the UI).
     automix_db: AtomicU32,
+    /// The one channel heard on both sides (1-based; 0: its own two).
+    centre: AtomicU32,
+    /// The channel that's been the only one with sound, and for how long.
+    one_side: Mutex<OneSide>,
+}
+
+/// Notices sound on only one of the two channels an input puts left and
+/// right (one mic plugged into a two-input interface: heard in one ear).
+#[derive(Default)]
+struct OneSide {
+    channel: u32,
+    secs: f32,
+}
+
+/// Louder than this (dB) is someone talking, and the other side this much
+/// quieter has nothing plugged in (a second mic would pick up more).
+const TALKING_DB: f32 = -40.0;
+const NOTHING_THERE_DB: f32 = 30.0;
+/// This much talking on one side only, and never any on the other.
+const ONE_SIDE_SECS: f32 = 30.0;
+
+impl OneSide {
+    /// `secs` more, with these levels (dB) on channels `left` and `right`.
+    fn step(&mut self, left: (u32, f32), right: (u32, f32), secs: f32) {
+        let (loud, quiet) = if left.1 >= right.1 { (left, right) } else { (right, left) };
+        if loud.1 < TALKING_DB {
+            return;
+        }
+        if loud.1 - quiet.1 < NOTHING_THERE_DB || self.channel != loud.0 {
+            *self = OneSide { channel: loud.0, secs: 0.0 };
+        }
+        if loud.1 - quiet.1 >= NOTHING_THERE_DB {
+            self.secs += secs;
+        }
+    }
 }
 
 impl InputShared {
@@ -317,6 +352,8 @@ impl InputShared {
             duck: AtomicBool::new(cfg.duck),
             automix: AtomicBool::new(cfg.automix),
             automix_db: AtomicU32::new(0f32.to_bits()),
+            centre: AtomicU32::new(0),
+            one_side: Default::default(),
         });
         s.set_gain_db(cfg.gain_db);
         s
@@ -371,6 +408,36 @@ impl InputShared {
         if *cur != *p {
             *cur = p.clone();
             self.processing_version.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    /// Hear one channel (1-based) on both sides, from now on.
+    pub fn set_centre(&self, channel: u32) {
+        self.centre.store(channel, Ordering::Relaxed);
+        *self.one_side.lock_ok() = Default::default();
+    }
+    /// The channels heard left and right, given those it was set up with.
+    fn sides(&self, left: u32, right: u32) -> (u32, u32) {
+        match self.centre.load(Ordering::Relaxed) {
+            0 => (left, right),
+            c => (c, c),
+        }
+    }
+    /// The channel (1-based) that's had all the sound for a good while,
+    /// while the other side had none.
+    pub fn one_sided(&self) -> Option<u32> {
+        let o = self.one_side.lock_ok();
+        (o.secs >= ONE_SIDE_SECS).then_some(o.channel)
+    }
+    /// Looks at the two channels it puts left and right (after
+    /// `update_levels`).
+    fn note_sides(&self, b: &AudioBlock, left: u32, right: u32) {
+        if left == right {
+            return;
+        }
+        let levels = self.levels_db();
+        let at = |c: u32| levels.get(c.max(1) as usize - 1).copied();
+        if let (Some(l), Some(r)) = (at(left), at(right)) {
+            self.one_side.lock_ok().step((left, l), (right, r), b.frames() as f32 / b.rate.max(1) as f32);
         }
     }
     pub fn resyncs(&self) -> u64 {
@@ -660,7 +727,7 @@ impl Master {
 /// Per-input state inside the mixer.
 struct Strip {
     aligner: Option<Aligner>,
-    chain: Option<VoiceChain>,
+    chain: VoiceStrip,
     chain_version: u64,
     /// On/off fader position (0..1) and where it's heading.
     level: f32,
@@ -682,10 +749,11 @@ impl Strip {
     fn new(shared: &InputShared) -> Strip {
         let on = if shared.is_on() { 1.0 } else { 0.0 };
         shared.changes.lock_ok().clear();
+        let chain_version = shared.processing_version.load(Ordering::Relaxed);
         Strip {
             aligner: None,
-            chain: None,
-            chain_version: 0,
+            chain: VoiceStrip::new(&shared.processing.lock_ok()),
+            chain_version,
             level: on,
             target: on,
             step: 0.0,
@@ -768,6 +836,13 @@ fn db_to_gain(db: f32) -> f32 {
     }
 }
 
+/// A block with its level sliding from one gain to another (a fader that's
+/// moving would click if it jumped).
+fn slide(buf: &[f32], from: f32, to: f32) -> Vec<f32> {
+    let n = (buf.len() / 2).max(1) as f32;
+    buf.iter().enumerate().map(|(k, s)| s * (from + (to - from) * ((k / 2) as f32 / n))).collect()
+}
+
 /// Gain sharing (the way Dan Dugan's automixer works): each mic's share of
 /// how loud all of them are, as a level in dB. One person talking gets
 /// (nearly) all of it; two at once split it; nobody talking leaves every
@@ -835,8 +910,12 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                     if strip.aligner.as_ref().is_none_or(|a| a.in_rate != b.rate) {
                         strip.aligner = Some(Aligner::new(b.rate));
                     }
-                    strip.aligner.as_mut().unwrap().push(b.pts, &select_stereo(&b, inp.left, inp.right));
+                    let (left, right) = inp.shared.sides(inp.left, inp.right);
+                    strip.aligner.as_mut().unwrap().push(b.pts, &select_stereo(&b, left, right));
                     inp.shared.update_levels(&b);
+                    if !inp.gaps_expected {
+                        inp.shared.note_sides(&b, left, right);
+                    }
                     fresh.push(b);
                 }
                 if !fresh.is_empty() {
@@ -874,11 +953,12 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                 while strip.history.len() > 1 && strip.history.back().map(|b| b.pts).unwrap_or(0) - strip.history[1].pts > keep {
                     strip.history.pop_front();
                 }
-                // Processing settings changed?
+                // Processing settings changed? (One change at a time: each
+                // takes a moment to fade in.)
                 let v = inp.shared.processing_version.load(Ordering::Relaxed);
-                if v != strip.chain_version {
+                if v != strip.chain_version && !strip.chain.changing() {
                     strip.chain_version = v;
-                    strip.chain = VoiceChain::new(&inp.shared.processing.lock_ok());
+                    strip.chain.change(&inp.shared.processing.lock_ok());
                 }
                 // On/off changes due by now.
                 let mut changes = inp.shared.changes.lock_ok();
@@ -918,10 +998,8 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                 if !ok {
                     continue;
                 }
-                if let Some(c) = strip.chain.as_mut() {
-                    c.process(&mut buf);
-                    inp.shared.reduction.store(c.reduction_db().to_bits(), Ordering::Relaxed);
-                }
+                strip.chain.process(&mut buf);
+                inp.shared.reduction.store(strip.chain.reduction_db().to_bits(), Ordering::Relaxed);
                 strip.meter.add(&buf, 2);
                 processed[i] = Some(buf.clone());
             }
@@ -983,7 +1061,7 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                 let g_from = std::mem::replace(&mut strip.gain, g);
                 let Some(buf) = processed[i].as_ref() else { continue };
                 if wanted.contains(&MixKind::Input(i)) {
-                    solos.push((i, buf.iter().map(|s| s * g).collect()));
+                    solos.push((i, slide(buf, g_from, g)));
                 }
                 if wanted.contains(&MixKind::Track { input: i, post_fader: false }) {
                     tracks.push((i, false, buf.clone()));
@@ -992,7 +1070,7 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                 if Some(i) == talkback_input {
                     // Talkback: only ever in feeds with talkback, while pressed.
                     if talkback_on {
-                        talkback_sig = Some(buf.iter().map(|s| s * g).collect());
+                        talkback_sig = Some(slide(buf, g_from, g));
                     }
                     if post {
                         tracks.push((i, true, vec![0.0; buf.len()]));
@@ -1527,6 +1605,18 @@ mod tests {
     /// times a second. Nothing fades in when the mixer starts.
     #[test]
     fn a_moving_fader_leaves_no_steps_in_the_mix() {
+        ride_a_fader(MixKind::Recording, false);
+    }
+
+    /// Nor in the headphones with that input soloed, or in the presenters'
+    /// ears while it's the talkback mic.
+    #[test]
+    fn a_moving_fader_leaves_no_steps_in_solo_or_talkback() {
+        ride_a_fader(MixKind::Input(0), false);
+        ride_a_fader(MixKind::Feed { stream: false, minus: 0, talkback: true }, true);
+    }
+
+    fn ride_a_fader(kind: MixKind, talkback: bool) {
         let stop = Arc::new(AtomicBool::new(false));
         let shared = InputShared::new(&crate::config::AudioConfig { gain_db: -6.0, ..input(false) });
         let (audio, rx) = crossbeam_channel::unbounded();
@@ -1537,8 +1627,12 @@ mod tests {
         let inputs = vec![MixInput { rx, left: 1, right: 2, delay: 0, shared: shared.clone(), gaps_expected: false }];
         let taps: MixTaps = Arc::new(Mutex::new(Vec::new()));
         let (tx, rx) = crossbeam_channel::unbounded();
-        taps.lock_ok().push((1, MixKind::Recording, tx));
+        taps.lock_ok().push((1, kind, tx));
         let master = MixShared::new(&crate::config::MixConfig { limiter: false, ..Default::default() });
+        if talkback {
+            master.set_talkback_input(Some(0));
+            master.set_talkback(true);
+        }
         let s2 = stop.clone();
         let th = std::thread::spawn(move || run_mixer(inputs, vec!["Music".into()], taps, master, Arc::new(Mutex::new(Status::default())), s2, 60_000_000));
         std::thread::sleep(std::time::Duration::from_millis(400));
@@ -1560,6 +1654,39 @@ mod tests {
         assert!(step < 0.002, "the biggest step between two samples: {step}");
         let end = *ride.last().unwrap();
         assert!((end - at(-60.0)).abs() < 1e-4, "and ends where the fader is: {end}");
+    }
+
+    /// One mic in a two-input interface: noticed after enough talking, and
+    /// heard on both sides once it's put in the middle. Two mics, a one-mic
+    /// input and a quiet room aren't.
+    #[test]
+    fn a_mic_on_one_side_only_is_noticed() {
+        let block = |l: f32, r: f32| AudioBlock { pts: 0, rate: MIX_RATE, channels: 2, samples: [l, r].repeat(BLOCK) };
+        let heard = |secs: usize, l: f32, r: f32| {
+            let s = InputShared::new(&input(false));
+            for _ in 0..secs * 100 {
+                let b = block(l, r);
+                s.update_levels(&b);
+                s.note_sides(&b, 1, 2);
+            }
+            s
+        };
+        assert_eq!(heard(31, 0.1, 0.0001).one_sided(), Some(1));
+        assert_eq!(heard(31, 0.0, 0.1).one_sided(), Some(2));
+        assert_eq!(heard(20, 0.1, 0.0).one_sided(), None, "not long enough");
+        assert_eq!(heard(60, 0.1, 0.02).one_sided(), None, "the other mic hears them too");
+        assert_eq!(heard(60, 0.001, 0.0).one_sided(), None, "nobody talking");
+        // The other side has something after all: start again.
+        let s = heard(29, 0.1, 0.0);
+        let b = block(0.1, 0.1);
+        s.update_levels(&b);
+        s.note_sides(&b, 1, 2);
+        assert_eq!(s.one_sided(), None);
+        // In the middle: that channel on both sides, and no more to say.
+        let s = heard(31, 0.0, 0.1);
+        s.set_centre(2);
+        assert_eq!((s.sides(1, 2), s.one_sided()), ((2, 2), None));
+        assert_eq!(select_stereo(&block(0.0, 0.1), 2, 2)[..4], [0.1; 4]);
     }
 
     /// A level that isn't a number plays as 0 dB rather than silencing the

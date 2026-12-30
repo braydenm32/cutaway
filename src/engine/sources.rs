@@ -439,12 +439,17 @@ pub fn start_audio(index: usize, cfg: &AudioConfig, claimed: &[String], devices:
         let tone = TestTone::new(48_000, channels, 220.0 * (index as f64 + 1.0));
         let stop = Arc::new(AtomicBool::new(false));
         let s2 = stop.clone();
+        // ("test:left": one mic in a two-input interface.)
+        let left_only = lower == "test:left";
         let thread = std::thread::Builder::new().name(format!("test audio {index}")).spawn(move || {
             let block = 10_000_000i64;
             let mut t = (clock::now() / block + 1) * block;
             while !s2.load(Ordering::Relaxed) {
                 clock::sleep_until(t + block); // a block is "captured" once it's complete
-                let samples = tone.render(t, 480);
+                let mut samples = tone.render(t, 480);
+                if left_only {
+                    samples.iter_mut().enumerate().filter(|(k, _)| k % channels as usize != 0).for_each(|(_, s)| *s = 0.0);
+                }
                 let _ = tx.send(AudioBlock { pts: t, rate: 48_000, channels, samples });
                 t += block;
             }

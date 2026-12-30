@@ -42,6 +42,9 @@ pub struct SyrinState {
     pub mood: Option<u64>,
     /// Elements Cutaway started and hasn't stopped.
     pub elements: HashSet<u64>,
+    /// Sounds that play once and stop by themselves (one-shots), as far as
+    /// Cutaway knows: they're never "playing", so every press plays them.
+    pub oneshots: HashSet<u64>,
     pub volume: Option<f64>,
     /// The last thing that went wrong (cleared by the next success).
     pub problem: Option<String>,
@@ -96,6 +99,15 @@ impl Syrinscape {
             });
         };
         Syrinscape { token, state, jobs: tx, start: Mutex::new(Some(Box::new(start))) }
+    }
+
+    /// The buttons, for which of their sounds play once.
+    pub fn set_buttons(&self, buttons: &[SyrinButton]) {
+        self.learn(buttons.iter().filter(|b| b.oneshot && b.kind == SyrinKind::Element).map(|b| b.id));
+    }
+
+    fn learn(&self, oneshots: impl Iterator<Item = u64>) {
+        learn(&mut self.state.lock_ok(), oneshots);
     }
 
     pub fn set_token(&self, token: &str) {
@@ -169,9 +181,26 @@ impl Syrinscape {
         let st = self.state.lock_ok();
         match b.kind {
             SyrinKind::Mood => st.mood == Some(b.id),
-            SyrinKind::Element => st.elements.contains(&b.id),
+            SyrinKind::Element => st.elements.contains(&b.id) && !b.oneshot,
             SyrinKind::StopAll => false,
         }
+    }
+}
+
+/// These play once: they aren't playing, whatever was thought before.
+fn learn(st: &mut SyrinState, oneshots: impl Iterator<Item = u64>) {
+    for id in oneshots {
+        st.oneshots.insert(id);
+        st.elements.remove(&id);
+    }
+}
+
+impl Item {
+    /// It plays once and stops by itself, going by the type Syrinscape gives
+    /// it ("oneshot", however it's written).
+    pub fn is_oneshot(&self) -> bool {
+        let what: String = self.what.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+        self.kind == SyrinKind::Element && what.starts_with("oneshot")
     }
 }
 
@@ -221,13 +250,7 @@ fn run(agent: &ureq::Agent, token: &str, job: &Job, state: &Mutex<SyrinState>) -
     match job {
         Job::Play(kind, id) => {
             post(agent, token, &format!("{}/{id}/play/", kind_path(*kind)))?;
-            let mut st = state.lock_ok();
-            match kind {
-                SyrinKind::Mood => st.mood = Some(*id),
-                _ => {
-                    st.elements.insert(*id);
-                }
-            }
+            started(&mut state.lock_ok(), *kind, *id);
         }
         Job::Stop(kind, id) => {
             post(agent, token, &format!("{}/{id}/stop/", kind_path(*kind)))?;
@@ -264,11 +287,26 @@ fn run(agent: &ureq::Agent, token: &str, job: &Job, state: &Mutex<SyrinState>) -
                 items.extend(parse_items(&get(agent, token, &format!("elements/?soundset__uuid={uuid}"))?, SyrinKind::Element));
                 Ok(items)
             })();
+            if let Ok(items) = &r {
+                learn(&mut state.lock_ok(), items.iter().filter(|i| i.is_oneshot()).map(|i| i.id));
+            }
             state.lock_ok().items = Some((uuid.clone(), r.as_ref().map(|s| s.clone()).map_err(|e| format!("{e:#}"))));
             r?;
         }
     }
     Ok(())
+}
+
+/// Syrinscape started this.
+fn started(st: &mut SyrinState, kind: SyrinKind, id: u64) {
+    match kind {
+        SyrinKind::Mood => st.mood = Some(id),
+        // (A one-shot ends by itself, and Syrinscape doesn't say when.)
+        _ if st.oneshots.contains(&id) => {}
+        _ => {
+            st.elements.insert(id);
+        }
+    }
 }
 
 /// A list, whether plain or paged ({"results": [...]}).
@@ -369,7 +407,7 @@ impl SyrinCmd {
             ("volume" | "vol", Some(t)) => {
                 // "80%" is a percentage; a bare number over 1.5 is one too.
                 let pct = t.trim().ends_with('%');
-                let v = t.trim().trim_end_matches('%').trim().parse::<f64>().map_err(|_| format!("\"{t}\" isn't a volume (0 to 1.5, or 0% to 150%)"))?;
+                let v = t.trim().trim_end_matches('%').trim().parse::<f64>().ok().filter(|v| !v.is_nan()).ok_or_else(|| format!("\"{t}\" isn't a volume (0 to 1.5, or 0% to 150%)"))?;
                 SyrinCmd::Volume((if pct || v > 1.5 { v / 100.0 } else { v }).clamp(0.0, 1.5))
             }
             _ if r.is_empty() => return Err("syrinscape needs a button, e.g. syrinscape:1".into()),
@@ -401,6 +439,48 @@ mod tests {
         assert_eq!(SyrinCmd::parse("volume:1%"), Ok(SyrinCmd::Volume(0.01)));
         assert_eq!(SyrinCmd::parse("volume:300%"), Ok(SyrinCmd::Volume(1.5)));
         assert!(SyrinCmd::parse("mood:abc").is_err());
+        assert!(SyrinCmd::parse("volume:nan").is_err());
+        assert!(SyrinCmd::parse("volume:NaN%").is_err());
+    }
+
+    /// A one-shot (a thunderclap) plays at every press and is never lit; a
+    /// sound that goes on is stopped by the second press.
+    #[test]
+    fn a_one_shot_plays_at_every_press() {
+        let s = Syrinscape::new(&SyrinscapeConfig { token: "t".into(), ..Default::default() }, Arc::new(|| {}));
+        // (Nothing is sent: its thread isn't started.)
+        let _unstarted = s.start.lock_ok().take();
+        let thunder = SyrinButton { name: "Thunder".into(), kind: SyrinKind::Element, id: 7, oneshot: true, ..Default::default() };
+        let rain = SyrinButton { name: "Rain".into(), kind: SyrinKind::Element, id: 8, ..Default::default() };
+        s.set_buttons(&[thunder.clone(), rain.clone()]);
+        for _ in 0..3 {
+            assert_eq!(s.press(&thunder), Ok("Syrinscape: Thunder".into()));
+            started(&mut s.state.lock_ok(), SyrinKind::Element, 7);
+            assert!(!s.is_playing(&thunder), "never lit");
+        }
+        assert_eq!(s.press(&rain), Ok("Syrinscape: Rain".into()));
+        started(&mut s.state.lock_ok(), SyrinKind::Element, 8);
+        assert!(s.is_playing(&rain));
+        assert_eq!(s.press(&rain), Ok("Syrinscape: stopped Rain".into()));
+    }
+
+    /// A button saved before Cutaway kept which sounds are one-shots learns
+    /// it when its soundset is looked at.
+    #[test]
+    fn an_old_button_learns_that_its_a_one_shot() {
+        let old: SyrinButton = toml::from_str("name = \"Thunder\"\nkind = \"element\"\nid = 7\nsoundset = \"Storm\"").unwrap();
+        assert!(!old.oneshot);
+        let mut st = SyrinState::default();
+        started(&mut st, SyrinKind::Element, 7);
+        assert!(st.elements.contains(&7));
+        let items = parse_items(&serde_json::json!([{"pk": 7, "name": "Thunder", "element_type": "oneshot_element"}, {"pk": 8, "name": "Rain", "element_type": "sfx_element"}]), SyrinKind::Element);
+        assert_eq!(items.iter().map(Item::is_oneshot).collect::<Vec<_>>(), vec![true, false]);
+        learn(&mut st, items.iter().filter(|i| i.is_oneshot()).map(|i| i.id));
+        started(&mut st, SyrinKind::Element, 7);
+        assert!(!st.elements.contains(&7), "plays again at the next press");
+        for what in ["one_shot", "One-Shot", "oneshots"] {
+            assert!(Item { kind: SyrinKind::Element, id: 1, name: String::new(), what: what.into() }.is_oneshot(), "{what}");
+        }
     }
 
     #[test]
