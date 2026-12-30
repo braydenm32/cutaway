@@ -1449,6 +1449,10 @@ impl App {
                 if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
                     return Err("stop recording and streaming before switching shows".into());
                 }
+                // (YouTube's answer about this show's event would go in the other.)
+                if self.google_jobs.borrow().scheduling() {
+                    return Err("Cutaway is still talking to YouTube about this show's scheduled stream. Try again in a moment".into());
+                }
                 self.end_temp_preview();
                 // The one it leaves keeps its latest changes in its own file.
                 if self.keep_open_show(false, None).is_none() {
