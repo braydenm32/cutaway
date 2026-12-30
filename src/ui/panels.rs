@@ -150,11 +150,14 @@ impl App {
             match st.index {
                 Some(i) => {
                     let (left, over) = left_text(st.elapsed, st.planned);
+                    // (The time first, from the right: the name gets what's left.)
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{}/{}", i + 1, st.count)).color(TEXT_DIM()).monospace());
-                        ui.add(egui::Label::new(RichText::new(&st.name).strong().size(TEXT_HEADING).color(TEXT_STRONG())).truncate());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(RichText::new(left).monospace().size(TEXT_TITLE).strong().color(if over { ERROR() } else { TEXT_STRONG() }));
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(format!("{}/{}", i + 1, st.count)).color(TEXT_DIM()).monospace());
+                                ui.add(egui::Label::new(RichText::new(&st.name).strong().size(TEXT_HEADING).color(TEXT_STRONG())).truncate());
+                            });
                         });
                     });
                     if st.planned > 0.0 {
@@ -165,7 +168,6 @@ impl App {
                     }
                     ui.horizontal(|ui| {
                         let next = st.next.clone().map(|n| format!("Next: {n}")).unwrap_or_else(|| "Last segment".into());
-                        ui.add(egui::Label::new(RichText::new(next).color(TEXT_DIM()).size(TEXT_BODY)).truncate());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let d = st.drift.round() as i64;
                             let (text, color) = if d.abs() < 5 {
@@ -176,6 +178,9 @@ impl App {
                                 (format!("{} under", crate::engine::timers::fmt_span(Duration::from_secs((-d) as u64), false)), TEXT_DIM())
                             };
                             ui.label(RichText::new(text).color(color).size(TEXT_BODY)).on_hover_text(format!("Show running {}", crate::engine::timers::fmt_span(Duration::from_secs_f64(st.show), false)));
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.add(egui::Label::new(RichText::new(next).color(TEXT_DIM()).size(TEXT_BODY)).truncate());
+                            });
                         });
                     });
                     if let Some(notes) = segs.get(i).map(|s| s.notes.trim().to_string()).filter(|n| !n.is_empty()) {
@@ -218,8 +223,6 @@ impl App {
         if let Some(c) = cmd {
             self.act(Action::Rundown(c));
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     /// Remote guests: who's on, and their links.
@@ -320,10 +323,13 @@ impl App {
                     }
                     // Who it is gets what's left beside the buttons.
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        // (The bars keep their place after a long name.)
-                        let bars = if g.link.is_some() { 16.0 + ui.spacing().item_spacing.x } else { 0.0 };
+                        // (The bars keep their place after a long name, and
+                        // how they're doing keeps up to half the row.)
+                        let gap = ui.spacing().item_spacing.x;
+                        let bars = if g.link.is_some() { 16.0 + gap } else { 0.0 };
+                        let state = ui.painter().layout_no_wrap(detail.clone(), FontId::proportional(TEXT_BODY), TEXT_DIM()).size().x + gap;
                         ui.scope(|ui| {
-                            ui.set_max_width((ui.available_width() - bars).max(24.0));
+                            ui.set_max_width((ui.available_width() - bars - state.min(ui.available_width() * 0.5)).max(24.0));
                             ui.add(egui::Label::new(RichText::new(&g.source).strong()).truncate());
                         });
                         if let Some((q, note)) = &g.link {
@@ -379,8 +385,6 @@ impl App {
         if let Some(name) = copied {
             self.toast(format!("Copied {name}'s link: send it to them"), false);
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     /// The line under a guest to write them a note in: Enter sends it, Esc
@@ -489,7 +493,7 @@ impl App {
                         painter.rect_filled(Rect::from_min_size(rect.min, vec2(w, rect.height())), 6.0, base);
                     }
                     painter.rect_stroke(rect, 6.0, Stroke::new(if p.playing { 2.0 } else { 1.0 }, base), StrokeKind::Inside);
-                    let name: String = p.name.chars().take(14).collect();
+                    let name = crate::settings::shorten(ui, &p.name, FontId::proportional(TEXT_BODY), rect.width() - 14.0);
                     let text_color = if p.problem.is_some() { AMBER() } else { TEXT_STRONG() };
                     painter.text(rect.left_top() + vec2(7.0, 6.0), Align2::LEFT_TOP, name, FontId::proportional(TEXT_BODY), text_color);
                     let corner = if p.playing {
@@ -594,8 +598,6 @@ impl App {
             }
             resp.on_hover_text("Your mic in the presenters' (and guests') ears while held — never in the recording or stream");
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     /// Keys for the extras: F1–F12 pads, B talkback, N rundown, K clip.

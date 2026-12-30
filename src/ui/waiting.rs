@@ -96,8 +96,22 @@ impl TileWait {
     }
 }
 
-/// Draws the tile's waiting state over its picture.
-pub(super) fn draw_tile_wait(painter: &egui::Painter, pic: Rect, wait: TileWait, detail: Option<&str>, t: f32) {
+/// The line under a tile's waiting state: why there's no picture (`given`:
+/// what's known about it), as a sentence.
+pub(super) fn wait_reason(wait: TileWait, given: Option<&str>) -> Option<String> {
+    let d = given.or(match wait {
+        TileWait::Connecting => Some("Waiting for the first picture"),
+        TileWait::Reconnecting => Some("The picture stopped. Getting it back"),
+        _ => None,
+    })?;
+    // (Network sources say "waiting for the sender".)
+    let mut c = d.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect())
+}
+
+/// Draws the tile's waiting state over its picture, and `reason` as far as
+/// it fits (the tile's tip has all of it).
+pub(super) fn draw_tile_wait(painter: &egui::Painter, pic: Rect, wait: TileWait, reason: Option<&str>, t: f32) {
     if wait == TileWait::Fine {
         return;
     }
@@ -110,29 +124,34 @@ pub(super) fn draw_tile_wait(painter: &egui::Painter, pic: Rect, wait: TileWait,
         _ => ("NO SIGNAL", AMBER_BRIGHT()),
     };
     let mid = pic.center();
+    // (Smaller on a tile that's narrower than the words.)
+    let fitted = |size: f32, sides: f32| {
+        let w = painter.layout_no_wrap(title.to_string(), FontId::proportional(size), color).size().x;
+        (size * (pic.width() - sides) / w.max(1.0)).clamp(9.0, size)
+    };
     if wait == TileWait::NoSignal {
-        painter.text(mid - vec2(0.0, 8.0), Align2::CENTER_CENTER, title, FontId::proportional(TEXT_HEADING), AMBER_BRIGHT());
+        painter.text(mid - vec2(0.0, 8.0), Align2::CENTER_CENTER, title, FontId::proportional(fitted(TEXT_HEADING, 14.0)), AMBER_BRIGHT());
     } else {
         if !small {
             dots(painter, mid - vec2(0.0, 26.0), 4.5, color, t);
         }
         // The dots after it grow without the word moving.
-        let font = FontId::proportional(TEXT_STATE);
+        let font = FontId::proportional(fitted(TEXT_STATE, 28.0));
         let g = painter.layout_no_wrap(title.to_string(), font.clone(), color);
         let left = mid.x - g.size().x / 2.0;
         painter.galley(pos2(left, mid.y - 8.0 - g.size().y / 2.0), g.clone(), color);
         painter.text(pos2(left + g.size().x, mid.y - 8.0), Align2::LEFT_CENTER, ellipsis(t), font, color);
     }
-    let detail = detail.map(str::to_string).or_else(|| match wait {
-        TileWait::Connecting => Some("Waiting for the first picture".into()),
-        TileWait::Reconnecting => Some("The picture stopped. Getting it back".into()),
-        _ => None,
-    });
-    if let Some(d) = detail {
-        // (Network sources say "waiting for the sender".)
-        let mut c = d.chars();
-        let d = c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default();
-        painter.text(mid + vec2(0.0, 12.0), Align2::CENTER_CENTER, d, FontId::proportional(TEXT_SMALL), TEXT_DIM());
+    // Two lines at most, one on a small tile, and none where even that
+    // would run into the title or off the picture.
+    let lines = if pic.height() < 76.0 { 1 } else { 2 };
+    if let Some(d) = reason.filter(|_| pic.height() >= 52.0) {
+        // (The tile is black in every look, so the dark look's grey.)
+        let dim = super::theme::DARK.text_dim;
+        let mut job = egui::text::LayoutJob::simple(d.to_string(), FontId::proportional(TEXT_SMALL), dim, pic.width() - 12.0);
+        job.wrap.max_rows = lines;
+        job.halign = egui::Align::Center;
+        painter.galley(mid + vec2(0.0, 5.0), painter.layout_job(job), dim);
     }
 }
 
@@ -511,6 +530,13 @@ mod tests {
         assert!(!crash_card_fits(true, true, false, true, false, false), "Edit layout");
         assert!(!crash_card_fits(true, true, false, false, true, false), "a recording is being rescued");
         assert!(!crash_card_fits(true, true, false, false, false, true), "the first-show guide");
+    }
+
+    #[test]
+    fn a_tile_says_why_theres_no_picture() {
+        assert_eq!(wait_reason(TileWait::Reconnecting, None).as_deref(), Some("The picture stopped. Getting it back"));
+        assert_eq!(wait_reason(TileWait::Waiting, Some("waiting for the sender")).as_deref(), Some("Waiting for the sender"), "what's known comes first, as a sentence");
+        assert_eq!(wait_reason(TileWait::NoSignal, None), None);
     }
 
     #[test]

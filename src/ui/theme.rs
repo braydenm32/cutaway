@@ -125,10 +125,10 @@ pub fn legacy(was: Color32, now: Color32) -> Color32 {
 pub fn ON_SELECTION() -> Color32 {
     Color32::WHITE
 }
-/// The quieter second line on a selected row. The dark looks keep their
-/// usual dim grey; on the light look's brighter blue it's a soft white.
+/// The quieter second line on a selected row: a soft white (the usual dim
+/// grey can't be read on the blue).
 pub fn ON_SELECTION_DIM() -> Color32 {
-    if palette().dark { TEXT_DIM() } else { Color32::from_white_alpha(215) }
+    Color32::from_white_alpha(215)
 }
 /// Errors, failures, clipping and things that can't be undone (the same
 /// red as on air: never next to the on-air ones in a way that mixes them up).
@@ -367,6 +367,8 @@ mod tests {
             for (fill, f) in [("the selection", p.selection), ("Take", p.take), ("on air", p.on_air), ("the on-air bar", p.on_air_dim), ("the preview bar", p.green_dim), ("the live pill", p.live_dim), ("the REC pill", p.rec_live)] {
                 check(&format!("white on {fill}"), Color32::WHITE, f, 3.0);
             }
+            // (The second line of a picked row: this white, over that blue.)
+            check("a picked row's second line on the selection", p.selection.blend(ON_SELECTION_DIM()), p.selection, if p.dark { 4.5 } else { 3.0 });
             // Black text sits on the lit fills, and they show on black pictures.
             for (fill, f) in [("lit amber", p.amber_bright), ("lit green", p.green_bright)] {
                 check(&format!("black on {fill}"), Color32::BLACK, f, 7.0);

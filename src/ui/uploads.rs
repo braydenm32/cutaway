@@ -562,7 +562,6 @@ impl App {
             let mut go = false;
             let mut skip = false;
             ui.horizontal(|ui| {
-                ui.add(egui::Label::new(RichText::new(&name).size(TEXT_BODY)).truncate());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Not this one").clicked() {
                         skip = true;
@@ -571,6 +570,10 @@ impl App {
                     if ui.button(RichText::new("Upload").strong()).on_hover_text(format!("Send it to {}", to.join(" and "))).clicked() {
                         go = true;
                     }
+                    // (The buttons first: the name gets what's left.)
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(&name).size(TEXT_BODY)).truncate());
+                    });
                 });
             });
             if go {
@@ -648,8 +651,6 @@ impl App {
         if clear_done && ui.small_button("Clear finished").clicked() {
             self.uploads.jobs.lock_ok().retain(|j| !matches!(j.state, JobState::Done | JobState::Cancelled));
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 }
 

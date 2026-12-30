@@ -1227,7 +1227,12 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(14, 10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&t.text).color(if t.error { Color32::WHITE } else { TEXT_STRONG() }));
+                            // A long one goes on in more lines: its button
+                            // and ✕ stay in the window.
+                            let room = (ctx.content_rect().width() - 260.0).clamp(200.0, 640.0);
+                            let text = RichText::new(&t.text).color(if t.error { Color32::WHITE } else { TEXT_STRONG() });
+                            let text = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), room, egui::TextStyle::Body);
+                            ui.add(egui::Label::new(text));
                             if let Some((label, at)) = place {
                                 if ui.button(format!("{label} ›")).on_hover_text("Go there").clicked() {
                                     go = Some(at);
@@ -3289,14 +3294,21 @@ impl App {
         let dir = crate::config::profiles_dir(&path);
         let current = self.cfg.ui.profile.clone();
         let name = if current.is_empty() { "No show".to_string() } else { current.clone() };
-        // As much of the name as fits, then ▾; all of it on hover.
+        // As much of the name as fits, then ▾ (a space that doesn't break
+        // keeps it on the same line); all of it on hover.
         let font = FontId::proportional(TEXT_SMALL);
-        let fits = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x <= width - 8.0;
-        let mut short = format!("{name} ▾");
+        let wide = ui.painter().layout_no_wrap(format!("{name}\u{a0}▾"), font.clone(), Color32::WHITE).size().x;
+        if wide > width - ui.spacing().button_padding.x * 2.0 {
+            // (Slimmer sides leave a cut name a few more letters.)
+            ui.spacing_mut().button_padding.x = 4.0;
+        }
+        let room = width - ui.spacing().button_padding.x * 2.0;
+        let fits = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x <= room;
+        let mut short = format!("{name}\u{a0}▾");
         let mut keep = name.chars().count();
         while !fits(&short) && keep > 1 {
             keep -= 1;
-            short = format!("{}… ▾", name.chars().take(keep).collect::<String>().trim_end());
+            short = format!("{}…\u{a0}▾", name.chars().take(keep).collect::<String>().trim_end());
         }
         let r = ui.menu_button(RichText::new(short).size(TEXT_SMALL).color(TEXT_DIM()), |ui| {
             ui.label(RichText::new(format!("Show: {name}")).strong());
@@ -3545,7 +3557,9 @@ impl App {
             if self.edit_mode {
                 self.edit_overlay(ui, rect, p);
             } else {
-                label_chip(&painter, badge.right_center() + vec2(12.0, 0.0), &p.name);
+                let at = badge.right_center() + vec2(12.0, 0.0);
+                let name = crate::settings::shorten(ui, &p.name, FontId::proportional(TEXT_STATE), rect.right() - 16.0 - at.x);
+                label_chip(&painter, at, &name);
             }
         }
         // Take / cut at the bottom right of the preview. While editing they
@@ -3609,9 +3623,7 @@ impl App {
         let badge = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(86.0, 24.0));
         painter.rect_filled(badge, 3.0, ON_AIR());
         bold_text(&painter, badge.center(), Align2::CENTER_CENTER, "PROGRAM", TEXT_BODY, Color32::WHITE);
-        let name_chip = label_chip(&painter, badge.right_center() + vec2(12.0, 0.0), &live.name);
-        // Status chips after the scene name (the top right is where logos usually sit).
-        let mut x = name_chip.right() + 8.0;
+        // Then the scene's name, and status chips after it (the top right is where logos usually sit).
         let auto = engine.auto_switch_enabled();
         let (auto_st, rec_since) = {
             let st = engine.status.lock_ok();
@@ -3626,17 +3638,15 @@ impl App {
         }
         let mut chips: Vec<(String, Color32, Chip)> = Vec::new();
         let mut chip_clicked = Chip::Plain;
+        // A source on air with no signal, first.
+        let lost: Vec<(&str, &str)> = self.scene_offline(&live).into_iter().filter_map(|i| engine.sources.get(i)).map(|s| (s.name.as_str(), if s.input.self_managed() { "" } else { ", reconnecting…" })).collect();
+        for (name, more) in &lost {
+            chips.push((format!("⚠ {name}: no signal{more}"), ERROR(), Chip::Plain));
+        }
         // Recording, where your eyes are (REC itself is at the far right).
         if let Some(since) = rec_since {
             chips.push((format!("● REC {}", fmt_clock(since.elapsed())), REC_LIVE(), Chip::Plain));
             ui.ctx().request_repaint_after(Duration::from_millis(250));
-        }
-        // A source on air with no signal, first.
-        for i in self.scene_offline(&live) {
-            if let Some(src) = engine.sources.get(i) {
-                let how = if src.input.self_managed() { "no signal" } else { "no signal, reconnecting…" };
-                chips.push((format!("⚠ {}: {how}", src.name), ERROR(), Chip::Plain));
-            }
         }
         if auto {
             let talking = auto_st.talking.iter().filter(|t| **t).count();
@@ -3649,9 +3659,45 @@ impl App {
         if self.cfg.display.output != DisplayOutput::Off {
             chips.push(("SCREEN".into(), Color32::from_rgb(100, 140, 160), Chip::SecondScreen));
         }
-        for (text, color, chip) in chips {
-            let galley = painter.layout_no_wrap(text, FontId::proportional(TEXT_BODY), Color32::WHITE);
-            let r = Rect::from_min_size(pos2(x, badge.center().y - 12.0), vec2(galley.size().x + 14.0, 24.0));
+        // They all stay on the picture: a second row under the first when
+        // one isn't enough, the scene's name cut to what's left, and then
+        // the no signal warnings said shorter.
+        let font = FontId::proportional(TEXT_BODY);
+        let wide = |text: &str| painter.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x + 14.0;
+        let at = badge.right_center() + vec2(12.0, 0.0);
+        let name_w = painter.layout_no_wrap(live.name.clone(), FontId::proportional(TEXT_STATE), Color32::WHITE).size().x;
+        // (The name's plate is 8 wider than its text; the rows end 10 before the edge.)
+        let (first, second) = (rect.right() - 18.0 - at.x, rect.width() - 20.0);
+        // (AUTO grows as people talk: that mustn't move the others about.)
+        let spare = chips.iter().find(|c| c.0.starts_with("AUTO")).map_or(0.0, |c| (wide("AUTO (paused 10s)") - wide(&c.0)).max(0.0));
+        let place = |chips: &[(String, Color32, Chip)]| chip_places(first, second, name_w, &chips.iter().map(|c| wide(&c.0)).collect::<Vec<_>>(), spare);
+        let mut places = place(&chips);
+        if places.1.contains(&None) {
+            for (chip, (name, _)) in chips.iter_mut().zip(&lost) {
+                chip.0 = format!("⚠ {name}: no signal");
+            }
+            places = place(&chips);
+        }
+        if places.1.contains(&None) {
+            // Even so: the camera's name is cut, so REC fits beside it, and
+            // AUTO doesn't say who's talking.
+            for chip in chips.iter_mut().filter(|c| c.0.starts_with("AUTO")) {
+                chip.0 = "AUTO".into();
+            }
+            let rec = if rec_since.is_some() { wide(&chips[lost.len()].0) + 6.0 } else { 0.0 };
+            let room = (second - rec - wide("⚠ : no signal") - 2.0).max(30.0);
+            for (chip, (name, _)) in chips.iter_mut().zip(&lost) {
+                chip.0 = format!("⚠ {}: no signal", crate::settings::shorten(ui, name, font.clone(), room));
+            }
+            places = place(&chips);
+        }
+        let name_chip = label_chip(&painter, at, &crate::settings::shorten(ui, &live.name, FontId::proportional(TEXT_STATE), places.0));
+        // Where the next chip goes, in each row.
+        let mut next = [pos2(name_chip.right() + 8.0, badge.top()), pos2(badge.left(), badge.bottom() + 6.0)];
+        for ((text, color, chip), row) in chips.into_iter().zip(places.1) {
+            let Some(row) = row else { continue };
+            let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
+            let r = Rect::from_min_size(next[row], vec2(galley.size().x + 14.0, 24.0));
             painter.rect_filled(r, 3.0, color);
             painter.galley(r.min + vec2(7.0, 4.0), galley, Color32::WHITE);
             if chip != Chip::Plain {
@@ -3667,7 +3713,7 @@ impl App {
                     chip_clicked = chip;
                 }
             }
-            x = r.right() + 6.0;
+            next[row].x = r.right() + 6.0;
         }
         // Captions that only go to the stream aren't in this picture:
         // show what's being sent, so the operator can follow along.
@@ -3833,23 +3879,43 @@ impl App {
             let selected = self.selected_layer == Some(i);
             let color = if selected { AMBER() } else { ACCENT() };
             painter.rect_stroke(r, 0.0, Stroke::new(if selected { 2.5 } else { 1.5 }, color), StrokeKind::Inside);
+            // What's written on a frame stays on it, and off the frames in
+            // front of it: the name is cut with …, and a small frame leaves
+            // out FILL (the bar above says it too).
             let name = names.get(l.source).cloned().unwrap_or_else(|| format!("Source {}", l.source + 1));
-            let tag = painter.text(r.min + vec2(6.0, 5.0), Align2::LEFT_TOP, &name, FontId::proportional(TEXT_BODY), Color32::WHITE);
-            painter.rect_filled(tag.expand(3.0), 2.0, Color32::from_black_alpha(150));
-            painter.text(r.min + vec2(6.0, 5.0), Align2::LEFT_TOP, &name, FontId::proportional(TEXT_BODY), Color32::WHITE);
-            let corner = Rect::from_min_max(r.right_bottom() - vec2(handle, handle), r.right_bottom());
-            painter.rect_filled(corner, 2.0, color);
-            if l.crops() {
+            let front: Vec<Rect> = scene.layers[i + 1..].iter().map(to_screen).collect();
+            let seen = r.intersect(rect);
+            let line = Rect::from_min_max(r.min + vec2(3.0, 2.0), pos2(seen.right() - 3.0, r.top() + 24.0));
+            let mut name_to = seen.right() - 6.0;
+            for f in front.iter().filter(|f| f.intersects(line)) {
+                name_to = name_to.min(f.left() - 6.0);
+            }
+            let tag_font = FontId::proportional(TEXT_SMALL);
+            let tag = l.crops().then(|| {
                 let text = match (l.fill, l.zoom > 1.0001) {
                     (true, true) => format!("FILL · {:.1}×", l.zoom),
                     (true, false) => "FILL".to_string(),
                     _ => format!("{:.1}×", l.zoom),
                 };
-                let at = pos2(r.right() - 6.0, r.top() + 5.0);
-                let tag = painter.text(at, Align2::RIGHT_TOP, &text, FontId::proportional(TEXT_SMALL), Color32::WHITE);
-                painter.rect_filled(tag.expand(3.0), 2.0, Color32::from_black_alpha(150));
-                painter.text(at, Align2::RIGHT_TOP, &text, FontId::proportional(TEXT_SMALL), Color32::WHITE);
+                painter.layout_no_wrap(text, tag_font.clone(), Color32::WHITE)
+            });
+            let tag = tag.map(|g| (Rect::from_min_size(pos2(r.right() - 6.0 - g.size().x, r.top() + 5.0), g.size()), g)).filter(|(at, _)| name_to >= at.right() && at.left() - 12.0 - (r.left() + 6.0) >= 110.0);
+            if let Some((at, _)) = &tag {
+                name_to = at.left() - 12.0;
             }
+            if name_to - (r.left() + 6.0) >= 14.0 {
+                let shown = crate::settings::shorten(ui, &name, FontId::proportional(TEXT_BODY), name_to - (r.left() + 6.0));
+                let g = painter.layout_no_wrap(shown, FontId::proportional(TEXT_BODY), Color32::WHITE);
+                let at = Rect::from_min_size(r.min + vec2(6.0, 5.0), g.size());
+                painter.rect_filled(at.expand(3.0), 2.0, Color32::from_black_alpha(150));
+                painter.galley(at.min, g, Color32::WHITE);
+            }
+            if let Some((at, g)) = tag {
+                painter.rect_filled(at.expand(3.0), 2.0, Color32::from_black_alpha(150));
+                painter.galley(at.min, g, Color32::WHITE);
+            }
+            let corner = Rect::from_min_max(r.right_bottom() - vec2(handle, handle), r.right_bottom());
+            painter.rect_filled(corner, 2.0, color);
         }
         // Where it snapped, right across the monitor. (Drawn on the desk's
         // monitor only: the program itself never has them.)
@@ -4346,7 +4412,8 @@ impl App {
             let (r, c) = (i / cols, i % cols);
             let tile_h = tile_w * inv_aspect;
             let x = left + c as f32 * (tile_w + gap);
-            let y = area.top() + r as f32 * (tile_h + label_h + gap);
+            // (Rows as tall as the tallest shape, so none runs into the next.)
+            let y = area.top() + r as f32 * (tile_w / min_aspect + label_h + gap);
             let pic = Rect::from_min_size(pos2(x, y), vec2(tile_w, tile_h));
             let full = Rect::from_min_size(pic.min, vec2(tile_w, tile_h + label_h));
             // In Edit layout a tile can be dragged onto a frame, to show it
@@ -4364,10 +4431,12 @@ impl App {
                 painter.image(tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             let wait = waiting::TileWait::of(slot, *offline, detail.is_some());
+            let mut wait_reason = None;
             if wait != waiting::TileWait::Fine {
                 // A camera that isn't allowed says so on its tile, not just NO SIGNAL.
                 let why = if wait == waiting::TileWait::NoSignal { why_offline.get(name.as_str()).cloned() } else { None };
-                waiting::draw_tile_wait(&painter, pic, wait, detail.as_deref().or(why.as_deref()), ctx.input(|i| i.time) as f32);
+                wait_reason = waiting::wait_reason(wait, detail.as_deref().or(why.as_deref()));
+                waiting::draw_tile_wait(&painter, pic, wait, wait_reason.as_deref(), ctx.input(|i| i.time) as f32);
                 if wait != waiting::TileWait::NoSignal {
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
@@ -4425,8 +4494,14 @@ impl App {
                     }
                     right -= 24.0;
                 }
-                if let Some(item) = st.items.get(st.index) {
-                    painter.text(pic.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, item, FontId::proportional(TEXT_SMALL), Color32::from_white_alpha(200));
+                // (Not over NO SIGNAL and the like.)
+                if let Some(item) = st.items.get(st.index).filter(|_| wait == waiting::TileWait::Fine) {
+                    let font = FontId::proportional(TEXT_SMALL);
+                    let item = crate::settings::shorten(ui, item, font.clone(), tile_w - 20.0);
+                    let galley = painter.layout_no_wrap(item, font, Color32::WHITE);
+                    let chip = Rect::from_min_size(pic.left_top() + vec2(5.0, 5.0), galley.size() + vec2(10.0, 4.0));
+                    painter.rect_filled(chip, 3.0, Color32::from_black_alpha(150));
+                    painter.galley(chip.min + vec2(5.0, 2.0), galley, Color32::WHITE);
                 }
             }
             // The source's name and who's in it: no number, so it can't be
@@ -4443,9 +4518,13 @@ impl App {
                 job.append(name, 0.0, egui::TextFormat::simple(body.clone(), bar_text));
                 job.append(&format!("  ·  {person}"), 0.0, egui::TextFormat::simple(body, if on_air { Color32::from_white_alpha(220) } else if in_preview { DIM_ON_PREVIEW() } else { TEXT_DIM() }));
             }
-            job.wrap = egui::text::TextWrapping::truncate_at_width((right - bar.left() - 12.0).max(10.0));
-            let galley = ui.fonts_mut(|f| f.layout_job(job));
-            painter.galley(pos2(bar.left() + 8.0, bar.center().y - galley.size().y / 2.0), galley, bar_text);
+            // (No room beside a player's buttons on a small tile: its tip says it.)
+            let room = right - bar.left() - 12.0;
+            if room >= 14.0 {
+                job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                painter.galley(pos2(bar.left() + 8.0, bar.center().y - galley.size().y / 2.0), galley, bar_text);
+            }
             // A close-up that follows people: who it's following ("AUTO"
             // is the scene bank's auto switching, so not that word here).
             if let Some(f) = &framers[i] {
@@ -4513,6 +4592,13 @@ impl App {
                 base.to_string()
             };
             let tip = if self.edit_mode { format!("{tip}\nDrag it onto a frame to show it there.") } else { tip };
+            // Its whole name first (the bar may have cut it), and the whole
+            // of why there's no picture.
+            let who = if person.is_empty() { name.clone() } else { format!("{name}  ·  {person}") };
+            let tip = match &wait_reason {
+                Some(why) => format!("{who}\n{why}\n{tip}"),
+                None => format!("{who}\n{tip}"),
+            };
             resp.on_hover_text(tip);
         }
         if menu_hit || put_on_air.is_some() {
@@ -5223,10 +5309,16 @@ impl App {
                 ui.horizontal(|ui| {
                     let problem = d.problem();
                     dot(ui, if problem.is_some() { AMBER() } else { LINE() });
-                    let r = ui.label(RichText::new(&d.name).size(TEXT_BODY));
-                    ui.label(RichText::new(if problem.is_some() { "needs setup" } else { "ready" }).size(TEXT_BODY).color(TEXT_DIM()));
-                    if let Some(p) = problem {
-                        r.on_hover_text(p);
+                    let state = if problem.is_some() { "needs setup" } else { "ready" };
+                    let font = FontId::proportional(TEXT_BODY);
+                    let room = ui.available_width() - ui.spacing().item_spacing.x - ui.painter().layout_no_wrap(state.into(), font.clone(), TEXT_DIM()).size().x;
+                    let name = crate::settings::shorten(ui, &d.name, font, room);
+                    let r = ui.label(RichText::new(&name).size(TEXT_BODY));
+                    ui.label(RichText::new(state).size(TEXT_BODY).color(TEXT_DIM()));
+                    // (All of a name that's cut, then what's missing.)
+                    let tip: Vec<String> = (name != d.name).then(|| d.name.clone()).into_iter().chain(problem).collect();
+                    if !tip.is_empty() {
+                        r.on_hover_text(tip.join("\n"));
                     }
                 });
             }
@@ -5250,10 +5342,13 @@ impl App {
                 DestState::Failed => ERROR(),
                 DestState::Off => LINE(),
             };
+            // (All of a name that's cut goes first in the row's tip.)
+            let mut whole = String::new();
             let resp = ui
                 .horizontal(|ui| {
                     dot(ui, color);
-                    ui.label(RichText::new(&d.name).size(TEXT_BODY).strong());
+                    // How it's doing first, from the right: the name gets
+                    // what's left.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if d.state == DestState::Live {
                             ui.label(RichText::new(format!("{:.1} Mbps", d.kbps / 1000.0)).size(TEXT_BODY).monospace());
@@ -5261,6 +5356,13 @@ impl App {
                             let text = streamer::describe_dest(d);
                             ui.label(RichText::new(text).size(TEXT_BODY).color(color));
                         }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let name = crate::settings::shorten(ui, &d.name, FontId::proportional(TEXT_BODY), ui.available_width());
+                            if name != d.name {
+                                whole = format!("{}\n", d.name);
+                            }
+                            ui.label(RichText::new(name).size(TEXT_BODY).strong());
+                        });
                     });
                 })
                 .response;
@@ -5276,9 +5378,9 @@ impl App {
                 if d.state == DestState::Failed && m.contains("Record & stream › Streaming") && ui.small_button("Open streaming settings").clicked() {
                     open_settings = true;
                 }
-                resp.on_hover_text(format!("{} — {m}", d.service.label()));
+                resp.on_hover_text(format!("{whole}{} — {m}", d.service.label()));
             } else {
-                resp.on_hover_text(d.service.label());
+                resp.on_hover_text(format!("{whole}{}", d.service.label()));
             }
         }
         if open_settings {
@@ -5448,8 +5550,6 @@ impl App {
             let g = &self.cfg.graphics[i];
             self.title_edit = Some((i, g.title.clone(), g.subtitle.clone()));
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     fn title_dialog(&mut self, ctx: &egui::Context) {
@@ -6187,7 +6287,9 @@ impl App {
                         ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
                         ui.add_space(4.0);
                     }
-                    egui::Grid::new("sync_results").num_columns(5).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
+                    // (Many cameras and mics scroll, so the buttons stay in the window.)
+                    let rows = (ctx.content_rect().height() - 220.0).max(120.0);
+                    egui::ScrollArea::vertical().max_height(rows).auto_shrink([false, true]).show(ui, |ui| egui::Grid::new("sync_results").num_columns(5).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
                         for t in ["", "", "Clap", "Delay now", "Suggested"] {
                             ui.label(RichText::new(t).color(TEXT_DIM()).size(TEXT_SMALL));
                         }
@@ -6206,7 +6308,7 @@ impl App {
                             ui.label(RichText::new(format!("{} ms", item.suggested_ms)).color(color));
                             ui.end_row();
                         }
-                    });
+                    }));
                     ui.add_space(6.0);
                     ui.label(RichText::new("The latest camera or input sets the time; everything else is held back to match it. Sources and inputs restart for a moment when delays change.").size(TEXT_SMALL).color(TEXT_DIM()));
                     if busy {
@@ -7270,6 +7372,61 @@ fn quit_text(recording: bool, live: bool, busy: Option<String>) -> (String, Stri
 fn bold_text(painter: &egui::Painter, at: egui::Pos2, align: Align2, text: &str, size: f32, color: Color32) {
     painter.text(at, align, text, FontId::proportional(size), color);
     painter.text(at + vec2(0.6, 0.0), align, text, FontId::proportional(size), color);
+}
+
+/// Where the program picture's chips go: how wide the scene's name may be,
+/// and the row (0 or 1) of each chip of these widths, or None for one that
+/// doesn't fit. `first` is the room after the PROGRAM badge, `second` a
+/// whole row, and `spare` what a chip may still grow by. One row when that
+/// leaves enough of the name to read; else a second row of chips, with what
+/// doesn't fit there beside a shorter name.
+fn chip_places(first: f32, second: f32, name: f32, chips: &[f32], spare: f32) -> (f32, Vec<Option<usize>>) {
+    // (6 between chips, and the name's plate is 10 wider than its text.)
+    let all: f32 = chips.iter().map(|w| w + 6.0).sum();
+    let left = first - all - if chips.is_empty() { 0.0 } else { 10.0 };
+    if left - spare >= name.min(120.0) {
+        return (name.min(left), vec![Some(0); chips.len()]);
+    }
+    let (mut left, mut x) = (first, 0.0);
+    let rows = chips
+        .iter()
+        .map(|w| {
+            if x + w <= second {
+                x += w + 6.0;
+                return Some(1);
+            }
+            let after = left - w - if left == first { 16.0 } else { 6.0 };
+            (after >= name.min(50.0)).then(|| {
+                left = after;
+                0
+            })
+        })
+        .collect();
+    (name.min(left).max(0.0), rows)
+}
+
+/// The labels on the program picture stay on it (forty letters of scene
+/// name used to push REC off its edge).
+#[cfg(test)]
+#[test]
+fn the_program_pictures_labels_stay_on_it() {
+    // A big picture: one row, the name whole.
+    assert_eq!(chip_places(700.0, 780.0, 60.0, &[110.0, 260.0], 0.0), (60.0, vec![Some(0), Some(0)]));
+    // A long name gives way a little before a second row is needed.
+    assert_eq!(chip_places(400.0, 480.0, 300.0, &[110.0], 0.0), (274.0, vec![Some(0)]));
+    // The smallest window with Preview on: REC and a warning under the name.
+    assert_eq!(chip_places(150.0, 250.0, 60.0, &[130.0, 110.0], 0.0), (60.0, vec![Some(1), Some(1)]));
+    // One more goes beside the name, cut to make room; one too many is left out.
+    assert_eq!(chip_places(150.0, 250.0, 300.0, &[130.0, 110.0, 50.0, 118.0], 0.0), (84.0, vec![Some(1), Some(1), Some(0), None]));
+    // Whatever there is to show, no row is wider than its room.
+    for name in [20.0, 90.0, 400.0] {
+        for first in [120.0, 300.0, 700.0] {
+            let chips = [180.0, 116.0, 130.0, 118.0, 60.0];
+            let (w, rows) = chip_places(first, first + 80.0, name, &chips, 20.0);
+            let row = |n: usize| chips.iter().zip(&rows).filter(|(_, r)| **r == Some(n)).map(|(w, _)| w + 6.0).sum::<f32>();
+            assert!(w <= name && w + if row(0) > 0.0 { 10.0 } else { 0.0 } + row(0) <= first && row(1) - 6.0 <= first + 80.0, "{name} {first}: {w} {rows:?}");
+        }
+    }
 }
 
 fn label_chip(painter: &egui::Painter, left_center: egui::Pos2, text: &str) -> Rect {

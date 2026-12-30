@@ -97,6 +97,9 @@ impl App {
             // Where each panel starts, to say which are out of sight.
             let mut starts: Vec<(&'static str, f32)> = Vec::new();
             let top = ui.min_rect().top();
+            // A line closes each open panel, once something comes after it.
+            // (Under the last one is AUDIO's own line.)
+            let mut line: Option<(egui::layers::ShapeIdx, Rect)> = None;
             for panel in self.cfg.ui.panel_order() {
                 let before = ui.cursor().top();
                 match panel {
@@ -113,6 +116,14 @@ impl App {
                 }
                 if ui.cursor().top() > before + 1.0 {
                     starts.push((panel, before - top));
+                    if let Some((at, r)) = line.take() {
+                        ui.painter().set(at, egui::Shape::hline(r.x_range(), r.center().y, ui.visuals().widgets.noninteractive.bg_stroke));
+                    }
+                    if !self.panel_folded(panel) {
+                        ui.add_space(4.0);
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+                        line = Some((ui.painter().add(egui::Shape::Noop), r));
+                    }
                 }
             }
             starts
@@ -292,8 +303,6 @@ impl App {
                 }
             });
         });
-        ui.add_space(4.0);
-        ui.separator();
         if make {
             self.make_name_title(ui.ctx());
         }

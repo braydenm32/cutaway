@@ -147,7 +147,7 @@ impl App {
         // A clapperboard: striped top, slate below. The slate is black in
         // every look, so its writing keeps the dark look's colours.
         let slate = &super::theme::DARK;
-        let w = (area.width() * 0.42).clamp(260.0, 460.0);
+        let w = (area.width() * 0.42).clamp(330.0, 460.0).min(area.width());
         let h = w * 0.62;
         let top = area.center().y - h * 0.62;
         let board = egui::Rect::from_min_size(egui::pos2(area.center().x - w / 2.0, top + h * 0.22), vec2(w, h * 0.78));
