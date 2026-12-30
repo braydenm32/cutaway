@@ -401,11 +401,15 @@ mod tests {
         let _gpu = compositor::test_gpu_turn();
         let Some(mut d) = Desk::new(a_show()) else { return };
         let (save, saving) = crossbeam_channel::bounded(1);
-        let (_over, hangs) = crossbeam_channel::bounded(0);
+        let (over, hangs) = crossbeam_channel::bounded(0);
+        let (closed, closes) = crossbeam_channel::bounded(1);
         let (status, stops) = {
             let e = d.app.engine.as_ref().unwrap();
             e.save_until(saving, TakeReport { folder: "Take_1".into(), ..Default::default() });
-            e.sources[0].input.on_close(move || stuck(hangs));
+            e.sources[0].input.on_close(move || {
+                stuck(hangs);
+                let _ = closed.send(());
+            });
             (e.status.clone(), e.podcast_stop.clone())
         };
         d.app.start_engine();
@@ -435,12 +439,13 @@ mod tests {
             std::thread::sleep(Duration::from_millis(400));
             save.send(()).unwrap();
         });
-        assert!(d.app.starting.as_ref().unwrap().wait(Duration::ZERO).is_none(), "the camera is stuck");
+        assert!(d.app.starting.as_ref().unwrap().wait(Duration::ZERO).is_none());
+        assert!(closes.is_empty(), "the camera is still stuck, and isn't waited for");
         assert!(matches!(status.lock_ok().rec, RecState::Idle), "saved before Cutaway goes on");
         assert_eq!(d.app.uploads.saved.lock_ok().len(), 1, "and what was to go up is known, whatever the camera does");
         assert!(!d.app.saving() && d.app.busy().is_none());
         slow.join().unwrap();
-        drop(_over);
+        drop(over);
         d.until("the cameras are open again", |a| a.engine.is_some());
         d.app.engine.take().unwrap().shutdown();
     }
