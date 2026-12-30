@@ -15,8 +15,11 @@ pub enum Kind {
     Scenes,
     /// Titles' and tickers' text.
     Titles,
-    /// Everything in Settings (and switching shows).
+    /// Everything in Settings.
     Settings,
+    /// Another show or setup in this one's place (a show opened, settings
+    /// imported or reset).
+    Show,
 }
 
 /// What an undo puts back.
@@ -49,6 +52,16 @@ impl Snapshot {
         let mut out = now.with_edits(&same_scenes(after), &same_scenes(&self.cfg));
         out.scenes = now.scenes.clone();
         crate::control::follow_since(&mut out, now, after);
+        out
+    }
+
+    /// The whole of another show, its own scenes too, to put in the place of
+    /// `now`. Nothing of `now` comes along but what stays with this computer
+    /// whichever show is open (the remote and its PIN, the devices...).
+    pub fn show_onto(&self, now: &Config) -> Config {
+        let mut out = Config { scenes: self.scenes.clone(), ..self.cfg.clone() };
+        out.ui.keep_this_computers(&now.ui);
+        crate::computer::carry(now, &mut out);
         out
     }
 
@@ -352,6 +365,71 @@ mod tests {
         now.replay.angle = "Clips".into();
         undo(&mut h, &mut now);
         assert_eq!(now.replay.angle, "Music");
+    }
+
+    /// The same for cameras, one step after another: Cam 2 is removed, then
+    /// Cam 4 becomes Cam 2. Undone (and redone, and undone), what named the
+    /// one that was removed is never Cam 4's.
+    #[test]
+    fn undoing_a_reused_camera_name_keeps_commands_on_their_camera() {
+        use crate::config::{CustomKey, Macro, MidiMapping, SourceConfig};
+        let cam = |name: &str, uid| SourceConfig { name: name.into(), uid, ..Default::default() };
+        let mut now = Config { sources: vec![cam("Cam 2", 2), cam("Cam 4", 4)], ..Default::default() };
+        now.macros = vec![Macro { name: "Shots".into(), commands: vec!["source:Cam 2".into(), "source:Cam 4".into()], ..Default::default() }];
+        now.midi.mappings.push(MidiMapping { message: "note 1".into(), action: "ptz:Cam 2:home".into() });
+        now.keys.custom.push(CustomKey { key: "G".into(), command: "replay:8:Cam 2".into() });
+        let start = now.clone();
+        let mut h = History::default();
+        let mut new = now.clone();
+        new.sources.remove(0);
+        apply(&mut h, &mut now, new.clone());
+        new.sources[0].name = "Cam 2".into();
+        apply(&mut h, &mut now, new);
+        assert_eq!(now.macros[0].commands, ["source:Cam 2", "source:Cam 2"]);
+        let end = now.clone();
+        for _ in 0..2 {
+            undo(&mut h, &mut now);
+            assert_eq!(now.macros[0].commands, ["source:Cam 2", "source:Cam 4"]);
+            undo(&mut h, &mut now);
+            assert!(now == start, "back exactly as it was");
+            redo(&mut h, &mut now);
+            redo(&mut h, &mut now);
+            assert!(now == end);
+        }
+    }
+
+    /// A show was opened (or imported), then the desk used. Undone, the show
+    /// before is exactly as it was, its own scenes too: what's saved under
+    /// its name has nothing of the other's. What's this computer's stays.
+    #[test]
+    fn undoing_a_switch_brings_the_whole_show_back_and_nothing_of_the_other() {
+        let scene = |n: &str| Scene { name: n.into(), ..Default::default() };
+        let mut friday = with_inputs(&[("Mic 5", 5)]);
+        friday.ui.profile = "Friday".into();
+        let mut quiz = with_inputs(&[("Host", 9)]);
+        quiz.ui.profile = "Quiz".into();
+        quiz.midi.device = "APC mini".into();
+        let mut h = History::default();
+        h.record(Snapshot::new(Kind::Show, "Switch to \"Quiz\"", &friday, &[scene("Wide")], "Wide"));
+        h.settle(&quiz);
+        let mut now = quiz.clone();
+        // On the desk since: the two shows had the same length of mix. And
+        // the PIN, which is the computer's.
+        now.transition.duration_ms += 700;
+        now.remote.pin = "333333".into();
+        now.ui.scale = 1.5;
+        let there = [scene("Round 1"), scene("Round 2")];
+        let undone = h.undo(Snapshot::new(Kind::Scenes, "", &now, &there, "Round 1")).unwrap();
+        assert_eq!(undone.kind, Kind::Show);
+        let back = undone.show_onto(&now);
+        assert_eq!(back.scenes, [scene("Wide")]);
+        assert_eq!((back.ui.profile.as_str(), back.transition.duration_ms, back.audio[0].name.as_str()), ("Friday", friday.transition.duration_ms, "Mic 5"));
+        assert_eq!((back.remote.pin.as_str(), back.midi.device.as_str(), back.ui.scale), ("333333", "APC mini", 1.5));
+        // Redone: the other as it was left, desk and all.
+        let redone = h.redo(Snapshot::new(Kind::Scenes, "", &back, &back.scenes, "Wide")).unwrap().show_onto(&back);
+        assert_eq!(redone.scenes, there);
+        assert!(Config { scenes: Vec::new(), ..redone.clone() } == now, "as it was left");
+        assert_eq!(h.undo(Snapshot::new(Kind::Scenes, "", &redone, &there, "Round 1")).unwrap().show_onto(&redone).scenes, [scene("Wide")]);
     }
 
     #[test]

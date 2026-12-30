@@ -1387,7 +1387,9 @@ impl App {
     }
 
     fn undo(&mut self, ctx: &egui::Context) {
-        let now = self.snapshot(undo::Kind::Scenes, "");
+        let mut now = self.snapshot(undo::Kind::Scenes, "");
+        // (To redo a show with its own Preview, not Edit layout's.)
+        now.cfg = self.cfg_for_disk();
         let Some(back) = self.history.undo(now) else {
             self.toast("Nothing to undo".into(), false);
             return;
@@ -1402,7 +1404,8 @@ impl App {
     }
 
     fn redo(&mut self, ctx: &egui::Context) {
-        let now = self.snapshot(undo::Kind::Scenes, "");
+        let mut now = self.snapshot(undo::Kind::Scenes, "");
+        now.cfg = self.cfg_for_disk();
         let Some(fwd) = self.history.redo(now) else {
             self.toast("Nothing to redo".into(), false);
             return;
@@ -1421,7 +1424,30 @@ impl App {
     /// takes its place).
     fn restore(&mut self, s: &undo::Snapshot, ctx: &egui::Context) -> Result<(), String> {
         let was = self.cfg.clone();
+        let mut before = self.scene_names();
         match s.kind {
+            undo::Kind::Show => {
+                if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
+                    return Err("stop recording and streaming before switching shows".into());
+                }
+                self.end_temp_preview();
+                // The one it leaves keeps its latest changes in its own file.
+                if self.keep_open_show(false, None).is_none() {
+                    return Err("this show has to be saved first".into());
+                }
+                let target = s.show_onto(&self.cfg);
+                // The scenes change with everything else, so what's saved
+                // under a show's name never has the other's.
+                let theirs = std::mem::replace(&mut self.scenes, s.scenes.clone());
+                if let Err(e) = self.apply_settings_as(target, ctx, true) {
+                    self.scenes = theirs;
+                    return Err(e);
+                }
+                let now = self.live_settings();
+                if let Some(win) = self.settings.as_mut() {
+                    win.replaced(&now);
+                }
+            }
             undo::Kind::Settings if s.settings_differ(&self.cfg) => {
                 // Only what that step changed: faders, mic ON/OFF, the
                 // transition and the like moved on the desk since stay put.
@@ -1464,7 +1490,10 @@ impl App {
             }
             _ => {}
         }
-        let before = std::mem::replace(&mut self.scenes, s.scenes.clone());
+        if s.kind != undo::Kind::Show {
+            before = self.scene_names();
+        }
+        self.scenes = s.scenes.clone();
         // (Sources taken away since can't come back with a scene.)
         let n = self.cfg.sources.len();
         for sc in &mut self.scenes {
@@ -1472,9 +1501,11 @@ impl App {
         }
         self.scenes_dirty = true;
         // A move or rename undone or redone: what's on air, in preview and
-        // last on air, and what picks a scene, follow.
-        let before: Vec<String> = before.iter().map(|s| s.name.clone()).collect();
-        self.scenes_follow(&before, Some((&was, &s.cfg)));
+        // last on air, and what picks a scene, follow. (Another show's
+        // scenes are others, and what picks them came with them.)
+        if s.kind != undo::Kind::Show {
+            self.scenes_follow(&before, Some((&was, &s.cfg)));
+        }
         if let Some(e) = &self.engine {
             if self.preview_mode() {
                 // With Preview on, the program never changes but by Take:
@@ -3699,7 +3730,7 @@ impl App {
             Ok(mut cfg) => {
                 cfg.ui.keep_this_computers(&self.cfg.ui);
                 self.computer.open_show(&mut cfg, &self.cfg);
-                let before = self.snapshot(undo::Kind::Settings, format!("Switch to \"{name}\""));
+                let before = self.snapshot(undo::Kind::Show, format!("Switch to \"{name}\""));
                 // Its own scenes (settings without any would keep this show's).
                 if cfg.scenes.is_empty() {
                     cfg.scenes = cfg.effective_scenes();
@@ -7360,7 +7391,7 @@ impl App {
         // (The import's name is picked after: this setup may just have had it.)
         let Some(name) = self.keep_open_show(show.is_some(), show.as_deref()) else { return };
         let label = if show.is_some() { "Import settings" } else { "Reset to defaults" };
-        let before = self.snapshot(undo::Kind::Settings, label);
+        let before = self.snapshot(undo::Kind::Show, label);
         // Its own scenes (settings without any make them from its sources).
         if cfg.scenes.is_empty() {
             cfg.scenes = cfg.effective_scenes();
