@@ -70,10 +70,10 @@ impl SettingsUi {
         let total = crate::control::rundown::planned_total(&self.draft.rundown.segments);
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(240.0);
+                ui.set_width(LIST_W);
                 for i in 0..n {
                     let s = &self.draft.rundown.segments[i];
-                    let b = egui::Button::selectable(self.sel_segment == i, RichText::new(format!("{}. {}\n{}", i + 1, s.name, fmt_len(s.seconds))).size(TEXT_STATE)).min_size(vec2(240.0, 40.0));
+                    let b = egui::Button::selectable(self.sel_segment == i, RichText::new(format!("{}. {}\n{}", i + 1, s.name, fmt_len(s.seconds))).size(TEXT_STATE)).min_size(vec2(LIST_W, 40.0));
                     if ui.add(b).clicked() {
                         self.sel_segment = i;
                     }
@@ -106,7 +106,7 @@ impl SettingsUi {
                 };
                 egui::Grid::new("segment").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                     label(ui, "Name");
-                    ui.add_sized([260.0, 22.0], egui::TextEdit::singleline(&mut s.name));
+                    ui.add_sized(box_size(ui, 260.0), egui::TextEdit::singleline(&mut s.name));
                     ui.end_row();
                     label(ui, "Length");
                     ui.horizontal(|ui| {

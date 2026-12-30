@@ -286,7 +286,7 @@ impl SettingsUi {
             ("Esc", "Leave a page, back to the Show screen"),
             ("F / Esc", "On the second-screen window: full screen / leave full screen"),
         ];
-        egui::Grid::new("fixed_keys").num_columns(2).spacing(FORM_GAP).striped(true).show(ui, |ui| {
+        egui::Grid::new("fixed_keys").num_columns(2).spacing(FORM_GAP).min_row_height(20.0).striped(true).show(ui, |ui| {
             for (k, what) in rows {
                 ui.label(RichText::new(k).monospace().strong());
                 ui.label(what);

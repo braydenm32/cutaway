@@ -66,7 +66,7 @@ pub(super) fn processing_editor(ui: &mut egui::Ui, p: &mut VoiceProcessing) {
             label(ui, "Low cut (rumble)");
             ui.horizontal(|ui| {
                 let mut on = p.high_pass_hz >= 20.0;
-                if ui.checkbox(&mut on, "").changed() {
+                if tick(ui, &mut on).changed() {
                     p.high_pass_hz = if on { 80.0 } else { 0.0 };
                 }
                 ui.add_enabled(on, egui::Slider::new(&mut p.high_pass_hz, 20.0..=300.0).suffix(" Hz").logarithmic(true));
@@ -74,7 +74,7 @@ pub(super) fn processing_editor(ui: &mut egui::Ui, p: &mut VoiceProcessing) {
             ui.end_row();
             label(ui, "Noise reduction");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut p.noise_reduction, "");
+                tick(ui, &mut p.noise_reduction);
                 let mut pct = p.noise_amount * 100.0;
                 if ui.add_enabled(p.noise_reduction, egui::Slider::new(&mut pct, 10.0..=100.0).suffix(" %").text("fans, hum, traffic")).changed() {
                     p.noise_amount = pct / 100.0;
@@ -83,13 +83,13 @@ pub(super) fn processing_editor(ui: &mut egui::Ui, p: &mut VoiceProcessing) {
             ui.end_row();
             label(ui, "Noise gate");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut p.gate, "");
+                tick(ui, &mut p.gate);
                 ui.add_enabled(p.gate, egui::Slider::new(&mut p.gate_threshold_db, -80.0..=-20.0).suffix(" dB").text("opens above"));
             });
             ui.end_row();
             label(ui, "EQ");
             ui.vertical(|ui| {
-                ui.checkbox(&mut p.eq, "");
+                tick(ui, &mut p.eq);
                 ui.add_enabled_ui(p.eq, |ui| {
                     ui.add(egui::Slider::new(&mut p.eq_low_db, -12.0..=12.0).suffix(" dB").text("low (120 Hz)"));
                     ui.horizontal(|ui| {
@@ -112,7 +112,7 @@ pub(super) fn processing_editor(ui: &mut egui::Ui, p: &mut VoiceProcessing) {
             ui.end_row();
             label(ui, "De-esser");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut p.de_esser, "");
+                tick(ui, &mut p.de_esser);
                 ui.add_enabled(p.de_esser, egui::Slider::new(&mut p.de_esser_threshold_db, -50.0..=-10.0).suffix(" dB").text("threshold"));
             });
             ui.end_row();
@@ -232,7 +232,7 @@ impl SettingsUi {
             }
             ui.end_row();
             for (i, a) in self.draft.audio.iter_mut().enumerate() {
-                ui.allocate_ui_with_layout(vec2(150.0, 22.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.allocate_ui_with_layout(box_size(ui, 150.0), Layout::left_to_right(Align::Center), |ui| {
                     ui.set_min_width(150.0);
                     ui.add(egui::Label::new(RichText::new(&a.name).strong()).truncate());
                 });

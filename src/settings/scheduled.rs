@@ -137,7 +137,7 @@ impl SettingsUi {
             to_card = google_line(ui, u, GoogleFor::Live, signing_in, None);
             ui.horizontal_wrapped(|ui| {
                 if busy {
-                    ui.spinner();
+                    ui.add(egui::Spinner::new().size(20.0));
                     ui.label(RichText::new("Talking to YouTube…").color(TEXT_DIM()));
                 } else if google_ready(u, GoogleFor::Live) && !signing_in {
                     let s = &self.draft.schedule;

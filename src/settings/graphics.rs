@@ -335,6 +335,7 @@ impl SettingsUi {
         let c = &mut self.draft.show_colors;
         ui.horizontal_wrapped(|ui| {
             label(ui, "Show colours");
+            ui.add_space(FORM_GAP[0] - ui.spacing().item_spacing.x);
             for (txt, value, fallback) in [("text", &mut c.text, &d.text), ("background", &mut c.background, &d.background), ("accent", &mut c.accent, &d.accent)] {
                 color_pick(ui, value, fallback);
                 ui.label(txt);
@@ -342,7 +343,7 @@ impl SettingsUi {
             }
             let used = match (following, with) {
                 (_, 0) => "for the titles, tickers and clocks you add".to_string(),
-                (0, _) => "not used yet: pick Show colours under a title's Colours".to_string(),
+                (0, _) => "not used yet: pick it under a title's Colours".to_string(),
                 (1, 1) => format!("used by your {only}"),
                 (f, w) if f == w => format!("used by all {w} titles, tickers and clocks"),
                 (f, w) => format!("used by {f} of {w} titles, tickers and clocks"),
@@ -377,7 +378,7 @@ impl SettingsUi {
         let Some(g) = self.draft.graphics.get_mut(self.sel_graphic) else { return };
         egui::Grid::new("graphic").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Name");
-            ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut g.name));
+            ui.add_sized(box_size(ui, 240.0), egui::TextEdit::singleline(&mut g.name));
             ui.end_row();
             match g.kind {
                 GraphicKind::Ticker => {
@@ -530,7 +531,7 @@ impl SettingsUi {
                     }
                     label(ui, "Label");
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut g.title).desired_width(200.0).hint_text("none"));
+                        ui.add(egui::TextEdit::singleline(&mut g.title).desired_width(180.0).hint_text("none"));
                         for l in ["Starting in", "Back in", "Time left"] {
                             if ui.small_button(l).clicked() {
                                 g.title = l.into();

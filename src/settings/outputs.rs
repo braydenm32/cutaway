@@ -137,7 +137,7 @@ impl SettingsUi {
                     self.start_vcam_job(true);
                 }
                 if busy {
-                    ui.spinner();
+                    ui.add(egui::Spinner::new().size(20.0));
                     hint(ui, if cfg!(windows) { "waiting for Windows (allow it when asked)…" } else { "waiting for macOS (approve it in System Settings if asked)…" });
                 }
             });

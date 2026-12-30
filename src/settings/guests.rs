@@ -14,7 +14,7 @@ impl SettingsUi {
             let s = &mut self.draft.sources[i];
             let id = s.phone_id().unwrap_or("").to_string();
             ui.horizontal(|ui| {
-                ui.add_sized([150.0, 22.0], egui::TextEdit::singleline(&mut s.name));
+                ui.add_sized(box_size(ui, 150.0), egui::TextEdit::singleline(&mut s.name));
                 let (text, color) = match info.guest_status.iter().find(|x| x.id == id) {
                     Some(st) if st.dropped => ("reconnecting…".to_string(), AMBER()),
                     Some(st) if st.connected => ("● connected".to_string(), GREEN()),
@@ -128,7 +128,7 @@ impl SettingsUi {
                 let s = &mut self.draft.sources[i];
                 let id = s.guest_id().unwrap_or("").to_string();
                 let before = s.name.clone();
-                ui.add_sized([150.0, 22.0], egui::TextEdit::singleline(&mut s.name));
+                ui.add_sized(box_size(ui, 150.0), egui::TextEdit::singleline(&mut s.name));
                 if s.name != before {
                     rename = Some((before, s.name.clone()));
                 }

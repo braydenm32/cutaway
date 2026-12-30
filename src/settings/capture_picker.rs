@@ -86,7 +86,7 @@ impl CapturePicker {
                 self.refresh();
             }
             if busy {
-                ui.spinner();
+                ui.add(egui::Spinner::new().size(20.0));
                 ui.label(RichText::new("Looking for screens and windows…").color(TEXT_DIM()));
             }
         });

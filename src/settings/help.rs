@@ -19,7 +19,7 @@ thread_local! {
 }
 
 /// Unfold the part drawn with this id when its page next shows it.
-pub(super) fn open_part(id: &str) {
+pub(super) fn open_part(id: impl std::fmt::Debug) {
     OPEN_PART.with(|p| *p.borrow_mut() = Some(format!("{id:?}")));
 }
 
@@ -167,7 +167,7 @@ const PARTS: &[(Section, &str, &[&str])] = &[
     (Section::Mixing, "mix_talk", &["Your mic", "While talking back", "Guests hear it"]),
     (Section::Mixing, "mix_outs", &["Name", "Device", "Channels", "Mix", "Leave out", "Talkback"]),
     (Section::Audio, "input_advanced", &["Channels to capture", "Program left / right", "Duck under voices", "Auto-mix", "One file per channel"]),
-    (Section::Recording, "rec_quality", &["File format", "Codec", "Encoder", "Source file bitrate", "Program bitrate", "Audio in video files", "Program audio in source files", "WAV files"]),
+    (Section::Recording, "rec_quality", &["File format", "Codec", "Encoder", "Source file bitrate", "Program bitrate", "Audio in video files", "Program audio in sources", "WAV files"]),
     (Section::Recording, "rec_editing", &["Editor timelines", "DaVinci Resolve", "Timecode", "Audio sessions", "Proxy files", "Each input on its own track", "Input tracks", "Program without graphics", "Mix WAV"]),
     (Section::Recording, "rec_podcast", &["Podcast copy", "Loudness", "Channels", "Podcast name", "Episode title", "Author"]),
     (Section::Streaming, "stream_quality", &["Size", "Frame rate", "Video bitrate", "Audio bitrate", "Encoder"]),
@@ -427,7 +427,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Macros, "Steps") => "Commands run in order; a wait pauses before the next. A macro can run another macro.",
 
         // ---- Teleprompter
-        (Prompter, "Script") => "What the presenters read. A blank line starts a new paragraph (◀ and ▶▶ jump between them). Paste it, type it or load a text file.",
+        (Prompter, "Script") => "What the presenters read. A blank line starts a new paragraph (◀ and ▶▶ jump between them). Paste it, type it or load a text file; a long one scrolls in its box.",
         (Prompter, "Rundown") => "Starts each part of the script with the rundown segment's name and notes, and jumps there as the rundown moves on.",
         (Prompter, "Speed") => "How fast it scrolls, in words a minute. 140–160 suits most presenters; it can be changed live.",
         (Prompter, "Text size") => "The text's height, as a share of the screen it's on.",
@@ -452,7 +452,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Recording, "Source file bitrate") => "The quality of each source's own file. Automatic sets it from each source's size and frame rate; higher is better and bigger.",
         (Recording, "Program bitrate") => "The quality of the program file. Automatic sets it from the program's size and frame rate.",
         (Recording, "Audio in video files") => "The quality of the sound inside the video files (AAC). 192–256 kbps is plenty.",
-        (Recording, "Program audio in source files") => "Puts the recording mix in every source's own file too, so editors line the angles up by sound automatically.",
+        (Recording, "Program audio in sources") => "Puts the recording mix in every source's own file too, so editors line the angles up by sound automatically.",
         (Recording, "WAV files") => "The bit depth of the WAV files. 24-bit suits most; 32-bit float can't clip, even if a level was too hot.",
         (Recording, "Backup copy") => "Records a second copy of every file into another folder as you go. Pick one on a different drive: if the main drive fails or fills while you record, recording carries on to this one, and its copy is the one to use (a message and a note in the folder say so). A backup drive too slow to keep up is dropped (the Log says so) rather than slowing the main recording.",
         (Recording, "Instant clips") => "The Clip button (or K) saves the last few seconds of the program into the recording's Clips folder, to share straight away.",
@@ -597,6 +597,20 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "no help for: {missing:?}");
+    }
+
+    /// A fold asked for opens, whatever it's drawn with: "A real PTZ
+    /// camera ›" asked for the picked camera's in a way that never matched.
+    #[test]
+    fn a_fold_asked_for_opens() {
+        fn opens(ask: impl FnOnce(), drawn: impl std::fmt::Debug) -> bool {
+            ask();
+            take_open_part(&format!("{drawn:?}"))
+        }
+        assert!(opens(|| open_part(("ptz", 2)), ("ptz", 2_usize)));
+        assert!(!opens(|| open_part(("ptz", 1)), ("ptz", 2_usize)));
+        assert!(opens(|| open_part("turn"), "turn"));
+        assert!(!take_open_part("\"turn\""), "once");
     }
 
     /// PARTS is what the pages draw: every `label(ui, "…")` inside a

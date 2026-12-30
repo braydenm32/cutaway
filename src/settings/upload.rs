@@ -72,7 +72,7 @@ impl SettingsUi {
                 label(ui, "Google account");
                 ui.horizontal(|ui| {
                     if signing_in {
-                        ui.spinner();
+                        ui.add(egui::Spinner::new().size(20.0));
                         ui.label(RichText::new("Finish signing in in your browser…").color(TEXT_DIM()));
                         if ui.small_button("Cancel").clicked() {
                             cancel = true;
@@ -350,7 +350,7 @@ pub(super) fn google_line(ui: &mut egui::Ui, u: &UploadConfig, need: GoogleFor, 
     ui.horizontal_wrapped(|ui| {
         let ready = google_ready(u, need);
         if signing_in {
-            ui.spinner();
+            ui.add(egui::Spinner::new().size(20.0));
             ui.label(RichText::new("Finish signing in in your browser…").color(TEXT_DIM()));
         } else if ready {
             ui.label(RichText::new(format!("✓ {}", google_state(u, need))).color(GREEN()));
