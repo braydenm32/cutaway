@@ -269,6 +269,7 @@ impl SettingsUi {
                     ("/cutaway/scene/2", "take scene 2 (or /cutaway/scene \"Host\")"),
                     ("/cutaway/preview/2  ·  /cutaway/take  ·  /cutaway/cut", "preview, then take or cut"),
                     ("/cutaway/record 1  ·  /cutaway/record 0", "record on / off (no value toggles); also live, auto, captions"),
+                    ("/cutaway/ftb/on  ·  /cutaway/ftb/off", "fade to black / back up"),
                     ("/cutaway/graphic/1 1  ·  /cutaway/audio/2 0", "graphics and audio inputs on / off"),
                     ("/cutaway/fader/Mic 0.75  ·  /cutaway/gain/Mic -6", "input level from a fader (0–1) or in dB"),
                     ("/cutaway/marker \"Guest arrives\"  ·  /cutaway/source/3", "a marker; a source full screen"),
@@ -278,7 +279,7 @@ impl SettingsUi {
                         ui.label(RichText::new(what).size(TEXT_BODY).color(TEXT_DIM()));
                     });
                 }
-                hint(ui, "State goes back to the address above whenever it changes: /cutaway/scene/N and /cutaway/preview/N (1 or 0), /cutaway/record, /cutaway/live, /cutaway/graphic/N, /cutaway/audio/N, /cutaway/level/N (0–1), /cutaway/tally/N and more (see the manual: Remote control, Stream Deck, OSC and MIDI).");
+                hint(ui, "State goes back to the address above whenever it changes: /cutaway/scene/N and /cutaway/preview/N (1 or 0), /cutaway/record, /cutaway/live, /cutaway/graphic/N, /cutaway/audio/N, /cutaway/level/N (0–1), /cutaway/tally/N, /cutaway/ftb and more (see the manual: Remote control, Stream Deck, OSC and MIDI).");
             }
         });
         if !midi::available() {

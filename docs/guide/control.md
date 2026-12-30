@@ -159,7 +159,7 @@ Addresses follow the commands (the `/cutaway` prefix is optional):
 
 Set **Send state to** and Cutaway sends `/cutaway/program`, `/preview`,
 `/record`, `/live`, `/tally/N`, `/scene/N`, `/graphic/N`, `/audio/N`,
-`/level/N` and the clocks as they change (and everything every 5 seconds),
+`/level/N`, `/ftb` and the clocks as they change (and everything every 5 seconds),
 for button feedback. `/live` is on from Go live; `/stream` says how it's
 really going, as the phone does (`connecting`, `live`, `trouble` while some
 destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
@@ -169,6 +169,8 @@ destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
 | `scene:2` or `scene:Host` | Take a scene (by number or name) with the current transition |
 | `cut:2` | Cut straight to a scene |
 | `preview:2` | Put a scene in preview |
+| `/cutaway/ftb/on`, `/cutaway/ftb/off` | To black, and back up. Each does the same thing however often it's sent |
+| `/cutaway/ftb` | Fade to black or back, whichever it isn't now. A button's 0 (letting go) does nothing |
 | `press:2` | As the Show screen's scene button: into preview with Preview on, otherwise taken with the transition |
 | `preview:on`, `preview:off`, `preview:toggle` | Preview mode on or off |
 | `take` / `cut` | Take / cut the preview to program |
@@ -179,6 +181,14 @@ destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
 | `marker`, `marker:Guest arrives` | Add a marker (optionally named) |
 | `auto`, `auto:on`, `auto:off` | Automatic switching |
 | `graphic:1`, `graphic:Logo:off` | Show / hide a graphic |
+While it's black, `/ftb` and `/ftb/on` are 1 and `/ftb/off` is 0, so each
+button of a pair can light by itself.
+
+### Every command
+
+These work everywhere commands do: your own keys, MIDI pads, macros, cues, a
+Stream Deck **Command** key, web addresses and OSC. When you type one in
+Settings, Cutaway says below the box what it does, or what's wrong with it.
 | `mute:Mic`, `unmute:Mic`, `audio:Mic` | An input on / off / toggle |
 | `gain:Mic:-6` | Set an input's level in dB |
 | `media:Clips:play` | Media player: `play`, `pause`, `toggle`, `restart`, `next`, `previous` |
