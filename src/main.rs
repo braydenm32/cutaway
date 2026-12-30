@@ -125,7 +125,7 @@ struct Args {
     #[arg(long)]
     probe_encoders: bool,
 
-    /// Create the settings file if needed (auto-detecting devices), print it and exit.
+    /// Create the settings file if needed (auto-detecting devices), print it (without its keys and passwords) and exit.
     #[arg(long)]
     init: bool,
 
@@ -337,7 +337,7 @@ fn run() -> Result<()> {
 
     if args.init {
         println!("Settings: {}", cfg_path.display());
-        println!("{}", toml::to_string_pretty(&cfg)?);
+        println!("{}", cfg.shown_text()?);
         return Ok(());
     }
 

@@ -3078,6 +3078,11 @@ impl Config {
         v
     }
 
+    /// The settings to print or show, with every key and password left out.
+    pub fn shown_text(&self) -> Result<String> {
+        Ok(toml::to_string_pretty(&self.without_secrets())?)
+    }
+
     /// A copy without any keys or passwords (to share or send in a report).
     pub fn without_secrets(&self) -> Config {
         let mut c = self.clone();
@@ -3972,6 +3977,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// What `--init` prints has no key, password or PIN in it.
+    #[test]
+    fn printed_settings_have_no_passwords() {
+        let mut c = show_with_passwords();
+        c.remote.pin = "904817".into();
+        c.guests.turn_password = "TurnSecret1".into();
+        let whole = toml::to_string_pretty(&c).unwrap();
+        assert_eq!(open_words(&whole), PASSWORDS, "(they're there to be left out)");
+        let text = c.shown_text().unwrap();
+        assert_eq!(open_words(&text), [""; 0]);
+        assert!(!text.contains("904817") && !text.contains("TurnSecret1"));
+        assert!(text.contains("Larix") && text.contains("streamid=cam"), "the rest is there");
     }
 
     /// SRT passphrases and RTMP inputs' keys are kept like stream keys: not
