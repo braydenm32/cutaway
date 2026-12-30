@@ -372,7 +372,9 @@ impl Graphics {
                     it.cfg.subtitle = role.clone();
                     it.image = Some(Arc::new(render_title(&it.cfg, self.canvas)));
                     it.version = self.next_version();
-                    if it.cfg.auto_secs > 0 && !it.visible {
+                    // (Up by itself for the last person: the new one gets
+                    // their full time too, not what's left of it.)
+                    if it.cfg.auto_secs > 0 && (!it.visible || it.auto_until.is_some()) {
                         let again = it.cfg.again_after_min as i64 * 60_000_000_000;
                         let key = format!("{}\u{1f}{}", it.cfg.name, name.to_lowercase());
                         if f.last_auto.get(&key).is_none_or(|last| t - last >= again) {
@@ -916,6 +918,33 @@ mod tests {
         assert_eq!(together(&[p("Maya Chen", "Host"), p("Sam Lee", "")]), Some(p("Maya Chen & Sam Lee", "")));
         assert_eq!(together(&[p("A", ""), p("B", ""), p("C", "")]), Some(p("A, B & C", "")));
         assert_eq!(together(&[p("A", ""), p("B", ""), p("C", ""), p("D", "")]), None);
+
+    /// Cut to while the last person's title is still up: they get their own
+    /// full time, not what's left of it (audit B4).
+    #[test]
+    fn someone_new_is_named_for_their_full_time() {
+        let g = Graphics::new(&[Graphic { auto_secs: 6, ..Graphic::names("Names") }], (1280, 720), Timers::new());
+        g.set_people(vec![Person { name: "Ana Diaz".into(), ..Default::default() }, Person { name: "Ben Ito".into(), ..Default::default() }]);
+        let nobody = |_: &str| None;
+        let on = |g: &Graphics| g.items.lock_ok().first().filter(|i| i.visible).map(|i| i.cfg.title.clone());
+        let ms = 1_000_000;
+        let t = clock::now();
+        g.follow(&[0], t, &nobody);
+        assert_eq!(on(&g).as_deref(), Some("Ana Diaz"));
+        g.follow(&[1], t + 5_500 * ms, &nobody);
+        assert_eq!(on(&g).as_deref(), Some("Ben Ito"));
+        g.follow(&[1], t + 6_500 * ms, &nobody);
+        assert_eq!(on(&g).as_deref(), Some("Ben Ito"), "past Ana's six seconds, within Ben's");
+        g.follow(&[1], t + 11_400 * ms, &nobody);
+        assert_eq!(on(&g).as_deref(), Some("Ben Ito"));
+        g.follow(&[1], t + 11_600 * ms, &nobody);
+        assert_eq!(on(&g), None, "off after his own six");
+        // Switched on by its button it stays on through cuts, as before.
+        g.set_visible(0, true);
+        g.follow(&[0], t + 13_000 * ms, &nobody);
+        g.follow(&[0], t + 30_000 * ms, &nobody);
+        assert_eq!(on(&g).as_deref(), Some("Ana Diaz"));
+    }
 
     /// A picture too big for the graphics card is made smaller all round
     /// (audit B12).
