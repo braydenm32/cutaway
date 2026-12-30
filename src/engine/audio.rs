@@ -8,7 +8,7 @@
 //! capture timestamps.
 
 use crate::util::LockExt;
-use super::dsp::{Leveller, Limiter, LoudnessMeter, VoiceChain};
+use super::dsp::{Leveller, Limiter, LoudnessMeter, VoiceStrip};
 use super::{Meter, Status};
 use crate::config::VoiceProcessing;
 use crate::media::{clock, AudioBlock, Ns, NS_PER_SEC};
@@ -660,7 +660,7 @@ impl Master {
 /// Per-input state inside the mixer.
 struct Strip {
     aligner: Option<Aligner>,
-    chain: Option<VoiceChain>,
+    chain: VoiceStrip,
     chain_version: u64,
     /// On/off fader position (0..1) and where it's heading.
     level: f32,
@@ -682,10 +682,11 @@ impl Strip {
     fn new(shared: &InputShared) -> Strip {
         let on = if shared.is_on() { 1.0 } else { 0.0 };
         shared.changes.lock_ok().clear();
+        let chain_version = shared.processing_version.load(Ordering::Relaxed);
         Strip {
             aligner: None,
-            chain: None,
-            chain_version: 0,
+            chain: VoiceStrip::new(&shared.processing.lock_ok()),
+            chain_version,
             level: on,
             target: on,
             step: 0.0,
@@ -874,11 +875,12 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                 while strip.history.len() > 1 && strip.history.back().map(|b| b.pts).unwrap_or(0) - strip.history[1].pts > keep {
                     strip.history.pop_front();
                 }
-                // Processing settings changed?
+                // Processing settings changed? (One change at a time: each
+                // takes a moment to fade in.)
                 let v = inp.shared.processing_version.load(Ordering::Relaxed);
-                if v != strip.chain_version {
+                if v != strip.chain_version && !strip.chain.changing() {
                     strip.chain_version = v;
-                    strip.chain = VoiceChain::new(&inp.shared.processing.lock_ok());
+                    strip.chain.change(&inp.shared.processing.lock_ok());
                 }
                 // On/off changes due by now.
                 let mut changes = inp.shared.changes.lock_ok();
@@ -918,10 +920,8 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                 if !ok {
                     continue;
                 }
-                if let Some(c) = strip.chain.as_mut() {
-                    c.process(&mut buf);
-                    inp.shared.reduction.store(c.reduction_db().to_bits(), Ordering::Relaxed);
-                }
+                strip.chain.process(&mut buf);
+                inp.shared.reduction.store(strip.chain.reduction_db().to_bits(), Ordering::Relaxed);
                 strip.meter.add(&buf, 2);
                 processed[i] = Some(buf.clone());
             }
