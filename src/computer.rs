@@ -10,7 +10,7 @@
 //! older Cutaway's settings) or can't be read.
 
 use crate::config::Config;
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -44,6 +44,9 @@ impl Default for RemoteHere {
     }
 }
 
+/// How the name of one put aside because it couldn't be read starts.
+pub const UNREADABLE: &str = "this-computer (couldn't open ";
+
 /// Where they're kept, for the settings file `config_path`.
 pub fn file(config_path: &Path) -> PathBuf {
     config_path.with_file_name("this-computer.toml")
@@ -64,11 +67,16 @@ pub fn leave_out(cfg: &mut Config) {
 }
 
 impl Computer {
-    /// As kept on disk (nothing yet: none of them used).
+    /// As kept on disk (nothing yet: none of them used). The error never
+    /// quotes the file, nor what's wrong in it: that can be the PIN, and the
+    /// log goes into problem reports.
     pub fn read(config_path: &Path) -> Result<Self> {
         let p = file(config_path);
         match std::fs::read_to_string(&p) {
-            Ok(text) => toml::from_str(&text).with_context(|| format!("reading {}", p.display())),
+            Ok(text) => toml::from_str(&text).map_err(|e| {
+                let line = e.span().map_or(1, |s| text.as_bytes()[..s.start.min(text.len())].iter().filter(|b| **b == b'\n').count() + 1);
+                anyhow!("line {line} of {} isn't right", p.file_name().unwrap_or_default().to_string_lossy())
+            }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", p.display())),
         }
@@ -84,6 +92,23 @@ impl Computer {
         here.put_into(cfg);
         here.follow(cfg);
         here
+    }
+
+    /// The window opens with `cfg` (as `start` left it). A file that couldn't
+    /// be read is put aside first, or the next save would write over what was
+    /// typed in it: then with what to say about it on screen.
+    pub fn open(config_path: &Path, cfg: &Config) -> (Self, Option<String>) {
+        let (mut here, bad) = match Self::read(config_path) {
+            Ok(here) => (here, None),
+            Err(e) => {
+                let name = format!("{UNREADABLE}{}).toml", chrono::Local::now().format("%Y-%m-%d %H-%M-%S"));
+                let kept = std::fs::rename(file(config_path), config_path.with_file_name(&name)).is_ok();
+                let kept = if kept { format!(" The file is kept as \"{name}\".") } else { String::new() };
+                (Self::default(), Some(format!("Cutaway couldn't read this computer's own settings: {e:#}. The phone remote and its PIN, the MIDI controller and the headphones are as they were before: set them in Cutaway.{kept}")))
+            }
+        };
+        here.follow(cfg);
+        (here, bad)
     }
 
     /// What's in use in `cfg` now is this computer's.
@@ -102,7 +127,12 @@ impl Computer {
 
     fn put_into(&self, cfg: &mut Config) {
         if let Some(r) = &self.remote {
-            (cfg.remote.enabled, cfg.remote.port, cfg.remote.pin) = (r.enabled, r.port, r.pin.clone());
+            (cfg.remote.enabled, cfg.remote.pin) = (r.enabled, r.pin.clone());
+            // (One typed by hand that the app doesn't take would keep every
+            // later change from being saved.)
+            if r.port >= 1024 {
+                cfg.remote.port = r.port;
+            }
         }
         if let Some(d) = &self.midi_device {
             cfg.midi.device = d.clone();
@@ -260,6 +290,45 @@ mod tests {
         assert_eq!(here(&cfg), (true, 8790, "111111", "", "default"));
         computer.save(&config).unwrap();
         assert_eq!(Computer::read(&config).unwrap(), computer, "and it's written afresh");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// `pin = 482913`, typed by hand without its quotes: neither the log nor
+    /// the screen (which goes in the log too) says it, and what was typed is
+    /// kept rather than written over.
+    #[test]
+    fn a_mistyped_pin_is_never_said_and_the_file_is_kept() {
+        for typed in ["pin = 482913", "pin = \"482913", "pin 482913", "port = \"482913\"", "482913"] {
+            let d = temp("typo");
+            let config = d.join("config.toml");
+            let text = format!("# Mine\n[remote]\nenabled = true\n{typed}\n");
+            std::fs::write(file(&config), &text).unwrap();
+            let said = format!("{:#} {0:?}", Computer::read(&config).unwrap_err());
+            assert!(!said.contains("482913") && said.contains("line 4 of this-computer.toml"), "{said}");
+            let mut cfg = with("111111", 8790, "", "");
+            Computer::start(&mut cfg, &config);
+            let (computer, bad) = Computer::open(&config, &cfg);
+            let bad = bad.unwrap();
+            assert!(!bad.contains("482913") && bad.contains("line 4"), "{bad}");
+            assert_eq!(here(&cfg), (true, 8790, "111111", "", ""));
+            computer.save(&config).unwrap();
+            let kept = std::fs::read_dir(&d).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with(UNREADABLE)).unwrap();
+            assert_eq!(std::fs::read_to_string(kept.path()).unwrap(), text);
+            // Said once: the next start reads the new one.
+            assert_eq!(Computer::open(&config, &cfg), (computer, None));
+            std::fs::remove_dir_all(&d).ok();
+        }
+    }
+
+    #[test]
+    fn a_port_the_app_doesnt_take_is_left_out() {
+        let d = temp("port");
+        let config = d.join("config.toml");
+        std::fs::write(file(&config), "[remote]\nenabled = true\nport = 80\npin = \"4821\"\n").unwrap();
+        let mut cfg = with("111111", 8790, "", "");
+        Computer::start(&mut cfg, &config);
+        assert_eq!(here(&cfg), (true, 8790, "4821", "", ""));
+        assert!(cfg.validate().is_ok(), "or no later change could be saved");
         std::fs::remove_dir_all(&d).ok();
     }
 

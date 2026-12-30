@@ -633,8 +633,7 @@ impl App {
     fn new(cc: &eframe::CreationContext<'_>, mut cfg: Config, save_path: Option<PathBuf>, rescue: Option<crate::recovery::Care>) -> Self {
         // Every source and input gets its identity for this session.
         cfg.assign_uids();
-        let mut computer = save_path.as_deref().and_then(|p| crate::computer::Computer::read(p).ok()).unwrap_or_default();
-        computer.follow(&cfg);
+        let (computer, computer_bad) = save_path.as_deref().map(|p| crate::computer::Computer::open(p, &cfg)).unwrap_or_default();
         // The displays' names (macOS only gives them on this thread; screen
         // captures opened later find their display by name).
         crate::platform::displays::list();
@@ -790,6 +789,9 @@ impl App {
         app.vcam_wanted = app.cfg.display.virtual_camera;
         app.start_engine();
         app.apply_control_settings();
+        if let Some(text) = computer_bad {
+            app.toast(text, true);
+        }
         let missing = app.cfg.missing_secrets().len();
         if missing > 0 {
             app.toast(
