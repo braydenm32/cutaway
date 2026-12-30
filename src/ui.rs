@@ -6295,23 +6295,10 @@ impl App {
                             let btn = egui::Button::new(RichText::new(if *on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if talk { TEXT_DIM() } else { TEXT_STRONG() }))
                                 .fill(if lit { GREEN() } else if talk { RAISED() } else { OFF() })
                                 .min_size(vec2(strip_w.min(56.0), 24.0));
-                            if talk {
-                                if ui.add(btn).on_hover_text(TALKBACK_MIC).clicked() {
-                                    on_changes.push((i, !*on));
-                                }
-                            } else if *on && (recording || live) {
-                                // While recording or live, turning a mic off takes a
-                                // one-second hold (as on the phone and the Stream
-                                // Deck); turning one on stays a click.
-                                let (r, step) = hold::hold_button(ui, btn, REC_HOLD_SECS, HOLD_FILL());
-                                r.on_hover_text("Heard in the mixes: hold for a second to turn it off");
-                                match step {
-                                    hold::HoldStep::Done => on_changes.push((i, false)),
-                                    hold::HoldStep::LetGo => hint = Some(format!("Hold {name}'s ON for a second to turn it off while you're recording or live")),
-                                    _ => {}
-                                }
-                            } else if ui.add(btn).on_hover_text(if *on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" }).clicked() {
-                                on_changes.push((i, !*on));
+                            match on_button(ui, btn, *on, recording || live, talk) {
+                                OnPress::Turn(on) => on_changes.push((i, on)),
+                                OnPress::LetGo => hint = Some(format!("Hold {name}'s ON for a second to turn it off while you're recording or live")),
+                                OnPress::Nothing => {}
                             }
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
@@ -7967,6 +7954,37 @@ impl Toast {
     fn stays_for(&self, text: &str) -> bool {
         (self.error || self.kept) && self.text != text
     }
+/// What pressing a strip's ON button did.
+#[derive(Debug, PartialEq)]
+enum OnPress {
+    Nothing,
+    /// Turn it on or off.
+    Turn(bool),
+    /// Let go too soon to turn it off (say how).
+    LetGo,
+}
+
+/// A strip's ON button. While recording or live (`busy`), turning a mic off
+/// takes a one-second hold (as on the phone and the Stream Deck); turning one
+/// on stays a click. The talkback mic's is the same, with words of its own.
+fn on_button(ui: &mut egui::Ui, button: egui::Button, on: bool, busy: bool, talk: bool) -> OnPress {
+    if on && busy {
+        let (r, step) = hold::hold_button(ui, button, REC_HOLD_SECS, HOLD_FILL());
+        if talk {
+            r.on_hover_text(format!("{TALKBACK_MIC}. Hold for a second to turn it off"));
+        } else {
+            r.on_hover_text("Heard in the mixes: hold for a second to turn it off");
+        }
+        return match step {
+            hold::HoldStep::Done => OnPress::Turn(false),
+            hold::HoldStep::LetGo => OnPress::LetGo,
+            _ => OnPress::Nothing,
+        };
+    }
+    let tip = if talk { TALKBACK_MIC } else if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" };
+    if ui.add(button).on_hover_text(tip).clicked() { OnPress::Turn(!on) } else { OnPress::Nothing }
+}
+
 }
 
 /// What the top bar and the remotes say while Record waits for the last

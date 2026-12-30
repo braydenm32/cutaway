@@ -642,7 +642,7 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   (and what guests hear) all the time, not just while you talk. Cutaway warns
   you if you pick one that's on in the show, and its strip says **TB**. What
   you say is still saved if that mic records its own WAV file, or has its own
-  track in the program video. Headphones, talkback and
+  track (before the fader) in the program video. Headphones, talkback and
   more outputs are set in **Sound › Other ▾ › Headphones & talkback**, which
   shows the talkback key as it's set now.
 - **Automatic mic mixing:** for panels and round tables. The mics you tick

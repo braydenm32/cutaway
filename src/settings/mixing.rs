@@ -348,8 +348,8 @@ impl SettingsUi {
             });
             // The key as it's set now (numbers audit #22).
             hint(ui, &match info.talkback_key.as_str() {
-                "" => "To talk, hold TALK in the Sound pads panel on the Show screen, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: it's never in the recording's or the stream's mix. If this mic records its own WAV (or its own track), what you say is saved there.".to_string(),
-                k => format!("To talk, hold TALK in the Sound pads panel on the Show screen, or hold {k}, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: it's never in the recording's or the stream's mix. If this mic records its own WAV (or its own track), what you say is saved there."),
+                "" => "To talk, hold TALK in the Sound pads panel on the Show screen, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: it's never in the recording's or the stream's mix. If this mic records its own WAV (or its own track, before the fader), what you say is saved there.".to_string(),
+                k => format!("To talk, hold TALK in the Sound pads panel on the Show screen, or hold {k}, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: it's never in the recording's or the stream's mix. If this mic records its own WAV (or its own track, before the fader), what you say is saved there."),
             });
         });
 

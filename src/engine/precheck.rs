@@ -38,12 +38,26 @@ fn item(level: Level, what: impl Into<String>, detail: impl Into<String>) -> Che
 }
 
 /// The talkback mic's line: it isn't in the show, whatever its ON says.
-/// `others`: another mic is on.
-fn talkback_item(what: String, others: bool) -> CheckItem {
-    if others {
-        item(Level::Ok, what, "your talkback mic: left out of the recording and stream, heard only while you hold TALK")
+/// `others`: another mic is on. `silent`: no sound from it now. `saved`:
+/// where its voice is still recorded, if anywhere.
+fn talkback_item(what: String, others: bool, silent: bool, saved: Option<&str>) -> CheckItem {
+    if !others {
+        let only = saved.map(|s| format!(", only {s}")).unwrap_or_default();
+        item(Level::Warn, what, format!("your talkback mic, so it's left out of the recording and stream, and no other mic is on: nobody's voice will be in the recording or the stream{only} (pick a separate mic in Sound › Other › Headphones & talkback)"))
+    } else if silent {
+        item(Level::Warn, what, "your talkback mic: silent right now (muted at the source, or nobody talking?)")
     } else {
-        item(Level::Warn, what, "your talkback mic, so it's left out of the recording and stream, and no other mic is on: nobody's voice will be recorded (pick a separate mic in Sound › Other › Headphones & talkback)")
+        item(Level::Ok, what, "your talkback mic: left out of the recording and stream, heard only while you hold TALK")
+    }
+}
+
+/// Where a talkback mic is still recorded: its own WAV has it, and so does
+/// its own track in the Program file, unless that's as heard in the mix.
+fn talkback_saved(wav: bool, out: &crate::config::OutputConfig) -> Option<&'static str> {
+    if wav {
+        Some("in this mic's own WAV file")
+    } else {
+        (out.input_tracks && !out.input_tracks_post_fader).then_some("on this mic's own track in the Program file")
     }
 }
 
@@ -92,11 +106,11 @@ impl Engine {
                 out.push(item(Level::Fail, what, "no signal from the device"));
                 continue;
             }
+            let peak = levels.get(i).copied().flatten().unwrap_or(-120.0);
             if talk_mic == Some(i) {
-                out.push(talkback_item(what, others));
+                out.push(talkback_item(what, others, peak < -60.0 && !a.input.from_source(), talkback_saved(a.record, &cfg.output)));
                 continue;
             }
-            let peak = levels.get(i).copied().flatten().unwrap_or(-120.0);
             if !a.shared.is_on() {
                 out.push(item(Level::Warn, what, "turned off in the mix"));
             } else if peak < -60.0 && !a.input.from_source() {
@@ -394,15 +408,28 @@ mod tests {
     /// A big show gets a "may be too much" line; a usual one doesn't
     /// (review G9).
     /// The talkback mic isn't reported as on: it's said to be the talkback
-    /// mic, with a warning when it's the only mic there is.
+    /// mic, with a warning when it's silent, or the only mic there is. Then
+    /// it says where the voice is still kept, if it is.
     #[test]
     fn the_talkback_mic_is_called_that() {
-        let ok = talkback_item("Audio: Desk".into(), true);
+        let ok = talkback_item("Audio: Desk".into(), true, false, None);
         assert_eq!(ok.level, Level::Ok);
         assert!(ok.detail.starts_with("your talkback mic: left out of the recording and stream"));
-        let only = talkback_item("Audio: Desk".into(), false);
-        assert_eq!(only.level, Level::Warn);
-        assert!(only.detail.contains("no other mic is on"));
+        let silent = talkback_item("Audio: Desk".into(), true, true, None);
+        assert!(silent.level == Level::Warn && silent.detail.contains("silent right now"));
+        let mut out = crate::config::OutputConfig::default();
+        let only = |wav, out: &crate::config::OutputConfig| {
+            let i = talkback_item("Audio: Desk".into(), false, true, talkback_saved(wav, out));
+            assert_eq!(i.level, Level::Warn);
+            assert!(i.detail.contains("no other mic is on"));
+            i.detail
+        };
+        assert!(only(true, &out).contains("nobody's voice will be in the recording or the stream, only in this mic's own WAV file (pick"));
+        assert!(only(false, &out).contains("nobody's voice will be in the recording or the stream (pick"));
+        out.input_tracks = true;
+        assert!(only(false, &out).contains("only on this mic's own track in the Program file"));
+        out.input_tracks_post_fader = true;
+        assert!(only(false, &out).contains("or the stream (pick"), "as heard in the mix: that track is silent");
     }
 
     #[test]

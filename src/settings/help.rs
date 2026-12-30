@@ -313,7 +313,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Mixing, "When a voice is above") => "How loud a voice has to be to count as talking. Set it above the room noise on the mics.",
         (Mixing, "Back up after") => "How long a pause in the talking before ducked inputs come back up.",
         (Mixing, "These go down") => "The inputs that duck: usually music, the sound pads and Syrinscape.",
-        (Mixing, "Your mic") => "The input you talk back on. Hold TALK (or the talkback key the page shows, or a Stream Deck Talkback key) and it goes only to outputs with talkback ticked. This mic is left out of the recording's and the stream's sound (and what guests hear) all the time, so don't pick one you present with. Its own WAV file and track, if it has them, still record what you say.",
+        (Mixing, "Your mic") => "The input you talk back on. Hold TALK (or the talkback key the page shows, or a Stream Deck Talkback key) and it goes only to outputs with talkback ticked. This mic is left out of the recording's and the stream's sound (and what guests hear) all the time, so don't pick one you present with. Its own WAV file still records what you say, if it has one, and so does its own track if that's before the fader.",
         (Mixing, "While talking back") => "Turns the rest down in those outputs while you talk, so you're heard.",
         (Mixing, "Guests hear it") => "Remote guests hear your talkback too.",
         (Mixing, "Name") => "What this output is called.",
