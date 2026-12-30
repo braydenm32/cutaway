@@ -46,7 +46,7 @@ impl SettingsUi {
                 };
                 egui::Grid::new("macro").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                     label(ui, "Name");
-                    ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut m.name));
+                    ui.add_sized(box_size(ui, 240.0), egui::TextEdit::singleline(&mut m.name));
                     ui.end_row();
                     label(ui, "Colour");
                     color_button(ui, &mut m.color, [106, 79, 201]);

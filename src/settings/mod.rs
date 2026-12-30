@@ -931,10 +931,7 @@ impl SettingsUi {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         let normal = ctx.global_style();
-        let mut larger = (*normal).clone();
-        for f in larger.text_styles.values_mut() {
-            f.size = (f.size * TEXT_SCALE * 2.0).round() / 2.0;
-        }
+        let larger = page_style(&ctx, &normal);
         ctx.set_global_style(larger.clone());
         ui.set_style(larger);
         let typing = ctx.memory(|m| m.focused().is_some());
@@ -1522,7 +1519,7 @@ impl SettingsUi {
                 let unapplied = self.original.audio.iter().all(|o| o.uid != a.uid || a.uid == 0);
                 egui::Grid::new("audio_detail").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                     label(ui, "Name");
-                    ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut a.name));
+                    ui.add_sized(box_size(ui, 240.0), egui::TextEdit::singleline(&mut a.name));
                     ui.end_row();
                     label(ui, "Level");
                     match level {
@@ -1567,7 +1564,7 @@ impl SettingsUi {
                     });
                     ui.end_row();
                     label(ui, "Record to WAV");
-                    ui.checkbox(&mut a.record, "");
+                    tick(ui, &mut a.record);
                     ui.end_row();
                     label(ui, "Delay");
                     ui.add(egui::DragValue::new(&mut a.delay_ms).range(0..=2000).suffix(" ms"));
@@ -2016,7 +2013,7 @@ impl SettingsUi {
                     let text = row_text(ui, RichText::new(format!("{}{warn}\n{}", d.name, d.service.label())).size(TEXT_STATE), 186.0);
                     let h = (text.size().y + ui.spacing().button_padding.y * 2.0).max(40.0);
                     ui.allocate_ui_with_layout(vec2(220.0, h), Layout::left_to_right(Align::Center), |ui| {
-                        ui.checkbox(&mut d.enabled, "").on_hover_text("Go live here: include this destination when you go live. Untick it to keep it set up but skip it.");
+                        tick(ui, &mut d.enabled).on_hover_text("Go live here: include this destination when you go live. Untick it to keep it set up but skip it.");
                         // (In a column, so the words start at the left as in every list.)
                         ui.vertical(|ui| {
                             ui.set_width(186.0);
@@ -2060,7 +2057,7 @@ impl SettingsUi {
                 };
                 egui::Grid::new("dest_detail").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                     label(ui, "Name");
-                    ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut d.name));
+                    ui.add_sized(box_size(ui, 240.0), egui::TextEdit::singleline(&mut d.name));
                     ui.end_row();
                     label(ui, "Service");
                     let before = d.service;
@@ -2632,11 +2629,46 @@ const LABEL_W: f32 = 196.0;
 /// How much larger Settings' text is than the main window's.
 const TEXT_SCALE: f32 = 1.12;
 
+/// Settings' look: the window's, with larger text, and rows as tall as a
+/// button from the start. (egui starts a row lower than that, so whatever
+/// came before the first button or number in it sat 3 or 4 pixels too high.)
+fn page_style(ctx: &egui::Context, normal: &egui::Style) -> egui::Style {
+    let mut s = normal.clone();
+    for f in s.text_styles.values_mut() {
+        f.size = (f.size * TEXT_SCALE * 2.0).round() / 2.0;
+    }
+    s.spacing.interact_size.y = button_height(ctx, &s);
+    // A slider's knob grows with its row: narrower for its height, it's as
+    // wide as everywhere else.
+    s.visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.55 };
+    s
+}
+
+/// How tall a button (a dropdown, a number, a box to type in) is.
+pub(crate) fn button_height(ctx: &egui::Context, s: &egui::Style) -> f32 {
+    let font = egui::TextStyle::Button.resolve(s);
+    (ctx.fonts_mut(|f| f.row_height(&font)) + s.spacing.button_padding.y * 2.0).ceil()
+}
+
+/// The size of a box to type in, `width` wide and as tall as its row.
+pub(super) fn box_size(ui: &egui::Ui, width: f32) -> egui::Vec2 {
+    vec2(width, ui.spacing().interact_size.y)
+}
+
+/// A tick box with no words of its own. (It's as wide as it's tall: as tall
+/// as a row, its box would start to the right of the others.)
+pub(super) fn tick(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let row = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 20.0);
+    let r = ui.checkbox(on, "");
+    ui.spacing_mut().interact_size.y = row;
+    r
+}
+
 /// A setting's name, with an ⓘ that explains it (on hover) when there's
 /// more to say.
 pub(super) fn label(ui: &mut egui::Ui, text: &str) {
     let help = help::get(text);
-    ui.allocate_ui_with_layout(vec2(LABEL_W, 20.0), Layout::left_to_right(Align::Center), |ui| {
+    ui.allocate_ui_with_layout(box_size(ui, LABEL_W), Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_width(LABEL_W);
         ui.spacing_mut().item_spacing.x = 5.0;
         let r = ui.add(egui::Label::new(RichText::new(text).color(TEXT_LABEL())).selectable(false).sense(egui::Sense::hover()));
@@ -2942,7 +2974,7 @@ pub(super) fn audio_device_combo(ui: &mut egui::Ui, value: &mut String, id: &mut
             ui.label(RichText::new("Sound from an app").color(TEXT_DIM()).size(TEXT_BODY));
             match apps {
                 None => {
-                    ui.spinner();
+                    ui.add(egui::Spinner::new().size(20.0));
                 }
                 Some([]) => {
                     ui.label(RichText::new("No apps found").color(TEXT_DIM()));
@@ -3246,7 +3278,7 @@ pub fn ndi_offer(ui: &mut egui::Ui) {
         }
         Stage::Downloading { got, total } => {
             ui.horizontal(|ui| {
-                ui.spinner();
+                ui.add(egui::Spinner::new().size(20.0));
                 ui.label(format!("Downloading NDI… {}", ndi_install::progress_text(got, total)));
             });
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
@@ -3418,7 +3450,7 @@ mod tests {
         assert_eq!(s.reopening_inputs(), (n(&["Host", "Room"]), n(&["Host"])));
     }
 
-    fn ctx(recording: bool) -> SettingsContext {
+    pub(super) fn ctx(recording: bool) -> SettingsContext {
         SettingsContext {
             recording,
             streaming: false,
@@ -3538,6 +3570,67 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// The words drawn by `body` in a window `size` big, in Settings' look:
+    /// each with where it is.
+    pub(super) fn words(ctx: &egui::Context, size: egui::Vec2, mut body: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Rect)> {
+        fn gather(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match s {
+                egui::Shape::Text(t) if !t.galley.text().trim().is_empty() => out.push((t.galley.rows.first().map(|r| r.text()).unwrap_or_default(), t.galley.rect.translate(t.pos.to_vec2()))),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| gather(s, out)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for _ in 0..5 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let style = page_style(ui.ctx(), &egui::Style { spacing: egui::style::Spacing { item_spacing: vec2(8.0, 6.0), button_padding: vec2(10.0, 5.0), ..Default::default() }, ..Default::default() });
+                ui.set_style(style);
+                body(ui)
+            });
+            out.textures_delta.clear();
+            found.clear();
+            out.shapes.iter().for_each(|s| gather(&s.shape, &mut found));
+        }
+        found
+    }
+
+    /// Everything in a row is on one line: its name, the sliders' numbers,
+    /// the words after them and any button (each used to step down from the
+    /// one before by 3 or 4 pixels).
+    #[test]
+    fn a_row_with_sliders_is_level() {
+        let ctx = egui::Context::default();
+        let (mut x, mut y, mut name) = (0.85_f32, 0.04_f32, String::from("Clock"));
+        let mut slider = egui::Rect::NOTHING;
+        let found = words(&ctx, vec2(900.0, 600.0), |ui| {
+            egui::Grid::new("row").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
+                let first = "Position";
+                label(ui, first);
+                ui.horizontal(|ui| {
+                    slider = ui.add(fine_percent(&mut x, 0.0..=1.0).text("across").show_value(false)).rect;
+                    ui.add(fine_percent(&mut y, 0.0..=1.0).text("down"));
+                    let _ = ui.button("Choose…");
+                });
+                ui.end_row();
+                label(ui, "Name");
+                ui.horizontal(|ui| {
+                    ui.add_sized(box_size(ui, 240.0), egui::TextEdit::singleline(&mut name));
+                    ui.label("beside it");
+                });
+                ui.end_row();
+            });
+        });
+        let mid = |w: &str| found.iter().find(|(t, _)| t == w).unwrap_or_else(|| panic!("no {w:?} in {found:?}")).1.center().y;
+        for w in ["across", "4%", "down", "Choose…"] {
+            assert!((mid(w) - mid("Position")).abs() < 1.1, "{w}: {} beside {}", mid(w), mid("Position"));
+        }
+        assert!((slider.center().y - mid("Position")).abs() < 1.1, "the slider: {slider:?}");
+        for w in ["Clock", "beside it"] {
+            assert!((mid(w) - mid("Name")).abs() < 1.1, "{w}: {} beside {}", mid(w), mid("Name"));
+        }
     }
 
     /// Clicking in the box and out again leaves the value alone, though the

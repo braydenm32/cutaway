@@ -61,7 +61,7 @@ impl SettingsUi {
             ui.end_row();
             for (i, p) in self.draft.pads.iter_mut().enumerate() {
                 ui.label(RichText::new(if i < 12 { format!("F{}", i + 1) } else { "—".into() }).monospace());
-                ui.add_sized([130.0, 22.0], egui::TextEdit::singleline(&mut p.name));
+                ui.add_sized(box_size(ui, 130.0), egui::TextEdit::singleline(&mut p.name));
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         let shown = p.file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "choose a file".into());
@@ -145,7 +145,7 @@ impl SettingsUi {
                 syrin.check();
             }
             if st.busy {
-                ui.spinner();
+                ui.add(egui::Spinner::new().size(20.0));
             } else if let Some(p) = &st.problem {
                 ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
             } else if self.syrin_tested {
@@ -215,7 +215,7 @@ impl SettingsUi {
                     });
                 }
                 ui.label(RichText::new(format!("{}", i + 1)).monospace());
-                ui.add_sized([170.0, 22.0], egui::TextEdit::singleline(&mut b.name));
+                ui.add_sized(box_size(ui, 170.0), egui::TextEdit::singleline(&mut b.name));
                 let what = match b.kind {
                     SyrinKind::Mood => format!("mood {}", b.id),
                     SyrinKind::Element if b.oneshot => format!("one-shot {}", b.id),

@@ -338,7 +338,7 @@ impl SettingsUi {
                             Some((i, t)) if *i == sel => t.clone(),
                             _ => scene.name.clone(),
                         };
-                        let r = ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut text));
+                        let r = ui.add_sized(box_size(ui, 240.0), egui::TextEdit::singleline(&mut text));
                         if r.changed() {
                             self.scene_rename = Some((sel, text.clone()));
                         }

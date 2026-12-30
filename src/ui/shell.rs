@@ -1209,6 +1209,9 @@ impl App {
     /// The open area's page (any area but Show): its section's Settings page,
     /// or the takes, About or Help.
     pub(super) fn area_page(&mut self, ui: &mut egui::Ui) {
+        // (Rows as tall as a button from the start, as in Settings: words
+        // before a button sat higher than it.)
+        ui.spacing_mut().interact_size.y = crate::settings::button_height(ui.ctx(), ui.style());
         let (a, t, s) = self.place();
         let tab = &AREAS[a].tabs[t];
         let here = target_at(a, t, s);
@@ -1504,7 +1507,7 @@ impl App {
             None => crate::control::shortcuts::Keymap::new(&self.cfg.keys),
         };
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("help_keys").num_columns(2).spacing([16.0, 6.0]).striped(true).show(ui, |ui| {
+            egui::Grid::new("help_keys").num_columns(2).spacing([16.0, 6.0]).min_row_height(20.0).striped(true).show(ui, |ui| {
                 let row = |ui: &mut egui::Ui, key: String, what: &str| {
                     ui.label(RichText::new(if key.is_empty() { "—".into() } else { key }).monospace().color(TEXT_STRONG()));
                     ui.label(what);

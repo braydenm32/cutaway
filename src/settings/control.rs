@@ -228,7 +228,7 @@ impl SettingsUi {
             ui.add_space(6.0);
             let actions = stream_deck_actions();
             ui.label(RichText::new(format!("The plugin's {} keys", actions.len())).strong());
-            egui::Grid::new("sd_actions").num_columns(2).spacing([14.0, 4.0]).striped(true).show(ui, |ui| {
+            egui::Grid::new("sd_actions").num_columns(2).spacing([14.0, 4.0]).min_row_height(20.0).striped(true).show(ui, |ui| {
                 for (name, what) in &actions {
                     ui.label(RichText::new(name).size(TEXT_BODY).color(TEXT_STRONG()));
                     ui.add(egui::Label::new(RichText::new(what).size(TEXT_BODY).color(TEXT_DIM())).wrap());

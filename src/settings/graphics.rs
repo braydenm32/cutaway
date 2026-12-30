@@ -377,7 +377,7 @@ impl SettingsUi {
         let Some(g) = self.draft.graphics.get_mut(self.sel_graphic) else { return };
         egui::Grid::new("graphic").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Name");
-            ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut g.name));
+            ui.add_sized(box_size(ui, 240.0), egui::TextEdit::singleline(&mut g.name));
             ui.end_row();
             match g.kind {
                 GraphicKind::Ticker => {

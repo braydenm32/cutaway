@@ -106,7 +106,7 @@ impl SettingsUi {
                 };
                 egui::Grid::new("segment").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                     label(ui, "Name");
-                    ui.add_sized([260.0, 22.0], egui::TextEdit::singleline(&mut s.name));
+                    ui.add_sized(box_size(ui, 260.0), egui::TextEdit::singleline(&mut s.name));
                     ui.end_row();
                     label(ui, "Length");
                     ui.horizontal(|ui| {

@@ -835,7 +835,7 @@ impl SettingsUi {
                     }
                 }
             } else {
-                name_focused = ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut src.name)).has_focus();
+                name_focused = ui.add_sized(box_size(ui, 240.0), egui::TextEdit::singleline(&mut src.name)).has_focus();
             }
             ui.end_row();
             if let Some(note) = &rename_note {
@@ -1132,7 +1132,7 @@ impl SettingsUi {
                 let wide = src.virtual_ptz_of().unwrap_or("").to_string();
                 let wide_recorded = recorded_wides.iter().any(|w| w.trim().eq_ignore_ascii_case(wide.trim()));
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut src.record, "");
+                    tick(ui, &mut src.record);
                     if src.record && !wide.is_empty() {
                         let own = "as its own video file".to_string();
                         let crop = format!("as a crop of {wide}");
@@ -1149,7 +1149,7 @@ impl SettingsUi {
                 ui.end_row();
             } else {
                 label(ui, "Record to its own file");
-                ui.checkbox(&mut src.record, "");
+                tick(ui, &mut src.record);
                 ui.end_row();
             }
             if !matches!(kind, SourceKind::Framed | SourceKind::VirtualPtz) {
@@ -1486,7 +1486,7 @@ fn ptz_editor(ui: &mut egui::Ui, p: &mut crate::config::PtzConfig, is_virtual: b
     for (i, pr) in p.presets.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{}.", i + 1)).color(TEXT_DIM()));
-            ui.add_sized([180.0, 22.0], egui::TextEdit::singleline(&mut pr.name));
+            ui.add_sized(box_size(ui, 180.0), egui::TextEdit::singleline(&mut pr.name));
             if is_virtual {
                 hint(ui, &format!("{:.0}% across, {:.0}% down, {:.1}×", pr.x * 100.0, pr.y * 100.0, pr.zoom));
             }
