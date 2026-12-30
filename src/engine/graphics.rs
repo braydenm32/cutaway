@@ -280,14 +280,15 @@ impl Graphics {
     }
 
     /// Settings changed: redraw graphics whose look changed; on/off states
-    /// carry over by name. Titles that follow the program go on naming
+    /// carry over by name (or to its new name). Titles that follow the program go on naming
     /// whoever is on air, without a showing by themselves for them (they
     /// aren't new on air because a graphic was edited).
     pub fn update(&self, cfgs: &[Graphic]) {
         let person = self.follow.lock_ok().on_air.clone();
         let mut items = self.items.lock_ok();
         let mut old: Vec<Item> = std::mem::take(&mut *items);
-        for cfg in cfgs {
+        let renamed = renames(&old, cfgs);
+        for (i, cfg) in cfgs.iter().enumerate() {
             let named;
             let cfg = match &person {
                 Some((name, role)) if cfg.kind == GraphicKind::Title && cfg.follow => {
@@ -296,7 +297,17 @@ impl Graphics {
                 }
                 _ => cfg,
             };
-            let prev = old.iter().position(|o| o.cfg.name == cfg.name).map(|i| old.remove(i));
+            let was = renamed.iter().find(|r| r.1 == i).map(|r| r.0.as_str());
+            let prev = old.iter().position(|o| o.cfg.name == was.unwrap_or(&cfg.name)).map(|i| old.remove(i));
+            if let (Some(was), Some(p)) = (was, &prev) {
+                // Its countdown and its time on screen go on under the new name.
+                self.timers.rename(was, &cfg.name);
+                if p.visible {
+                    let t = clock::now() - VIDEO_LATENCY;
+                    self.log_change(t, was, false);
+                    self.log_change(t, &cfg.name, true);
+                }
+            }
             let mut item = match prev {
                 Some(mut p) if p.cfg == *cfg => {
                     p.cfg = cfg.clone();
@@ -323,7 +334,7 @@ impl Graphics {
             }
             items.push(item);
         }
-        // Gone (or renamed) while on screen: off as far as the log goes.
+        // Gone while on screen: off as far as the log goes.
         let t = clock::now() - VIDEO_LATENCY;
         for o in old.iter().filter(|o| o.visible) {
             self.log_change(t, &o.cfg.name, false);
@@ -614,6 +625,32 @@ impl Graphics {
         }
         out
     }
+}
+
+/// The graphics that only have a new name: (old name, which one it is now).
+/// Everything else about it is as it was, and no other graphic that came or
+/// went is just like it: otherwise (another show's graphics) it's a new one,
+/// which mustn't come on air by itself.
+fn renames(old: &[Item], cfgs: &[Graphic]) -> Vec<(String, usize)> {
+    let gone: Vec<&Graphic> = old.iter().map(|o| &o.cfg).filter(|o| !cfgs.iter().any(|c| c.name == o.name)).collect();
+    let new: Vec<(usize, &Graphic)> = cfgs.iter().enumerate().filter(|(_, c)| !old.iter().any(|o| o.cfg.name == c.name)).collect();
+    // (A title that follows the program holds the name of whoever was on
+    // air last, which isn't in the settings.)
+    let same = |o: &Graphic, c: &Graphic| {
+        let mut o = Graphic { name: c.name.clone(), ..o.clone() };
+        if o.kind == GraphicKind::Title && o.follow {
+            (o.title, o.subtitle) = (c.title.clone(), c.subtitle.clone());
+        }
+        o == *c
+    };
+    gone.iter()
+        .filter_map(|o| {
+            let mut like = new.iter().filter(|(_, c)| same(o, c));
+            let (i, c) = like.next()?;
+            let only = like.next().is_none() && gone.iter().filter(|o| same(o, c)).count() == 1;
+            only.then(|| (o.name.clone(), *i))
+        })
+        .collect()
 }
 
 /// A web graphic's page, opened in the background.
@@ -968,6 +1005,55 @@ mod tests {
         g.follow(&[0], t + 13_000 * ms, &nobody);
         g.follow(&[0], t + 30_000 * ms, &nobody);
         assert_eq!(on(&g).as_deref(), Some("Ana Diaz"));
+    }
+
+    /// A new name for a graphic doesn't take it off the picture, and its
+    /// countdown carries on (audit I2); any other graphic starts off.
+    #[test]
+    fn renaming_a_graphic_keeps_it_on_air() {
+        let title = |name: &str, text: &str| Graphic { fade_ms: 0, ..Graphic::title(name, text, "Host") };
+        let break_in = |name: &str| Graphic { seconds: 120, fade_ms: 0, ..Graphic::clock(name, crate::config::ClockKind::Countdown, "Back in") };
+        let g = Graphics::new(&[title("Titel", "Maya"), break_in("Brake")], (1280, 720), Timers::new());
+        g.set_visible(0, true);
+        g.set_visible(1, true);
+        g.timers.start("Brake");
+        g.timers.inner_for_tests_shift("Brake", std::time::Duration::from_secs(30));
+        let on = |g: &Graphics| g.list().into_iter().filter(|x| x.1).map(|x| x.0).collect::<Vec<_>>();
+        g.update(&[title("Title", "Maya"), break_in("Brake")]);
+        assert_eq!(on(&g), ["Title", "Brake"]);
+        g.update(&[title("Title", "Maya"), break_in("Break")]);
+        assert_eq!(on(&g), ["Title", "Break"]);
+        assert_eq!(g.clock_text(1).unwrap().0, "1:30", "counting on");
+        assert!(g.timers.running("Break") && !g.timers.running("Brake"));
+        // How long it was on is counted under both names.
+        let t = clock::now();
+        let log = g.on_air(0, t + 1_000_000_000);
+        assert_eq!(log.iter().map(|o| (o.name.as_str(), o.showings.len())).collect::<Vec<_>>(), [("Titel", 1), ("Brake", 1), ("Title", 1), ("Break", 1)]);
+        // Another show's graphics, as many of them: none comes on by itself.
+        g.update(&[title("Guest", "Sam"), Graphic { seconds: 600, ..break_in("Starting") }]);
+        assert!(on(&g).is_empty(), "{:?}", on(&g));
+        assert_eq!(g.clock_text(1).unwrap().0, "10:00");
+        // Two alike: which one it was can't be told, so neither.
+        g.update(&[title("A", "Sam"), title("B", "Sam")]);
+        g.set_visible(0, true);
+        g.update(&[title("C", "Sam"), title("D", "Sam")]);
+        assert!(on(&g).is_empty(), "{:?}", on(&g));
+    }
+
+    /// A title that names whoever is on air is switched on, and renamed
+    /// while nobody is: still switched on (audit I2).
+    #[test]
+    fn renaming_a_name_title_keeps_it_switched_on() {
+        let g = Graphics::new(&[Graphic::names("Names")], (1280, 720), Timers::new());
+        g.set_people(vec![Person { name: "Ana".into(), ..Default::default() }, Person::default()]);
+        let t = clock::now();
+        g.follow(&[0], t, &|_| None);
+        g.set_visible(0, true);
+        g.follow(&[1], t + 20_000_000_000, &|_| None);
+        g.update(&[Graphic::names("Name title")]);
+        assert_eq!(g.follow_state(0).map(|s| (s.0, s.1)), Some((false, true)));
+        g.follow(&[0], t + 21_000_000_000, &|_| None);
+        assert_eq!(g.follow_state(0).map(|s| (s.0, s.1)), Some((true, true)));
     }
 
     /// A picture too big for the graphics card is made smaller all round
