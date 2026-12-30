@@ -5,6 +5,7 @@
 use crate::util::LockExt;
 use super::export::{self, ExportFile, TakeExport};
 use super::health::{self, DiskStatus, TakeMonitor};
+use super::parts::{SoundFan, TakeFiles};
 use super::recorder::{self, FileOpts, Marker, Markers, VideoStats};
 use super::journal::MainStopped;
 use super::{audio, encode, fmt_duration, next_boundary, podcast, switcher, Engine, LogLevel, ProgramTap, RecState, VIDEO_LATENCY};
@@ -14,7 +15,7 @@ use crate::media::mp4::Brand;
 use crate::media::{clock, Ns, NS_PER_SEC};
 use crate::util::{human_size, safe_file_name};
 use anyhow::{bail, Context, Result};
-use crossbeam_channel::{bounded, unbounded};
+use crossbeam_channel::bounded;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -39,7 +40,7 @@ pub(crate) fn lost_sound(name: &str, lost: Ns) -> Option<String> {
 }
 
 /// `stem.ext`, or `stem_2.ext` and so on when that's taken.
-fn free_name(stem: &str, ext: &str, taken: impl Fn(&str) -> bool) -> String {
+pub(crate) fn free_name(stem: &str, ext: &str, taken: impl Fn(&str) -> bool) -> String {
     let mut name = format!("{stem}.{ext}");
     let mut n = 2;
     while taken(&name) {
@@ -237,47 +238,32 @@ impl Engine {
             }
         }
         let proxy_backend = if proxies { Some(encode::resolve_backend(crate::media::VideoCodec::H264, "auto")?) } else { None };
-        let mut writers = Vec::new();
+        let files = TakeFiles::new(opts.clone(), brand, ext, self.status.clone(), SoundFan::new(Some(self.clips.clone())));
         let mut video_jobs = Vec::new();
-        let mut audio_outs = Vec::new();
         let mut stats = Vec::new();
-        let mut export_files = Vec::new();
 
-        // One video file (and its proxy): returns where its frames go.
-        let mut add_video = |label: String, file: String, fps: u32, size: (u32, u32), with_audio: bool, rate: u32, retimer: Option<recorder::Retimer>, queue: usize, tracks: Vec<(String, crate::media::AudioConfig)>, clips: Option<Arc<super::clips::ClipBuffer>>| {
-            let path = folder.join(&file);
-            let (mtx, mrx) = unbounded();
-            let acfg = if with_audio { audio_cfg.clone() } else { None };
-            writers.push((label.clone(), recorder::spawn_mp4(path.clone(), brand, fps, acfg.clone(), tracks.clone(), mrx, self.status.clone(), label.clone(), opts.clone(), clips)));
-            let mut muxes = vec![mtx.clone()];
-            if acfg.is_some() {
-                audio_outs.push(mtx.clone());
-            }
+        // One picture's video file (and its proxy): returns the file, and
+        // where its frames go.
+        let mut add_video = |label: String, stem: String, fps: u32, size: (u32, u32), with_audio: bool, rate: u32, retimer: Option<recorder::Retimer>, queue: usize, tracks: Vec<(String, crate::media::AudioConfig)>, clips: Option<Arc<super::clips::ClipBuffer>>| {
+            let path = folder.join(format!("{stem}.{ext}"));
+            let picture = files.picture(label.clone(), stem, fps, audio_cfg.clone().filter(|_| with_audio), tracks, 0, clips);
             let proxy = proxy_backend.map(|_| {
-                let plabel = format!("{label} proxy");
-                let (ptx, prx) = unbounded();
-                writers.push((plabel.clone(), recorder::spawn_mp4(folder.join("Proxies").join(&file), brand, fps, acfg.clone(), tracks.clone(), prx, self.status.clone(), plabel, opts.clone(), None)));
-                muxes.push(ptx.clone());
-                if acfg.is_some() {
-                    audio_outs.push(ptx.clone());
-                }
                 let factor = recorder::proxy_factor(size.0, out.proxy_width);
                 let pw = size.0 / factor;
                 // Never more than the full-size file (ProRes rates are far higher anyway).
                 let prate = encode::auto_bitrate_kbps(crate::media::VideoCodec::H264, pw, size.1 / factor, fps).clamp(1_500, 6_000).min(rate.max(300));
-                recorder::ProxyJob { settings: recorder::video_settings(crate::media::VideoCodec::H264, fps, prate, "auto"), factor, mux: ptx }
+                recorder::ProxyJob { settings: recorder::video_settings(crate::media::VideoCodec::H264, fps, prate, "auto"), factor }
             });
             let (vtx, vrx) = bounded(queue);
             let st = Arc::new(VideoStats::default());
             stats.push((label.clone(), st.clone()));
             video_jobs.push((
                 label.clone(),
-                recorder::spawn_video(label, vrx, recorder::video_settings(codec, fps, rate, if encode::is_auto(&out.encoder) { "auto" } else { backend }), retimer, t0, t1.clone(), mtx, self.status.clone(), st.clone(), proxy),
+                recorder::spawn_video(picture, files.clone(), vrx, recorder::video_settings(codec, fps, rate, if encode::is_auto(&out.encoder) { "auto" } else { backend }), retimer, t0, t1.clone(), st.clone(), proxy),
             ));
-            (path, vtx, muxes, st)
+            (path, vtx, st)
         };
 
-        let program_muxes;
         // The program's files (Program, clean, vertical) come from the
         // compositor on the frame grid, but a frame it skips (too busy) or
         // that the encoder had no room for leaves a gap: the retimer fills
@@ -292,20 +278,19 @@ impl Engine {
             // Kept for clips and replays, whichever needs more.
             let keep = out.clip_seconds.max(cfg.replay.seconds.ceil() as u32).clamp(5, 600);
             self.clips.start(folder.clone(), fps, brand, audio_cfg.clone(), keep);
-            let (path, vtx, muxes, st) = add_video("Program".into(), format!("Program.{ext}"), fps, (cw, ch), true, rate, grid(), (fps as usize / 2).max(8), track_cfgs.clone(), Some(self.clips.clone()));
+            let (path, vtx, st) = add_video("Program".into(), "Program".into(), fps, (cw, ch), true, rate, grid(), (fps as usize / 2).max(8), track_cfgs.clone(), Some(self.clips.clone()));
             program_stats.push(("Program".to_string(), st));
-            export_files.push(ExportFile { path, name: "Program".into(), width: cw, height: ch, fps, has_audio: audio_cfg.is_some(), source: None, tc_frame: tc_for(fps), length: None, clean: false, start: 0, crop: None });
+            files.add(ExportFile { path, name: "Program".into(), width: cw, height: ch, fps, has_audio: audio_cfg.is_some(), source: None, tc_frame: tc_for(fps), length: None, clean: false, start: 0, crop: None });
             self.video_taps.lock_ok().program = Some(ProgramTap { tx: vtx, from: t0 });
-            program_muxes = muxes;
         }
 
         // The program without graphics, with the recording mix.
         if out.clean_program {
             let (cw, ch) = self.info.canvas;
             let rate = encode::record_bitrate_kbps(codec, out.program_bitrate_kbps, cw, ch, fps);
-            let (path, vtx, _, st) = add_video("Program (clean)".into(), format!("Program_Clean.{ext}"), fps, (cw, ch), true, rate, grid(), (fps as usize / 2).max(8), Vec::new(), None);
+            let (path, vtx, st) = add_video("Program (clean)".into(), "Program_Clean".into(), fps, (cw, ch), true, rate, grid(), (fps as usize / 2).max(8), Vec::new(), None);
             program_stats.push(("Program (clean)".to_string(), st));
-            export_files.push(ExportFile { path, name: "Program (clean)".into(), width: cw, height: ch, fps, has_audio: audio_cfg.is_some(), source: None, tc_frame: tc_for(fps), length: None, clean: true, start: 0, crop: None });
+            files.add(ExportFile { path, name: "Program (clean)".into(), width: cw, height: ch, fps, has_audio: audio_cfg.is_some(), source: None, tc_frame: tc_for(fps), length: None, clean: true, start: 0, crop: None });
             self.video_taps.lock_ok().clean = Some(ProgramTap { tx: vtx, from: t0 });
         }
 
@@ -313,7 +298,7 @@ impl Engine {
         if cfg.vertical.enabled && cfg.vertical.record {
             let (vw, vh) = cfg.vertical.size();
             let rate = encode::record_bitrate_kbps(codec, out.program_bitrate_kbps, vw, vh, fps);
-            let (_, vtx, _, st) = add_video("Program (vertical)".into(), format!("Program_Vertical.{ext}"), fps, (vw, vh), true, rate, grid(), (fps as usize / 2).max(8), Vec::new(), None);
+            let (_, vtx, st) = add_video("Program (vertical)".into(), "Program_Vertical".into(), fps, (vw, vh), true, rate, grid(), (fps as usize / 2).max(8), Vec::new(), None);
             program_stats.push(("Program (vertical)".to_string(), st));
             self.video_taps.lock_ok().tall = Some(ProgramTap { tx: vtx, from: t0 });
         }
@@ -332,22 +317,22 @@ impl Engine {
             let label = format!("ISO {} ({})", i + 1, s.name);
             // Files are numbered 01 to n with no gaps (sources not recorded
             // don't take a number); the name says which source it is.
-            let file = format!("ISO_{:02}_{}.{ext}", iso_slots.len(), safe_file_name(&s.name));
+            let stem = format!("ISO_{:02}_{}", iso_slots.len(), safe_file_name(&s.name));
             iso_numbers.push((s.uid, iso_slots.len()));
             let with_audio = out.iso_audio && audio_cfg.is_some();
             let rate = encode::record_bitrate_kbps(codec, out.iso_bitrate_kbps, s.size.0, s.size.1, s.fps);
             // Short queue: these can be camera buffers, and holding many
             // starves the camera's buffer pool.
-            let retimer = Some(recorder::Retimer::new(t0, s.fps, s.slot.delay));
+            let retimer = Some(recorder::Retimer::new(t0, s.fps, s.slot.delay).from_first_picture());
             let angle = keep_angles.then(|| {
                 let b = super::clips::ClipBuffer::new();
                 b.start(folder.clone(), s.fps, brand, None, cfg.replay.seconds.ceil() as u32);
                 angles.push((s.name.clone(), b.clone(), None));
                 b
             });
-            let (path, vtx, _, _) = add_video(label, file, s.fps, s.size, with_audio, rate, retimer, 8, Vec::new(), angle);
+            let (path, vtx, _) = add_video(label, stem, s.fps, s.size, with_audio, rate, retimer, 8, Vec::new(), angle);
             // (By identity: the switch log's angles stay right if sources move.)
-            export_files.push(ExportFile { path, name: s.name.clone(), width: s.size.0, height: s.size.1, fps: s.fps, has_audio: with_audio, source: Some(s.uid as usize), tc_frame: tc_for(s.fps), length: None, clean: false, start: 0, crop: None });
+            files.add(ExportFile { path, name: s.name.clone(), width: s.size.0, height: s.size.1, fps: s.fps, has_audio: with_audio, source: Some(s.uid as usize), tc_frame: tc_for(s.fps), length: None, clean: false, start: 0, crop: None });
             s.slot.start_iso_tap(vtx, t0);
         }
         // Close-ups saved as crops: no encoder, file or replay buffer of
@@ -355,13 +340,13 @@ impl Engine {
         // file, and replays cut it from the wide camera's buffer.
         let mut crops = Vec::new();
         for s in self.sources.iter() {
-            let Some((ef, virt)) = crop_file(s, &export_files, 0) else { continue };
+            let Some((ef, virt)) = crop_file(s, &files.export(), 0) else { continue };
             let wide = self.sources.iter().find(|w| Some(w.uid) == s.crop_of).map(|w| w.name.clone()).unwrap_or_default();
             if let Some(b) = angles.iter().find(|a| a.0 == wide).map(|a| a.1.clone()) {
                 angles.push((s.name.clone(), b, Some(virt.clone())));
             }
             let first = ef.crop.as_ref().and_then(|c| c.keys.first()).map(|k| k.1).unwrap_or([0.0, 0.0, 1.0, 1.0]);
-            export_files.push(ef);
+            files.add(ef);
             crops.push((s.uid, virt, Arc::new(Mutex::new(vec![(0, first)]))));
         }
 
@@ -374,14 +359,19 @@ impl Engine {
             mix_tap_ids.push(id);
             arx
         };
-        let audio_job = aac.map(|aac| recorder::spawn_audio(tap(audio::MixKind::Recording), t0, t1.clone(), aac, audio_outs, None, false));
+        let kbps = out.audio_bitrate_kbps;
+        let audio_job = aac.map(|aac| {
+            let make = Box::new(move || encode::create_aac(audio::MIX_RATE, 2, kbps));
+            recorder::spawn_audio("Sound".into(), tap(audio::MixKind::Recording), t0, t1.clone(), aac, make, files.clone(), None, false, self.status.clone())
+        });
         // Each input's own track.
         let mut track_jobs = Vec::new();
         for (k, (i, name, mono, enc)) in track_encoders.into_iter().enumerate() {
             let rx = tap(audio::MixKind::Track { input: i, post_fader: out.input_tracks_post_fader });
-            track_jobs.push((name, recorder::spawn_audio(rx, t0, t1.clone(), enc, program_muxes.clone(), Some(k), mono)));
+            let ch: u16 = if mono { 1 } else { 2 };
+            let make = Box::new(move || encode::create_aac(audio::MIX_RATE, ch, (kbps * ch as u32 / 2).max(64)));
+            track_jobs.push((name.clone(), recorder::spawn_audio(format!("{name}'s track"), rx, t0, t1.clone(), enc, make, files.clone(), Some(k), mono, self.status.clone())));
         }
-        drop(program_muxes);
         // The mix as a WAV (also the source of the podcast copy).
         let mut wavs = Vec::new();
         let mix_wav = (out.mix_wav || cfg.podcast.enabled) && !self.audio.is_empty();
@@ -408,7 +398,7 @@ impl Engine {
         let live = self.switcher.live();
         // The journal: what the side files need, kept as the take goes, for
         // a rescue after a crash.
-        let journal = {
+        let journal = files.start_journal(|files| {
             let start = super::journal::Start {
                 take: name.clone(),
                 t0,
@@ -418,13 +408,13 @@ impl Engine {
                 tc_seconds: tc_secs,
                 first_scene: live.name.clone(),
                 first_angle: self.switcher.angle_now(),
-                files: export_files.iter().map(journal_file).collect(),
+                files,
                 setup: self.describe_setup(),
                 output: out.clone(),
             };
             let dirs: Vec<&std::path::Path> = std::iter::once(folder.as_path()).chain(backup_folder.as_deref()).collect();
             super::journal::Journal::create(&dirs, start).map(Arc::new)
-        };
+        });
         self.switcher.set_journal(journal.clone());
         for (uid, virt, keys) in &crops {
             let first = keys.lock_ok()[0].1;
@@ -444,20 +434,17 @@ impl Engine {
             video_jobs,
             audio_job,
             track_jobs,
-            writers,
+            files,
             wavs,
             mix_tap_ids,
             mix_wav_tap,
             markers,
             opts,
-            export_files,
             tc_seconds: tc_secs,
             iso_slots,
             raw_inputs,
             journal,
             late: recorder::LateFiles {
-                brand,
-                ext: ext.to_string(),
                 codec,
                 backend: backend.to_string(),
                 proxy_backend: proxy_backend.map(|b| b.to_string()),
@@ -551,31 +538,21 @@ impl Engine {
                 n
             }
         };
-        let when = fmt_duration(Duration::from_nanos(offset.max(0) as u64)).replace(':', "-");
-        // (Restarted twice in a second: the part before may not be on the
-        // drive yet, as a file is made when its first picture comes.)
-        let file = free_name(&format!("ISO_{number:02}_{} (from {when})", safe_file_name(&s.name)), &late.ext, |f| {
-            take.folder.join(f).exists() || take.export_files.iter().any(|e| e.path.file_name().is_some_and(|n| n == f))
-        });
-        let path = take.folder.join(&file);
+        let when = super::parts::when(offset);
         let label = format!("ISO {} ({}, from {when})", i + 1, s.name);
-        let mut opts = FileOpts { starts_at: offset, ..take.opts.clone() };
-        opts.tc_seconds = late.tc_seconds.map(|t| t + offset as f64 / NS_PER_SEC as f64);
-        let (mtx, mrx) = unbounded();
-        take.writers.push((label.clone(), recorder::spawn_mp4(path.clone(), late.brand, s.fps, None, Vec::new(), mrx, self.status.clone(), label.clone(), opts.clone(), None)));
+        let picture = take.files.picture(label.clone(), format!("ISO_{number:02}_{}", safe_file_name(&s.name)), s.fps, None, Vec::new(), offset, None);
+        let path = take.folder.join(picture.first_file());
+        let file = picture.first_file().to_string();
         let rate = encode::record_bitrate_kbps(late.codec, late.iso_bitrate_kbps, s.size.0, s.size.1, s.fps);
         let proxy = late.proxy_backend.as_ref().map(|backend| {
-            let plabel = format!("{label} proxy");
-            let (ptx, prx) = unbounded();
-            take.writers.push((plabel.clone(), recorder::spawn_mp4(take.folder.join("Proxies").join(&file), late.brand, s.fps, None, Vec::new(), prx, self.status.clone(), plabel, opts.clone(), None)));
             let factor = recorder::proxy_factor(s.size.0, late.proxy_width);
             let prate = encode::auto_bitrate_kbps(crate::media::VideoCodec::H264, s.size.0 / factor, s.size.1 / factor, s.fps).clamp(1_500, 6_000).min(rate.max(300));
-            recorder::ProxyJob { settings: recorder::video_settings(crate::media::VideoCodec::H264, s.fps, prate, backend), factor, mux: ptx }
+            recorder::ProxyJob { settings: recorder::video_settings(crate::media::VideoCodec::H264, s.fps, prate, backend), factor }
         });
         let (vtx, vrx) = bounded(8);
         let st = Arc::new(VideoStats::default());
-        let retimer = Some(recorder::Retimer::new(from, s.fps, s.slot.delay));
-        take.video_jobs.push((label.clone(), recorder::spawn_video(label.clone(), vrx, recorder::video_settings(late.codec, s.fps, rate, &late.backend), retimer, from, take.t1.clone(), mtx, self.status.clone(), st.clone(), proxy)));
+        let retimer = Some(recorder::Retimer::new(from, s.fps, s.slot.delay).from_first_picture());
+        take.video_jobs.push((label.clone(), recorder::spawn_video(picture, take.files.clone(), vrx, recorder::video_settings(late.codec, s.fps, rate, &late.backend), retimer, from, take.t1.clone(), st.clone(), proxy)));
         let ef = ExportFile {
             path,
             name: s.name.clone(),
@@ -584,16 +561,13 @@ impl Engine {
             fps: s.fps,
             has_audio: false,
             source: Some(s.uid as usize),
-            tc_frame: opts.tc_seconds.map(|t| recorder::tc_frame(t, s.fps)),
+            tc_frame: late.tc_seconds.map(|t| recorder::tc_frame(t + offset as f64 / NS_PER_SEC as f64, s.fps)),
             length: None,
             clean: false,
             start: offset,
             crop: None,
         };
-        if let Some(j) = &take.journal {
-            j.add(&super::journal::Entry::File(journal_file(&ef)));
-        }
-        take.export_files.push(ef);
+        take.files.add_late(ef);
         take.iso_slots.push((s.name.clone(), s.slot.clone()));
         s.slot.start_iso_tap(vtx, from);
         if let Some(m) = self.take_monitor.lock_ok().as_mut() {
@@ -609,17 +583,14 @@ impl Engine {
     /// Close-up `s`, saved as a crop, from `from` (from the start of the
     /// take): in the wide camera's newest file, its shot noted from now.
     fn add_late_crop(&self, take: &mut recorder::Take, s: &super::SourceHandle, from: Ns) {
-        let Some((ef, virt)) = crop_file(s, &take.export_files, from) else { return };
+        let Some((ef, virt)) = crop_file(s, &take.files.export(), from) else { return };
         // Once for each file (the close-up and its wide camera may both
         // have restarted).
-        if take.export_files.iter().any(|f| f.crop.is_some() && f.source == ef.source && f.path == ef.path) {
+        if take.files.export().iter().any(|f| f.crop.is_some() && f.source == ef.source && f.path == ef.path) {
             return;
         }
         let first = ef.crop.as_ref().and_then(|c| c.keys.first()).map(|k| k.1).unwrap_or([0.0, 0.0, 1.0, 1.0]);
-        if let Some(j) = &take.journal {
-            j.add(&super::journal::Entry::File(journal_file(&ef)));
-        }
-        take.export_files.push(ef);
+        take.files.add_late(ef);
         let keys = match take.crops.iter_mut().find(|c| c.0 == s.uid) {
             Some(c) => {
                 // (Remade: its controls are new.)
@@ -816,7 +787,7 @@ impl Engine {
                     first_scene: take.first_scene.clone(),
                     first_angle: take.first_angle,
                     markers: take.markers.lock_ok().clone(),
-                    export_files: with_shots(&take.export_files, &take.crops),
+                    export_files: Vec::new(),
                     tc_seconds: take.tc_seconds,
                     on_air: graphics.on_air(take.t0, t1),
                     rescued: None,
@@ -837,7 +808,10 @@ impl Engine {
                 // Most of the work: the encoders finish and the files close
                 // (90% of the bar); then the notes and timelines.
                 let program_stats = take.program_stats.clone();
+                let (files, crops) = (take.files.clone(), take.crops.clone());
                 let mut report = take.collect_with(|what, f| saving(what, f * 0.9));
+                // (An encoder may start another file until it ends.)
+                side.export_files = with_shots(&files.export(), &crops);
                 // (Final once the encoders have finished.)
                 for (label, s) in &program_stats {
                     problems.extend(recorder::frames_repeated_problem(label, s.repeated.load(Ordering::Relaxed), fps));
@@ -1165,7 +1139,14 @@ impl SideFiles {
         // Projects for audio software and Resolve.
         let session = if cfg.output.daw_sessions || cfg.output.resolve_project {
             let marks: Vec<(f64, String)> = self.markers.iter().map(|m| (m.at as f64 / 1e9, m.name.clone())).collect();
-            super::sessions::Session::from_folder(&self.folder, &marks, cfg.output.timecode.then_some(self.tc_seconds), fps).ok()
+            let mut session = super::sessions::Session::from_folder(&self.folder, &marks, cfg.output.timecode.then_some(self.tc_seconds), fps).ok();
+            // (The program in more than one file: each where it starts.)
+            let program: Vec<&ExportFile> = self.export_files.iter().filter(|f| f.source.is_none() && !f.clean && written.contains(&f.path)).collect();
+            if let Some(s) = session.as_mut().filter(|_| program.len() > 1) {
+                let secs = |t: Ns| t as f64 / NS_PER_SEC as f64;
+                s.video = program.iter().map(|f| (f.path.file_name().unwrap_or_default().to_string_lossy().to_string(), secs(f.start), secs(f.length.unwrap_or(t1 - t0) - f.start))).collect();
+            }
+            session
         } else {
             None
         };
@@ -1587,7 +1568,11 @@ fn take_info(setup: &str, report: &recorder::TakeReport, markers: &[Marker], tc_
             s += &format!("  {p}\n");
         }
     }
-    s += "\nAll files start at the same instant, so they line up when placed at 00:00 on an editing timeline";
+    // (Named for when it starts: a camera that came later, or a file that
+    // carries on from another.)
+    let later = report.files.iter().any(|(f, _)| f.file_name().is_some_and(|n| n.to_string_lossy().contains(" (from ")));
+    s += if later { "\nAll files start at the same instant, but for those with \"from\" and a time in their name" } else { "\nAll files start at the same instant" };
+    s += ", so they line up when placed at 00:00 on an editing timeline";
     s += if timecode_on { " (or sync them by timecode).\n" } else { ".\n" };
     s
 }
@@ -1657,6 +1642,11 @@ mod tests {
         let (markers, clips) = s.split_once("\nClips:\n").expect("a Clips section");
         assert!(markers.contains("\nMarkers:\n  00:02:00  News") && !markers.contains("Clip 1"), "{s}");
         assert!(clips.starts_with("  00:00:00  Clip 1"), "{s}");
+        // Not every file starts with the recording: it says which don't.
+        assert!(s.contains("\nAll files start at the same instant, so they line up"), "{s}");
+        let files = vec![("Program.mp4".into(), 1), ("Program (from 00-12-03).mp4".into(), 1)];
+        let s = take_info("", &recorder::TakeReport { files, ..Default::default() }, &[], 0.0, at, &cfg, false, false, None);
+        assert!(s.contains("\nAll files start at the same instant, but for those with \"from\" and a time in their name, so they line up"), "{s}");
     }
 
     /// A take rescued from its journal gets the same side files a normal

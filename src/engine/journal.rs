@@ -63,6 +63,9 @@ pub enum Entry {
     Delete { at: Ns },
     /// A source's file ended `length` into the take (it left the show).
     Ends { source: usize, length: Ns },
+    /// This file (a file name) ended `length` into the take: its encoder
+    /// failed, and another carries on.
+    FileEnds { path: PathBuf, length: Ns },
     /// A file started during the take (path is a file name).
     File(ExportFile),
     /// A close-up saved as a crop moved: its shot from `at` (from the
@@ -236,7 +239,23 @@ pub fn parse(text: &str) -> Option<Replay> {
                     f.length = Some(length);
                 }
             }
-            Entry::File(f) => r.files.push(f),
+            Entry::FileEnds { path, length } => {
+                for f in r.files.iter_mut().filter(|f| f.path == path && f.crop.is_none() && f.length.is_none()) {
+                    f.length = Some(length);
+                }
+            }
+            Entry::File(mut f) => {
+                // A close-up following its wide camera into another file:
+                // its shots so far too, as some may be from before it.
+                if let Some(c) = f.crop.as_mut() {
+                    let earlier = r.files.iter().rev().find(|e| e.source == f.source).and_then(|e| e.crop.as_ref());
+                    let mut keys = earlier.map(|e| e.keys.clone()).unwrap_or_default();
+                    let last = keys.last().map_or(Ns::MIN, |k| k.0);
+                    keys.extend(c.keys.iter().filter(|k| k.0 > last).copied());
+                    c.keys = keys;
+                }
+                r.files.push(f);
+            }
             Entry::MainStopped(m) => r.main_stopped = Some(m),
             Entry::Shot { source, at, rect } => {
                 for c in r.files.iter_mut().filter(|f| f.source == Some(source)).filter_map(|f| f.crop.as_mut()) {
@@ -319,6 +338,46 @@ mod tests {
         j.remove();
         assert!(!dir.join(FILE).exists() && backup.join(FILE).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Program's encoder failed 60 s in: its file ends there and another
+    /// carries on. A close-up follows its wide camera into the new file, with
+    /// the shots it had before that.
+    #[test]
+    fn files_that_carry_on_read_back() {
+        use crate::engine::export::Crop;
+        let file = |path: &str, source, start| ExportFile { path: path.into(), name: "P".into(), width: 1920, height: 1080, fps: 30, has_audio: false, source, tc_frame: None, length: None, clean: false, start, crop: None };
+        let crop = |path: &str, start, keys| ExportFile { crop: Some(Crop { of: 3, size: (1920, 1080), keys }), ..file(path, Some(7), start) };
+        const S: Ns = 1_000_000_000;
+        let (left, right, top) = ([0.0, 0.0, 0.5, 0.5], [0.5, 0.0, 0.5, 0.5], [0.2, 0.0, 0.5, 0.5]);
+        let mut st = start();
+        st.files = vec![file("Program.mp4", None, 0), file("Cam.mp4", Some(3), 0), crop("Cam.mp4", 0, vec![(0, left)])];
+        let mut text = line(&Entry::Start(Box::new(st))).unwrap();
+        for e in [
+            Entry::Shot { source: 7, at: 20 * S, rect: right },
+            Entry::FileEnds { path: "Program.mp4".into(), length: 60 * S },
+            Entry::File(file("Program (from 00-01-00).mp4", None, 60 * S)),
+            Entry::FileEnds { path: "Cam.mp4".into(), length: 60 * S },
+            Entry::File(file("Cam (from 00-01-00).mp4", Some(3), 60 * S)),
+            Entry::File(crop("Cam (from 00-01-00).mp4", 60 * S, vec![(0, left)])),
+            Entry::Shot { source: 7, at: 80 * S, rect: top },
+        ] {
+            text += &line(&e).unwrap();
+        }
+        let r = parse(&text).unwrap();
+        let got: Vec<_> = r.files.iter().map(|f| (f.path.to_str().unwrap(), f.start / S, f.length.map(|l| l / S), f.crop.is_some())).collect();
+        assert_eq!(
+            got,
+            [
+                ("Program.mp4", 0, Some(60), false),
+                ("Cam.mp4", 0, Some(60), false),
+                ("Cam.mp4", 0, None, true),
+                ("Program (from 00-01-00).mp4", 60, None, false),
+                ("Cam (from 00-01-00).mp4", 60, None, false),
+                ("Cam (from 00-01-00).mp4", 60, None, true),
+            ]
+        );
+        assert_eq!(r.files[5].crop.as_ref().unwrap().keys, [(0, left), (20 * S, right), (80 * S, top)]);
     }
 
     /// A close-up saved as a crop: its shots come back with its entry

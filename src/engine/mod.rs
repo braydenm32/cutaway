@@ -46,6 +46,7 @@ pub mod ndi;
 pub mod netsrc;
 pub mod opus;
 pub mod pads;
+pub mod parts;
 pub mod player;
 pub mod podcast;
 pub mod precheck;
@@ -1620,14 +1621,7 @@ impl Engine {
                 // the end of the take.
                 h.slot.stop_iso_tap();
                 if let Some(take) = self.take.lock_ok().as_mut() {
-                    let length = clock::now() - take.t0;
-                    // (Its file that's still going: an earlier one may have ended already.)
-                    for f in take.export_files.iter_mut().filter(|f| f.source == Some(h.uid as usize) && f.length.is_none()) {
-                        f.length = Some(length);
-                    }
-                    if let Some(j) = &take.journal {
-                        j.add(&journal::Entry::Ends { source: h.uid as usize, length });
-                    }
+                    take.files.source_ended(h.uid as usize, clock::now() - take.t0);
                 }
             }
             if recording && h.record {
@@ -3276,6 +3270,92 @@ mod tests {
             assert!((1.0..length - 2.0).contains(&seconds(&left)), "{} is {:.2} s", left.display(), seconds(&left));
         }
         assert!(crate::recovery::folders(&cfg).iter().all(|f| crate::recovery::find_unfinished(f, crate::recovery::Care::Holding).is_empty()));
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A real recording whose Program encoder fails part way, with a camera
+    /// that has nothing to show until 2.5 s in: the Program is in two files
+    /// that together have every second (so does the backup), the camera's
+    /// file starts with its first picture, and the notes and timelines have
+    /// all of them.
+    #[test]
+    fn a_recording_carries_on_when_an_encoder_fails() {
+        use crate::config::{AudioConfig, SourceConfig};
+        use encode::bad_encoder::{self, Bad};
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let root = std::env::temp_dir().join(format!("cutaway-encoder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        (cfg.output.folder, cfg.output.backup_folder) = (root.join("main"), Some(root.join("backup")));
+        cfg.output.program_bitrate_kbps = 921;
+        cfg.output.export_timelines = true;
+        cfg.podcast.enabled = false;
+        let src = |name: &str, device: &str| SourceConfig { name: name.into(), device: device.into(), width: 320, height: 180, fps: 15, ..Default::default() };
+        // (Late's device isn't there: the test shows its pictures.)
+        cfg.sources = vec![src("Bars", "test:smpte"), src("Late", "no such camera")];
+        cfg.audio = vec![AudioConfig { name: "Tone".into(), device: "test".into(), ..Default::default() }];
+        cfg.assign_uids();
+        let mut e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return;
+            }
+        };
+        bad_encoder::set(921, Bad { fails_after: vec![20], takes_with_it: 2, ..Default::default() });
+        let main = match e.start_recording() {
+            Ok(f) => f,
+            Err(err) => {
+                eprintln!("skipping: {err:#}");
+                return;
+            }
+        };
+        std::thread::sleep(Duration::from_millis(2500));
+        for k in 0..30u8 {
+            e.sources[1].slot.push(VideoFrame::new_nv12(320, 180, clock::now(), vec![16 + k; 320 * 180], vec![128; 320 * 90], k as u64));
+            std::thread::sleep(Duration::from_millis(66));
+        }
+        let t0 = Instant::now();
+        while bad_encoder::started(921) < 2 {
+            assert!(t0.elapsed() < Duration::from_secs(30), "it never started again");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        e.stop_recording();
+        e.wait_finalized();
+        let (report, alerts) = {
+            let st = e.status.lock_ok();
+            (st.last_take.clone().expect("a recording"), st.alerts.clone())
+        };
+        assert_eq!(alerts.iter().filter(|a| a.contains("carried on by itself in a new file")).count(), 1, "{alerts:?}");
+        let name = |p: &std::path::Path| p.file_name().unwrap().to_string_lossy().to_string();
+        let find = |stem: &str| report.files.iter().map(|f| f.0.clone()).filter(|p| name(p).starts_with(stem)).collect::<Vec<_>>();
+        let secs = |p: &std::path::Path| crate::media::mp4::duration_secs(p).unwrap();
+        let program = find("Program");
+        assert_eq!(program.len(), 2, "{:?}", report.files);
+        let length = report.duration.as_secs_f64();
+        let both: f64 = program.iter().map(|p| secs(p)).sum();
+        assert!((both - length).abs() < 0.4, "{both:.2} s of {length:.2}");
+        assert!((secs(&main.join("Program.mp4")) - 18.0 / 15.0).abs() < 0.1, "up to where it failed");
+        // The camera's file starts when it did, and so does its sound.
+        let late = find("ISO_02_Late");
+        assert!(late.len() == 1 && name(&late[0]).starts_with("ISO_02_Late (from 00-00-0"), "{late:?}");
+        assert!((1.5..length - 2.0).contains(&secs(&late[0])), "{:.2} s of {length:.2}", secs(&late[0]));
+        for (p, _) in &report.files {
+            let copy = root.join("backup").join(p.strip_prefix(root.join("main")).unwrap());
+            assert_eq!(std::fs::metadata(p).unwrap().len(), std::fs::metadata(&copy).unwrap().len(), "{}", copy.display());
+        }
+        // What goes with it: the notes, and each file in the timelines.
+        assert!(report.problems.iter().any(|p| p.starts_with("Program: its encoder stopped 00:00:01 into the recording")), "{:?}", report.problems);
+        let note = std::fs::read_to_string(main.join("Take.txt")).unwrap();
+        let x = std::fs::read_to_string(main.join(format!("{}.fcpxml", name(&main)))).unwrap();
+        for p in program.iter().chain(&late) {
+            assert!(note.contains(&format!("  {}  (", name(p))), "{note}");
+            assert!(x.contains(&name(p).replace(' ', "%20").replace('(', "%28").replace(')', "%29")), "{} in {x}", name(p));
+        }
         e.shutdown();
         let _ = std::fs::remove_dir_all(&root);
     }

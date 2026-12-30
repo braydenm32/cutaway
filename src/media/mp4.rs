@@ -680,10 +680,12 @@ impl Mp4Writer {
         self.chapters = chapters;
     }
 
-    /// How long the track really is (the encoder pads its last frame).
+    /// Where the track really ends, from the start of the file (the encoder
+    /// pads its last frame).
     pub fn set_duration(&mut self, track: usize, ns: Ns) {
         if let Some(t) = self.tracks.get_mut(track) {
-            t.info.trim_to = Some((ns.max(0) as i128 * t.info.timescale as i128 / 1_000_000_000) as u64);
+            let end = (ns.max(0) as i128 * t.info.timescale as i128 / 1_000_000_000) as u64;
+            t.info.trim_to = Some(end.saturating_sub(t.info.start));
         }
     }
 

@@ -19,6 +19,8 @@
   - With the encoder on **Automatic**, a file or stream whose encoder won't
     start (on Windows a graphics card can run out of encoder sessions) moves
     to the next encoder on the list instead of failing, and the Log says so.
+  - An encoder that stops during a recording is started again, and that
+    picture carries on in a new file (see [Recording](features.md#recording)).
 - **Compositor:** runs on the GPU (Metal). A 4K program is fine.
 - **USB bandwidth:** several 4K USB capture devices on one bus can run out of
   bandwidth. Spread them across ports, or pick an MJPEG mode in the source's

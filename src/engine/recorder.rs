@@ -12,14 +12,15 @@
 //! ```
 
 use crate::util::LockExt;
-use super::encode::{self, AudioEncoder, Purpose, VideoSettings};
+use super::encode::{AudioEncoder, Purpose, VideoSettings};
+use super::parts::{Encoding, Picture, SoundFan, TakeFiles};
 use super::{LogLevel, Status};
 use crate::media::mirror::Drives;
 use crate::media::mp4::{Brand, Mp4Writer};
 use crate::media::wav::{Bext, SampleFormat, WavWriter};
 use crate::media::{AudioBlock, AudioConfig, Ns, VideoFrame, VideoPacket, AAC_FRAME, NS_PER_SEC};
 use anyhow::{anyhow, Result};
-use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use crossbeam_channel::{Receiver, RecvTimeoutError};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -94,7 +95,6 @@ pub struct ProxyJob {
     pub settings: VideoSettings,
     /// Shrink by this whole factor.
     pub factor: u32,
-    pub mux: Sender<MuxMsg>,
 }
 
 /// Whole factor that brings `width` down to at most `target`.
@@ -107,11 +107,17 @@ pub fn tc_frame(seconds: f64, fps: u32) -> u32 {
     (seconds * fps as f64).round() as u32
 }
 
+/// (Pictures and their end are timed from the file's own start, sound from
+/// the start of the take: every file gets the same.)
+#[derive(Clone)]
 pub enum MuxMsg {
     Video(VideoPacket),
     /// The video ended before the take did (its source left the show): the
     /// file ends there, audio included.
     VideoEnd(Ns),
+    /// The same, and the file is finished as soon as it has its sound (its
+    /// encoder failed, and another file carries on from here).
+    Done(Ns),
     Audio(Ns, Arc<Vec<u8>>),
     /// The audio's real length (its last frame is padded).
     AudioEnd(Ns),
@@ -251,6 +257,9 @@ impl WriteLag {
     }
 }
 
+/// The longest a file that's done waits for the last of its sound.
+const SOUND_WAIT: Duration = Duration::from_secs(10);
+
 /// Writes one MP4/MOV; created when the first video packet arrives (its
 /// decoder configuration is needed for the header).
 #[allow(clippy::too_many_arguments)]
@@ -264,7 +273,6 @@ pub fn spawn_mp4(
     status: Arc<Mutex<Status>>,
     label: String,
     opts: FileOpts,
-    clips: Option<Arc<super::clips::ClipBuffer>>,
 ) -> JoinHandle<Result<Written>> {
     std::thread::Builder::new()
         .name(format!("write {label}"))
@@ -284,11 +292,26 @@ pub fn spawn_mp4(
             let mut video_end: Option<Ns> = None;
             let mut lag = WriteLag::default();
             let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
-            for msg in rx {
-                if let Some(c) = &clips {
-                    c.push(&msg);
-                }
+            // Sound from before the file's start isn't in it. At its end, the
+            // sound comes later than its time by what its encoder adds in
+            // front, so that much more is taken (and trimmed again below).
+            let base = opts.starts_at;
+            let late = |a: &Option<AudioConfig>| a.as_ref().map_or(0, |a| a.priming as i64 * NS_PER_SEC / a.rate.max(1) as i64);
+            let past = |video_end: Option<Ns>, t: Ns| video_end.is_some_and(|end| t >= end + late(&audio));
+            // Once it's done: until when it waits for its sound, and which of
+            // it (the mix, each track) has all come.
+            let mut done: Option<std::time::Instant> = None;
+            let mut heard = vec![false; if audio.is_some() { 1 + tracks.len() } else { 0 }];
+            while done.is_none() || heard.contains(&false) {
+                let msg = match done {
+                    None => rx.recv().ok(),
+                    Some(until) => rx.recv_deadline(until).ok(),
+                };
+                let Some(msg) = msg else { break };
                 if failed.is_some() {
+                    if matches!(msg, MuxMsg::Done(_)) {
+                        break;
+                    }
                     continue; // keep draining so producers never block
                 }
                 // (A bug here fails the file, as a write error does, rather
@@ -343,25 +366,37 @@ pub fn spawn_mp4(
                                 );
                             }
                         }
-                        MuxMsg::Audio(t, _) if video_end.is_some_and(|end| t >= end) => {}
+                        MuxMsg::Audio(t, _) | MuxMsg::Track(_, t, _) if t < base => {}
+                        MuxMsg::Audio(t, _) if past(video_end, t - base) => heard.iter_mut().take(1).for_each(|h| *h = true),
+                        MuxMsg::Track(k, t, _) if past(video_end, t - base) => heard.iter_mut().skip(1 + k).take(1).for_each(|h| *h = true),
                         MuxMsg::Audio(t, d) => match writer.as_mut() {
-                            Some((w, _, Some(a))) => w.write(*a, t, &d, true)?,
+                            Some((w, _, Some(a))) => w.write(*a, t - base, &d, true)?,
                             Some(_) => {}
-                            None if audio.is_some() => early.push(None, t, d),
+                            None if audio.is_some() => early.push(None, t - base, d),
                             None => {}
                         },
-                        MuxMsg::AudioEnd(ns) => audio_end = Some(ns),
+                        MuxMsg::AudioEnd(ns) => {
+                            audio_end = Some(ns - base);
+                            heard.iter_mut().take(1).for_each(|h| *h = true);
+                        }
                         MuxMsg::VideoEnd(ns) => video_end = Some(ns),
+                        MuxMsg::Done(ns) => {
+                            video_end = Some(ns);
+                            done = Some(std::time::Instant::now() + SOUND_WAIT);
+                        }
                         MuxMsg::Track(k, t, d) => match writer.as_mut() {
                             Some((w, ..)) => {
                                 if let Some(&id) = track_ids.get(k) {
-                                    w.write(id, t, &d, true)?;
+                                    w.write(id, t - base, &d, true)?;
                                 }
                             }
-                            None if audio.is_some() && k < tracks.len() => early.push(Some(k), t, d),
+                            None if audio.is_some() && k < tracks.len() => early.push(Some(k), t - base, d),
                             None => {}
                         },
-                        MuxMsg::TrackEnd(k, ns) => track_ends.push((k, ns)),
+                        MuxMsg::TrackEnd(k, ns) => {
+                            track_ends.push((k, ns - base));
+                            heard.iter_mut().skip(1 + k).take(1).for_each(|h| *h = true);
+                        }
                     }
                     Ok(())
                 });
@@ -370,6 +405,7 @@ pub fn spawn_mp4(
                     failed = Some(e);
                 }
             }
+            drop(rx);
             let Some((mut w, _, a)) = writer else {
                 return Err(failed.unwrap_or_else(|| anyhow!("{label}: no video arrived, so no file was written")));
             };
@@ -420,8 +456,9 @@ pub fn spawn_mp4(
             if let (Some(a), Some(ns)) = (a, audio_end) {
                 w.set_duration(a, ns);
             }
-            for (k, ns) in track_ends {
-                if let Some(&id) = track_ids.get(k) {
+            for (k, &id) in track_ids.iter().enumerate() {
+                let end = track_ends.iter().find(|e| e.0 == k).map(|e| e.1);
+                if let Some(ns) = end.into_iter().chain(video_end).min() {
                     w.set_duration(id, ns);
                 }
             }
@@ -553,11 +590,22 @@ pub struct Retimer {
     pub repeated: u64,
     /// Pictures that arrived for an already-filled slot.
     pub dropped: u64,
+    /// The first picture may start the file later than T0.
+    late: bool,
 }
 
 impl Retimer {
     pub fn new(t0: Ns, fps: u32, delay: Ns) -> Self {
-        Retimer { t0, fps: fps.max(1), delay, next: 0, last: None, heard: None, repeated: 0, dropped: 0 }
+        Retimer { t0, fps: fps.max(1), delay, next: 0, last: None, heard: None, repeated: 0, dropped: 0, late: false }
+    }
+
+    /// For a source: when its first picture comes well after T0 (it was
+    /// unplugged, or still off), its frames start there. Filling all that
+    /// time with one picture would keep the encoder busy for minutes, with
+    /// live pictures thrown away meanwhile.
+    pub fn from_first_picture(mut self) -> Self {
+        self.late = true;
+        self
     }
 
     pub fn slot_time(&self, k: i64) -> Ns {
@@ -577,6 +625,9 @@ impl Retimer {
             }
             self.last = Some(frame);
             return out;
+        }
+        if self.late && self.next == 0 && self.last.is_none() && self.slot_time(k) > super::parts::FILL {
+            self.next = k;
         }
         // Slots the source skipped repeat the previous picture (or this one,
         // at the very start).
@@ -646,91 +697,30 @@ pub struct VideoStats {
     pub failed: AtomicBool,
 }
 
-/// Encodes frames for one file. With a retimer, each slot of the file's
-/// frame grid gets exactly one frame (raw captured frames for a source; the
-/// program's frames, which are on the grid already but can have gaps);
-/// without, frames are written at their own times.
+/// Encodes one picture's frames for its files (see `parts`). With a retimer,
+/// each slot of its frame grid gets exactly one frame (raw captured frames
+/// for a source; the program's frames, which are on the grid already but can
+/// have gaps); without, frames are written at their own times.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_video(
-    label: String,
+    picture: Arc<Picture>,
+    files: Arc<TakeFiles>,
     rx: Receiver<VideoFrame>,
-    mut settings: VideoSettings,
+    settings: VideoSettings,
     mut retimer: Option<Retimer>,
     t0: Ns,
     t1: Arc<AtomicI64>,
-    mux: Sender<MuxMsg>,
-    status: Arc<Mutex<Status>>,
     stats: Arc<VideoStats>,
-    mut proxy: Option<ProxyJob>,
+    proxy: Option<ProxyJob>,
 ) -> JoinHandle<Result<()>> {
     std::thread::Builder::new()
-        .name(format!("encode {label}"))
+        .name(format!("encode {}", picture.label))
         .spawn(move || {
-            let mut enc: Option<Box<dyn encode::VideoEncoder>> = None;
-            let mut proxy_enc: Option<Box<dyn encode::VideoEncoder>> = None;
-            let mut last_good: Option<VideoFrame> = None;
-            let mut warned_size = false;
-            let mut run = |f: &VideoFrame, pts: Ns, enc: &mut Option<Box<dyn encode::VideoEncoder>>| -> Result<()> {
-                if enc.is_none() {
-                    settings.width = f.width;
-                    settings.height = f.height;
-                    let m = mux.clone();
-                    let (e, note) = encode::create_video_noting(&settings, Arc::new(move |p| {
-                        let _ = m.send(MuxMsg::Video(p));
-                    }))?;
-                    if let Some(note) = note {
-                        status.lock_ok().push(LogLevel::Warning, format!("{label}: {note}"));
-                    }
-                    *enc = Some(e);
-                }
-                // A device that came back in a different mode: keep the file
-                // going with the last good picture rather than failing it.
-                let f = if f.width != settings.width || f.height != settings.height {
-                    stats.resized.fetch_add(1, Ordering::Relaxed);
-                    if !warned_size {
-                        warned_size = true;
-                        status.lock_ok().push(
-                            LogLevel::Warning,
-                            format!("{label}: the source changed to {}×{}; its file repeats the last picture until the next recording", f.width, f.height),
-                        );
-                    }
-                    match &last_good {
-                        Some(g) => g.clone(),
-                        None => return Ok(()),
-                    }
-                } else {
-                    last_good = Some(f.clone());
-                    f.clone()
-                };
-                enc.as_mut().unwrap().encode(&f, pts, false)?;
-                stats.encoded.fetch_add(1, Ordering::Relaxed);
-                // The proxy never stops the real file: a problem just ends it.
-                if let Some(p) = proxy.as_mut() {
-                    let small = f.downscaled(p.factor);
-                    let r = (|| -> Result<()> {
-                        if proxy_enc.is_none() {
-                            p.settings.width = small.width;
-                            p.settings.height = small.height;
-                            let m = p.mux.clone();
-                            proxy_enc = Some(encode::create_video_noting(&p.settings, Arc::new(move |pk| {
-                                let _ = m.send(MuxMsg::Video(pk));
-                            }))?.0);
-                        }
-                        proxy_enc.as_mut().unwrap().encode(&small, pts, false)
-                    })();
-                    if let Err(e) = r {
-                        status.lock_ok().push(LogLevel::Warning, format!("{label} proxy stopped: {e:#}"));
-                        proxy = None;
-                        proxy_enc = None;
-                    }
-                }
-                Ok(())
-            };
+            let mut enc = Encoding::new(files, picture, settings, proxy, stats.clone());
             // Frames are encoded once their time has come: a delayed source
             // delivers frames ahead of the program, and a frame past the
             // end of the take (decided when Stop is pressed) must not get in.
             let mut held: VecDeque<(Ns, VideoFrame)> = VecDeque::new();
-            let mut result = Ok(());
             let mut open = true;
             while open || !held.is_empty() {
                 // Asleep until the next frame comes or the held one is due
@@ -761,15 +751,9 @@ pub fn spawn_video(
                         break;
                     }
                     let (pts, f) = held.pop_front().unwrap();
-                    if t0 + pts >= end || result.is_err() {
-                        continue;
-                    }
-                    // A crash in the encoder fails this file now (and shows in
-                    // the health panel), not only when the take stops.
-                    if let Err(e) = crate::util::guard("the encoder", || run(&f, pts, &mut enc)) {
-                        status.lock_ok().push(LogLevel::Error, format!("{label}: {e:#}"));
-                        stats.failed.store(true, Ordering::Relaxed);
-                        result = Err(e);
+                    if t0 + pts < end {
+                        // (Not started again once Stop was pressed.)
+                        enc.frame(&f, pts, open && end == i64::MAX);
                     }
                 }
                 if let Some(r) = &retimer {
@@ -781,29 +765,15 @@ pub fn spawn_video(
             // Frames stopped coming before the take's end was decided: the
             // source left the show, and its file ends here.
             let left = t1.load(Ordering::Relaxed) > crate::media::clock::now();
-            if result.is_ok() {
-                if let Some(r) = retimer.as_mut() {
-                    let end = if left { crate::media::clock::now() } else { t1.load(Ordering::Relaxed) } - t0;
-                    for (pts, f) in r.finish(end) {
-                        crate::util::guard("the encoder", || run(&f, pts, &mut enc))?;
-                    }
+            let mut left_at = None;
+            if let Some(r) = retimer.as_mut() {
+                let end = if left { crate::media::clock::now() } else { t1.load(Ordering::Relaxed) } - t0;
+                for (pts, f) in r.finish(end) {
+                    enc.frame(&f, pts, false);
                 }
+                left_at = left.then(|| r.end());
             }
-            if left {
-                if let Some(r) = &retimer {
-                    let _ = mux.send(MuxMsg::VideoEnd(r.end()));
-                    if let Some(p) = &proxy {
-                        let _ = p.mux.send(MuxMsg::VideoEnd(r.end()));
-                    }
-                }
-            }
-            let finished = enc.map(|mut e| crate::util::guard("the encoder", || e.finish()));
-            // (The proxy is finished even if the main encoder couldn't be.)
-            if let Some(mut e) = proxy_enc {
-                let _ = crate::util::guard("the proxy encoder", || e.finish());
-            }
-            finished.transpose()?;
-            result
+            enc.finish(left_at)
         })
         .expect("thread")
 }
@@ -819,25 +789,38 @@ pub fn trim(block: &AudioBlock, t0: Ns, t1: Ns) -> std::ops::Range<usize> {
 
 /// Encodes a mix once and hands the frames to every file: the program
 /// mix (`track` None), or one input for its own track (stereo blocks in;
-/// `mono` keeps the left channel).
-pub fn spawn_audio(rx: Receiver<AudioBlock>, t0: Ns, t1: Arc<AtomicI64>, mut aac: Box<dyn AudioEncoder>, outs: Vec<Sender<MuxMsg>>, track: Option<usize>, mono: bool) -> JoinHandle<Result<()>> {
+/// `mono` keeps the left channel). `make` gives another encoder like `aac`,
+/// for when it fails.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_audio(
+    name: String,
+    rx: Receiver<AudioBlock>,
+    t0: Ns,
+    t1: Arc<AtomicI64>,
+    aac: Box<dyn AudioEncoder>,
+    make: MakeSound,
+    files: Arc<TakeFiles>,
+    track: Option<usize>,
+    mono: bool,
+    status: Arc<Mutex<Status>>,
+) -> JoinHandle<Result<()>> {
     std::thread::Builder::new()
         .name("encode audio".into())
         .spawn(move || {
             let cfg = aac.config();
             let rate = cfg.rate as i64;
+            let fan: Arc<SoundFan> = files.sound.clone();
             let mut cursor = AudioCursor::new(t0, cfg.rate, if mono { 2 } else { cfg.channels as usize });
+            let mut enc = SoundEncoding::new(name, aac, make, status, track.is_none());
             let mut n = 0i64;
             let mut send = |frames: Vec<Vec<u8>>| {
                 for f in frames {
                     let t = n * AAC_FRAME as i64 * NS_PER_SEC / rate;
                     let d = Arc::new(f);
-                    for o in &outs {
-                        let _ = o.send(match track {
-                            None => MuxMsg::Audio(t, d.clone()),
-                            Some(k) => MuxMsg::Track(k, t, d.clone()),
-                        });
-                    }
+                    fan.send(t, match track {
+                        None => MuxMsg::Audio(t, d),
+                        Some(k) => MuxMsg::Track(k, t, d),
+                    });
                     n += 1;
                 }
             };
@@ -845,20 +828,192 @@ pub fn spawn_audio(rx: Receiver<AudioBlock>, t0: Ns, t1: Arc<AtomicI64>, mut aac
                 let samples = cursor.take(&b, t1.load(Ordering::Relaxed));
                 if !samples.is_empty() {
                     let samples = if mono { samples.chunks_exact(2).map(|f| f[0]).collect() } else { samples };
-                    send(crate::util::guard("the sound encoder", || aac.push(&samples))?);
+                    send(enc.push(samples));
                 }
             }
-            send(crate::util::guard("the sound encoder", || aac.finish())?);
+            let (last, result) = enc.finish();
+            send(last);
             let end = cursor.position_ns();
-            for o in &outs {
-                let _ = o.send(match track {
-                    None => MuxMsg::AudioEnd(end),
-                    Some(k) => MuxMsg::TrackEnd(k, end),
-                });
+            fan.end(match track {
+                None => MuxMsg::AudioEnd(end),
+                Some(k) => MuxMsg::TrackEnd(k, end),
+            });
+            if let (Some(p), Ok(())) = (enc.problem, &result) {
+                files.problem(p);
             }
-            Ok(())
+            result
         })
         .expect("thread")
+}
+
+/// Makes a sound encoder like the one before.
+pub type MakeSound = Box<dyn Fn() -> Result<Box<dyn AudioEncoder>> + Send>;
+
+/// The most sound kept while its encoder is stopped (seconds). Any longer,
+/// and the oldest is silent in the files once it's back.
+const SOUND_HELD: usize = 30;
+
+/// One sound encoder, started again when it fails. The sound goes on in the
+/// same files, frame after frame, so nothing moves: what the old encoder
+/// hadn't handed over yet is given to the new one.
+struct SoundEncoding {
+    name: String,
+    aac: Option<Box<dyn AudioEncoder>>,
+    cfg: AudioConfig,
+    make: MakeSound,
+    status: Arc<Mutex<Status>>,
+    /// The mix (said on screen when it stops), not one input's track.
+    mix: bool,
+    /// The sound from the next frame's start on, and `back` frames before
+    /// it: an encoder's first few frames are quiet while it gets going, so a
+    /// new one starts that much earlier.
+    held: VecDeque<f32>,
+    back: usize,
+    /// How many of a new encoder's frames the files have already.
+    skip: usize,
+    /// Frames of silence to put in first (more sound came than is held).
+    silent: usize,
+    /// Set while stopped: since when (samples), why, the tries so far, and
+    /// when the next one is.
+    stopped: Option<(u64, String, u32, std::time::Instant)>,
+    /// All the samples so far.
+    given: u64,
+    said: bool,
+    problem: Option<String>,
+}
+
+impl SoundEncoding {
+    fn new(name: String, aac: Box<dyn AudioEncoder>, make: MakeSound, status: Arc<Mutex<Status>>, mix: bool) -> Self {
+        SoundEncoding { name, cfg: aac.config(), aac: Some(aac), make, status, mix, held: VecDeque::new(), back: 0, skip: 0, silent: 0, stopped: None, given: 0, said: false, problem: None }
+    }
+
+    /// One frame, in samples of every channel.
+    fn frame(&self) -> usize {
+        AAC_FRAME as usize * self.cfg.channels.max(1) as usize
+    }
+
+    fn push(&mut self, samples: Vec<f32>) -> Vec<Vec<u8>> {
+        self.given += samples.len() as u64 / self.cfg.channels.max(1) as u64;
+        self.held.extend(&samples);
+        let Some(aac) = self.aac.as_mut() else { return self.try_again() };
+        match crate::util::guard("the sound encoder", || aac.push(&samples)) {
+            Ok(frames) => self.handed_over(frames),
+            Err(e) => {
+                self.failed(e);
+                self.try_again()
+            }
+        }
+    }
+
+    /// The encoder's next frames: gives those the files haven't got. (Their
+    /// sound needn't be held any longer, but for the last few.)
+    fn handed_over(&mut self, mut frames: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        let had = self.skip.min(frames.len());
+        self.skip -= had;
+        frames.drain(..had);
+        self.back += frames.len();
+        let keep = self.cfg.priming.div_ceil(AAC_FRAME) as usize + 1;
+        let done = self.back.saturating_sub(keep);
+        self.back -= done;
+        self.held.drain(..(done * self.frame()).min(self.held.len()));
+        frames
+    }
+
+    fn failed(&mut self, e: anyhow::Error) {
+        if let Some(aac) = self.aac.take() {
+            let _ = crate::util::guard("the sound encoder", || {
+                drop(aac);
+                Ok(())
+            });
+        }
+        let why = format!("{e:#}");
+        if self.stopped.is_none() {
+            self.status.lock_ok().push(LogLevel::Error, format!("{}: {why}", self.name));
+            let at = super::fmt_duration(Duration::from_secs(self.given / self.cfg.rate.max(1) as u64));
+            self.problem.get_or_insert_with(|| format!("{}: its encoder stopped {at} into the recording ({why})", self.name));
+        }
+        let (since, tries) = self.stopped.as_ref().map_or((self.given, 0), |s| (s.0, s.2));
+        self.stopped = Some((since, why.clone(), tries + 1, std::time::Instant::now() + super::parts::wait_before(tries)));
+        // (Tried twice, the second time after a second: it isn't just a moment.)
+        if tries == 2 && !std::mem::replace(&mut self.said, true) {
+            let text = if self.mix {
+                format!("The video files are getting no sound: its encoder stopped ({why}) and won't start again yet. Cutaway keeps trying.")
+            } else {
+                format!("{} is getting no sound: its encoder stopped ({why}) and won't start again yet. Cutaway keeps trying.", self.name)
+            };
+            let mut st = self.status.lock_ok();
+            st.push(LogLevel::Error, text.clone());
+            st.alerts.push(text);
+        }
+    }
+
+    /// Stopped: starts another encoder, when it's time to.
+    fn try_again(&mut self) -> Vec<Vec<u8>> {
+        let frame = self.frame();
+        while self.held.len() > SOUND_HELD * self.cfg.rate as usize * self.cfg.channels.max(1) as usize {
+            self.held.drain(..frame);
+            match self.back {
+                0 => self.silent += 1,
+                _ => self.back -= 1,
+            }
+        }
+        while self.stopped.as_ref().is_some_and(|s| std::time::Instant::now() >= s.3) {
+            let (silent, held) = (self.silent, self.held.make_contiguous());
+            let started = crate::util::guard("the sound encoder", || {
+                let mut aac = (self.make)()?;
+                // (The files say how the sound in them was encoded, once.)
+                anyhow::ensure!(aac.config().asc == self.cfg.asc && aac.config().priming == self.cfg.priming, "another kind of sound encoder started");
+                let mut frames = aac.push(&vec![0.0; silent * frame])?;
+                frames.extend(aac.push(held)?);
+                Ok((aac, frames))
+            });
+            match started {
+                Ok((aac, frames)) => {
+                    self.aac = Some(aac);
+                    let (since, ..) = self.stopped.take().unwrap();
+                    // (The silence is held like any other sound until the
+                    // encoder hands it over.)
+                    for _ in 0..silent * frame {
+                        self.held.push_front(0.0);
+                    }
+                    self.silent = 0;
+                    self.skip = self.back;
+                    let secs = (self.given - since) as f64 / self.cfg.rate.max(1) as f64;
+                    let lost = (silent * AAC_FRAME as usize) as f64 / self.cfg.rate.max(1) as f64;
+                    let how = if lost > 0.0 { format!("started again after {secs:.0} s; the first {:.0} s of that are silent", lost.max(1.0)) } else { "started again, and nothing was lost".to_string() };
+                    self.status.lock_ok().push(LogLevel::Warning, format!("{}: its encoder {how}", self.name));
+                    if let Some(p) = self.problem.as_mut() {
+                        *p += &format!(". It {how}");
+                    }
+                    return self.handed_over(frames);
+                }
+                Err(e) => self.failed(e),
+            }
+        }
+        Vec::new()
+    }
+
+    /// The last frames, and what went wrong if it was still stopped.
+    fn finish(&mut self) -> (Vec<Vec<u8>>, Result<()>) {
+        let mut out = Vec::new();
+        for _ in 0..2 {
+            if let Some(s) = self.stopped.as_mut() {
+                s.3 = std::time::Instant::now();
+                out.extend(self.try_again());
+            }
+            let Some(aac) = self.aac.as_mut() else { break };
+            match crate::util::guard("the sound encoder", || aac.finish()) {
+                Ok(frames) => {
+                    out.extend(self.handed_over(frames));
+                    return (out, Ok(()));
+                }
+                Err(e) => self.failed(e),
+            }
+        }
+        let why = self.stopped.take().map(|s| s.1).unwrap_or_default();
+        let at = super::fmt_duration(Duration::from_secs((self.given + (self.back * AAC_FRAME as usize) as u64).saturating_sub(self.held.len() as u64 / self.cfg.channels.max(1) as u64) / self.cfg.rate.max(1) as u64));
+        (out, Err(anyhow!("the sound stops {at} into the recording, as its encoder stopped ({why})")))
+    }
 }
 
 /// Turns program-mix blocks into one gapless run of samples from `t0`:
@@ -1182,15 +1337,14 @@ pub struct Take {
     pub audio_job: Option<JoinHandle<Result<()>>>,
     /// One encoder per input track.
     pub track_jobs: Vec<(String, JoinHandle<Result<()>>)>,
-    pub writers: Vec<(String, JoinHandle<Result<Written>>)>,
+    /// The video files: their writers, and what the timelines say of them.
+    pub files: Arc<TakeFiles>,
     pub wavs: Vec<(String, JoinHandle<Result<Vec<(PathBuf, u64)>>>)>,
     pub mix_tap_ids: Vec<u64>,
     /// The tap Mix.wav is written from, if it is.
     pub mix_wav_tap: Option<u64>,
     pub markers: Markers,
     pub opts: FileOpts,
-    /// Every video file, for the editor timelines.
-    pub export_files: Vec<super::export::ExportFile>,
     /// Time of day at the first frame (seconds since midnight).
     pub tc_seconds: f64,
     /// The sources and inputs being recorded, as they were when the take
@@ -1234,8 +1388,6 @@ pub type CropLog = (u64, Arc<super::ptz::VirtualPtz>, Arc<std::sync::Mutex<Vec<(
 /// What a file started during the take needs: the take's settings.
 #[derive(Clone)]
 pub struct LateFiles {
-    pub brand: Brand,
-    pub ext: String,
     pub codec: crate::media::VideoCodec,
     pub backend: String,
     /// Proxies too (the H.264 backend for them).
@@ -1252,10 +1404,11 @@ impl Take {
     /// as it goes.
     pub fn collect_with(self, mut step: impl FnMut(String, f32)) -> TakeReport {
         let mut report = TakeReport { folder: self.folder.clone(), duration: self.started.elapsed(), recorded_at: Some(self.wall), ..Default::default() };
-        let total = (self.video_jobs.len() + self.audio_job.is_some() as usize + self.track_jobs.len() + self.writers.len() + self.wavs.len()).max(1);
+        let total = (self.video_jobs.len() * 2 + self.audio_job.is_some() as usize + self.track_jobs.len() + self.wavs.len()).max(1);
         let mut k = 0;
         let mut next = |what: String| {
-            step(what, k as f32 / total as f32);
+            // (A guess: a picture can have more files than one.)
+            step(what, (k as f32 / total as f32).min(1.0));
             k += 1;
         };
         for (label, h) in self.video_jobs {
@@ -1282,7 +1435,10 @@ impl Take {
                 Err(_) => report.problems.push(format!("{label} track: encoder crashed")),
             }
         }
-        for (label, h) in self.writers {
+        // (Every file has been started by now, and has all of its sound.)
+        self.files.sound.close();
+        report.problems.extend(self.files.take_problems());
+        for (label, h) in self.files.take_writers() {
             next(format!("Saving {label}"));
             match h.join() {
                 Ok(Ok(f)) => {
@@ -1382,7 +1538,7 @@ mod tests {
         opts.markers.lock_ok().push(Marker { at: 2 * NS_PER_SEC, name: "News".into(), scene: "Wide".into(), clip: false });
         let status = Arc::new(Mutex::new(Status::default()));
         let (tx, rx) = crossbeam_channel::bounded(200);
-        let h = spawn_mp4(p.clone(), Brand::Mp4, 25, None, Vec::new(), rx, status.clone(), "Program".into(), opts.clone(), None);
+        let h = spawn_mp4(p.clone(), Brand::Mp4, 25, None, Vec::new(), rx, status.clone(), "Program".into(), opts.clone());
         let config = Arc::new(fake_video_config());
         for i in 0..secs {
             let dts = i * NS_PER_SEC;
@@ -1614,7 +1770,7 @@ mod tests {
             let tmp = dir.join(format!("ISO_01_Cam.mp4{EARLY_SUFFIX}"));
             let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0, drives: Default::default() };
             let (tx, rx) = crossbeam_channel::unbounded();
-            let h = spawn_mp4(path.clone(), Brand::Mp4, 30, Some(audio_config()), Vec::new(), rx, Arc::new(Mutex::new(Status::default())), "ISO 1".into(), opts, None);
+            let h = spawn_mp4(path.clone(), Brand::Mp4, 30, Some(audio_config()), Vec::new(), rx, Arc::new(Mutex::new(Status::default())), "ISO 1".into(), opts);
             let frame = AAC_FRAME as i64 * NS_PER_SEC / 48_000;
             let n = (3_500_000_000 / frame) as usize;
             for i in 0..n {
@@ -1745,18 +1901,21 @@ mod tests {
         let t0 = crate::media::clock::now() - 10 * NS_PER_SEC;
         let slot = |k: i64| k * NS_PER_SEC / fps as i64;
         let (tx, rx) = crossbeam_channel::bounded(100);
-        let (mtx, mrx) = crossbeam_channel::unbounded();
+        let dir = std::env::temp_dir().join(format!("cutaway-steady-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0, drives: Default::default() };
+        let files = TakeFiles::new(opts, Brand::Mp4, "mp4", Default::default(), SoundFan::new(None));
         let t1 = Arc::new(AtomicI64::new(i64::MAX));
         let stats = Arc::new(VideoStats::default());
         let job = spawn_video(
-            "Program".into(),
+            files.picture("Program".into(), "Program".into(), fps, None, Vec::new(), 0, None),
+            files.clone(),
             rx,
             video_settings(crate::media::VideoCodec::H264, fps, 1_000, "auto"),
             Some(Retimer::new(t0, fps, 0)),
             t0,
             t1.clone(),
-            mtx,
-            Arc::new(Mutex::new(Status::default())),
             stats.clone(),
             None,
         );
@@ -1772,12 +1931,15 @@ mod tests {
             eprintln!("skipping: no video encoder here ({e:#})");
             return;
         }
-        let mut pts: Vec<Ns> = mrx.try_iter().filter_map(|m| if let MuxMsg::Video(p) = m { Some(p.pts) } else { None }).collect();
+        let file = files.take_writers().remove(0).1.join().unwrap().unwrap().path;
+        let r = crate::media::demux::Mp4Reader::open(&file).unwrap();
+        let mut pts: Vec<Ns> = (0..r.tracks[0].samples.len()).map(|i| r.tracks[0].pts(i)).collect();
         pts.sort();
-        // (Windows encoders keep time in 100 ns units, so allow that much.)
+        let _ = std::fs::remove_dir_all(&dir);
+        // (Files, and Windows encoders, keep time in small units, so allow that much.)
         assert_eq!(pts.len(), 30, "a frame for every slot: {pts:?}");
         for (k, p) in pts.iter().enumerate() {
-            assert!((p - slot(k as i64)).abs() < 100, "evenly spaced: slot {k} at {p}, not {}", slot(k as i64));
+            assert!((p - slot(k as i64)).abs() < 100_000, "evenly spaced: slot {k} at {p}, not {}", slot(k as i64));
         }
         assert_eq!(stats.repeated.load(Ordering::Relaxed), 4);
         assert_eq!(stats.encoded.load(Ordering::Relaxed), 30);

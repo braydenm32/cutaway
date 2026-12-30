@@ -32,6 +32,18 @@ struct Inner {
     saved: u32,
 }
 
+impl Inner {
+    /// Where a stretch from `want` on starts: at the keyframe before it, or
+    /// the first there is. Never in pictures from before the encoder was
+    /// started again with other settings: one file (or replay) can't hold both.
+    fn start_of(&self, want: Ns) -> Option<usize> {
+        let same = &self.video.back()?.config;
+        let first = self.video.iter().rposition(|p| !Arc::ptr_eq(&p.config, same) && *p.config != **same).map_or(0, |k| k + 1);
+        let key = |p: &VideoPacket| p.keyframe;
+        self.video.iter().rposition(|p| key(p) && p.dts <= want).filter(|k| *k >= first).or_else(|| self.video.iter().skip(first).position(key).map(|k| k + first))
+    }
+}
+
 #[derive(Default)]
 pub struct ClipBuffer {
     inner: Mutex<Inner>,
@@ -72,7 +84,7 @@ impl ClipBuffer {
         i.audio.clear();
     }
 
-    /// What the Program file is getting.
+    /// What the Program's files are getting (timed from the start of the take).
     pub fn push(&self, msg: &MuxMsg) {
         let mut i = self.inner.lock_ok();
         if i.folder.is_none() {
@@ -114,7 +126,7 @@ impl ClipBuffer {
         }
         let newest = i.video.back().map(|p| p.dts).ok_or_else(|| anyhow!("nothing recorded yet"))?;
         let want = newest - (seconds.max(0.5) * 1e9) as Ns;
-        let start = i.video.iter().rposition(|p| p.keyframe && p.dts <= want).or_else(|| i.video.iter().position(|p| p.keyframe)).ok_or_else(|| anyhow!("nothing recorded yet"))?;
+        let start = i.start_of(want).ok_or_else(|| anyhow!("nothing recorded yet"))?;
         Ok(i.video.iter().skip(start).cloned().collect())
     }
 
@@ -136,7 +148,7 @@ impl ClipBuffer {
             let folder = i.folder.clone().ok_or_else(|| anyhow!("clips are saved from a recording: start recording first"))?;
             let newest = i.video.back().map(|p| p.dts).ok_or_else(|| anyhow!("nothing recorded yet"))?;
             let want = newest - seconds.max(1) as Ns * NS_PER_SEC;
-            let start = i.video.iter().rposition(|p| p.keyframe && p.dts <= want).or_else(|| i.video.iter().position(|p| p.keyframe)).ok_or_else(|| anyhow!("nothing recorded yet"))?;
+            let start = i.start_of(want).ok_or_else(|| anyhow!("nothing recorded yet"))?;
             let video: Vec<VideoPacket> = i.video.iter().skip(start).cloned().collect();
             let t0 = video[0].dts;
             let audio: Vec<(Ns, Arc<Vec<u8>>)> = i.audio.iter().filter(|a| a.0 >= t0).cloned().collect();
@@ -211,6 +223,28 @@ mod tests {
         assert!(b.reserve().is_err());
         assert!(b.save(5, 3).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The encoder was started again a moment ago with other settings (it
+    /// failed, and another kind carried on): a clip or a replay starts there,
+    /// as one file can't hold both. With the same settings it goes back
+    /// across the join.
+    #[test]
+    fn a_clip_never_mixes_two_encoders() {
+        let cfg = |level: u8| Arc::new(VideoConfig { codec: VideoCodec::H264, width: 64, height: 36, record: vec![1, 0x64, 0, level, 0xff, 0xe0, 0, 0xe1, 0], parameter_sets: Vec::new() });
+        for (then, want) in [(0x1f, 28 * 30), (0x28, 35 * 30)] {
+            let b = ClipBuffer::new();
+            b.start(std::env::temp_dir(), 30, Brand::Mp4, None, 10);
+            let (first, second) = (cfg(0x1f), cfg(then));
+            for i in 0..40 * 30 {
+                // (It starts again with a keyframe, at 35 s.)
+                let p = packet(i, 30, if i < 35 * 30 { &first } else { &second });
+                b.push(&MuxMsg::Video(VideoPacket { keyframe: p.keyframe || i == 35 * 30, ..p }));
+            }
+            let got = b.recent(10.0).unwrap();
+            assert_eq!(got[0].dts, want * NS_PER_SEC / 30);
+            assert!(got[0].keyframe && got.iter().all(|p| *p.config == *second));
+        }
     }
 
     /// Big pictures (ProRes) are kept by size as well as by length.
