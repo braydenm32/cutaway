@@ -84,7 +84,7 @@ strip says **Cutaway isn't updating**.
 Coming back to the page (unlocking the phone, switching back to the browser)
 fetches the show and reconnects straight away.
 
-<img src="docs/remote.png" alt="The phone remote" width="300">
+<img src="../remote.png" alt="The phone remote" width="300">
 
 - **Tally lights:** `http://<address>:8790/?tally=2` turns a phone into a
   full-screen tally light for source 2 (red on air, green in preview).

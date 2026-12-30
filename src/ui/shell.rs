@@ -1681,7 +1681,7 @@ mod tests {
     }
 
     /// Every link in the manual, the front page and DEVELOPING.md goes to a
-    /// file that's there, and to a heading that's in it.
+    /// file that's there, and to a heading that's in it. So does every picture.
     #[test]
     fn manual_links_work() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1714,6 +1714,12 @@ mod tests {
                     bad.push(format!("{name}: {link} (no such file)"));
                 } else if !anchor.is_empty() && !anchors(&std::fs::read_to_string(&target).unwrap_or_default()).iter().any(|a| a == anchor) {
                     bad.push(format!("{name}: {link} (no such heading)"));
+                }
+            }
+            for piece in text.split("<img ").skip(1) {
+                let Some(src) = piece.split_once("src=\"").and_then(|(_, r)| r.split('"').next()) else { continue };
+                if !src.contains("://") && !page.parent().unwrap().join(src).exists() {
+                    bad.push(format!("{}: {src} (no such picture)", page.strip_prefix(root).unwrap().display()));
                 }
             }
         }
