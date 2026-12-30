@@ -22,12 +22,16 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   inputs while recording or live: only what changed opens or closes, and the
   rest never blinks. Removing one while recording or streaming asks first; its
   own file in that recording ends there (timelines know). One added mid-recording, or
-  one that restarts (a camera plugged back in, renamed or set to another
+  one that restarts (a camera plugged back in or set to another
   size), is in the program at once and gets a file of its own straight away,
   named for when it starts (`ISO_04_Cam_2 (from 00-20-14).mp4`) and placed
   right there in the timelines and the Resolve project. (Those files have no
   sound of their own; the mix is in the program and Mix.wav.) Only the
   program's size and frame rate still need recording and streaming stopped.
+  A new name (in **Sources › People & names**, between recordings) doesn't
+  restart a camera, a screen or a close-up at all: it keeps running, and
+  close-ups cut from it stay where they are aimed. A player, a network or
+  NDI source, a guest or a phone still restarts for a moment.
 - **Network sources.** Take a feed from another computer, a phone app or an
   encoder over the network:
   - **RTMP in:** Cutaway runs its own RTMP server (`rtmp-in:1935/key`); point
