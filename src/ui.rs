@@ -98,11 +98,14 @@ fn split_label(has: usize, k: usize) -> String {
 /// The chip on a tile whose close-up follows people, as long as fits in
 /// `room`: the full line, else its first words, else nothing (a small tile
 /// keeps its picture clear rather than a chip that runs off it).
-fn following_chip(problem: bool, people: u64, shot: &str, follow: &str, room: f32, width: impl Fn(&str) -> f32) -> Option<String> {
+fn following_chip(problem: bool, people: u64, lost: bool, shot: &str, follow: &str, room: f32, width: impl Fn(&str) -> f32) -> Option<String> {
     let (full, short) = if problem {
         ("NOT FOLLOWING · whole picture".to_string(), "NOT FOLLOWING")
     } else if people == 0 {
         ("FOLLOWING · looking for people".to_string(), "FOLLOWING")
+    } else if lost {
+        // (Others are there, but not who it's of.)
+        ("FOLLOWING · looking for them".to_string(), "FOLLOWING")
     } else {
         (format!("FOLLOWING · {shot} · {follow}"), "FOLLOWING")
     };
@@ -125,19 +128,22 @@ fn tile_close_up_words() {
     assert_eq!(split_label(2, 3), "Replace the close-ups with 3…");
     // (A width of 6 px a letter.)
     let w = |t: &str| t.chars().count() as f32 * 6.0;
-    assert_eq!(following_chip(false, 1, "Close-up", "Person on the left", 400.0, w).as_deref(), Some("FOLLOWING · Close-up · Person on the left"));
-    assert_eq!(following_chip(false, 0, "Close-up", "Everyone", 400.0, w).as_deref(), Some("FOLLOWING · looking for people"));
-    assert_eq!(following_chip(true, 0, "Close-up", "Everyone", 400.0, w).as_deref(), Some("NOT FOLLOWING · whole picture"));
-    assert_eq!(following_chip(false, 1, "Close-up", "Person on the left", 120.0, w).as_deref(), Some("FOLLOWING"));
-    assert_eq!(following_chip(true, 0, "Close-up", "Everyone", 60.0, w).as_deref(), Some("FOLLOWING").filter(|_| false));
+    assert_eq!(following_chip(false, 1, false, "Close-up", "Person on the left", 400.0, w).as_deref(), Some("FOLLOWING · Close-up · Person on the left"));
+    assert_eq!(following_chip(false, 1, true, "Close-up", "Person on the left", 400.0, w).as_deref(), Some("FOLLOWING · looking for them"));
+    assert_eq!(following_chip(false, 0, false, "Close-up", "Everyone", 400.0, w).as_deref(), Some("FOLLOWING · looking for people"));
+    assert_eq!(following_chip(true, 0, false, "Close-up", "Everyone", 400.0, w).as_deref(), Some("NOT FOLLOWING · whole picture"));
+    assert_eq!(following_chip(false, 1, false, "Close-up", "Person on the left", 120.0, w).as_deref(), Some("FOLLOWING"));
+    assert_eq!(following_chip(true, 0, false, "Close-up", "Everyone", 60.0, w).as_deref(), Some("FOLLOWING").filter(|_| false));
     for (problem, people) in [(false, 0), (false, 2), (true, 0)] {
-        assert!(!following_chip(problem, people, "Wide", "Everyone", 400.0, w).unwrap().contains("AUTO"));
+        assert!(!following_chip(problem, people, false, "Wide", "Everyone", 400.0, w).unwrap().contains("AUTO"));
     }
 }
 
 /// What a multiview tile's ⋯ (or right-click) menu picked.
 enum TilePick {
     Framing(crate::config::FramingConfig),
+    /// Who it follows already, chosen again: look afresh for who that is.
+    FollowAgain,
     Player(PlayerCmd),
     /// Split into this many close-ups.
     Split(usize),
@@ -153,7 +159,7 @@ fn tile_menu(ui: &mut egui::Ui, framing: Option<&crate::config::FramingConfig>, 
         ui.label(RichText::new("Follow").strong());
         for v in crate::config::FramingFollow::ALL {
             if ui.selectable_label(cfg.follow == v, v.label()).clicked() {
-                pick = Some(TilePick::Framing(crate::config::FramingConfig { follow: v, ..cfg.clone() }));
+                pick = Some(if cfg.follow == v { TilePick::FollowAgain } else { TilePick::Framing(crate::config::FramingConfig { follow: v, ..cfg.clone() }) });
                 ui.close();
             }
         }
@@ -2256,6 +2262,13 @@ impl App {
         }
     }
 
+    /// What's on air and in preview, for the desk's own tiles.
+    fn tally(&self) -> control::state::Tally {
+        let live = self.live_scene().map(|s| s.sources()).unwrap_or_default();
+        let preview = self.engine.as_ref().and_then(|e| e.switcher.preview()).map(|p| p.sources()).unwrap_or_default();
+        control::state::Tally::new(&live, &preview, &self.cfg.sources)
+    }
+
     /// The show as controllers see it.
     fn show_state(&self) -> Option<ShowState> {
         let e = self.engine.as_ref()?;
@@ -2263,8 +2276,7 @@ impl App {
         let levels = e.input_levels();
         let live = e.switcher.live();
         let preview = e.switcher.preview();
-        let live_sources = live.sources();
-        let preview_sources = preview.as_ref().map(|p| p.sources()).unwrap_or_default();
+        let tally = control::state::Tally::new(&live.sources(), &preview.as_ref().map(|p| p.sources()).unwrap_or_default(), &self.cfg.sources);
         let st = e.status.lock_ok();
         let rec_seconds = match &st.rec {
             RecState::Recording { since, .. } => control::state::whole_seconds(since.elapsed().as_secs_f64()),
@@ -2294,7 +2306,6 @@ impl App {
         let stream = show::StreamState::from_status(&st.stream, e.is_streaming());
         let markers = st.markers;
         drop(st);
-        let tally = |i: usize| if live_sources.contains(&i) { "program" } else if preview_sources.contains(&i) { "preview" } else { "off" }.to_string();
         Some(ShowState {
             saving,
             version: env!("CARGO_PKG_VERSION").into(),
@@ -2343,7 +2354,7 @@ impl App {
                 .iter()
                 .map(|s| show::SceneState { name: s.name.clone(), program: s.name == live.name, preview: preview.as_ref().is_some_and(|p| p.name == s.name) })
                 .collect(),
-            sources: e.sources.iter().enumerate().map(|(i, s)| show::SourceState { name: s.name.clone(), tally: tally(i), offline: e.source_offline(i) }).collect(),
+            sources: e.sources.iter().enumerate().map(|(i, s)| show::SourceState { name: s.name.clone(), tally: tally.of(i).into(), offline: e.source_offline(i) }).collect(),
             graphics: e.graphics.list().into_iter().enumerate().map(|(i, (name, on, _))| show::GraphicState { name, on, names: self.cfg.graphics.get(i).is_some_and(|g| g.follow) }).collect(),
             rotations: e.rotations.list().into_iter().map(|r| show::RotationState { name: r.name, running: r.running, showing: r.showing }).collect(),
             inputs: e
@@ -2411,7 +2422,7 @@ impl App {
                 .map(|(i, s)| show::PtzState {
                     name: s.name.clone(),
                     source: i + 1,
-                    presets: s.ptz.presets.iter().enumerate().map(|(k, p)| if p.name.trim().is_empty() { format!("Preset {}", k + 1) } else { p.name.clone() }).collect(),
+                    presets: s.ptz.preset_names(),
                 })
                 .collect(),
             comments: self.chat.as_ref().map(|c| {
@@ -4604,8 +4615,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let engine = self.engine.as_ref().unwrap();
         let n = engine.sources.len();
-        let live_sources = self.live_scene().map(|s| s.sources()).unwrap_or_default();
-        let preview_sources = engine.switcher.preview().map(|p| p.sources()).unwrap_or_default();
+        let tally = self.tally();
         let gap = 10.0;
         let label_h = 22.0;
         let mut best = (1usize, 0.0f32);
@@ -4644,6 +4654,7 @@ impl App {
         };
         let players: Vec<Option<Arc<crate::engine::player::PlayerControl>>> = (0..n).map(|i| engine.player(i)).collect();
         let framers: Vec<Option<Arc<crate::engine::framing::FramingShared>>> = engine.sources.iter().map(|s| s.input.framing().cloned()).collect();
+        let lost: Vec<bool> = engine.sources.iter().map(|s| !s.slot.named.load(std::sync::atomic::Ordering::Relaxed)).collect();
         let mut clicked: Option<(usize, bool)> = None;
         let mut picked: Option<(usize, TilePick)> = None;
         let mut menu_hit = false;
@@ -4699,8 +4710,8 @@ impl App {
                     resp.clone().on_hover_text(format!("{name}'s connection: {note}"));
                 }
             }
-            let on_air = live_sources.contains(&i);
-            let in_preview = preview_sources.contains(&i);
+            let on_air = tally.on_air(i);
+            let in_preview = tally.in_preview(i);
             let bar_text = if on_air || in_preview { Color32::WHITE } else { TEXT_STRONG() };
             let selected = !preview_mode && self.mv_selected == Some(i);
             let bar = Rect::from_min_size(pic.left_bottom(), vec2(tile_w, label_h));
@@ -4786,7 +4797,7 @@ impl App {
                 let width = |t: &str| painter.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x;
                 // (5 px from each edge of the picture, 5 px inside the chip.)
                 let problem = f.problem.lock_ok().is_some();
-                if let Some(text) = following_chip(problem, people, cfg.shot.label(), cfg.follow.label(), tile_w - 20.0, width) {
+                if let Some(text) = following_chip(problem, people, lost[i], cfg.shot.label(), cfg.follow.label(), tile_w - 20.0, width) {
                     let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
                     let chip = Rect::from_min_size(pic.left_top() + vec2(5.0, 5.0), galley.size() + vec2(10.0, 4.0));
                     painter.rect_filled(chip, 3.0, Color32::from_black_alpha(150));
@@ -4864,6 +4875,12 @@ impl App {
                 }
                 if let Some(e) = &self.engine {
                     let _ = e.update_config(&self.cfg);
+                }
+                clicked = None;
+            }
+            Some((i, TilePick::FollowAgain)) => {
+                if let Some(f) = &framers[i] {
+                    f.picks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 clicked = None;
             }
@@ -6697,13 +6714,12 @@ impl App {
         let preview = self.textures.get("previewbus").map(|t| t.1.id());
         let engine = self.engine.as_ref().unwrap();
         let tiles: Vec<(String, Option<egui::TextureId>, f32, bool, bool)> = {
-            let live = self.live_scene().map(|s| s.sources()).unwrap_or_default();
-            let pv = engine.switcher.preview().map(|p| p.sources()).unwrap_or_default();
+            let tally = self.tally();
             engine
                 .sources
                 .iter()
                 .enumerate()
-                .map(|(i, s)| (s.name.clone(), self.textures.get(&format!("src{i}")).map(|t| t.1.id()), s.size.0 as f32 / s.size.1 as f32, live.contains(&i), pv.contains(&i)))
+                .map(|(i, s)| (s.name.clone(), self.textures.get(&format!("src{i}")).map(|t| t.1.id()), s.size.0 as f32 / s.size.1 as f32, tally.on_air(i), tally.in_preview(i)))
                 .collect()
         };
         let canvas_aspect = engine.info.canvas.0 as f32 / engine.info.canvas.1 as f32;

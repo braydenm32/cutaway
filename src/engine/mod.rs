@@ -356,6 +356,10 @@ pub struct EngineInfo {
     pub fps: u32,
 }
 
+/// Watcher ids for NDI outputs count from here (clear of everything else that
+/// watches a camera: see `cutout::WATCHER_IDS`).
+const NDI_WATCHERS: u64 = 1 << 50;
+
 /// Running NDI outputs.
 pub struct NdiOutputs {
     stop: Arc<AtomicBool>,
@@ -896,6 +900,25 @@ impl Engine {
                         r.tick(&rots, &g, live, recording, Instant::now());
                     })
                 }, {
+                    // A close-up that follows someone stays with them once
+                    // it has been on air in this show.
+                    let (lineup, st, sw) = (lineup.clone(), status.clone(), switcher.clone());
+                    Box::new(move || {
+                        let rolling = {
+                            let s = st.lock_ok();
+                            s.stream.since.is_some() || matches!(s.rec, RecState::Recording { .. })
+                        };
+                        let on_air = sw.on_air_now();
+                        let video = lineup.lock_ok().video.clone();
+                        for (f, uid) in video.iter().filter_map(|v| Some((v.framing()?, v.uid()))) {
+                            if !rolling {
+                                f.keep.store(false, Ordering::Relaxed);
+                            } else if on_air.contains(&uid) {
+                                f.keep.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    })
+                }, {
                     let (lineup, st) = (lineup.clone(), status.clone());
                     Box::new(move || {
                         // Media files a player skipped.
@@ -1209,7 +1232,7 @@ impl Engine {
             for s in &self.sources {
                 let Ok(mut sender) = ndi::NdiSender::new(&format!("{name} - {}", s.name)) else { continue };
                 let (tx, rx) = bounded::<VideoFrame>(3);
-                let wid = (1u64 << 50) + self.tap_ids.fetch_add(1, Ordering::Relaxed);
+                let wid = NDI_WATCHERS + self.tap_ids.fetch_add(1, Ordering::Relaxed);
                 s.slot.add_watcher(wid, tx);
                 outs.watchers.push((s.slot.clone(), wid));
                 let (stop, sfps) = (outs.stop.clone(), s.fps);
@@ -1467,7 +1490,7 @@ impl Engine {
             l.style = new.style.clone();
         }
         if old.graphics != new.graphics || old.show_colors != new.show_colors {
-            self.graphics.update(&new.colored_graphics());
+            self.rotations.while_renaming(|| self.graphics.update(&new.colored_graphics()));
         }
         self.graphics.set_people(new.sources.iter().map(graphics::Person::of).collect());
         self.apply_captions(&new.captions);
@@ -1479,6 +1502,12 @@ impl Engine {
                 if o.framing != s.framing && o.device == s.device {
                     if let Some(f) = h.input.framing() {
                         *f.cfg.lock_ok() = s.framing.clone();
+                    }
+                }
+                // (A new name for who's in it: whoever it follows now is meant.)
+                if o.person != s.person && o.device == s.device {
+                    if let Some(f) = h.input.framing() {
+                        f.renames.fetch_add(1, Ordering::Relaxed);
                     }
                 }
             }
@@ -2429,10 +2458,12 @@ impl CompositorLoop {
                         let (w, h) = cfg.size();
                         let aspect = w as f32 / h as f32;
                         let names = self.tall.lock_ok().names.clone();
+                        let canvas_aspect = canvas.0 as f32 / canvas.1.max(1) as f32;
+                        let taken: Vec<[f32; 4]> = if cfg.graphics { self.graphics.corner_places().into_iter().map(|r| vertical::graphic_rect(r, canvas_aspect, aspect)).collect() } else { Vec::new() };
                         let frames_of = |scene: &crate::scene::Scene| {
                             let l = cfg.layout_of(&scene.name);
                             let one = names.iter().position(|n| n.eq_ignore_ascii_case(&l.source));
-                            vertical::frames(scene, l.mode, one, aspect, framing)
+                            vertical::frames(scene, l.mode, one, aspect, framing, &taken)
                         };
                         fn mixed(m: &switcher::SceneMix, frames_of: &dyn Fn(&crate::scene::Scene) -> Vec<vertical::TallFrame>) -> Vec<vertical::TallFrame> {
                             let from = m.from.as_ref().map(|f| mixed(f, frames_of));
@@ -2472,7 +2503,9 @@ impl CompositorLoop {
                     }
                     // Name titles that follow the program name whoever fills it
                     // (mid-mix, the new scene's people from halfway).
-                    let leads = self.switcher.filling_now().main_sources();
+                    // Not a close-up whose person isn't in it.
+                    let mut leads = self.switcher.filling_now().main_sources();
+                    leads.retain(|i| self.slots.get(*i).is_none_or(|s| s.named.load(Ordering::Relaxed)));
                     self.graphics.follow(&leads, t, &|id| guests::hub().guest_name(id));
                     let mut graphics = self.graphics.layers(t);
                     // A scene that shows no graphics (captions stay).
@@ -2768,6 +2801,19 @@ mod tests {
         let _turn = guests::test_turn();
         let _gpu = compositor::test_gpu_turn();
         let dir = std::env::temp_dir().join(format!("cutaway-models-{}", std::process::id()));
+        // (Put back at the end, also when it fails: other things look there.)
+        struct PutBack([(&'static str, Option<std::ffi::OsString>); 2]);
+        impl Drop for PutBack {
+            fn drop(&mut self) {
+                for (k, was) in &self.0 {
+                    match was {
+                        Some(v) => std::env::set_var(k, v),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+        }
+        let _env = PutBack(["XDG_DATA_HOME", "LOCALAPPDATA"].map(|k| (k, std::env::var_os(k))));
         std::env::set_var("XDG_DATA_HOME", &dir);
         std::env::set_var("LOCALAPPDATA", &dir);
         let Some((cfg, e, _rx)) = small_engine(vec![small("Bars", "test:smpte")]) else { return };
@@ -3451,7 +3497,7 @@ mod tests {
         (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
         cfg.output.folder = dir.clone();
         cfg.output.resolve_project = true;
-        let at = |x: f32| PtzConfig { presets: vec![PtzPreset { name: "p".into(), x, y: 0.5, zoom: 2.0 }], ..Default::default() };
+        let at = |x: f32| PtzConfig { presets: vec![PtzPreset { name: "p".into(), x, y: 0.5, zoom: 2.0, number: 0 }], ..Default::default() };
         let wide = SourceConfig { name: "Wide".into(), device: "test:smpte".into(), width: 640, height: 360, fps: 15, ..Default::default() };
         let close = |name: &str, x: f32, crop: bool| SourceConfig { name: name.into(), device: "vptz:Wide".into(), width: 320, height: 180, fps: 15, ptz: at(x), save_as_crop: crop, ..Default::default() };
         cfg.sources = vec![wide, close("Wide left", 0.25, true), close("Wide right", 0.75, false)];

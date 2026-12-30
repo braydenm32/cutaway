@@ -775,11 +775,17 @@ pub struct PtzPreset {
     pub y: f32,
     /// Virtual: 1 = the whole picture, 2 = twice as close…
     pub zoom: f32,
+    /// Its number (from 1), which it keeps when others are removed: what
+    /// keys, macros and controllers call it by, and where a real camera
+    /// keeps it (preset 1 is its memory 0). 0: its place in the list, as
+    /// it was before presets had numbers (see `PtzConfig::preset_number`).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub number: u32,
 }
 
 impl Default for PtzPreset {
     fn default() -> Self {
-        PtzPreset { name: "Preset".into(), x: 0.5, y: 0.5, zoom: 1.0 }
+        PtzPreset { name: "Preset".into(), x: 0.5, y: 0.5, zoom: 1.0, number: 0 }
     }
 }
 
@@ -815,6 +821,55 @@ impl Default for PtzConfig {
             max_zoom: 3.0,
             glide_seconds: 1.5,
         }
+    }
+}
+
+impl PtzConfig {
+    /// The number of the preset at place `i` in the list.
+    pub fn preset_number(&self, i: usize) -> u32 {
+        self.presets.get(i).map(|p| p.number).filter(|n| (1..=1000).contains(n)).unwrap_or(i as u32 + 1)
+    }
+
+    /// Where in the list the preset with this number is.
+    pub fn preset_numbered(&self, number: u32) -> Option<usize> {
+        (0..self.presets.len()).find(|&i| self.preset_number(i) == number)
+    }
+
+    /// The number for one more: after the highest, so what still calls a
+    /// removed one doesn't go to the new shot.
+    pub fn next_preset_number(&self) -> u32 {
+        (0..self.presets.len()).map(|i| self.preset_number(i)).max().unwrap_or(0) + 1
+    }
+
+    /// Remove one; the others keep their numbers.
+    pub fn remove_preset(&mut self, i: usize) {
+        for k in 0..self.presets.len() {
+            self.presets[k].number = self.preset_number(k);
+        }
+        if i < self.presets.len() {
+            self.presets.remove(i);
+        }
+    }
+
+    /// Add one under `number`, in its place in the list. Returns where.
+    pub fn add_preset(&mut self, number: u32, preset: PtzPreset) -> usize {
+        for k in 0..self.presets.len() {
+            self.presets[k].number = self.preset_number(k);
+        }
+        let at = self.presets.iter().position(|p| p.number > number).unwrap_or(self.presets.len());
+        self.presets.insert(at, PtzPreset { number, ..preset });
+        at
+    }
+
+    /// Every preset's name by number (the first is preset 1's), empty where
+    /// there's none.
+    pub fn preset_names(&self) -> Vec<String> {
+        (1..self.next_preset_number())
+            .map(|n| match self.preset_numbered(n).map(|i| self.presets[i].name.clone()) {
+                Some(name) if name.trim().is_empty() => format!("Preset {n}"),
+                name => name.unwrap_or_default(),
+            })
+            .collect()
     }
 }
 
@@ -1944,18 +1999,30 @@ impl Default for UiConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FrameStyle {
-    /// Corner rounding, in pixels of the program picture.
+    /// Corner rounding, in pixels of a 1080p picture (a 4K one has twice as
+    /// many), so it looks the same whatever size the program is.
     pub corner_radius: f32,
-    /// Border width in pixels (0 = none).
+    /// Border width, the same way (0 = none).
     pub border_width: f32,
     pub border_color: String,
     /// Drop shadow strength, 0..1 (0 = none).
     pub shadow: f32,
+    /// False in a file from when the sizes were pixels of the show's own
+    /// picture (see `Config::adopt_frame_sizes`).
+    #[serde(default)]
+    pub for_1080: bool,
+}
+
+impl FrameStyle {
+    /// A program picture's pixels for each of a 1080p one's.
+    pub fn scale(canvas: (u32, u32)) -> f32 {
+        (canvas.0.min(canvas.1) as f32 / 1080.0).max(0.1)
+    }
 }
 
 impl Default for FrameStyle {
     fn default() -> Self {
-        FrameStyle { corner_radius: 16.0, border_width: 0.0, border_color: "#ffffff".into(), shadow: 0.0 }
+        FrameStyle { corner_radius: 16.0, border_width: 0.0, border_color: "#ffffff".into(), shadow: 0.0, for_1080: true }
     }
 }
 
@@ -2938,7 +3005,21 @@ impl Config {
             eprintln!("{}: the saved value for {field} is missing", path.display());
         }
         cfg.adopt_srt_ids();
+        cfg.adopt_frame_sizes();
         Ok(cfg)
+    }
+
+    /// Corner and border sizes from when they were pixels of the show's own
+    /// picture: the same look, in today's sizes.
+    fn adopt_frame_sizes(&mut self) {
+        if self.style.for_1080 {
+            return;
+        }
+        let k = FrameStyle::scale((self.program.width, self.program.height));
+        for v in [&mut self.style.corner_radius, &mut self.style.border_width] {
+            *v = (*v / k * 100.0).round() / 100.0;
+        }
+        self.style.for_1080 = true;
     }
 
     /// SRT stream IDs from before they were kept as typed: what each was
@@ -3001,6 +3082,7 @@ impl Config {
         });
         cfg.held_secrets.clear();
         cfg.adopt_srt_ids();
+        cfg.adopt_frame_sizes();
         let mut notes = Vec::new();
         for s in &cfg.sources {
             if secret_in_address(&s.device).is_some_and(|x| crate::secrets::missing(&x.value)) {
@@ -4321,6 +4403,42 @@ mod tests {
         assert_eq!(cfg.output.container, Container::Mp4);
     }
 
+    /// Corner and border sizes used to be pixels of the show's own picture. A
+    /// show from then looks as it did; the size on the slider is a 1080p one.
+    #[test]
+    fn frame_sizes_from_before_look_the_same() {
+        let dir = temp_dir("frame-sizes");
+        let path = dir.join("config.toml");
+        for (w, h, border, now) in [(1920, 1080, 6.0, 6.0), (3840, 2160, 6.0, 3.0), (1280, 720, 6.0, 9.0), (1080, 1920, 6.0, 6.0)] {
+            std::fs::write(&path, format!("[program]\nwidth = {w}\nheight = {h}\n[style]\ncorner_radius = 16.0\nborder_width = {border}\n")).unwrap();
+            for c in [Config::load(&path).unwrap(), Config::load_import(&path).unwrap().0] {
+                assert!(c.style.for_1080);
+                assert!((c.style.border_width - now).abs() < 0.01, "{w}x{h}: {}", c.style.border_width);
+                let k = FrameStyle::scale((w, h));
+                assert!((c.style.border_width * k - border).abs() < 0.02 && (c.style.corner_radius * k - 16.0).abs() < 0.02);
+            }
+            let c = Config::load(&path).unwrap();
+            c.save(&path).unwrap();
+            assert_eq!(Config::load(&path).unwrap(), c, "only once");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// PTZ presets from before they had numbers are 1, 2, 3 as they're
+    /// listed, and a file that never had one removed is saved as it was.
+    #[test]
+    fn presets_from_before_they_had_numbers_keep_their_places() {
+        let old = "[[sources]]\nname = \"Cam\"\n[[sources.ptz.presets]]\nname = \"Desk\"\n[[sources.ptz.presets]]\nname = \"Door\"\n[[sources.ptz.presets]]\nname = \"Wide\"\n";
+        let mut cfg: Config = toml::from_str(old).unwrap();
+        let ptz = &mut cfg.sources[0].ptz;
+        assert_eq!((0..3).map(|i| ptz.preset_number(i)).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(!toml::to_string(ptz).unwrap().contains("number"));
+        ptz.remove_preset(1);
+        let again: PtzConfig = toml::from_str(&toml::to_string(ptz).unwrap()).unwrap();
+        assert_eq!((again.preset_numbered(1), again.preset_numbered(2), again.preset_numbered(3)), (Some(0), None, Some(1)));
+        assert_eq!(again.preset_names(), ["Desk", "", "Wide"]);
+    }
+
     #[test]
     fn rejects_bad_channel_mapping() {
         let mut cfg = Config::default();
@@ -4996,7 +5114,7 @@ mod closeup_size_tests {
     #[test]
     fn notices_an_oversized_close_up() {
         let wide = SourceConfig { name: "Cam left".into(), width: 1920, height: 1080, ..Default::default() };
-        let preset = |zoom| PtzConfig { presets: vec![PtzPreset { name: "left".into(), x: 0.25, y: 0.5, zoom }], ..Default::default() };
+        let preset = |zoom| PtzConfig { presets: vec![PtzPreset { name: "left".into(), x: 0.25, y: 0.5, zoom, number: 0 }], ..Default::default() };
         let close = |w, h, zoom| SourceConfig { name: "Cam left 3".into(), device: "vptz:Cam left".into(), width: w, height: h, ptz: preset(zoom), ..Default::default() };
         let all = |c: &SourceConfig| vec![wide.clone(), c.clone()];
         let big = close(3840, 2160, 2.0);

@@ -92,7 +92,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
 - **Close-ups that follow people:** a close-up of part of one wide (ideally
   4K) camera that follows the people in it — everyone, the closest person, or
   whoever is on the left, in the middle or on the right — and glides to a
-  new shot like a camera operator. It's a source like any other: switch
+  new shot like a camera operator. Once it has been on air it stays with its
+  person, even when two people cross, and leaves their name off if it isn't
+  sure who's in it. It's a source like any other: switch
   it, record it, key it. Its tile says **FOLLOWING** and who (on a small
   tile just **FOLLOWING**); **AUTO** only ever means auto-switching.
 - **Background removal without a green screen:** cut the people out of any
@@ -111,12 +113,14 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   keeps the current shot as a preset, and **⌂ Home** sits on its own row,
   away from Zoom out: while that camera is on air it takes a one-second
   hold, and a close-up's **↶ Undo Home** glides back to the shot it had.
+  A preset keeps its number when you remove another one, and a camera that
+  hung up is connected to again at the next press.
   "PTZ" always means a real, motorised camera; the picture taken from part
   of a wider camera is always a "close-up".
 - **Close-ups you aim:** a camera operator inside one wide (ideally 4K) camera:
   pan, tilt and zoom around its picture, with presets it glides to. Aim
   the presets in Sources › Close-ups & PTZ by dragging boxes on the wide picture; it starts
-  on preset 1.
+  on the first preset in its list.
 - **Which one do I want?** The top of **Sources › Close-ups & PTZ** says it
   in four lines, each with the button that starts it: **Split into
   close-ups…** (two or three people share one camera), **＋ Close-up you
@@ -440,7 +444,9 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   channel, with a minimum shot length, a wide shot for crosstalk or long
   shots, and a pause after you switch by hand.
 - **Frame styling:** rounded corners, borders and drop shadows on framed
-  sources (they disappear smoothly as a frame grows to full screen). They're
+  sources (they disappear smoothly as a frame grows to full screen). A border
+  is as thick in every layout, and sizes are in pixels of a 1080p picture, so
+  a 4K show looks the same as a 1080p one. They're
   in Scenes › Other ▾ › Program picture and apply as you change them; the
   program's size, frame rate and background there wait for **Apply
   (restarts cameras)**. How sharp the program monitor and the multiview are

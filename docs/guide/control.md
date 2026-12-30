@@ -92,7 +92,10 @@ fetches the show and reconnects straight away.
 <img src="../remote.png" alt="The phone remote" width="300">
 
 - **Tally lights:** `http://<address>:8790/?tally=2` turns a phone into a
-  full-screen tally light for source 2 (red on air, green in preview).
+  full-screen tally light for source 2 (red on air, green in preview). A
+  camera's light is also on while a close-up cut from it is on air or in
+  preview, everywhere Cutaway shows it: phones, the remote, the Stream Deck,
+  MIDI pads, OSC and the tiles on your screen.
   **More › Remote control › Phone remote → Tally lights** has a button per source
   that copies its link (with the PIN), and so does the remote's More tab.
 - **For scripts:** the same page's **For scripts, Companion and other apps**

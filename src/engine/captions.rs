@@ -7,7 +7,7 @@
 //! program clock (the same clock as every file).
 
 use crate::util::LockExt;
-use super::graphics::{GraphicLayer, FULL_UV};
+use super::graphics::{shrunk, GraphicLayer, FULL_UV, WIDEST};
 use super::text::{ascent, draw_text, system_fonts, text_width, wrap};
 use super::{LogLevel, Status, Waker};
 use crate::config::{CaptionPlace, CaptionsConfig};
@@ -130,7 +130,7 @@ fn render(lines: &[String], canvas: (u32, u32), size: f32) -> RgbaImage {
         let lw = text_width(font, px, l);
         draw_text(&mut img, font, px, (w - lw) / 2.0, pad + line_h * i as f32 + a * 0.95, l, [255, 255, 255]);
     }
-    img
+    shrunk(img, WIDEST)
 }
 
 /// Where captions drawn at `rect` go, clear of `others`. It's worked out for
@@ -163,6 +163,24 @@ struct Shared {
     restyle: AtomicBool,
 }
 
+impl Shared {
+    fn new(cfg: &CaptionsConfig, canvas: (u32, u32)) -> Arc<Shared> {
+        Arc::new(Shared {
+            show: AtomicBool::new(cfg.show),
+            style: Mutex::new(cfg.clone()),
+            canvas,
+            image: Mutex::new(None),
+            text: Mutex::new(String::new()),
+            cues: Mutex::new(VecDeque::new()),
+            status: Mutex::new("starting…".into()),
+            settled_until: AtomicI64::new(Ns::MIN),
+            restart_at: AtomicI64::new(Ns::MAX),
+            version: AtomicU64::new(0),
+            restyle: AtomicBool::new(false),
+        })
+    }
+}
+
 pub struct Captions {
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
@@ -191,19 +209,7 @@ type MakeRecognizer = Box<dyn FnOnce() -> Result<Box<dyn Recognizer>> + Send>;
 impl Captions {
     /// Start listening to `audio` (48 kHz stereo blocks on the program clock).
     pub fn start(cfg: &CaptionsConfig, canvas: (u32, u32), audio: Receiver<AudioBlock>, make: MakeRecognizer, status: Arc<Mutex<Status>>, waker: Waker) -> Captions {
-        let shared = Arc::new(Shared {
-            show: AtomicBool::new(cfg.show),
-            style: Mutex::new(cfg.clone()),
-            canvas,
-            image: Mutex::new(None),
-            text: Mutex::new(String::new()),
-            cues: Mutex::new(VecDeque::new()),
-            status: Mutex::new("starting…".into()),
-            settled_until: AtomicI64::new(Ns::MIN),
-            restart_at: AtomicI64::new(Ns::MAX),
-            version: AtomicU64::new(0),
-            restyle: AtomicBool::new(false),
-        });
+        let shared = Shared::new(cfg, canvas);
         let stop = Arc::new(AtomicBool::new(false));
         let started = Arc::new(AtomicBool::new(false));
         let (s2, stop2, started2) = (shared.clone(), stop.clone(), started.clone());
@@ -504,7 +510,7 @@ impl Runner {
                     let pause = Duration::from_secs(self.errors.saturating_sub(1).min(5) as u64);
                     self.last_error = Some(Instant::now());
                     self.retry_at = Some(Instant::now() + pause);
-                    self.bases.remove(&request);
+                    // (Its start time stays: what it had settled may still come.)
                     self.pushed = 0;
                     self.retry();
                 }
@@ -516,6 +522,8 @@ impl Runner {
     fn update_settled(&self) {
         let settled = match self.pending.iter().filter_map(|r| self.bases.get(r)).min() {
             Some(&b) => b,
+            // Waiting after an error: nothing is being recognised.
+            None if self.retry_at.is_some() => self.audio_end,
             None => self.bases.get(&self.request).copied().unwrap_or(self.audio_end),
         };
         self.shared.settled_until.store(settled, Ordering::Relaxed);
@@ -651,7 +659,7 @@ mod tests {
     fn a_passing_speech_error_clears_when_words_arrive() {
         let (tx, events) = crossbeam_channel::unbounded();
         let restarts = Arc::new(AtomicU64::new(0));
-        let shared = Captions::start(&CaptionsConfig::default(), (1280, 720), crossbeam_channel::unbounded().1, Box::new(|| anyhow::bail!("not used")), Default::default(), Arc::new(|| {})).shared.clone();
+        let shared = Shared::new(&CaptionsConfig::default(), (1280, 720));
         *shared.status.lock_ok() = "listening".into();
         let mut r = Runner::new(shared.clone(), Box::new(Puppet { events, restarts: restarts.clone() }), Arc::new(|| {}));
         drop(tx);
@@ -682,6 +690,41 @@ mod tests {
         assert_eq!(restarts.load(Ordering::Relaxed), before + 1);
         r.handle(Event::Final { request: r.request, text: "back".into(), words: vec![w("back", 0.0)] });
         assert_eq!(status(), "listening");
+    }
+
+    /// On Windows the words a request had settled come after its error, when
+    /// the next one starts: they still go in the transcript (audit B19).
+    #[test]
+    fn words_that_come_after_an_error_are_kept() {
+        let shared = Shared::new(&CaptionsConfig::default(), (1280, 720));
+        let mut r = Runner::new(shared.clone(), Box::new(Puppet { events: crossbeam_channel::unbounded().1, restarts: Default::default() }), Arc::new(|| {}));
+        r.push(&AudioBlock { pts: 5 * NS_PER_SEC, rate: 48_000, channels: 1, samples: vec![0.2; 480] });
+        r.handle(Event::Error { request: 1, message: "out of memory".into() });
+        assert_eq!(r.request, 2);
+        r.handle(Event::Final { request: 1, text: "Hello there.".into(), words: vec![w("Hello", 0.0), w("there.", 0.3)] });
+        let cues = shared.cues.lock_ok().clone();
+        assert_eq!(cues.iter().map(|c| (c.start, c.text.as_str())).collect::<Vec<_>>(), [(5 * NS_PER_SEC, "Hello there.")]);
+    }
+
+    /// A minute of speech in a language without spaces is wrapped like any
+    /// other, and never a picture wider than a graphics card can take.
+    #[test]
+    fn captions_without_spaces_fit_the_picture() {
+        // (Japanese, Thai and Latin letters.)
+        for word in ["\u{3053}\u{308c}\u{306f}\u{9577}\u{3044}", "\u{e2a}\u{e27}\u{e31}\u{e2a}\u{e14}\u{e35}", "abcdefghij"] {
+            for canvas in [(1920, 1080), (3840, 2160)] {
+                let shared = Shared::new(&CaptionsConfig { size: 0.1, ..Default::default() }, canvas);
+                let mut r = Runner::new(shared.clone(), Box::new(Puppet { events: crossbeam_channel::unbounded().1, restarts: Default::default() }), Arc::new(|| {}));
+                r.handle(Event::Partial { request: 1, text: word.repeat(60) });
+                let image = shared.image.lock_ok();
+                let (_, img, rect) = image.as_ref().expect("captions");
+                assert!(rect[2] <= 0.9 && rect[0] >= 0.0 && rect[1] >= 0.0, "{word}: {rect:?}");
+                assert!(img.width() < canvas.0 && img.height() < canvas.1, "{word}: {:?}", img.dimensions());
+            }
+        }
+        // One line it's given whole.
+        let img = render(&["abcdefghij".repeat(60)], (3840, 2160), 0.1);
+        assert!(img.width() <= WIDEST);
     }
 
     /// Captions switched off while the system is still asking whether they

@@ -46,7 +46,7 @@ impl SettingsUi {
 
         ui.add_space(14.0);
         subtitle(ui, "Scenes");
-        hint(ui, "Automatic: a full-screen source fills it, picture in picture keeps its inset (top right), and anything else is stacked, top to bottom.");
+        hint(ui, "Automatic: a full-screen source fills it, picture in picture keeps its inset (top right, or top left when a logo or a clock has that corner), and anything else is stacked, top to bottom.");
         egui::Grid::new("vertical_scenes").num_columns(3).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
             for scene in &scenes {
                 let mut l = self.draft.vertical.layout_of(&scene.name);
@@ -68,7 +68,7 @@ impl SettingsUi {
                     }
                 });
                 let one = names.iter().position(|n| n.eq_ignore_ascii_case(&l.source));
-                ui.add(egui::Label::new(RichText::new(describe(&vertical::arrange(scene, l.mode, one, aspect), &names)).color(TEXT_DIM()).size(TEXT_BODY)).truncate());
+                ui.add(egui::Label::new(RichText::new(describe(&vertical::arrange(scene, l.mode, one, aspect, &[]), &names)).color(TEXT_DIM()).size(TEXT_BODY)).truncate());
                 ui.end_row();
                 if l != before {
                     set_layout(&mut self.draft.vertical.layouts, l);

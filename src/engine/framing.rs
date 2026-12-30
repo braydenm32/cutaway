@@ -20,27 +20,186 @@ use std::time::Duration;
 
 /// How often people are looked for.
 const DETECT_EVERY: Ns = NS_PER_SEC / 10;
-/// Someone not seen for this long has left (covers turning away, blinks
-/// of the detector).
+/// Someone not seen for this long isn't there now (covers turning away,
+/// blinks of the detector).
 const FORGET_AFTER: Ns = 3 * NS_PER_SEC / 2;
+/// How long a close-up of one person stays where they were before it widens.
+const HOLD: Ns = 3 * NS_PER_SEC;
+/// How long someone who left is remembered, to know them when they're back.
+const REMEMBER: Ns = 15 * 60 * NS_PER_SEC;
 
-/// A head being followed, in source pixels.
-#[derive(Clone, Copy, Debug)]
-struct Track {
-    head: [f32; 4],
-    last_seen: Ns,
+/// What someone looks like, roughly: the brightness and colour of their
+/// clothes (or of their head, when that's all that shows). Only to tell the
+/// people in one picture apart, never who they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    clothes: bool,
+    /// How much of it is how bright (8 steps, adding up to 1).
+    light: [f32; 8],
+    /// Average colour (U and V, 0..255).
+    colour: [f32; 2],
 }
 
-impl Track {
-    fn cx(&self) -> f32 {
-        self.head[0] + self.head[2] / 2.0
+impl Look {
+    /// Of the person whose head is at `head` (pixels of `frame`).
+    fn of(frame: &VideoFrame, head: [f32; 4]) -> Option<Look> {
+        let [x, y, w, h] = head;
+        let (fw, fh) = (frame.width as f32, frame.height as f32);
+        let part = |x0: f32, y0: f32, x1: f32, y1: f32| [x0.max(0.0), y0.max(0.0), x1.min(fw - 1.0), y1.min(fh - 1.0)];
+        let below = part(x - 0.3 * w, y + 1.3 * h, x + 1.3 * w, y + 2.5 * h);
+        let clothes = below[3] - below[1] >= 0.4 * h;
+        let [x0, y0, x1, y1] = if clothes { below } else { part(x, y - 0.2 * h, x + w, y + h) };
+        if x1 - x0 < 4.0 || y1 - y0 < 4.0 {
+            return None;
+        }
+        let (mut light, mut colour, mut n) = ([0.0f32; 8], [0.0f32; 2], 0.0f32);
+        frame.pixels.with_planes(|p| {
+            for j in 0..16 {
+                for i in 0..16 {
+                    let at = |a: f32, b: f32, k: usize| (a + (b - a) * (k as f32 + 0.5) / 16.0) as usize;
+                    let (px, py) = (at(x0, x1, i), at(y0, y1, j));
+                    let c = (py / 2) * p.uv_stride + (px & !1);
+                    let (Some(&l), Some(&u), Some(&v)) = (p.y.get(py * p.y_stride + px), p.uv.get(c), p.uv.get(c + 1)) else { continue };
+                    // (Shared between the two nearest steps, so a little more
+                    // or less light moves it a little.)
+                    let s = (l as f32 / 32.0 - 0.5).clamp(0.0, 7.0);
+                    let k = (s as usize).min(6);
+                    light[k] += 1.0 - (s - k as f32);
+                    light[k + 1] += s - k as f32;
+                    colour[0] += u as f32;
+                    colour[1] += v as f32;
+                    n += 1.0;
+                }
+            }
+        });
+        if n < 64.0 {
+            return None;
+        }
+        Some(Look { clothes, light: light.map(|l| l / n), colour: colour.map(|c| c / n) })
     }
-    fn cy(&self) -> f32 {
-        self.head[1] + self.head[3] / 2.0
+
+    /// How different two looks are: 0 the same, about 0.2 the same person a
+    /// moment later, over 0.5 other clothes. None when they can't be compared.
+    fn apart(a: Option<Look>, b: Option<Look>) -> Option<f32> {
+        let (a, b) = (a?, b?);
+        if a.clothes != b.clothes {
+            return None;
+        }
+        let light = a.light.iter().zip(b.light).map(|(x, y)| (x - y).abs()).sum::<f32>() / 2.0;
+        let colour = ((a.colour[0] - b.colour[0]).hypot(a.colour[1] - b.colour[1]) / 40.0).min(1.0);
+        Some(light + colour)
+    }
+
+    /// A little nearer to `new`.
+    fn learn(&mut self, new: Look) {
+        if new.clothes != self.clothes {
+            // (Now it can see their clothes, or no longer.)
+            *self = new;
+            return;
+        }
+        for (a, b) in self.light.iter_mut().zip(new.light).chain(self.colour.iter_mut().zip(new.colour)) {
+            *a += (b - *a) * 0.08;
+        }
+    }
+}
+
+/// A head found in a picture, in source pixels, and what its person looks like.
+#[derive(Clone, Copy, Debug)]
+pub struct Seen {
+    head: [f32; 4],
+    look: Option<Look>,
+}
+
+fn centre(head: [f32; 4]) -> [f32; 2] {
+    [head[0] + head[2] / 2.0, head[1] + head[3] / 2.0]
+}
+
+/// How far apart two places are, in widths of a head.
+fn heads_apart(a: [f32; 2], b: [f32; 2], width: f32) -> f32 {
+    (a[0] - b[0]).hypot(a[1] - b[1]) / width.max(1.0)
+}
+
+/// Someone who is, or was, in the picture. They stay the same person while
+/// their head can be followed from picture to picture, and when they come
+/// back: to where they were, or looking the same.
+#[derive(Clone, Copy, Debug)]
+struct Person {
+    id: u32,
+    head: [f32; 4],
+    /// Pixels a second.
+    speed: [f32; 2],
+    /// Where they usually are.
+    seat: [f32; 2],
+    look: Option<Look>,
+    first_seen: Ns,
+    last_seen: Ns,
+    /// In how many pictures.
+    times: u32,
+    /// Hardly moving since.
+    calm_since: Ns,
+    /// In how many pictures in a row it hasn't looked like them, and where
+    /// and when they were just before.
+    odd: u32,
+    before: ([f32; 4], Ns),
+    /// Taken for this person by where they are alone, as others look just
+    /// like them: not to be named until they're back in their seat.
+    guessed: bool,
+}
+
+impl Person {
+    fn at(&self) -> [f32; 2] {
+        centre(self.head)
+    }
+    fn width(&self) -> f32 {
+        self.head[2]
     }
     fn area(&self) -> f32 {
         self.head[2] * self.head[3]
     }
+    fn here(&self, t: Ns) -> bool {
+        t - self.last_seen <= FORGET_AFTER
+    }
+    /// Where they'd be at `t` if they went on as they were.
+    fn expected(&self, t: Ns) -> [f32; 2] {
+        let dt = ((t - self.last_seen) as f32 / 1e9).clamp(0.0, 0.4);
+        let c = self.at();
+        [c[0] + self.speed[0] * dt, c[1] + self.speed[1] * dt]
+    }
+    /// This person, where `o` was taken to be.
+    fn in_place_of(&self, o: &Person) -> Person {
+        Person { id: self.id, seat: self.seat, look: self.look, first_seen: self.first_seen, times: self.times, ..*o }
+    }
+    /// Has been there, hardly moving, for `long`.
+    fn settled(&self, t: Ns, long: Ns) -> bool {
+        self.here(t) && self.times >= 5 && t - self.calm_since >= long
+    }
+}
+
+/// The person a close-up is of, and another whose head came so close that
+/// either could now be the other.
+#[derive(Clone, Copy, Debug)]
+struct Mixup {
+    other: u32,
+    since: Ns,
+    /// What they looked like just before.
+    looks: [Option<Look>; 2],
+}
+
+/// The person a close-up is of.
+#[derive(Clone, Copy, Debug)]
+struct Subject {
+    id: u32,
+    /// Who the close-up is for: someone else may stand in for them while
+    /// they're gone.
+    given: u32,
+    /// They were picked with nobody else there to choose from.
+    alone: bool,
+    /// They're the person the close-up is for, as far as can be told: a
+    /// name title may name them.
+    sure: bool,
+    mixup: Option<Mixup>,
+    /// Since when someone else has been the one the setting means.
+    rival: Option<(u32, Ns)>,
 }
 
 /// Where the frame is: centre and height in source pixels (the width
@@ -59,9 +218,18 @@ pub struct Framer {
     /// Output width / height.
     aspect: f32,
     out_h: f32,
-    tracks: Vec<Track>,
-    /// The person followed (for steadiness when following one).
-    chosen: Option<(f32, f32)>,
+    people: Vec<Person>,
+    next_id: u32,
+    /// Who's in the newest picture, and what they look like in it.
+    now: Vec<(u32, Option<Look>)>,
+    /// Who it's of (when it follows one person).
+    subject: Option<Subject>,
+    /// It has been on air in this show: it stays with its person, whoever
+    /// sits where. (Before that it goes by where people sit, as they may
+    /// still be finding their seats.)
+    keep: bool,
+    /// Whether its person is in it, as far as can be told.
+    named: bool,
     goal: Option<Shot>,
     pos: Option<Shot>,
     vel: [f32; 3],
@@ -71,12 +239,16 @@ pub struct Framer {
 impl Framer {
     pub fn new(cfg: FramingConfig, src: (u32, u32), out: (u32, u32)) -> Self {
         Framer {
+            named: cfg.follow == FramingFollow::Everyone,
             cfg,
             src: (src.0.max(2) as f32, src.1.max(2) as f32),
             aspect: out.0.max(2) as f32 / out.1.max(2) as f32,
             out_h: out.1.max(2) as f32,
-            tracks: Vec::new(),
-            chosen: None,
+            people: Vec::new(),
+            next_id: 1,
+            now: Vec::new(),
+            subject: None,
+            keep: false,
             goal: None,
             pos: None,
             vel: [0.0; 3],
@@ -85,16 +257,47 @@ impl Framer {
     }
 
     pub fn set_config(&mut self, cfg: FramingConfig) {
+        if cfg.follow != self.cfg.follow {
+            self.subject = None;
+        }
         if cfg.follow != self.cfg.follow || cfg.shot != self.cfg.shot {
-            self.chosen = None;
             self.goal = None; // re-decide without the dead zone
         }
         self.cfg = cfg;
     }
 
-    /// People currently followed.
-    pub fn people(&self) -> usize {
-        self.tracks.len()
+    /// Whether it has been on air in this show (see `keep`).
+    pub fn set_keep(&mut self, on: bool) {
+        // (The show's over: whoever stood in for someone may be meant now.)
+        if self.keep && !on && self.subject.is_some_and(|s| !s.sure) {
+            self.subject = None;
+        }
+        self.keep = on;
+    }
+
+    /// Choose afresh who it follows, from who's there now.
+    pub fn pick_again(&mut self) {
+        self.subject = None;
+    }
+
+    /// The name of the person it's of was changed: whoever it's of now is
+    /// meant (or, if they've gone, whoever the setting means now).
+    pub fn named_again(&mut self, t: Ns) {
+        match &mut self.subject {
+            Some(s) if self.people.iter().any(|p| p.id == s.id && p.here(t)) => (s.sure, s.given, s.alone) = (true, s.id, false),
+            _ => self.subject = None,
+        }
+    }
+
+    /// People in the picture now.
+    pub fn people(&self, t: Ns) -> usize {
+        self.people.iter().filter(|p| p.here(t)).count()
+    }
+
+    /// Whether a name title may name its person: they're in it, as far as
+    /// can be told. (A close-up of everyone always may.)
+    pub fn named(&self) -> bool {
+        self.named
     }
 
     /// The source picture changed size: start over.
@@ -102,53 +305,312 @@ impl Framer {
         let s = (src.0.max(2) as f32, src.1.max(2) as f32);
         if s != self.src {
             self.src = s;
-            self.tracks.clear();
+            self.people.clear();
+            self.subject = None;
             self.goal = None;
             self.pos = None;
         }
     }
 
-    /// Heads found in a picture taken at `t`.
+    /// People found in a picture taken at `t`.
+    #[cfg(test)]
     pub fn observe(&mut self, t: Ns, found: &[Detection]) {
-        let heads = heads(found, self.src);
-        let mut matched = vec![false; self.tracks.len()];
-        for head in heads {
-            let (cx, cy) = (head[0] + head[2] / 2.0, head[1] + head[3] / 2.0);
-            // The nearest track that isn't taken, if close enough.
-            let best = self
-                .tracks
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| !matched[*i])
-                .map(|(i, tr)| (i, ((tr.cx() - cx).powi(2) + (tr.cy() - cy).powi(2)).sqrt() / tr.head[2].max(head[2]).max(1.0)))
-                .filter(|(_, d)| *d < 1.5)
-                .min_by(|a, b| a.1.total_cmp(&b.1));
-            match best {
-                Some((i, _)) => {
-                    let tr = &mut self.tracks[i];
-                    // Light smoothing of the detector's jitter.
-                    for k in 0..4 {
-                        tr.head[k] += (head[k] - tr.head[k]) * 0.6;
-                    }
-                    tr.last_seen = t;
-                    matched[i] = true;
-                }
-                None => {
-                    self.tracks.push(Track { head, last_seen: t });
-                    matched.push(true);
+        let seen: Vec<Seen> = heads(found, self.src).into_iter().map(|head| Seen { head, look: None }).collect();
+        self.see(t, &seen);
+    }
+
+    /// Heads found in a picture taken at `t`.
+    pub fn see(&mut self, t: Ns, seen: &[Seen]) {
+        self.match_up(t, seen);
+        self.update_goal(t);
+    }
+
+    /// Whose head is whose.
+    fn match_up(&mut self, t: Ns, seen: &[Seen]) {
+        // Those in the picture a moment ago, near where they'd be by now.
+        let cost = |p: &Person, s: &Seen| {
+            let d = heads_apart(p.expected(t), centre(s.head), p.width().max(s.head[2]));
+            // (Standing still again, or turning back, is as likely as going on.)
+            let d = d.min(heads_apart(p.at(), centre(s.head), p.width().max(s.head[2])) + 0.2);
+            let apart = Look::apart(p.look, s.look).unwrap_or(0.0);
+            // (Someone else can come up where they were a moment ago.)
+            let someone_else = apart > 0.5 && t - p.last_seen > 2 * DETECT_EVERY + DETECT_EVERY / 2;
+            (d < 1.5 && !someone_else).then_some(d + apart)
+        };
+        let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
+        for (i, p) in self.people.iter().enumerate().filter(|(_, p)| p.here(t)) {
+            pairs.extend(seen.iter().enumerate().filter_map(|(k, s)| Some((cost(p, s)?, i, k))));
+        }
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut whose: Vec<Option<usize>> = vec![None; seen.len()];
+        for &(_, i, k) in &pairs {
+            if whose[k].is_none() && !whose.contains(&Some(i)) {
+                whose[k] = Some(i);
+            }
+        }
+        // Two who'd fit better the other way round.
+        for a in 0..seen.len() {
+            for b in a + 1..seen.len() {
+                let (Some(i), Some(j)) = (whose[a], whose[b]) else { continue };
+                let sum = |x: Option<f32>, y: Option<f32>| Some(x? + y?);
+                let (now, other) = (sum(cost(&self.people[i], &seen[a]), cost(&self.people[j], &seen[b])), sum(cost(&self.people[i], &seen[b]), cost(&self.people[j], &seen[a])));
+                if other.is_some_and(|o| now.is_some_and(|n| o < n)) {
+                    whose.swap(a, b);
                 }
             }
         }
-        self.tracks.retain(|tr| t - tr.last_seen <= FORGET_AFTER);
-        self.update_goal();
+        self.now.clear();
+        for (k, s) in seen.iter().enumerate() {
+            let i = match whose[k] {
+                Some(i) => i,
+                None => {
+                    let back = self.back_again(t, s, None, |i| whose.contains(&Some(i)));
+                    match back {
+                        Some(i) => {
+                            whose[k] = Some(i);
+                            self.people[i] = Person { head: s.head, speed: [0.0; 2], calm_since: t, guessed: self.has_a_double(i), ..self.people[i] };
+                            i
+                        }
+                        None => {
+                            let c = centre(s.head);
+                            self.people.push(Person { id: self.next_id, head: s.head, speed: [0.0; 2], seat: c, look: s.look, first_seen: t, last_seen: t, times: 0, calm_since: t, odd: 0, before: (s.head, t), guessed: false });
+                            self.next_id += 1;
+                            whose[k] = Some(self.people.len() - 1);
+                            self.people.len() - 1
+                        }
+                    }
+                }
+            };
+            self.now.push((self.people[i].id, s.look));
+            self.moved(i, t, s, seen);
+        }
+        self.handed_over(t);
+        self.think_again(t);
+        self.know_again(t);
+        let ours = self.subject.map_or([0; 2], |s| [s.id, s.given]);
+        // (Something seen for a blink wasn't a person.)
+        self.people.retain(|p| p.here(t) || ours.contains(&p.id) || (p.times >= 5 && t - p.last_seen <= REMEMBER));
+        while self.people.len() > 24 {
+            let oldest = (0..self.people.len()).filter(|&i| !ours.contains(&self.people[i].id)).min_by_key(|&i| self.people[i].last_seen).unwrap_or(0);
+            self.people.remove(oldest);
+        }
     }
 
-    /// Where the frame should go for the people followed now.
-    fn update_goal(&mut self) {
-        let target = match self.choose() {
-            Some(subjects) => self.shot_for(&subjects),
-            None => self.widest(),
+    /// Person `i` is at `s` now.
+    fn moved(&mut self, i: usize, t: Ns, s: &Seen, seen: &[Seen]) {
+        let mixed = self.subject.and_then(|s| s.mixup.map(|m| [s.id, m.other])).is_some_and(|m| m.contains(&self.people[i].id));
+        let p = &mut self.people[i];
+        if Look::apart(p.look, s.look).is_some_and(|a| a > 0.5) {
+            if p.odd == 0 {
+                p.before = (p.head, p.last_seen);
+            }
+            p.odd += 1;
+        } else {
+            p.odd = 0;
+        }
+        let was = p.at();
+        let dt = ((t - p.last_seen) as f32 / 1e9).max(0.0);
+        // Light smoothing of the detector's jitter.
+        for k in 0..4 {
+            p.head[k] += (s.head[k] - p.head[k]) * 0.6;
+        }
+        let c = p.at();
+        if dt > 0.0 && dt < 1.0 {
+            for k in 0..2 {
+                p.speed[k] += ((c[k] - was[k]) / dt - p.speed[k]) * 0.5;
+            }
+        }
+        if p.speed[0].hypot(p.speed[1]) > 0.7 * p.width() {
+            p.calm_since = t;
+        }
+        // Their seat: where they are when they aren't moving about.
+        if p.times < 10 {
+            p.seat = c;
+        } else if t - p.calm_since > NS_PER_SEC && !mixed && !p.guessed {
+            for k in 0..2 {
+                p.seat[k] += (c[k] - p.seat[k]) * (dt / 8.0).min(1.0);
+            }
+        }
+        // Their look, while nobody's in front of them.
+        let clear = seen.iter().filter(|o| heads_apart(centre(o.head), centre(s.head), s.head[2]) < 2.0).count() < 2;
+        if clear && !mixed {
+            match (&mut p.look, s.look) {
+                // (Suddenly quite different: someone else took their place,
+                // see `handed_over`, or the lights changed.)
+                (Some(_), Some(_)) if (1..30).contains(&p.odd) => {}
+                (l, Some(new)) if p.odd > 0 => *l = Some(new),
+                (Some(l), Some(new)) => l.learn(new),
+                (l, new) => *l = l.or(new),
+            }
+        }
+        p.last_seen = t;
+        p.times += 1;
+    }
+
+    /// Someone who left (or was lost for a moment) and is `s` now: where
+    /// they were or usually are, or looking just like them. None if nobody
+    /// is, or it could be more than one of them. (`not`: who they've been
+    /// taken for so far.)
+    fn back_again(&self, t: Ns, s: &Seen, not: Option<u32>, taken: impl Fn(usize) -> bool) -> Option<usize> {
+        let mixed = self.subject.and_then(|s| s.mixup.map(|m| [s.id, m.other]));
+        let mut fits: Vec<(f32, usize)> = Vec::new();
+        for (i, p) in self.people.iter().enumerate().filter(|(i, p)| !taken(*i) && p.last_seen < t) {
+            let w = p.width().max(s.head[2]);
+            let near = heads_apart(p.at(), centre(s.head), w).min(heads_apart(p.seat, centre(s.head), w));
+            let apart = Look::apart(p.look, s.look);
+            // Two heads that ran together: the look decides (see `mixed_up`).
+            let limit = if mixed.is_some_and(|m| m.contains(&p.id)) { 3.0 } else { 2.0 };
+            let same = match apart {
+                // (Far from there it takes a look nobody else has.)
+                Some(a) => (near < limit && a < 0.5) || (a < 0.25 && self.people.iter().all(|o| o.id == p.id || Some(o.id) == not || Look::apart(o.look, s.look).is_none_or(|b| b > a + 0.25))),
+                None => near < limit,
+            };
+            if same {
+                fits.push((near.min(4.0) * 0.25 + apart.unwrap_or(0.2) * 2.0, i));
+            }
+        }
+        fits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        match fits[..] {
+            [(_, i)] => Some(i),
+            [(a, i), (b, _), ..] if b - a > 0.2 => Some(i),
+            _ => None,
+        }
+    }
+
+    /// Someone who walked out just as someone else came in there, or went
+    /// behind them: the head went on, but it's no longer theirs. (Everyone
+    /// looks different when the lights change, so it takes somebody known
+    /// who looks like that, or the side of the picture, where people come
+    /// in.)
+    fn handed_over(&mut self, t: Ns) {
+        let mixed = self.subject.and_then(|s| s.mixup.map(|m| [s.id, m.other]));
+        for i in 0..self.people.len() {
+            let p = self.people[i];
+            if p.last_seen != t || p.odd < 3 || p.odd > 20 || mixed.is_some_and(|m| m.contains(&p.id)) {
+                continue;
+            }
+            let look = self.seen_look(&p);
+            let mine = Look::apart(p.look, look).unwrap_or(0.0);
+            let like = |o: &Person| Look::apart(o.look, look).filter(|a| o.id != p.id && o.last_seen < t && *a < 0.3 && *a < mine - 0.25);
+            let known = (0..self.people.len()).filter_map(|k| Some((like(&self.people[k])?, k))).min_by(|a, b| a.0.total_cmp(&b.0));
+            let (x, w) = (centre(p.before.0)[0], p.before.0[2]);
+            let id = match known {
+                Some((_, k)) => {
+                    let o = &mut self.people[k];
+                    *o = Person { id: o.id, seat: o.seat, look: o.look, first_seen: o.first_seen, times: o.times + p.odd, odd: 0, ..p };
+                    o.id
+                }
+                None if x < 1.5 * w || x > self.src.0 - 1.5 * w => {
+                    self.people.push(Person { id: self.next_id, seat: p.at(), look, first_seen: p.before.1 + 1, times: p.odd, odd: 0, ..p });
+                    self.next_id += 1;
+                    self.next_id - 1
+                }
+                None => continue,
+            };
+            for n in self.now.iter_mut().filter(|n| n.0 == p.id) {
+                n.0 = id;
+            }
+            let gone = &mut self.people[i];
+            (gone.head, gone.last_seen, gone.odd, gone.speed) = (p.before.0, p.before.1, 0, [0.0; 2]);
+        }
+    }
+
+    /// Someone who came in since another left may turn out to be them, once
+    /// they're back in their seat or seen better.
+    fn know_again(&mut self, t: Ns) {
+        let mut i = 0;
+        while i < self.people.len() {
+            let new = self.people[i];
+            if new.here(t) && new.times > 1 {
+                let s = Seen { head: new.head, look: new.look };
+                // (Not anyone who was there at the same time.)
+                let was = self.back_again(t, &s, Some(new.id), |k| k == i || self.people[k].last_seen >= new.first_seen);
+                if let Some(k) = was {
+                    let look = self.people[k].look.or(new.look);
+                    let guessed = self.has_a_double(k);
+                    let old = &mut self.people[k];
+                    *old = Person { id: old.id, seat: old.seat, look, first_seen: old.first_seen, times: old.times + new.times, guessed, ..new };
+                    let id = old.id;
+                    if let Some(s) = &mut self.subject {
+                        for i in [&mut s.id, &mut s.given].into_iter().chain(s.mixup.as_mut().map(|m| &mut m.other)) {
+                            if *i == new.id {
+                                *i = id;
+                            }
+                        }
+                    }
+                    for n in self.now.iter_mut().filter(|n| n.0 == new.id) {
+                        n.0 = id;
+                    }
+                    self.people.remove(i);
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+
+    /// Whether someone else there has been couldn't be told from person `i`
+    /// by their looks.
+    fn has_a_double(&self, i: usize) -> bool {
+        let p = &self.people[i];
+        p.look.is_none() || self.people.iter().any(|o| o.id != p.id && o.times >= 5 && Look::apart(o.look, p.look).is_none_or(|a| a < 0.35))
+    }
+
+    /// Those taken for someone by where they were: right if they sit down
+    /// where that person sits, wrong if it's where the other one does.
+    fn think_again(&mut self, t: Ns) {
+        for i in 0..self.people.len() {
+            let p = self.people[i];
+            if p.last_seen != t {
+                continue;
+            }
+            let from = |seat: [f32; 2]| heads_apart(p.at(), seat, p.width());
+            let own = from(p.seat);
+            // (Someone else can come in just as they go out.)
+            let side = p.at()[0].min(self.src.0 - p.at()[0]) < 1.5 * p.width();
+            if !p.guessed && p.times >= 10 && side && own > 2.0 && self.has_a_double(i) {
+                self.people[i].guessed = true;
+            } else if p.guessed && p.settled(t, NS_PER_SEC) {
+                let other = (0..self.people.len()).find(|&k| k != i && own > 1.5 && self.people[k].times >= 10 && from(self.people[k].seat) < 0.8);
+                match other {
+                    Some(k) => {
+                        let mut o = self.people[k];
+                        o.guessed = o.here(t);
+                        (self.people[i], self.people[k]) = (p.in_place_of(&o), Person { guessed: false, ..o.in_place_of(&p) });
+                    }
+                    None => self.people[i].guessed = own > 0.8 && !p.settled(t, 20 * NS_PER_SEC),
+                }
+            }
+        }
+    }
+
+    fn person(&self, id: u32) -> Option<&Person> {
+        self.people.iter().find(|p| p.id == id)
+    }
+
+    /// Who the setting means, of these.
+    fn meant<'a>(&self, of: impl Iterator<Item = &'a Person>) -> Option<&'a Person> {
+        let x = |p: &Person| p.at()[0];
+        let middle = self.src.0 / 2.0;
+        match self.cfg.follow {
+            FramingFollow::Left => of.min_by(|a, b| x(a).total_cmp(&x(b))),
+            FramingFollow::Right => of.max_by(|a, b| x(a).total_cmp(&x(b))),
+            FramingFollow::Middle => of.min_by(|a, b| (x(a) - middle).abs().total_cmp(&(x(b) - middle).abs())),
+            FramingFollow::Largest | FramingFollow::Everyone => of.max_by(|a, b| a.area().total_cmp(&b.area())),
+        }
+    }
+
+    /// Where the frame should go for the people there now.
+    fn update_goal(&mut self, t: Ns) {
+        let target = if self.cfg.follow == FramingFollow::Everyone {
+            self.named = true;
+            let all: Vec<[f32; 4]> = self.people.iter().filter(|p| p.here(t)).map(|p| p.head).collect();
+            Some(if all.is_empty() { self.widest() } else { self.shot_for(&all) })
+        } else {
+            self.follow_one(t)
         };
+        // (None: it stays where it is.)
+        let Some(target) = target else { return };
         let target = self.clamp(target);
         let keep = self.goal.is_some_and(|g| {
             let w = g.h * self.aspect;
@@ -160,50 +622,224 @@ impl Framer {
         }
     }
 
-    fn choose(&mut self) -> Option<Vec<Track>> {
-        if self.tracks.is_empty() {
-            self.chosen = None;
-            return None;
-        }
-        let one = |tr: &Track| Some(vec![*tr]);
-        let pick = match self.cfg.follow {
-            FramingFollow::Everyone => return Some(self.tracks.clone()),
-            FramingFollow::Left => self.tracks.iter().min_by(|a, b| a.cx().total_cmp(&b.cx())).copied(),
-            FramingFollow::Right => self.tracks.iter().max_by(|a, b| a.cx().total_cmp(&b.cx())).copied(),
-            FramingFollow::Middle => self.tracks.iter().min_by(|a, b| (a.cx() - self.src.0 / 2.0).abs().total_cmp(&(b.cx() - self.src.0 / 2.0).abs())).copied(),
-            FramingFollow::Largest => {
-                let biggest = self.tracks.iter().max_by(|a, b| a.area().total_cmp(&b.area())).copied();
-                // Stay with the current person unless someone is clearly bigger.
-                let current = self.chosen.and_then(|(x, y)| {
-                    self.tracks
-                        .iter()
-                        .filter(|tr| ((tr.cx() - x).powi(2) + (tr.cy() - y).powi(2)).sqrt() < tr.head[2] * 1.5)
-                        .min_by(|a, b| ((a.cx() - x).abs() + (a.cy() - y).abs()).total_cmp(&((b.cx() - x).abs() + (b.cy() - y).abs())))
-                        .copied()
-                });
-                match (current, biggest) {
-                    (Some(c), Some(b)) if b.area() < c.area() * 1.3 => Some(c),
-                    (_, b) => b,
-                }
+    /// The shot of the one person it follows; None to hold still.
+    fn follow_one(&mut self, t: Ns) -> Option<Shot> {
+        let mut s = match self.subject {
+            Some(s) if self.person(s.id).is_some() => s,
+            _ => {
+                let here = self.people(t);
+                let Some(p) = self.meant(self.people.iter().filter(|p| p.here(t))) else {
+                    self.subject = None;
+                    self.named = false;
+                    return Some(self.widest());
+                };
+                Subject { id: p.id, given: p.id, alone: here < 2, sure: true, mixup: None, rival: None }
             }
         };
-        let pick = pick?;
-        self.chosen = Some((pick.cx(), pick.cy()));
-        one(&pick)
+        self.mixed_up(t, &mut s);
+        if s.mixup.is_none() {
+            self.choose_again(t, &mut s);
+        }
+        self.subject = Some(s);
+        let p = *self.person(s.id)?;
+        // Picked with nobody to compare them with: the person on the left
+        // is on the left.
+        let side = match self.cfg.follow {
+            FramingFollow::Left => p.at()[0] < self.src.0 / 2.0,
+            FramingFollow::Right => p.at()[0] > self.src.0 / 2.0,
+            _ => true,
+        };
+        // (Somebody who could be another is them once they sit down.)
+        let sure = s.sure && (!s.alone || side) && (!p.guessed || heads_apart(p.at(), p.seat, p.width()) < 1.5);
+        let gone = t - p.last_seen;
+        // Walked out at the side, rather than looking away in their seat.
+        let out = p.at()[0].min(self.src.0 - p.at()[0]) < 1.5 * p.width() && heads_apart(p.at(), p.seat, p.width()) > 1.5;
+        match s.mixup {
+            // Can't tell which of two it is: hold still, then show them all.
+            // (While they pass each other, both are in it.)
+            Some(m) => {
+                self.named = sure && t - m.since <= FORGET_AFTER;
+                (t - m.since > HOLD).then(|| self.widest())
+            }
+            None if p.here(t) => {
+                self.named = sure && !(out && gone > 3 * DETECT_EVERY);
+                Some(self.shot_for(&[p.head]))
+            }
+            None if gone <= HOLD && !out => {
+                // Someone else where they were isn't them.
+                let theirs = self.people.iter().any(|o| o.id != p.id && o.here(t) && heads_apart(o.at(), p.at(), p.width()) < 2.0);
+                self.named = sure && !theirs;
+                None
+            }
+            None => {
+                self.named = false;
+                Some(self.widest())
+            }
+        }
+    }
+
+    /// Two heads that come together and part again may have changed places.
+    /// Settled by what they looked like before, or else by who's back in
+    /// their own seat; until then it's a mix-up.
+    fn mixed_up(&mut self, t: Ns, s: &mut Subject) {
+        let Some(me) = self.person(s.id).copied() else { return };
+        let Some(m) = s.mixup else {
+            let close = |o: &&Person| {
+                let d = heads_apart(o.at(), me.at(), me.width().max(o.width()));
+                // (One of them hidden just as they met counts too.)
+                let hidden = me.last_seen.max(o.last_seen) - me.last_seen.min(o.last_seen) > 2 * DETECT_EVERY;
+                // (Fast enough, they've passed between two pictures.)
+                let step = (o.speed[0] - me.speed[0]).hypot(o.speed[1] - me.speed[1]) * 0.15 / me.width().max(1.0);
+                o.id != me.id && o.here(t) && me.here(t) && (d < 1.0 + step.min(1.5) || (hidden && d < 1.6))
+            };
+            if let Some(o) = self.people.iter().find(close) {
+                s.mixup = Some(Mixup { other: o.id, since: t, looks: [me.look, o.look] });
+            }
+            return;
+        };
+        let Some(other) = self.person(m.other).copied() else {
+            s.mixup = None;
+            return;
+        };
+        let [mine, theirs] = m.looks;
+        let differ = Look::apart(mine, theirs).is_some_and(|d| d > 0.35);
+        let (me_now, other_now) = (me.last_seen == t, other.last_seen == t);
+        // How well each fits where it is: how it looks, or (dressed alike)
+        // how near its seat it is.
+        let now = |p: &Person| self.seen_look(p);
+        let sum = |a: Option<f32>, b: Option<f32>| Some(a? + b?);
+        let far = |p: &Person, seat: [f32; 2]| heads_apart(p.at(), seat, p.width()).min(6.0);
+        let mut by_look = true;
+        let swap = if me_now && other_now {
+            if heads_apart(me.at(), other.at(), me.width().max(other.width())) < 1.8 {
+                return;
+            }
+            let as_is = sum(Look::apart(mine, now(&me)), Look::apart(theirs, now(&other)));
+            let swapped = sum(Look::apart(mine, now(&other)), Look::apart(theirs, now(&me)));
+            match (as_is, swapped) {
+                (Some(a), Some(b)) if differ && (a - b).abs() > 0.2 => b < a,
+                _ => {
+                    let (a, b) = (far(&me, me.seat) + far(&other, other.seat), far(&other, me.seat) + far(&me, other.seat));
+                    let back = if b < a { far(&other, me.seat) } else { far(&me, me.seat) };
+                    if (a - b).abs() < 1.5 || back > 0.8 {
+                        return;
+                    }
+                    by_look = false;
+                    b < a
+                }
+            }
+        } else if me_now != other_now && !(me.here(t) && other.here(t)) {
+            // Only one of them is left.
+            let (left, this_is_me) = if me_now { (&me, true) } else { (&other, false) };
+            let looks_mine = match (Look::apart(mine, now(left)), Look::apart(theirs, now(left))) {
+                (Some(a), Some(b)) if differ && (a - b).abs() > 0.15 => a < b,
+                _ => {
+                    let (a, b) = (far(left, me.seat), far(left, other.seat));
+                    if (a - b).abs() < 1.5 || a.min(b) > 0.8 {
+                        return;
+                    }
+                    by_look = false;
+                    a < b
+                }
+            };
+            looks_mine != this_is_me
+        } else {
+            // (Both gone: known again, or not, when they're back.)
+            if !me.here(t) && !other.here(t) {
+                s.mixup = None;
+            }
+            return;
+        };
+        let (Some(i), Some(j)) = (self.people.iter().position(|p| p.id == me.id), self.people.iter().position(|p| p.id == other.id)) else { return };
+        if swap {
+            (self.people[i], self.people[j]) = (me.in_place_of(&other), other.in_place_of(&me));
+        }
+        for i in [i, j] {
+            self.people[i].guessed |= !by_look;
+        }
+        s.mixup = None;
+    }
+
+    /// What someone looks like in the newest picture.
+    fn seen_look(&self, p: &Person) -> Option<Look> {
+        self.now.iter().find(|n| n.0 == p.id).and_then(|n| n.1)
+    }
+
+    /// Whether it's of someone else from now on.
+    fn choose_again(&self, t: Ns, s: &mut Subject) {
+        let Some(me) = self.person(s.id) else { return };
+        let largest = self.cfg.follow == FramingFollow::Largest;
+        if let Some(back) = self.person(s.given).filter(|p| !s.sure && p.id != s.id && p.settled(t, NS_PER_SEC)) {
+            *s = Subject { id: back.id, given: back.id, alone: false, sure: true, mixup: None, rival: None };
+            return;
+        }
+        if me.here(t) {
+            // Somebody else is the one the setting means, and has been for a
+            // while: people have found their seats. Once it has been on air
+            // it stays with its person.
+            let calm: Vec<&Person> = self.people.iter().filter(|p| p.id == s.id || p.settled(t, NS_PER_SEC)).collect();
+            let wrong_side = s.alone && !self.on_side(me);
+            if s.alone && calm.len() > 1 && !wrong_side && self.keep {
+                s.alone = false;
+            }
+            let better = self.meant(calm.iter().copied()).filter(|b| b.id != s.id && (!largest || b.area() > me.area() * 1.3));
+            let Some(b) = better.filter(|_| !self.keep || wrong_side) else {
+                if calm.len() > 1 {
+                    s.alone = false;
+                }
+                s.rival = None;
+                return;
+            };
+            let since = match s.rival {
+                Some((id, since)) if id == b.id => since,
+                _ => {
+                    s.rival = Some((b.id, t));
+                    t
+                }
+            };
+            let wait = if s.alone { 0 } else if largest { 2 * NS_PER_SEC } else { 5 * NS_PER_SEC };
+            if t - since >= wait {
+                *s = Subject { id: b.id, given: b.id, alone: false, sure: true, mixup: None, rival: None };
+            }
+            return;
+        }
+        s.rival = None;
+        // Gone. Someone who came in since, sat down where the setting means,
+        // takes over; anyone who was there with them is someone else.
+        let gone = t - me.last_seen;
+        let Some(b) = self.meant(self.people.iter().filter(|p| p.here(t))).filter(|b| b.settled(t, 2 * NS_PER_SEC)) else { return };
+        let new = b.first_seen > me.last_seen;
+        let several = self.people(t) > 1;
+        let take = gone > HOLD && (new || (largest && gone > 2 * HOLD) || (!self.keep && several && gone > 10 * NS_PER_SEC));
+        if take {
+            // Clearly other clothes: perhaps someone else in their seat.
+            let sure = b.id == s.given || (new && Look::apart(me.look, b.look).is_none_or(|d| d < 0.5)) || !self.keep;
+            let given = if sure { b.id } else { s.given };
+            *s = Subject { id: b.id, given, alone: !several, sure, mixup: None, rival: None };
+        }
+    }
+
+    /// Whether someone is on the side of the picture the setting means.
+    fn on_side(&self, p: &Person) -> bool {
+        match self.cfg.follow {
+            FramingFollow::Left => p.at()[0] < self.src.0 / 2.0,
+            FramingFollow::Right => p.at()[0] > self.src.0 / 2.0,
+            _ => true,
+        }
     }
 
     /// A shot of these heads at the configured size.
-    fn shot_for(&self, heads: &[Track]) -> Shot {
-        let fh = heads.iter().map(|t| t.head[3]).sum::<f32>() / heads.len() as f32;
+    fn shot_for(&self, heads: &[[f32; 4]]) -> Shot {
+        let fh = heads.iter().map(|t| t[3]).sum::<f32>() / heads.len() as f32;
         let (size, headroom) = match self.cfg.shot {
             FramingShot::CloseUp => (3.2, 0.55),
             FramingShot::Medium => (5.0, 0.7),
             FramingShot::Wide => (8.0, 1.0),
         };
-        let x0 = heads.iter().map(|t| t.head[0]).fold(f32::MAX, f32::min);
-        let x1 = heads.iter().map(|t| t.head[0] + t.head[2]).fold(f32::MIN, f32::max);
-        let y0 = heads.iter().map(|t| t.head[1]).fold(f32::MAX, f32::min);
-        let y1 = heads.iter().map(|t| t.head[1] + t.head[3]).fold(f32::MIN, f32::max);
+        let x0 = heads.iter().map(|t| t[0]).fold(f32::MAX, f32::min);
+        let x1 = heads.iter().map(|t| t[0] + t[2]).fold(f32::MIN, f32::max);
+        let y0 = heads.iter().map(|t| t[1]).fold(f32::MAX, f32::min);
+        let y1 = heads.iter().map(|t| t[1] + t[3]).fold(f32::MIN, f32::max);
         let mut h = size * fh;
         // Everyone in, with a head's width of room at each side…
         let need_w = (x1 - x0) + 2.0 * fh;
@@ -296,6 +932,12 @@ pub struct FramingShared {
     pub people: AtomicU64,
     /// Why people aren't being looked for, if they aren't.
     pub problem: Mutex<Option<String>>,
+    /// It has been on air in this show: it stays with its person.
+    pub keep: AtomicBool,
+    /// Asked to choose afresh who it follows, and told that its person's
+    /// name changed: how many times.
+    pub picks: AtomicU64,
+    pub renames: AtomicU64,
 }
 
 impl FramingShared {
@@ -310,6 +952,7 @@ pub(super) static WATCHER_IDS: AtomicU64 = AtomicU64::new(1 << 48);
 struct Framed {
     stop: Arc<AtomicBool>,
     parent: Arc<SourceSlot>,
+    slot: Arc<SourceSlot>,
     watcher: u64,
     thread: Option<JoinHandle<()>>,
 }
@@ -321,6 +964,7 @@ impl Drop for Framed {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        self.slot.named.store(true, Ordering::Relaxed);
     }
 }
 
@@ -345,7 +989,7 @@ pub fn start(cfg: &SourceConfig, parent_name: &str, parent: Arc<SourceSlot>, slo
         }
     };
     let (det_tx, det_rx) = bounded::<VideoFrame>(1);
-    let (found_tx, found_rx) = bounded::<(Ns, Vec<Detection>)>(4);
+    let (found_tx, found_rx) = bounded::<(Ns, Vec<Seen>)>(4);
     if let Some(mut detector) = detector {
         let sh = shared.clone();
         std::thread::Builder::new().name(format!("find people {}", slot.index)).spawn(move || {
@@ -357,7 +1001,8 @@ pub fn start(cfg: &SourceConfig, parent_name: &str, parent: Arc<SourceSlot>, slo
                             failed = false;
                             *sh.problem.lock_ok() = None;
                         }
-                        let _ = found_tx.try_send((frame.pts, found));
+                        let seen = heads(&found, (frame.width as f32, frame.height as f32)).into_iter().map(|head| Seen { head, look: Look::of(&frame, head) }).collect();
+                        let _ = found_tx.try_send((frame.pts, seen));
                     }
                     Err(e) => {
                         failed = true;
@@ -368,8 +1013,11 @@ pub fn start(cfg: &SourceConfig, parent_name: &str, parent: Arc<SourceSlot>, slo
         })?;
     }
 
-    let s2 = stop.clone();
+    let (s2, ours) = (stop.clone(), slot.clone());
     let initial = shared.cfg.lock_ok().clone();
+    let count = |a: &AtomicU64| a.load(Ordering::Relaxed);
+    let mut asked = (count(&shared.picks), count(&shared.renames));
+    slot.named.store(initial.follow == FramingFollow::Everyone, Ordering::Relaxed);
     let problem = shared.problem.lock_ok().clone();
     let thread = std::thread::Builder::new().name(format!("auto-frame {}", slot.index)).spawn(move || {
         let mut framer: Option<Framer> = None;
@@ -397,9 +1045,18 @@ pub fn start(cfg: &SourceConfig, parent_name: &str, parent: Arc<SourceSlot>, slo
             if last_detect.is_none_or(|l| frame.pts - l >= DETECT_EVERY) && det_tx.try_send(frame.clone()).is_ok() {
                 last_detect = Some(frame.pts);
             }
-            while let Ok((t, found)) = found_rx.try_recv() {
-                fr.observe(t, &found);
-                shared.people.store(fr.people() as u64, Ordering::Relaxed);
+            fr.set_keep(shared.keep.load(Ordering::Relaxed));
+            let now = (count(&shared.picks), count(&shared.renames));
+            if now.0 != asked.0 {
+                fr.pick_again();
+            } else if now.1 != asked.1 {
+                fr.named_again(frame.pts);
+            }
+            asked = now;
+            while let Ok((t, seen)) = found_rx.try_recv() {
+                fr.see(t, &seen);
+                shared.people.store(fr.people(t) as u64, Ordering::Relaxed);
+                slot.named.store(fr.named(), Ordering::Relaxed);
             }
             let rect = fr.advance(frame.pts);
             slot.push(frame.crop_scaled(rect, w, h));
@@ -409,7 +1066,7 @@ pub fn start(cfg: &SourceConfig, parent_name: &str, parent: Arc<SourceSlot>, slo
         Some(p) => format!("whole picture of {parent_name} ({p})"),
         None => format!("close-up following people in {parent_name}"),
     };
-    Ok((Box::new(Framed { stop, parent, watcher, thread: Some(thread) }), what))
+    Ok((Box::new(Framed { stop, parent, slot: ours, watcher, thread: Some(thread) }), what))
 }
 
 #[cfg(test)]
@@ -504,6 +1161,240 @@ mod tests {
         // Nobody there for a while: back to the whole picture.
         let r = run(&mut f, 7 * S, 4.0, &[]);
         assert!((r[3] - 2160.0).abs() < 2.0 && r[0].abs() < 2.0, "wide: {r:?}");
+    }
+
+    /// A made-up scene for the tests of who's who: people walk about by a
+    /// script, and are found 10 times a second (or not, when hidden).
+    struct Stage {
+        f: Framer,
+        t: Ns,
+        /// The widest jump of the shot from one picture to the next, in
+        /// parts of the picture's width.
+        jump: f32,
+        last: Option<[f32; 4]>,
+    }
+
+    const RED: [f32; 2] = [100.0, 190.0];
+    const BLUE: [f32; 2] = [180.0, 100.0];
+
+    /// Someone's clothes: a colour and how bright (0..8).
+    fn clothes(colour: [f32; 2], bright: usize) -> Look {
+        let mut light = [0.02; 8];
+        light[bright] = 0.86;
+        Look { clothes: true, light, colour }
+    }
+
+    impl Stage {
+        fn new(follow: FramingFollow) -> Stage {
+            Stage { f: Framer::new(cfg(follow, FramingShot::CloseUp), (3840, 2160), (1920, 1080)), t: 0, jump: 0.0, last: None }
+        }
+
+        /// Run for `secs`; `at(s)` gives everyone's head centre across the
+        /// picture (0..1) and look, after `s` seconds of it. Returns where
+        /// the shot is (centre across, 0..1) and how much of the height it shows.
+        fn run(&mut self, secs: f32, at: impl Fn(f32) -> Vec<(f32, Option<Look>)>) -> (f32, f32) {
+            let from = self.t;
+            let mut r = [0.0; 4];
+            for k in 0..(secs * 30.0) as i64 {
+                self.t = from + k * S / 30;
+                let s = k as f32 / 30.0;
+                if k % 3 == 0 {
+                    // (A detector's jitter: a few pixels.)
+                    let j = |i: usize| (((k * 7 + i as i64 * 13) % 9) - 4) as f32;
+                    let seen: Vec<Seen> = at(s).into_iter().enumerate().map(|(i, (x, look))| Seen { head: [x * 3840.0 - 100.0 + j(i), 700.0 + j(i + 3), 200.0, 260.0], look }).collect();
+                    self.f.see(self.t, &seen);
+                }
+                r = self.f.advance(self.t);
+                if let Some(l) = self.last {
+                    self.jump = self.jump.max((r[0] + r[2] / 2.0 - l[0] - l[2] / 2.0).abs() / 3840.0);
+                }
+                self.last = Some(r);
+            }
+            self.t = from + (secs * 30.0) as i64 * S / 30;
+            ((r[0] + r[2] / 2.0) / 3840.0, r[3] / 2160.0)
+        }
+    }
+
+    fn walk(from: f32, to: f32, secs: f32, s: f32) -> f32 {
+        from + (to - from) * (s / secs).clamp(0.0, 1.0)
+    }
+
+    /// The owner's set-up: one camera on two people, a close-up of each. The
+    /// one on the left leaves: their close-up holds, then widens, and never
+    /// goes to the other one (audit B6). Both when dressed alike and not.
+    #[test]
+    fn a_close_up_never_moves_to_the_other_person() {
+        let (red, blue) = (clothes(RED, 2), clothes(BLUE, 5));
+        for (maya, ben) in [(Some(red), Some(blue)), (Some(red), Some(red)), (None, None)] {
+            for on_air in [false, true] {
+                let (mut left, mut right) = (Stage::new(FramingFollow::Left), Stage::new(FramingFollow::Right));
+                let both = |_: f32| vec![(0.3, maya), (0.7, ben)];
+                assert!((left.run(3.0, both).0 - 0.3).abs() < 0.02);
+                assert!((right.run(3.0, both).0 - 0.7).abs() < 0.02);
+                assert!(left.f.named() && right.f.named());
+                left.f.set_keep(on_air);
+                right.f.set_keep(on_air);
+                // Maya turns away for two seconds: the shot stays on her.
+                let ben_only = |_: f32| vec![(0.7, ben)];
+                left.jump = 0.0;
+                let (x, _) = left.run(2.0, ben_only);
+                assert!((x - 0.3).abs() < 0.02 && left.jump < 0.001 && left.f.named(), "holds still: {x}");
+                // She's really gone: the whole picture, with no name on it.
+                let (x, h) = left.run(20.0, ben_only);
+                assert!((x - 0.5).abs() < 0.02 && h > 0.98, "widens: {x} {h}");
+                assert!(!left.f.named(), "nobody's named");
+                let (x, _) = right.run(22.0, ben_only);
+                assert!((x - 0.7).abs() < 0.02 && right.f.named(), "his is as it was");
+                // Back in her seat: her close-up again.
+                let (x, h) = left.run(4.0, both);
+                assert!((x - 0.3).abs() < 0.02 && h < 0.6 && left.f.named(), "{x} {h}");
+            }
+        }
+    }
+
+    /// Two people walk past each other and swap seats: each close-up goes
+    /// with its own person once it's been on air.
+    #[test]
+    fn a_close_up_goes_with_its_person_when_two_cross() {
+        let (maya, ben) = (Some(clothes(RED, 2)), Some(clothes(BLUE, 5)));
+        for hidden in [0.0, 0.4] {
+            let mut s = Stage::new(FramingFollow::Left);
+            s.run(3.0, |_| vec![(0.3, maya), (0.7, ben)]);
+            s.f.set_keep(true);
+            let (x, _) = s.run(8.0, |t| {
+                let (m, b) = (walk(0.3, 0.7, 3.0, t), walk(0.7, 0.3, 3.0, t));
+                // Maya passes behind Ben: for a while only he is found.
+                if (t - 1.5).abs() < hidden { vec![(b, ben)] } else { vec![(b, ben), (m, maya)] }
+            });
+            assert!((x - 0.7).abs() < 0.03, "with Maya, on the right now: {x} (hidden {hidden})");
+            assert!(s.f.named());
+            assert!(s.jump < 0.05, "glides: {}", s.jump);
+        }
+    }
+
+    /// Dressed alike, they can't be told apart after they've been behind
+    /// each other: the shot doesn't guess, and nobody is named, until
+    /// they're back in their seats.
+    #[test]
+    fn two_who_look_alike_arent_guessed_at() {
+        let same = Some(clothes(RED, 2));
+        let mut s = Stage::new(FramingFollow::Left);
+        s.run(3.0, |_| vec![(0.3, same), (0.7, same)]);
+        s.f.set_keep(true);
+        // They meet in the middle, one behind the other, and part a little.
+        s.run(4.0, |t| {
+            let (m, b) = (walk(0.3, 0.5, 1.5, t), walk(0.7, 0.51, 1.5, t));
+            if t > 1.6 && t < 3.0 { vec![(b, same)] } else { vec![(m, same), (b, same)] }
+        });
+        s.run(4.0, |_| vec![(0.45, same), (0.56, same)]);
+        assert!(!s.f.named(), "nobody's named while it can't tell");
+        // Back to their seats.
+        let (x, _) = s.run(6.0, |t| vec![(walk(0.45, 0.3, 1.5, t), same), (walk(0.56, 0.7, 1.5, t), same)]);
+        assert!((x - 0.3).abs() < 0.04 && s.f.named(), "{x}");
+    }
+
+    /// Maya walks out just as Ben comes in at the same side of the picture.
+    #[test]
+    fn someone_coming_in_as_another_goes_out_isnt_them() {
+        for (maya, ben) in [(clothes(RED, 2), clothes(BLUE, 5)), (clothes(RED, 2), clothes(RED, 2))] {
+            let (maya, ben) = (Some(maya), Some(ben));
+            let mut s = Stage::new(FramingFollow::Left);
+            s.run(3.0, |_| vec![(0.3, maya), (0.7, ben)]);
+            s.f.set_keep(true);
+            s.run(3.0, |t| vec![(0.3, maya), (walk(0.7, 1.1, 1.5, t), ben)].into_iter().filter(|p| p.0 < 1.0).collect());
+            s.run(2.0, |t| vec![(walk(0.3, 1.0, 2.0, t), maya)]);
+            s.run(0.6, |_| vec![]);
+            assert!(!s.f.named(), "she's gone: no name on an empty shot");
+            s.run(1.5, |t| vec![(walk(1.0, 0.7, 1.5, t), ben)]);
+            s.run(3.0, |_| vec![(0.7, ben)]);
+            assert!(!s.f.named(), "Ben isn't given Maya's name");
+            let (x, _) = s.run(6.0, |t| vec![(walk(1.0, 0.3, 2.0, t), maya), (0.7, ben)]);
+            assert!((x - 0.3).abs() < 0.04 && s.f.named(), "Maya's back: {x}");
+        }
+    }
+
+    /// Someone leans across, or walks past behind: the shot stays.
+    #[test]
+    fn someone_passing_by_doesnt_take_the_shot() {
+        let (maya, ben, zoe) = (Some(clothes(RED, 2)), Some(clothes(BLUE, 5)), Some(clothes([128.0, 128.0], 6)));
+        for follow in [FramingFollow::Left, FramingFollow::Largest] {
+            for on_air in [false, true] {
+                let mut s = Stage::new(follow);
+                s.run(3.0, |_| vec![(0.3, maya)]);
+                s.f.set_keep(on_air);
+                s.jump = 0.0;
+                let (x, _) = s.run(6.0, |t| {
+                    let z = walk(-0.02, 1.1, 5.0, t);
+                    // In front of Maya for a moment.
+                    if (z - 0.3).abs() < 0.03 { vec![(z, zoe)] } else if z < 1.0 { vec![(0.3, maya), (z, zoe)] } else { vec![(0.3, maya)] }
+                });
+                assert!((x - 0.3).abs() < 0.02 && s.jump < 0.01, "{follow:?}: {x}, {}", s.jump);
+                assert!(s.f.named());
+                let (x, _) = s.run(4.0, |t| vec![(0.3, maya), (walk(0.7, 0.42, 1.0, t), ben)]);
+                assert!((x - 0.3).abs() < 0.02, "Ben leans in: {x}");
+            }
+        }
+    }
+
+    /// Before the show people are still finding their seats: the person on
+    /// the left is whoever ends up there. On air it stays with its person.
+    #[test]
+    fn seats_count_until_its_been_on_air() {
+        let (maya, ben) = (Some(clothes(RED, 2)), Some(clothes(BLUE, 5)));
+        for on_air in [false, true] {
+            let mut s = Stage::new(FramingFollow::Left);
+            // Ben's there first, on the right: followed (nobody else is), not named.
+            let (x, _) = s.run(3.0, |_| vec![(0.7, ben)]);
+            assert!((x - 0.7).abs() < 0.02 && !s.f.named(), "{x}");
+            let (x, _) = s.run(5.0, |_| vec![(0.7, ben), (0.3, maya)]);
+            assert!((x - 0.3).abs() < 0.02 && s.f.named(), "Maya's on the left: {x}");
+            // They swap, well apart (in view all the time).
+            s.f.set_keep(on_air);
+            s.run(3.0, |t| vec![(walk(0.7, 0.45, 1.0, t).min(0.7), ben), (0.3, maya)]);
+            s.run(4.0, |t| vec![(walk(0.45, 0.1, 3.0, t), ben), (walk(0.3, 0.8, 3.0, t), maya)]);
+            let (x, _) = s.run(9.0, |_| vec![(0.1, ben), (0.8, maya)]);
+            let at = if on_air { 0.8 } else { 0.17 };
+            assert!((x - at).abs() < 0.03, "on air {on_air}: {x}");
+        }
+    }
+
+    /// Someone new sits down where the person was: followed, but not under
+    /// the old name unless they look like the same person. A new name says
+    /// who it is.
+    #[test]
+    fn a_new_person_in_the_seat_isnt_given_the_old_name() {
+        let (maya, ben, zoe) = (Some(clothes(RED, 2)), Some(clothes(BLUE, 5)), Some(clothes([128.0, 128.0], 7)));
+        let mut s = Stage::new(FramingFollow::Left);
+        s.run(3.0, |_| vec![(0.3, maya), (0.7, ben)]);
+        s.f.set_keep(true);
+        s.run(10.0, |_| vec![(0.7, ben)]);
+        let (x, _) = s.run(8.0, |t| vec![(walk(0.0, 0.3, 1.5, t), zoe), (0.7, ben)]);
+        assert!((x - 0.3).abs() < 0.02, "Zoe's followed: {x}");
+        assert!(!s.f.named(), "but she isn't Maya");
+        s.f.named_again(s.t);
+        s.run(1.0, |_| vec![(0.3, zoe), (0.7, ben)]);
+        assert!(s.f.named(), "once she's been named");
+        // Maya comes back, on the far side: the close-up is Zoe's now.
+        let (x, _) = s.run(6.0, |_| vec![(0.3, zoe), (0.7, ben), (0.9, maya)]);
+        assert!((x - 0.3).abs() < 0.02 && s.f.named());
+    }
+
+    /// Looks are measured from the picture: the same person a moment later
+    /// is alike, the two test people aren't.
+    #[test]
+    fn people_look_like_themselves() {
+        use crate::media::testsrc::{people_at, TestPattern};
+        let look = |secs: f64, who: usize| {
+            let mut tp = TestPattern::new("people", 1280, 720);
+            let img = tp.render((secs * 1e9) as Ns, 30);
+            let frame = VideoFrame::new_nv12(1280, 720, 0, img.y, img.uv, 0);
+            let (cx, cy, r) = people_at(secs, 1280, 720)[who];
+            Look::of(&frame, [(cx - r) as f32, (cy - r * 1.2) as f32, r as f32 * 2.0, r as f32 * 2.4])
+        };
+        let (a, b, c) = (look(1.0, 0), look(3.5, 0), look(1.0, 1));
+        assert!(Look::apart(a, b).unwrap() < 0.2, "{a:?} {b:?}");
+        assert!(Look::apart(a, c).unwrap() > 0.5, "{a:?} {c:?}");
+        assert!(Look::apart(a, None).is_none());
     }
 
     #[test]

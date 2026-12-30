@@ -102,6 +102,11 @@ impl From<&SourceLook> for LookGpu {
     }
 }
 
+/// How much smaller than the picture a frame is before it has its whole
+/// style (corners, border, shadow): it fades in as a frame shrinks from full
+/// screen, and every layout's frames are past it, however tall they are.
+const STYLE_FROM: f32 = 0.015;
+
 /// Frame style in canvas pixels.
 #[derive(Clone, Copy, Default)]
 struct StyleGpu {
@@ -112,8 +117,9 @@ struct StyleGpu {
 }
 
 impl StyleGpu {
-    fn from(s: &FrameStyle) -> Self {
-        StyleGpu { radius: s.corner_radius.max(0.0), border: s.border_width.max(0.0), border_rgb: rgb01(&s.border_color, 0xffffff), shadow: s.shadow.clamp(0.0, 1.0) }
+    fn from(s: &FrameStyle, canvas: (u32, u32)) -> Self {
+        let k = if s.for_1080 { FrameStyle::scale(canvas) } else { 1.0 };
+        StyleGpu { radius: s.corner_radius.max(0.0) * k, border: s.border_width.max(0.0) * k, border_rgb: rgb01(&s.border_color, 0xffffff), shadow: s.shadow.clamp(0.0, 1.0) }
     }
 }
 
@@ -135,12 +141,19 @@ struct BgGpu {
     aspect: f32,
 }
 
-/// A picture for behind a source's people (at most 1920 wide).
+/// The size a picture for behind a source's people is kept at: at most 1920
+/// wide, and no taller than a graphics card can take.
+fn bg_size((w, h): (u32, u32)) -> (u32, u32) {
+    let (w, h) = if w > 1920 { (1920, (h as u64 * 1920 / w as u64).max(1) as u32) } else { (w, h) };
+    super::graphics::fit_within((w, h), 4096)
+}
+
+/// A picture for behind a source's people.
 fn load_bg(device: &wgpu::Device, queue: &wgpu::Queue, path: &std::path::Path) -> Result<BgGpu> {
     let mut img = image::open(path).with_context(|| format!("can't open {}", path.display()))?.to_rgba8();
-    if img.width() > 1920 {
-        let h = (img.height() as u64 * 1920 / img.width() as u64).max(1) as u32;
-        img = image::imageops::resize(&img, 1920, h, image::imageops::FilterType::Triangle);
+    let (w, h) = bg_size(img.dimensions());
+    if (w, h) != img.dimensions() {
+        img = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
     }
     let tex = device.create_texture_with_data(
         queue,
@@ -1140,7 +1153,7 @@ impl Compositor {
     /// here (`take_loaded`), the source keeps the one it had.
     pub fn set_looks(&mut self, looks: &[SourceLook], style: &FrameStyle) {
         self.looks = looks.iter().map(LookGpu::from).collect();
-        self.style = StyleGpu::from(style);
+        self.style = StyleGpu::from(style, (self.canvas.width, self.canvas.height));
         self.look_files = looks.iter().map(look_files).collect();
         let used = |k: &LookKey| self.look_files.iter().flatten().flatten().any(|u| u == k);
         self.loader.failed.retain(used);
@@ -1304,7 +1317,7 @@ impl Compositor {
         let px = [st.x as f32 * k, st.y as f32 * k, (st.x + st.w) as f32 * k, (st.y + st.h) as f32 * k];
         // Style fades in as a frame shrinks from full screen.
         let gap = 1.0 - (st.w as f32 / cw).max(st.h as f32 / ch);
-        let amount = (gap / 0.05).clamp(0.0, 1.0);
+        let amount = (gap / STYLE_FROM).clamp(0.0, 1.0);
         let s = self.style;
         let shadow_off = [0.004 * cw * k, 0.006 * cw * k];
         let blur = 0.012 * cw * k;
@@ -1354,7 +1367,12 @@ impl Compositor {
         // program's sizes, scaled to this picture's width).
         let k = tw / self.canvas.width as f32;
         let gap = 1.0 - f.rect[2].max(f.rect[3]);
-        let amount = if f.rect[2] >= 0.999 || f.rect[3] >= 0.999 { 0.0 } else { (gap / 0.05).clamp(0.0, 1.0) };
+        let amount = if f.rect[2] >= 0.999 || f.rect[3] >= 0.999 { 0.0 } else { (gap / STYLE_FROM).clamp(0.0, 1.0) };
+        // No round corners where frames sit edge to edge with each other and
+        // the picture's side: what's behind would show between them.
+        let [x, y, w, h] = f.rect;
+        let clear = x.min(y).min(1.0 - x - w).min(1.0 - y - h);
+        let rounded = (clear / STYLE_FROM).clamp(0.0, 1.0);
         let st = self.style;
         let cw = self.canvas.width as f32;
         let shadow_off = [0.004 * cw * k, 0.006 * cw * k];
@@ -1368,7 +1386,7 @@ impl Compositor {
             uv,
             params: layer_taps(f.alpha, (src.width, src.height), uv, px),
             px,
-            style: [st.radius * k, st.border * k, st.shadow, amount],
+            style: [st.radius * k * rounded, st.border * k, st.shadow, amount],
             style2: [shadow_off[0], shadow_off[1], blur, 0.0],
             border: [st.border_rgb[0], st.border_rgb[1], st.border_rgb[2], 0.0],
             color: look.color,
@@ -2344,7 +2362,7 @@ mod tests {
         };
         c.add_source(64, 36);
         c.upload(0, &solid(64, 36, (0.0, 0.0, 0.0), 1));
-        c.set_looks(&[SourceLook::default()], &FrameStyle { corner_radius: 16.0, border_width: 0.0, border_color: "#ffffff".into(), shadow: 0.0 });
+        c.set_looks(&[SourceLook::default()], &FrameStyle { corner_radius: 16.0, border_width: 0.0, border_color: "#ffffff".into(), shadow: 0.0, for_1080: false });
         let tile = PadState { x: 80, y: 45, w: 160, h: 90, alpha: 1.0, zorder: 2, crop: PadState::WHOLE };
         let r = c.render(&Layout::One(vec![tile]), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
         let brightest = r.program.unwrap().pixels.with_planes(|p| p.y.iter().copied().max().unwrap());
@@ -2499,6 +2517,81 @@ mod tests {
         let l = sw.layout();
         assert!(!matches!(l, Layout::Stinger { .. }));
         assert!(far(&playing, &draw(&mut c, &l)) <= 2, "from the stinger's picture");
+    }
+
+    /// The border is as thick in every layout, whatever its frames' shape,
+    /// and the same part of the picture in 4K as in 1080p.
+    #[test]
+    fn borders_are_the_same_in_every_layout() {
+        let _gpu = super::test_gpu_turn();
+        let names: Vec<String> = ["A", "B", "C", "D"].map(String::from).to_vec();
+        let mut scenes = crate::scene::presets(&names);
+        scenes.push(crate::scene::grid(4));
+        for (canvas, wide) in [((1280u32, 720u32), 6), ((1920, 1080), 9), ((3840, 2160), 18)] {
+            let settings = CompositorSettings { canvas, background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+            let mut c = match Compositor::new(&settings) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("skipping GPU test: {e:#}");
+                    return;
+                }
+            };
+            for i in 0..4 {
+                c.add_source(64, 36);
+                c.upload(i, &solid(64, 36, (0.0, 0.0, 0.0), 1));
+            }
+            c.set_looks(&vec![SourceLook::default(); 4], &FrameStyle { corner_radius: 0.0, border_width: 9.0, shadow: 0.0, ..Default::default() });
+            let mut seen = 0;
+            for scene in &scenes {
+                let states = crate::scene::compose(None, scene, 1.0, canvas, &[16.0 / 9.0; 4]);
+                let top = states.iter().filter(|s| s.alpha > 0.5).max_by_key(|s| s.zorder).copied().unwrap();
+                if top.w as u32 >= canvas.0 && top.h as u32 >= canvas.1 {
+                    continue;
+                }
+                let r = c.render(&Layout::One(states), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+                let (x, y) = ((top.x + top.w / 2) as usize, (top.y.max(0) + top.h / 2) as usize);
+                let thick = r.program.unwrap().pixels.with_planes(|p| (top.y.max(0) as usize..y).filter(|y| p.y[y * p.y_stride + x] > 125).count() as i32);
+                assert!((thick - wide).abs() <= 1, "{} at {canvas:?}: {thick} instead of {wide}", scene.name);
+                seen += 1;
+            }
+            assert!(seen >= 4, "{seen} layouts");
+        }
+    }
+
+    /// Four cameras fill the vertical picture edge to edge: nothing behind
+    /// them shows where they meet.
+    #[test]
+    fn vertical_tiles_meet_without_a_gap() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (1920, 1080), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        for i in 0..4 {
+            c.add_source(64, 36);
+            c.upload(i, &solid(64, 36, (1.0, 1.0, 1.0), 1));
+        }
+        c.set_looks(&vec![SourceLook::default(); 4], &FrameStyle { corner_radius: 40.0, border_width: 0.0, shadow: 0.0, ..Default::default() });
+        let (tw, th) = (540u32, 960u32);
+        c.set_tall(Some((tw, th)), false);
+        for n in 2..=4 {
+            c.set_tall_frames(vertical::frames(&crate::scene::grid(n), crate::config::VerticalMode::Auto, None, tw as f32 / th as f32, &vec![([0.5, 0.5], 1.0); 4], &[]));
+            let t = c.render(&Layout::One(Vec::new()), None, &[], 0, n as u64, &Wants { tall: true, ..Default::default() }).unwrap().tall.unwrap();
+            let darkest = t.pixels.with_planes(|p| (0..th as usize).flat_map(|y| &p.y[y * p.y_stride..][..tw as usize]).copied().min().unwrap());
+            assert!(darkest > 225, "{n} cameras: {darkest}");
+        }
+    }
+
+    #[test]
+    fn a_very_tall_background_fits_a_graphics_card() {
+        assert_eq!(bg_size((1000, 20_000)), (205, 4096));
+        assert_eq!(bg_size((4000, 3000)), (1920, 1440));
+        assert_eq!(bg_size((30_000, 2)), (1920, 1));
+        assert_eq!(bg_size((1920, 1080)), (1920, 1080));
     }
 
     /// Reading a LUT or a picture doesn't hold up the frames: the source
@@ -2750,7 +2843,7 @@ mod tests {
         let wants = Wants { tall: true, tall_preview: true, ..Default::default() };
         let tall = |c: &mut Compositor, scene: &crate::scene::Scene, focus: f32| {
             let framing = vec![([focus, 0.5], 1.0); 2];
-            c.set_tall_frames(vertical::frames(scene, VerticalMode::Auto, None, tw as f32 / th as f32, &framing));
+            c.set_tall_frames(vertical::frames(scene, VerticalMode::Auto, None, tw as f32 / th as f32, &framing, &[]));
             c.render(&Layout::One(Vec::new()), None, &[], 0, 1, &wants).unwrap()
         };
         // Side by side becomes a over b.
@@ -2971,7 +3064,7 @@ mod tests {
 
         // Rounded corners, border and shadow on a picture-in-picture.
         looks[0] = SourceLook::default();
-        let style = FrameStyle { corner_radius: 16.0, border_width: 4.0, border_color: "#ffffff".into(), shadow: 1.0 };
+        let style = FrameStyle { corner_radius: 16.0, border_width: 4.0, border_color: "#ffffff".into(), shadow: 1.0, for_1080: false };
         c.set_looks(&looks, &style);
         let r = c.render(&Layout::One(vec![full, pip]), None, &[], 0, 4, &wants).unwrap();
         let corner = rgb(&r, 161, 91);

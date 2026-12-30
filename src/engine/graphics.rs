@@ -371,8 +371,9 @@ impl Graphics {
     /// Settings changed: redraw graphics whose look changed; on/off states
     /// carry over by name (or to its new name). Titles that follow the program go on naming
     /// whoever is on air, without a showing by themselves for them (they
-    /// aren't new on air because a graphic was edited).
-    pub fn update(&self, cfgs: &[Graphic]) {
+    /// aren't new on air because a graphic was edited). Returns the ones
+    /// that were renamed: (old name, new name).
+    pub fn update(&self, cfgs: &[Graphic]) -> Vec<(String, String)> {
         // Logos are read from the disk before taking the lock every program
         // frame needs, and only the ones that changed.
         let had: Vec<Graphic> = self.items.lock_ok().iter().map(|i| i.cfg.clone()).collect();
@@ -394,7 +395,9 @@ impl Graphics {
             let prev = old.iter().position(|o| o.cfg.name == was.unwrap_or(&cfg.name)).map(|i| old.remove(i));
             if let (Some(was), Some(p)) = (was, &prev) {
                 // Its countdown and its time on screen go on under the new name.
-                self.timers.rename(was, &cfg.name);
+                if cfg.kind == GraphicKind::Clock {
+                    self.timers.rename(was, &cfg.name);
+                }
                 if p.visible {
                     let t = clock::now() - VIDEO_LATENCY;
                     self.log_change(t, was, false);
@@ -438,6 +441,7 @@ impl Graphics {
         drop(items);
         // (Who's on air is looked at again on the next frame.)
         self.follow.lock_ok().checked = 0;
+        renamed.into_iter().map(|(was, i)| (was, cfgs[i].name.clone())).collect()
     }
 
     /// Who's in each source (by position), for titles that follow the
@@ -675,6 +679,16 @@ impl Graphics {
         places.filter(|r| r[2] * r[3] < 0.4).collect()
     }
 
+    /// Where the show's logos, clocks and web pages in the top half go, on
+    /// or not (so what keeps clear of them doesn't move each time one comes
+    /// on). Not ones too big to keep clear of.
+    pub fn corner_places(&self) -> Vec<[f32; 4]> {
+        let items = self.items.lock_ok();
+        let corner = |i: &&Item| matches!(i.cfg.kind, GraphicKind::Image | GraphicKind::Clock | GraphicKind::Web);
+        let places = items.iter().filter(corner).filter_map(|i| Some(place(&i.cfg, i.image.as_ref()?.dimensions(), self.canvas)));
+        places.filter(|r| r[1] + r[3] / 2.0 < 0.5 && r[2] * r[3] < 0.25).collect()
+    }
+
     /// What captions keep clear of at `t`: the graphics that are up, and a
     /// viewer comment.
     pub fn in_the_way(&self, t: Ns) -> Vec<[f32; 4]> {
@@ -903,7 +917,7 @@ fn load_image(path: &Path) -> Result<RgbaImage, String> {
 }
 
 /// A picture made smaller, all round, if a side is over `max`.
-fn shrunk(img: RgbaImage, max: u32) -> RgbaImage {
+pub(super) fn shrunk(img: RgbaImage, max: u32) -> RgbaImage {
     let (w, h) = fit_within(img.dimensions(), max);
     if (w, h) == img.dimensions() {
         return img;
@@ -926,9 +940,9 @@ pub(super) fn rgb_of(s: &str, fallback: u32) -> [u8; 3] {
     [(c >> 16) as u8, (c >> 8) as u8, c as u8]
 }
 
-/// The widest a title or clock is drawn. They're within the picture, and a
+/// The widest a title, clock or caption is drawn. They're within the picture, and a
 /// graphics card can't take one much wider: the whole program would stop.
-const WIDEST: u32 = 8192;
+pub(super) const WIDEST: u32 = 8192;
 
 /// A lower-third name title, in its look: a box with the name and a smaller
 /// line under it, or one of the ready-made ones (`title_looks`).
@@ -1244,6 +1258,18 @@ mod tests {
         g.set_visible(0, true);
         g.update(&[title("C", "Sam"), title("D", "Sam")]);
         assert!(on(&g).is_empty(), "{:?}", on(&g));
+    }
+
+    /// A logo given a running clock's name (but for capitals) leaves the
+    /// clock's time alone.
+    #[test]
+    fn only_a_clock_takes_its_timer_along() {
+        let clock = Graphic { seconds: 120, ..Graphic::clock("Break", crate::config::ClockKind::Countdown, "Back in") };
+        let logo = |name: &str| Graphic::title(name, "Acme", "");
+        let g = Graphics::new(&[clock.clone(), logo("Logo")], (1280, 720), Timers::new());
+        g.timers.start("Break");
+        assert_eq!(g.update(&[clock, logo("break")]), [("Logo".to_string(), "break".to_string())]);
+        assert!(g.timers.running("Break"));
     }
 
     /// A title that names whoever is on air is switched on, and renamed

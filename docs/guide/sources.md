@@ -62,6 +62,13 @@ and its address. Save presets there or from the **Close-ups & PTZ** panel on the
 **Home** and preset buttons. The Stream Deck, the remote, MIDI and OSC can
 recall presets and move it too.
 
+Each preset keeps its own number for good. Remove preset 2 and preset 3 is
+still preset 3, so your keys, macros and Stream Deck buttons go on recalling
+the shot they always did.
+
+If a camera hangs up (its power was cut, or its network dropped out), Cutaway
+connects to it again at the next press and that press still moves it.
+
 "PTZ" here always means a real, motorised camera. The picture taken from
 part of a wider camera is a **close-up**, and there are two kinds: one you
 aim, and one that follows people. The **Which one do I want?** card at the
@@ -71,7 +78,7 @@ that starts it (**✕** closes it for good; **Which one?** brings it back).
 A **close-up you aim** (a source type) is a camera operator inside
 another source: it pans, tilts and zooms around that picture (best from a 4K
 camera), with presets it glides to in the time you set. It records like any
-source, and starts on its first preset.
+source, and starts on the first preset in its list.
 
 Its **Record** row says how it's saved:
 
@@ -94,7 +101,8 @@ picture shows each preset as a numbered box, the shot it's on now in red.
 Drag a box to move that preset and scroll over the picture to zoom it; the
 small picture beside shows what it sends out. **＋ Preset** adds a close-up in
 the middle to drag into place. Moving a preset is saved as you go, without
-the camera stopping (a new close-up starts once you press Apply).
+the camera stopping (a new close-up starts once you press Apply). These
+presets keep their numbers too when you remove one.
 
 ## Close-ups that follow people, and backgrounds (blur, replace, cut out)
 
@@ -112,8 +120,23 @@ that follows the person on the left, from the same camera.*
   **NOT FOLLOWING** if this computer can't find people).
   - Best from a 4K camera: a 1080p close-up cut from 4K stays sharp. **Zoom
     limit** caps how far a smaller picture is enlarged.
-  - Small movements are ignored, so the shot holds steady; when someone
-    leaves, the shot waits a moment and then widens.
+  - Small movements are ignored, so the shot holds steady. When its person
+    looks away, the shot holds still for three seconds and then widens until
+    they're back. If they walk out of the picture it widens sooner.
+  - **It stays with its person.** Until the show starts, "the person on the
+    left" is whoever sits there, so people can swap chairs. Once the close-up
+    has been on air in a recording or a stream, it keeps to that person
+    wherever they go, even if two people cross. It tells them apart by where
+    they are and the colours they're wearing, and never works out who anyone
+    is. When it can't tell, because two people dressed alike walked past each
+    other, it holds still or widens instead of guessing.
+  - **Names are only shown when it's sure.** A name title that follows people
+    leaves this close-up's name off while its person is out of the picture, or
+    while someone else might be in it. The tile then says **looking for
+    them**.
+  - **To give it to someone else** during the show, choose who it follows
+    again from **⋯** on its tile, even if it's the same choice: it picks from
+    who's there now.
   - The close-up uses the wide camera's frame rate and delay, and is
     recorded to its own file.
 - **Blur or replace the background, no green screen:** in a source's

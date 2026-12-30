@@ -1683,11 +1683,11 @@ impl SettingsUi {
         let st = &mut self.draft.style;
         egui::Grid::new("style").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Rounded corners");
-            ui.add(egui::Slider::new(&mut st.corner_radius, 0.0..=80.0).suffix(" px"));
+            ui.add(egui::Slider::new(&mut st.corner_radius, 0.0..=80.0).clamping(egui::SliderClamping::Edits).suffix(" px"));
             ui.end_row();
             label(ui, "Border");
             ui.horizontal(|ui| {
-                ui.add(egui::Slider::new(&mut st.border_width, 0.0..=20.0).suffix(" px"));
+                ui.add(egui::Slider::new(&mut st.border_width, 0.0..=20.0).clamping(egui::SliderClamping::Edits).suffix(" px"));
                 let mut rgb = crate::config::parse_color(&st.border_color).map(|c| [(c >> 16) as u8, (c >> 8) as u8, c as u8]).unwrap_or([255, 255, 255]);
                 if ui.color_edit_button_srgb(&mut rgb).changed() {
                     st.border_color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
