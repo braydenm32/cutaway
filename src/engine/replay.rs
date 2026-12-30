@@ -39,6 +39,8 @@ struct State {
     job: Option<Arc<Job>>,
     gen: u64,
     started: Option<Instant>,
+    /// Stopped early: how long after `started` it's gone (faded out).
+    gone_at: Option<Duration>,
     speed: f32,
     /// How much of the recording it shows.
     span: Ns,
@@ -50,6 +52,14 @@ struct State {
     /// Four angles at once: the last picture put together, and what it was
     /// made from.
     quad: Option<(Vec<u64>, VideoFrame)>,
+}
+
+impl State {
+    /// How long it's on air: all of it, or until it has faded out after Stop.
+    fn on_air(&self) -> Duration {
+        let whole = Duration::from_nanos((self.span as f64 / self.speed.max(0.1) as f64) as u64);
+        self.gone_at.map_or(whole, |g| g.min(whole))
+    }
 }
 
 struct Shared {
@@ -131,6 +141,7 @@ impl ReplayPlayer {
         st.job = Some(Arc::new(Job { lanes, t0 }));
         st.gen += 1;
         st.started = Some(Instant::now());
+        st.gone_at = None;
         st.speed = speed;
         st.span = span;
         st.playhead = 0;
@@ -139,26 +150,21 @@ impl ReplayPlayer {
         self.shared.cond.notify_all();
         Ok(Duration::from_nanos((span as f64 / speed as f64) as u64))
     }
-    /// Stop it now (it fades out quickly).
+
+    /// Stop it now (it fades out quickly, carrying on from where it is).
     pub fn stop(&self) {
         let mut st = self.shared.st.lock_ok();
         if let Some(s) = st.started {
-            // Jump to the fade-out.
-            let on_air = Duration::from_nanos((st.span as f64 / st.speed as f64) as u64);
-            let fade = Duration::from_secs_f32(FADE);
-            let elapsed = s.elapsed();
-            if elapsed + fade < on_air {
-                // (Checked: an Instant can't go back past when the computer started.)
-                if let Some(t) = Instant::now().checked_sub(on_air - fade) {
-                    st.started = Some(t);
-                }
+            let gone = s.elapsed() + Duration::from_secs_f32(FADE);
+            if gone < st.on_air() {
+                st.gone_at = Some(gone);
             }
         }
     }
 
     pub fn playing(&self) -> bool {
         let st = self.shared.st.lock_ok();
-        st.started.is_some_and(|s| s.elapsed() < Duration::from_nanos((st.span as f64 / st.speed.max(0.1) as f64) as u64))
+        st.started.is_some_and(|s| s.elapsed() < st.on_air())
     }
 
     /// Why the last replay couldn't play.
@@ -171,7 +177,7 @@ impl ReplayPlayer {
         let mut st = self.shared.st.lock_ok();
         let started = st.started?;
         let elapsed = started.elapsed().as_secs_f32();
-        let on_air = st.span as f32 / 1e9 / st.speed;
+        let on_air = st.on_air().as_secs_f32();
         if elapsed >= on_air {
             st.started = None;
             st.job = None;
@@ -403,6 +409,33 @@ mod tests {
         std::thread::sleep(Duration::from_millis(400));
         assert!(r.frame().is_none(), "stopped");
         assert!(!r.playing());
+    }
+
+    /// Stopped early, it fades out where it is rather than leaping to its end.
+    #[test]
+    fn stopping_early_fades_where_it_is() {
+        let Some(pk) = packets(90, 30) else {
+            eprintln!("no encoder here; skipping");
+            return;
+        };
+        let r = ReplayPlayer::new((320, 180));
+        r.start(pk, 1.0).unwrap();
+        let watch = |ms: u64| {
+            let (until, mut last) = (Instant::now() + Duration::from_millis(ms), None);
+            while Instant::now() < until {
+                last = r.frame().or(last);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            last.expect("a picture")
+        };
+        let before = watch(700);
+        r.stop();
+        assert!(r.playing(), "fading");
+        let fading = watch(150);
+        assert!(fading.alpha < 0.95 && fading.alpha > 0.0, "{}", fading.alpha);
+        assert!(fading.frame.pts > before.frame.pts && fading.frame.pts < before.frame.pts + 400_000_000, "{} then {}", before.frame.pts, fading.frame.pts);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(r.frame().is_none() && !r.playing(), "gone after the fade");
     }
 
     #[test]
