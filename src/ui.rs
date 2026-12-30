@@ -1845,8 +1845,8 @@ impl App {
     /// have stopped: saving the last take, the podcast copy, uploads.
     fn busy(&self) -> Option<String> {
         let mut what = Vec::new();
-        if let Some(e) = &self.engine {
-            let st = e.status.lock_ok();
+        if let Some(st) = self.show_status() {
+            let st = st.lock_ok();
             if let RecState::Finalizing { done, .. } = &st.rec {
                 what.push(format!("saving the last recording ({:.0}%)", done * 100.0));
             }
@@ -1874,8 +1874,8 @@ impl App {
 
     /// The last recording is still being saved (or its podcast made).
     fn saving(&self) -> bool {
-        self.engine.as_ref().is_some_and(|e| {
-            let st = e.status.lock_ok();
+        self.show_status().is_some_and(|st| {
+            let st = st.lock_ok();
             matches!(st.rec, RecState::Finalizing { .. }) || st.background.is_some()
         })
     }
@@ -8046,8 +8046,8 @@ impl eframe::App for App {
 
     /// In this order: the recording is stopped and saved, the settings are on
     /// disk, and only then whatever could take its time or hang (the internet,
-    /// phones, controllers). Windows shutting down, or someone tired of
-    /// waiting, may end Cutaway at any point.
+    /// then cameras, phones and controllers), each for only so long. Windows
+    /// shutting down, or someone tired of waiting, may end Cutaway at any point.
     fn on_exit(&mut self) {
         // Windows, if it starts to shut down from here on, waits for this.
         crate::platform::quit::SESSION.closing();
@@ -8064,14 +8064,15 @@ impl eframe::App for App {
             self.cfg = self.cfg.with_edits(&base, &cfg);
             self.cfg_dirty = true;
         }
-        self.finish_starting();
         // Written on the saver's own thread while the recording stops, so
         // neither waits for the other: a long shutdown that gets force-quit
         // loses no settings. (Not when everything's about to be removed.)
         if (self.cfg_dirty || self.scenes_dirty) && !crate::forget::wanted() {
             self.save_config();
         }
-        if let Some(mut e) = self.engine.take() {
+        self.finish_starting();
+        let engine = self.engine.take();
+        if let Some(e) = &engine {
             // As the quit question says: a podcast copy already under way
             // (or about to start) stops. A take stopped by quitting itself
             // still gets its copy, as before (but Windows shutting down
@@ -8079,11 +8080,11 @@ impl eframe::App for App {
             if !e.is_recording() || crate::platform::quit::SESSION.is_ending() {
                 e.stop_podcast();
             }
-            e.shutdown();
-            // What was still to go up is kept for the next start.
-            if !crate::forget::wanted() {
-                self.uploads.keep_saved(&self.cfg, &e);
-            }
+            e.stop_and_save();
+        }
+        // What was still to go up is kept for the next start.
+        if !crate::forget::wanted() {
+            self.uploads.keep_saved(&self.cfg, engine.as_ref());
         }
         // (Nothing asked for is lost: this returns once it's on disk. What
         // couldn't be saved before is tried again.)
@@ -8105,10 +8106,11 @@ impl eframe::App for App {
         // Windows shutting down can carry on. (An update isn't started then:
         // it would be cut off halfway. It's offered again next time.)
         crate::platform::quit::SESSION.saved();
-        // Last: a controller's driver, say, may never let go.
-        self.remote = None;
-        self.osc = None;
-        self.midi = None;
+        // Last: a camera's or a controller's driver may never let go. Cutaway
+        // ends all the same, and an update still goes in.
+        if !leaving::let_go((engine, self.remote.take(), self.osc.take(), self.midi.take()), leaving::LET_GO) {
+            eprintln!("A camera, sound device or controller didn't close in time: Cutaway closes without it");
+        }
         if crate::platform::quit::SESSION.is_ending() {
             return;
         }

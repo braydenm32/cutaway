@@ -130,6 +130,17 @@ impl Session {
         self.changed.notify_all();
     }
 
+    #[cfg(all(test, not(windows)))]
+    pub fn is_saved(&self) -> bool {
+        self.lock().saved
+    }
+
+    /// As when Cutaway has just been opened.
+    #[cfg(all(test, not(windows)))]
+    pub fn begin_again(&self) {
+        *self.lock() = Ending::default();
+    }
+
     /// Windows is ending the session: have the app save and close, and wait
     /// until it has. False if it never noticed within `limit`.
     #[cfg_attr(not(windows), allow(dead_code))]

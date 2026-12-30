@@ -11,6 +11,8 @@ use crate::platform::quit::SESSION;
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The same with no window to say it in (a Mac logging out).
 const AT_EXIT: Duration = Duration::from_secs(8);
+/// How long cameras, sound devices and controllers get to close, last of all.
+pub(super) const LET_GO: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(super) struct Leaving {
@@ -24,6 +26,8 @@ pub(super) struct Leaving {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Saving,
+    /// Only the stream is ending: there's no recording.
+    Stopping,
     Ending,
     Making,
 }
@@ -32,6 +36,7 @@ impl Step {
     fn words(self) -> (&'static str, &'static str) {
         match self {
             Step::Saving => ("Saving your recording…", "Then the YouTube event is ended, and Cutaway closes."),
+            Step::Stopping => ("Ending your live stream…", "Then the YouTube event is ended, and Cutaway closes."),
             Step::Ending => ("Ending the YouTube event…", "Everything's saved. Cutaway closes by itself when this is done."),
             Step::Making => ("Finishing with YouTube…", "Everything's saved. Cutaway closes by itself when your scheduled stream is done."),
         }
@@ -50,6 +55,20 @@ impl Leaving {
         }
         self.done
     }
+}
+
+/// Let go of `what` on a thread of its own, and wait `most` for that. False:
+/// it's stuck (a driver, say), and goes when Cutaway does.
+pub(super) fn let_go<T: Send + 'static>(what: T, most: Duration) -> bool {
+    let Ok(closing) = std::thread::Builder::new().name("closing".into()).spawn(move || drop(what)) else { return true };
+    let until = Instant::now() + most;
+    while !closing.is_finished() {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
 }
 
 impl App {
@@ -85,6 +104,9 @@ impl App {
             }
             e.status.lock_ok().rec_next = false;
         }
+        // (The same while the cameras are being opened again.)
+        self.stop_old_podcast();
+        self.rec_waits = false;
         true
     }
 
@@ -102,8 +124,8 @@ impl App {
                     e.stop_recording();
                     saving = true;
                 }
-                saving |= e.status.lock_ok().stream.stopping;
             }
+            saving |= self.show_status().is_some_and(|st| st.lock_ok().stream.stopping);
             // (In case it never gets to the end of this.)
             if self.cfg_dirty || self.scenes_dirty {
                 self.save_config();
@@ -120,19 +142,29 @@ impl App {
         self.leaving = Some(l);
     }
 
+    fn leaving_step(&self, l: &Leaving) -> Step {
+        match l.safe {
+            None if self.saving() || self.engine.as_ref().is_some_and(|e| e.is_recording()) => Step::Saving,
+            None => Step::Stopping,
+            Some(_) if self.google_jobs.borrow().scheduling() && !self.youtube.busy() => Step::Making,
+            Some(_) => Step::Ending,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn leaving_words(&self, l: &Leaving) -> &'static str {
+        self.leaving_step(l).words().0
+    }
+
     /// What it's waiting for, over the window.
     pub(super) fn leaving_card(&mut self, ctx: &egui::Context) {
         let Some(l) = &self.leaving else { return };
-        let step = match l.safe {
-            None => Step::Saving,
-            Some(_) if self.google_jobs.borrow().scheduling() && !self.youtube.busy() => Step::Making,
-            Some(_) => Step::Ending,
-        };
+        let step = self.leaving_step(l);
         // (Not at once: it comes up where Quit was, for a second click.)
         let can_quit = l.safe.is_some_and(|t| t.elapsed() > Duration::from_secs(1));
         let (title, body) = step.words();
         // (How far it has got, when a slow drive holds it up.)
-        let slow = self.engine.as_ref().and_then(|e| match &e.status.lock_ok().rec {
+        let slow = self.show_status().and_then(|st| match &st.lock_ok().rec {
             rec @ RecState::Finalizing { left_mb: 1.., .. } => rec.saving_line(None),
             _ => None,
         });
@@ -147,7 +179,7 @@ impl App {
             if let Some(slow) = slow {
                 ui.label(RichText::new(slow).color(TEXT_DIM()));
             }
-            if step != Step::Saving {
+            if !matches!(step, Step::Saving | Step::Stopping) {
                 ui.add_space(10.0);
                 let hint = if step == Step::Ending { "The event stays open on YouTube for now. Cutaway ends it the next time it starts, or end it in YouTube Studio" } else { "The event may still be made on YouTube: look in YouTube Studio" };
                 quit = ui.add_enabled(can_quit, egui::Button::new("Quit now")).on_hover_text(hint).clicked();
@@ -164,9 +196,10 @@ impl App {
     /// The window has gone, and the recording and the settings are safe: the
     /// last of what YouTube has to be told, and what came of it kept.
     pub(super) fn leave_youtube(&mut self) {
-        // (With the window it has had its time already; Windows shutting
-        // down doesn't wait for the internet.)
-        if self.leaving.is_none() && !SESSION.is_ending() && !crate::forget::wanted() {
+        // (With the window it has had its time already, unless a Mac logging
+        // out cut that short; Windows shutting down doesn't wait for the
+        // internet.)
+        if !self.leaving.as_ref().is_some_and(|l| l.done) && !SESSION.is_ending() && !crate::forget::wanted() {
             self.youtube.closing();
             let until = Instant::now() + AT_EXIT;
             while self.youtube_waits() && !SESSION.is_ending() && Instant::now() < until {

@@ -433,15 +433,17 @@ impl Uploads {
     }
 
     /// Every take saved since the last look, with its podcast.
-    fn newly_saved(&self, engine: &Engine) -> Vec<TakeReport> {
+    fn newly_saved(&self, engine: Option<&Engine>) -> Vec<TakeReport> {
         let mut all = std::mem::take(&mut *self.saved.lock_ok());
-        all.append(&mut engine.status.lock_ok().saved_takes);
+        if let Some(e) = engine {
+            all.append(&mut e.status.lock_ok().saved_takes);
+        }
         all
     }
 
     /// Closing: what an automatic upload hadn't started on is kept, to be
-    /// offered at the next start.
-    pub fn keep_saved(&mut self, cfg: &Config, engine: &Engine) {
+    /// offered at the next start. (No engine: the cameras were being reopened.)
+    pub fn keep_saved(&mut self, cfg: &Config, engine: Option<&Engine>) {
         self.keep(cfg, self.newly_saved(engine));
     }
 
@@ -579,7 +581,7 @@ impl App {
         // from the same place once it has ended.
         self.uploads.paused.store(engine.is_streaming(), Ordering::Relaxed);
         let busy = engine.is_recording() || engine.is_streaming() || engine.status.lock_ok().rec_next;
-        let saved = self.uploads.newly_saved(engine);
+        let saved = self.uploads.newly_saved(Some(engine));
         let held = self.uploads.released(busy);
         if !held.is_empty() {
             for r in held {
