@@ -4,7 +4,8 @@
 //! same rows, which behave the same way. Like every area page, changes save
 //! as you go, and ↶ Undo (⌘Z) takes them back (see settings/live.rs): who's
 //! in a picture as it's typed (nothing reopens), a camera's new name when
-//! you press Enter or click elsewhere (it restarts that camera).
+//! you press Enter or click elsewhere (a camera, screen or close-up carries
+//! on as it's renamed; the kinds with their own sound restart).
 
 use super::theme::*;
 use super::{undo, App};
@@ -39,7 +40,7 @@ impl App {
             let s = &self.cfg.sources[i];
             let guest = s.guest_id().is_some();
             // A new name is kept beside the row until the box is left, so
-            // the camera doesn't reopen at every letter.
+            // nothing is renamed (or reopened) at every letter.
             let key = |what: &str| ui.scope_id().with(("people", what, s.uid, i));
             let (kn, kp, kr) = (key("name"), key("person"), key("role"));
             let mut name: String = ui.data_mut(|d| d.get_temp(kn)).unwrap_or_else(|| s.name.clone());
@@ -47,8 +48,17 @@ impl App {
             let mut role: String = ui.data_mut(|d| d.get_temp(kr)).unwrap_or_else(|| s.role.clone());
             ui.horizontal(|ui| {
                 let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut name).desired_width(name_w).background_color(RAISED).hint_text("camera name"));
-                let r = r.on_disabled_hover_text("Stop recording and streaming to rename a camera: a new name restarts it for a moment");
-                let r = if busy { r } else { r.on_hover_text("The source's name, in scenes and the multiview. A new name restarts the camera for a moment") };
+                // A camera, screen or close-up carries on as it's renamed;
+                // the kinds that bring their own sound start again.
+                let carries_on = crate::engine::sources::keeps_running_when_renamed(s);
+                let r = r.on_disabled_hover_text("Stop recording and streaming to rename a source");
+                let r = if busy {
+                    r
+                } else if carries_on {
+                    r.on_hover_text("The source's name, in scenes and the multiview. It keeps running while you rename it")
+                } else {
+                    r.on_hover_text("The source's name, in scenes and the multiview. A new name restarts this kind of source for a moment")
+                };
                 // Saved once the box is left (also by going elsewhere mid-word).
                 // Never while recording or live (it would restart the
                 // camera mid-take): what was typed waits until it's over.
@@ -101,7 +111,7 @@ impl App {
     fn rename_camera(&mut self, i: usize, new: &str, ctx: &egui::Context) {
         let Some((uid, old)) = self.cfg.sources.get(i).map(|s| (s.uid, s.name.clone())) else { return };
         if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
-            self.toast("Stop recording and streaming to rename a camera: a new name restarts it for a moment".into(), true);
+            self.toast("Stop recording and streaming to rename a source".into(), true);
             return;
         }
         let mut cfg = self.live_settings();

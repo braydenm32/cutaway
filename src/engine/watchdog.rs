@@ -34,7 +34,7 @@ impl Outage {
 }
 
 pub trait Device {
-    fn name(&self) -> &str;
+    fn name(&self) -> String;
     fn alive(&self) -> bool;
     fn reconnectable(&self) -> bool;
     /// Reconnects by itself (network inputs): only reported, never reopened.
@@ -54,8 +54,8 @@ pub trait Device {
 }
 
 impl Device for VideoInput {
-    fn name(&self) -> &str {
-        &self.cfg.name
+    fn name(&self) -> String {
+        VideoInput::name(self)
     }
     fn alive(&self) -> bool {
         VideoInput::alive(self)
@@ -79,8 +79,8 @@ impl Device for VideoInput {
 }
 
 impl Device for AudioInputDev {
-    fn name(&self) -> &str {
-        &self.cfg.name
+    fn name(&self) -> String {
+        self.cfg.name.clone()
     }
     fn alive(&self) -> bool {
         AudioInputDev::alive(self)
@@ -160,7 +160,7 @@ impl Watchdog {
                     if out.settle_until.is_some_and(|t| Instant::now() < t) {
                         continue;
                     }
-                    let name = dev.name().to_string();
+                    let name = dev.name();
                     if dev.alive() {
                         out.ever_alive = true;
                         if out.down {

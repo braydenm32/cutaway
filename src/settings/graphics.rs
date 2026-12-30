@@ -2,7 +2,7 @@
 //! name titles, clocks and timers, tickers and web pages. Saves as you go.
 
 use super::*;
-use crate::config::{ClockKind, Graphic, GraphicKind};
+use crate::config::{ClockKind, Graphic, GraphicKind, ShowColors, TitleLook};
 use std::hash::{Hash, Hasher};
 
 fn fingerprint(g: &Graphic, canvas: (u32, u32)) -> u64 {
@@ -85,7 +85,10 @@ impl SettingsUi {
                 self.graphics_empty(ui);
                 return;
             }
-            GraphicsView::Titles => self.name_title_line(ui, info),
+            GraphicsView::Titles => {
+                self.name_title_line(ui, info);
+                self.show_colors(ui);
+            }
             GraphicsView::Timers => title(ui, "Clocks & timers", "The time of day, a countdown to a time, a countdown or stopwatch you start, or the time left in the rundown segment."),
             GraphicsView::Web => title(ui, "Tickers & web overlays", "Scrolling headlines, and web pages over the picture: alerts, chat boxes, scoreboards."),
             GraphicsView::Turns => {}
@@ -314,6 +317,38 @@ impl SettingsUi {
         ui.add_space(8.0);
     }
 
+    /// The show's own colours, for every graphic that follows them.
+    fn show_colors(&mut self, ui: &mut egui::Ui) {
+        let with = self.draft.graphics.iter().filter(|g| g.has_colors()).count();
+        let following = self.draft.graphics.iter().filter(|g| g.follows_show_colors()).count();
+        let only = match self.draft.graphics.iter().find(|g| g.has_colors()).map(|g| g.kind) {
+            Some(GraphicKind::Ticker) => "ticker",
+            Some(GraphicKind::Clock) => "clock",
+            _ => "title",
+        };
+        let d = ShowColors::default();
+        let c = &mut self.draft.show_colors;
+        ui.horizontal_wrapped(|ui| {
+            label(ui, "Show colours");
+            for (txt, value, fallback) in [("text", &mut c.text, &d.text), ("background", &mut c.background, &d.background), ("accent", &mut c.accent, &d.accent)] {
+                color_pick(ui, value, fallback);
+                ui.label(txt);
+                ui.add_space(6.0);
+            }
+            let used = match (following, with) {
+                (_, 0) => "for the titles, tickers and clocks you add".to_string(),
+                (0, _) => "not used yet: pick Show colours under a title's Colours".to_string(),
+                (1, 1) => format!("used by your {only}"),
+                (f, w) if f == w => format!("used by all {w} titles, tickers and clocks"),
+                (f, w) => format!("used by {f} of {w} titles, tickers and clocks"),
+            };
+            ui.label(RichText::new(used).color(TEXT_DIM));
+        });
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(6.0);
+    }
+
     fn graphic_detail(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         let twelve = self.draft.ui.clock_12h;
         if self.draft.graphics.get(self.sel_graphic).is_none() {
@@ -323,6 +358,14 @@ impl SettingsUi {
         // What it looks like and what it's doing, first.
         self.graphic_header(ui, info);
         ui.add_space(8.0);
+        let show = self.draft.show_colors.clone();
+        let here = self.gview == GraphicsView::Titles;
+        let pending = &mut self.pending;
+        let mut text_style = |ui: &mut egui::Ui, g: &mut Graphic| {
+            if text_style(ui, g, &show, here) {
+                *pending = Some(SettingsAction::Go("graphics/titles/list"));
+            }
+        };
         let Some(g) = self.draft.graphics.get_mut(self.sel_graphic) else { return };
         egui::Grid::new("graphic").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Name");
@@ -427,6 +470,9 @@ impl SettingsUi {
                     label(ui, "Second line");
                     ui.add(egui::TextEdit::singleline(&mut g.subtitle).desired_width(300.0));
                     ui.end_row();
+                    label(ui, "Look");
+                    ui.vertical(|ui| look_picker(ui, g, &show));
+                    ui.end_row();
                     text_style(ui, g);
                 }
                 GraphicKind::Clock => {
@@ -505,7 +551,9 @@ impl SettingsUi {
             });
             ui.end_row();
             label(ui, "Width");
-            ui.add(egui::Slider::new(&mut g.width, 0.02..=1.0).custom_formatter(|v, _| format!("{:.0}% of the picture", v * 100.0)));
+            // (A bold banner is the picture's width.)
+            let banner = g.kind == GraphicKind::Title && g.look == TitleLook::BoldBanner;
+            ui.add_enabled(!banner, egui::Slider::new(&mut g.width, 0.02..=1.0).custom_formatter(|v, _| format!("{:.0}% of the picture", v * 100.0))).on_disabled_hover_text("A bold banner goes right across the picture");
             ui.end_row();
             label(ui, "Opacity");
             ui.add(egui::Slider::new(&mut g.opacity, 0.05..=1.0));
@@ -551,7 +599,7 @@ impl SettingsUi {
             g.title = who;
             g.subtitle = role;
         }
-        let g = &g;
+        let g = &g.colored(&self.draft.show_colors);
         let now = info.graphics_now.iter().find(|x| x.name == g.name).cloned();
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
@@ -608,10 +656,9 @@ impl SettingsUi {
                 let (rect, _) = ui.allocate_exact_size(vec2(pw, pw * canvas.1 as f32 / canvas.0.max(1) as f32), egui::Sense::hover());
                 ui.painter().rect_filled(rect, 3.0, Color32::from_rgb(40, 46, 56));
                 if let Some((_, tex)) = self.previews.get(&key) {
-                    let size = tex.size_vec2();
-                    let w = g.width * rect.width();
-                    let h = w * size.y / size.x.max(1.0);
-                    let r = egui::Rect::from_min_size(rect.min + vec2(g.x * rect.width(), g.y * rect.height()), vec2(w, h));
+                    // (Where the program puts it.)
+                    let [x, y, w, h] = crate::engine::graphics::place(g, (tex.size()[0] as u32, tex.size()[1] as u32), canvas);
+                    let r = egui::Rect::from_min_size(rect.min + vec2(x, y) * rect.size(), vec2(w, h) * rect.size());
                     ui.painter().with_clip_rect(rect).image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::from_white_alpha((g.opacity * 255.0) as u8));
                 } else if g.kind == GraphicKind::Image {
                     ui.label(RichText::new("⚠ Choose a PNG or JPEG image.").color(AMBER));
@@ -673,16 +720,118 @@ impl SettingsUi {
     }
 }
 
-/// Text colours, box and font (titles and clocks).
-fn text_style(ui: &mut egui::Ui, g: &mut Graphic) {
-    label(ui, "Colours");
-    ui.horizontal(|ui| {
-        for (txt, value, fallback) in [("text", &mut g.text_color, [255u8, 255, 255]), ("box", &mut g.box_color, [16, 24, 32])] {
-            let mut rgb = crate::config::parse_color(value).map(|c| [(c >> 16) as u8, (c >> 8) as u8, c as u8]).unwrap_or(fallback);
-            if ui.color_edit_button_srgb(&mut rgb).changed() {
-                *value = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+/// A colour's button: click it to change the colour (kept as "#rrggbb").
+fn color_pick(ui: &mut egui::Ui, value: &mut String, fallback: &str) {
+    let mut rgb = rgb_of(value, fallback);
+    if ui.color_edit_button_srgb(&mut rgb).changed() {
+        *value = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+    }
+}
+
+fn rgb_of(value: &str, fallback: &str) -> [u8; 3] {
+    let c = crate::config::parse_color(value).or_else(|| crate::config::parse_color(fallback)).unwrap_or(0);
+    [(c >> 16) as u8, (c >> 8) as u8, c as u8]
+}
+
+/// The looks a title can have, each as a small sample in its colours.
+fn look_picker(ui: &mut egui::Ui, g: &mut Graphic, show: &ShowColors) {
+    let shown = g.colored(show);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for look in TitleLook::ALL {
+            let (rect, r) = ui.allocate_exact_size(vec2(112.0, 86.0), egui::Sense::click());
+            let picked = g.look == look;
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, picked, look.label()));
+            let p = ui.painter_at(rect);
+            let pic = egui::Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(rect.width() - 8.0, 58.0));
+            p.rect_filled(rect, 5.0, if r.hovered() || r.has_focus() { RAISED.gamma_multiply(1.4) } else { RAISED });
+            p.rect_filled(pic, 2.0, Color32::from_rgb(78, 88, 104));
+            look_sample(&p.with_clip_rect(pic), pic, &Graphic { look, ..shown.clone() });
+            p.text(egui::pos2(rect.center().x, rect.bottom() - 12.0), egui::Align2::CENTER_CENTER, look.label(), egui::FontId::proportional(TEXT_BODY), if picked { Color32::WHITE } else { TEXT_DIM });
+            let edge = if picked { egui::Stroke::new(2.0, ACCENT) } else { egui::Stroke::new(1.0, LINE) };
+            p.rect_stroke(rect, 5.0, edge, egui::StrokeKind::Inside);
+            if r.on_hover_text(look.tip()).clicked() {
+                g.look = look;
             }
-            ui.label(txt);
+        }
+    });
+}
+
+/// A title in its look and colours, simplified to fit a sample: the name
+/// over a second line, low in a small picture.
+fn look_sample(p: &egui::Painter, pic: egui::Rect, g: &Graphic) {
+    let d = Graphic::default();
+    let color = |v: &str, fallback: &str| {
+        let [r, g, b] = rgb_of(v, fallback);
+        Color32::from_rgb(r, g, b)
+    };
+    let (text, back, accent) = (color(&g.text_color, &d.text_color), color(&g.box_color, &d.box_color), color(&g.accent_color, &d.accent_color));
+    let back = back.gamma_multiply(g.box_opacity.clamp(0.0, 1.0));
+    let on_accent = crate::engine::title_looks::on_accent(g);
+    let on_accent = Color32::from_rgb(on_accent[0], on_accent[1], on_accent[2]);
+    // (A box from left, top, width and height within the picture.)
+    let area = |x: f32, y: f32, w: f32, h: f32| egui::Rect::from_min_size(pic.min + vec2(x, y), vec2(w, h));
+    let write = |x: f32, y: f32, words: &str, size: f32, c: Color32| {
+        p.text(pic.min + vec2(x, y), egui::Align2::LEFT_CENTER, words, egui::FontId::proportional(size), c);
+    };
+    match g.look {
+        TitleLook::Box => {
+            p.rect_filled(area(8.0, 20.0, 70.0, 31.0), 0.0, back);
+            p.rect_filled(area(8.0, 20.0, 1.5, 31.0), 0.0, text);
+            write(15.0, 29.5, "Name", TEXT_BODY, text);
+            write(15.0, 43.0, "Role", TEXT_SMALL, text.gamma_multiply(0.8));
+        }
+        TitleLook::AccentBar => {
+            p.rect_filled(area(8.0, 20.0, 70.0, 31.0), 0.0, back);
+            p.rect_filled(area(8.0, 20.0, 5.0, 31.0), 0.0, accent);
+            write(19.0, 29.5, "Name", TEXT_BODY, text);
+            write(19.0, 43.0, "Role", TEXT_SMALL, text.gamma_multiply(0.8));
+        }
+        TitleLook::TwoTone => {
+            p.rect_filled(area(8.0, 18.0, 70.0, 18.0), 0.0, accent);
+            p.rect_filled(area(8.0, 36.0, 70.0, 15.0), 0.0, back);
+            write(15.0, 27.0, "Name", TEXT_BODY, on_accent);
+            write(15.0, 43.5, "Role", TEXT_SMALL, text);
+        }
+        TitleLook::BoldBanner => {
+            p.rect_filled(area(0.0, 16.0, pic.width(), 35.0), 0.0, back);
+            p.rect_filled(area(0.0, 16.0, pic.width(), 2.5), 0.0, accent);
+            write(8.0, 28.0, "Name", TEXT_HEADING, text);
+            write(8.0, 43.0, "Role", TEXT_SMALL, text.gamma_multiply(0.8));
+        }
+    }
+}
+
+/// Text colours, box and font (titles, tickers and clocks). True: go to
+/// where the show's colours are set (`here`: they're on this page).
+fn text_style(ui: &mut egui::Ui, g: &mut Graphic, show: &ShowColors, here: bool) -> bool {
+    let mut go = false;
+    label(ui, "Colours");
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            if ui.radio(g.use_show_colors, "Show colours").clicked() {
+                g.use_show_colors = true;
+            }
+            if ui.radio(!g.use_show_colors, "Its own colours").clicked() && g.use_show_colors {
+                g.start_own_colors(show);
+            }
+            if g.use_show_colors && !here {
+                go = ui.add(egui::Button::new(RichText::new("Change them ›").color(ACCENT)).frame(false)).on_hover_text("Graphics › All graphics, at the top").clicked();
+            }
+        });
+        if g.use_show_colors {
+            if here {
+                hint(ui, "Set at the top of this page, for every graphic that uses them.");
+            }
+        } else {
+            let d = Graphic::default();
+            ui.horizontal(|ui| {
+                let accent = g.kind == GraphicKind::Title && !g.look.is_box();
+                for (txt, value, fallback) in [("text", &mut g.text_color, &d.text_color), ("box", &mut g.box_color, &d.box_color)].into_iter().chain(accent.then_some(("accent", &mut g.accent_color, &d.accent_color))) {
+                    color_pick(ui, value, fallback);
+                    ui.label(txt);
+                }
+            });
         }
         ui.add(egui::Slider::new(&mut g.box_opacity, 0.0..=1.0).text("box opacity"));
     });
@@ -701,4 +850,5 @@ fn text_style(ui: &mut egui::Ui, g: &mut Graphic) {
         }
     });
     ui.end_row();
+    go
 }

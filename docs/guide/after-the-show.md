@@ -5,10 +5,9 @@
 ## Upload after the show
 
 **Record & stream › Upload** sends each recording to **YouTube** and/or **Google Drive**
-once it's saved. It signs in with your own Google account, through an
-OAuth client you make once in Google Cloud (the settings walk you through
-it: a project, the YouTube Data API and/or Google Drive API turned on, and a
-**Desktop app** client whose ID and secret you paste in). Then:
+once it's saved. It signs in with your own Google account, set up once in
+the card at the top of that page (see
+[YouTube and Google sign-in](#youtube-and-google-sign-in) below). Then:
 
 - **YouTube** gets the program, private, unlisted or public, titled with the
   show's name and the day it was recorded (or your own title), with the
@@ -38,6 +37,31 @@ review for your own use, stops that); and YouTube keeps videos uploaded
 through a project it hasn't audited **private**, so make them public in
 YouTube Studio (or apply for the audit). Drive has no such limit, and
 Cutaway only sees the Drive files it made.
+
+### YouTube and Google sign-in
+
+Everything about your YouTube and Google account is in one card, at the top
+of **Record & stream › Upload**. Uploads, [scheduled
+streams](running-a-show.md#scheduling-a-stream) and
+[viewer comments](show-tools.md) each show a line saying whether it's
+ready, with a link to the card.
+
+- **Google app ID and Client secret:** from an OAuth client you make once in
+  Google Cloud. **Setting up your Google sign-in (once)** in the card walks
+  you through it: a project, the YouTube Data API and/or Google Drive API
+  turned on, and a **Desktop app** client whose ID and secret you paste in.
+- **Google account:** tick YouTube and/or Google Drive further down the page,
+  then **Sign in with Google**. **Sign in again** and **Sign out** are here
+  too, beside who's signed in.
+- **Signing in allows** lists uploading to YouTube, uploading to Google Drive
+  and scheduling YouTube streams, with a tick beside each one Google allows
+  now, and what to do for the others. Scheduling has a button of its own:
+  **Sign in to allow scheduling YouTube streams**.
+- **YouTube API key:** only for reading YouTube chat in Viewer comments. It's
+  free, from the same Google Cloud project, and separate from signing in.
+
+A stream key isn't here: it belongs to its destination, on **Record & stream ›
+Streaming**.
 
 ## Editing your recordings
 
