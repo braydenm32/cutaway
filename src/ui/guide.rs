@@ -380,8 +380,12 @@ impl App {
                 let mut cfg = self.cfg.clone();
                 cfg.scenes = self.scenes.clone();
                 cfg.remote.enabled = true;
+                let before = self.snapshot(super::undo::Kind::Settings, "Turn on the remote");
                 match self.apply_settings(cfg, ctx) {
-                    Ok(()) => go_place = Some("more/control/remote"),
+                    Ok(()) => {
+                        self.history.record(before);
+                        go_place = Some("more/control/remote");
+                    }
                     Err(e) => self.toast(format!("Couldn't turn on the remote: {e}"), true),
                 }
             } else {

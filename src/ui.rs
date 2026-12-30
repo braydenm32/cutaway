@@ -6263,8 +6263,12 @@ impl App {
                     a.delay_ms = *ms;
                 }
             }
+            let before = self.snapshot(undo::Kind::Settings, "Lip sync delays");
             match self.apply_settings(cfg, ctx) {
-                Ok(()) => self.toast(format!("Lip sync: {} delays set", video.len() + audio.len()), false),
+                Ok(()) => {
+                    self.history.record(before);
+                    self.toast(format!("Lip sync: {} delays set", video.len() + audio.len()), false);
+                }
                 Err(e) => self.toast(e, true),
             }
             close = true;
