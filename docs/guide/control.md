@@ -106,7 +106,9 @@ fetches the show and reconnects straight away.
   the pre-show check while it's open, recent viewer comments), `/api/program.jpg`
   (the program picture), `/api/tally/<n>` (`program`, `preview` or `off`),
   `/api/key/scene/<n>.png` and `/api/key/source/<n>.png` (key pictures with
-  tally, `?size=144`).
+  tally, `?size=144`; a long name takes two lines). Each remote guest in
+  `/api/state` has an `id` that stays the same while their link does, so a
+  key or script can keep to a person when the list changes.
   In `/api/state` and the WebSocket, the recording and live times, the
   rundown's elapsed time and a media player's position are whole seconds, and
   a pad's progress is in whole percents, so the state only changes when

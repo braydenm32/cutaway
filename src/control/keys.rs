@@ -2,11 +2,12 @@
 //! with its name, outlined red when it's on air and green in preview.
 
 use super::state::ShowState;
-use crate::engine::text::{ascent, draw_text, ellipsize, fill_rect, system_fonts, text_width};
+use crate::engine::text::{ascent, draw_text, ellipsize, fill_rect, system_fonts, text_width, Face};
 use crate::engine::{Frame, FrameSlot};
 use crate::scene::{place, Scene};
 use image::{Rgba, RgbaImage};
 use std::sync::Arc;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// What key pictures are made from (kept up to date by the app).
 #[derive(Clone, Default)]
@@ -97,7 +98,12 @@ pub fn render(src: &KeySources, state: &ShowState, kind: KeyKind, size: u32, lab
     };
     let mut img = RgbaImage::from_pixel(size, size, Rgba(PANEL));
     let border = (s / 22.0).round().max(3.0);
-    let label_h = if label { (s * 0.27).round() } else { 0.0 };
+    // The name: on one line, or two when it doesn't fit (over a taller strip:
+    // the picture loses next to nothing, as it's wide and the key is square).
+    let (bold, _) = system_fonts();
+    let max_w = s - 2.0 * border - s * 0.06;
+    let (px, lines) = if label { name_lines(bold, s, max_w, &name) } else { (0.0, Vec::new()) };
+    let label_h = if lines.is_empty() { 0.0 } else { (s * if lines.len() > 1 { 0.38 } else { 0.27 }).round() };
     let area = [border, border, s - 2.0 * border, s - 2.0 * border - label_h];
     let aspect = src.canvas.0.max(1) as f32 / src.canvas.1.max(1) as f32;
     // The picture, fitted into its area.
@@ -155,19 +161,41 @@ pub fn render(src: &KeySources, state: &ShowState, kind: KeyKind, size: u32, lab
         };
         let top = s - border - label_h;
         fill_rect(&mut img, border as i32, top as i32, (s - 2.0 * border) as i32, label_h as i32, fill);
-        let (bold, _) = system_fonts();
-        let mut px = s * 0.15;
-        let max_w = s - 2.0 * border - s * 0.06;
-        // Shrink a little before shortening.
-        while px > s * 0.11 && text_width(bold, px, &name) > max_w {
-            px -= 1.0;
+        let step = px * 1.12;
+        let first = top + (label_h - px - step * (lines.len() - 1) as f32) / 2.0 + ascent(bold, px) * 0.92;
+        for (i, text) in lines.iter().enumerate() {
+            let w = text_width(bold, px, text);
+            draw_text(&mut img, bold, px, (s - w) / 2.0, first + step * i as f32, text, [255, 255, 255]);
         }
-        let text = ellipsize(bold, px, &name, max_w);
-        let w = text_width(bold, px, &text);
-        let baseline = top + (label_h - px) / 2.0 + ascent(bold, px) * 0.92;
-        draw_text(&mut img, bold, px, (s - w) / 2.0, baseline, &text, [255, 255, 255]);
     }
     Some(img)
+}
+
+/// A name for a key `s` pixels square, at most `max_w` wide: the size of its
+/// text and its line, or two. It shrinks a little before it takes a second
+/// line, and again before the second line is shortened.
+fn name_lines(font: &Face, s: f32, max_w: f32, name: &str) -> (f32, Vec<String>) {
+    let (big, small) = (s * 0.15, s * 0.115);
+    let fits = |px: f32, text: &str| text_width(font, px, text) <= max_w;
+    let sizes = || std::iter::successors(Some(big), |px| Some(px - s / 144.0)).take_while(|px| *px >= small);
+    let name = name.trim();
+    if let Some(px) = sizes().find(|px| fits(*px, name)) {
+        return (px, vec![name.to_string()]);
+    }
+    // Where it can break: at a space, the later the better, as long as the
+    // first line fits.
+    let split = |px: f32| name.char_indices().filter(|(_, c)| c.is_whitespace()).map(|(i, _)| (name[..i].trim_end(), name[i..].trim_start())).filter(|(a, _)| fits(px, a)).last();
+    if let Some((px, (a, b))) = sizes().filter_map(|px| Some((px, split(px)?))).find(|(px, (_, b))| fits(*px, b)) {
+        return (px, vec![a.to_string(), b.to_string()]);
+    }
+    let px = sizes().last().unwrap_or(small);
+    // (A first word wider than the key breaks where the line is full.)
+    let (a, b) = split(px).unwrap_or_else(|| {
+        let ends = name.grapheme_indices(true).map(|(i, _)| i).skip(1);
+        let at = ends.take_while(|i| fits(px, &name[..*i])).last().unwrap_or(name.len());
+        name.split_at(at)
+    });
+    (px, [a.to_string(), ellipsize(font, px, b, max_w)].into_iter().filter(|l| !l.is_empty()).collect())
 }
 
 pub fn png(img: &RgbaImage) -> Option<Vec<u8>> {
@@ -191,6 +219,30 @@ mod tests {
         }
         slot.put(Frame { width: w, height: h, rgba });
         slot
+    }
+
+    #[test]
+    fn a_long_name_takes_two_lines_before_its_shortened() {
+        let (bold, _) = system_fonts();
+        for s in [72.0, 144.0] {
+            let max_w = s * 0.84;
+            let lines = |name: &str| {
+                let (px, lines) = name_lines(bold, s, max_w, name);
+                assert!(px >= s * 0.11 && lines.iter().all(|l| text_width(bold, px, l) <= max_w), "{lines:?}");
+                lines
+            };
+            assert_eq!(lines("Interview"), ["Interview"]);
+            assert_eq!(lines("Panel discussion"), ["Panel", "discussion"]);
+            assert_eq!(lines("Close-up of the host"), ["Close-up of", "the host"]);
+            // Too long even for two: the end of the second gives way.
+            let long = lines("Panel discussion with everyone");
+            assert_eq!(long.len(), 2);
+            assert!(long[0].starts_with("Panel") && long[1].ends_with('…'), "{long:?}");
+            // One long word goes over two lines, and nothing is lost between them.
+            let word = lines("Donaudampfschifffahrt");
+            assert_eq!(word.concat(), "Donaudampfschifffahrt");
+            assert_eq!(lines(""), [""]);
+        }
     }
 
     #[test]
