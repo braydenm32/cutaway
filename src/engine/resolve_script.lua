@@ -296,6 +296,9 @@ take.cameras = all_here(take.cameras)
 take.audio = all_here(take.audio)
 take.timeline = here(take.timeline)
 take.sound = here(take.sound)
+for _, s in ipairs(take.sounds or {}) do
+  s.file = here(s.file)
+end
 for _, c in ipairs(take.edit or {}) do
   c.file = here(c.file)
 end
@@ -570,8 +573,18 @@ local function build_live_edit()
     pcall(function()
       tl:SetTrackName("audio", 1, "Mix")
     end)
-    local last = take.edit[#take.edit]
-    place(sound, 0, take.frames or (last.at + last.length), 0, 1, 2)
+    if take.sounds then
+      -- The program's own, in more than one file.
+      for _, s in ipairs(take.sounds) do
+        local part = item_for(s.file)
+        if part then
+          place(part, 0, s.frames, s.at, 1, 2)
+        end
+      end
+    else
+      local last = take.edit[#take.edit]
+      place(sound, 0, take.frames or (last.at + last.length), 0, 1, 2)
+    end
   end
   partial = nil
   return tl
