@@ -3719,6 +3719,7 @@ impl App {
         let (cw, ch) = engine.info.canvas;
         let canvas_aspect = cw as f32 / ch as f32;
         let n = engine.sources.len();
+        let tile_aspect = tallest_shape(&engine.sources);
         if self.edit_mode {
             // With Preview on, Edit layout works on the scene in preview:
             // the one on air (as saved) goes there if nothing is.
@@ -3734,7 +3735,6 @@ impl App {
         let avail = ui.available_rect_before_wrap();
         ui.allocate_rect(avail, Sense::hover());
         let preview_mode = self.preview_mode();
-        let top_h = (avail.height() * if preview_mode { 0.5 } else { 0.62 }).max(120.0);
         // The vertical version's monitor sits to the right of the program.
         let tall_aspect = self.cfg.vertical.enabled.then(|| {
             let (w, h) = self.cfg.vertical.size();
@@ -3747,31 +3747,32 @@ impl App {
         if preview_mode {
             // Preview (left) and program (right).
             let ta = tall_aspect.unwrap_or(0.0);
-            let mut h = top_h;
+            let h = program_height(avail.size(), canvas_aspect * 2.0 + ta, gap + tall_gap, 0.5, n, tile_aspect);
             let width = |h: f32| h * canvas_aspect * 2.0 + gap + h * ta + tall_gap;
-            if width(h) > avail.width() {
-                h = (avail.width() - gap - tall_gap) / (canvas_aspect * 2.0 + ta);
-            }
             let w = h * canvas_aspect;
             let left = avail.center().x - width(h) / 2.0;
-            let pv = Rect::from_min_size(pos2(left, avail.top()), vec2(w, h));
-            let pg = Rect::from_min_size(pos2(left + w + gap, avail.top()), vec2(w, h));
+            let mut pv = Rect::from_min_size(pos2(left, avail.top()), vec2(w, h));
+            let mut pg = Rect::from_min_size(pos2(left + w + gap, avail.top()), vec2(w, h));
+            // (Too narrow for two side by side, as at a big interface size in
+            // a small window: one over the other, so TAKE stays readable.)
+            let over = vec2(avail.width(), avail.width() / canvas_aspect).min(vec2((avail.height() - gap) / 2.0 * canvas_aspect, (avail.height() - gap) / 2.0));
+            if tall_aspect.is_none() && w < 110.0 && over.x > w {
+                pv = Rect::from_min_size(pos2(avail.center().x - over.x / 2.0, avail.top()), over);
+                pg = pv.translate(vec2(0.0, over.y + gap));
+            }
             self.preview_monitor(ui, pv);
             self.program_monitor(ui, pg);
             tall_rect = Rect::from_min_size(pos2(pg.right() + tall_gap, avail.top()), vec2(h * ta, h));
-            mv_top = pg.bottom() + 12.0;
+            mv_top = pg.bottom() + MONITOR_GAP;
         } else {
             let ta = tall_aspect.unwrap_or(0.0);
-            let mut prog_h = top_h;
-            if prog_h * (canvas_aspect + ta) + tall_gap > avail.width() {
-                prog_h = (avail.width() - tall_gap) / (canvas_aspect + ta);
-            }
+            let prog_h = program_height(avail.size(), canvas_aspect + ta, tall_gap, 0.62, n, tile_aspect);
             let prog_w = prog_h * canvas_aspect;
             let total = prog_w + tall_gap + prog_h * ta;
             let prog_rect = Rect::from_min_size(pos2(avail.center().x - total / 2.0, avail.top()), vec2(prog_w, prog_h));
             self.program_monitor(ui, prog_rect);
             tall_rect = Rect::from_min_size(pos2(prog_rect.right() + tall_gap, avail.top()), vec2(prog_h * ta, prog_h));
-            mv_top = prog_rect.bottom() + 12.0;
+            mv_top = prog_rect.bottom() + MONITOR_GAP;
         }
         if tall_aspect.is_some() && !(self.edit_mode && !preview_mode) {
             self.tall_monitor(ui, tall_rect);
@@ -4595,20 +4596,9 @@ impl App {
         let n = engine.sources.len();
         let live_sources = self.live_scene().map(|s| s.sources()).unwrap_or_default();
         let preview_sources = engine.switcher.preview().map(|p| p.sources()).unwrap_or_default();
-        let gap = 10.0;
-        let label_h = 22.0;
-        let mut best = (1usize, 0.0f32);
-        let min_aspect = engine.sources.iter().map(|s| s.size.0 as f32 / s.size.1 as f32).fold(f32::MAX, f32::min);
-        for cols in 1..=n {
-            let rows = n.div_ceil(cols);
-            let by_width = (area.width() - gap * (cols as f32 - 1.0)) / cols as f32;
-            let h_each = (area.height() - gap * (rows as f32 - 1.0)) / rows as f32 - label_h;
-            let w = by_width.min(h_each * min_aspect);
-            if w > best.1 {
-                best = (cols, w);
-            }
-        }
-        let (cols, tile_w) = best;
+        let (gap, label_h) = (TILE_GAP, TILE_LABEL);
+        let min_aspect = tallest_shape(&engine.sources);
+        let (cols, tile_w) = tile_grid(area.size(), n, min_aspect);
         let total_w = cols as f32 * tile_w + gap * (cols as f32 - 1.0);
         let left = area.center().x - total_w / 2.0;
         // Offline as everywhere else says it (numbers audit #29): marked by
@@ -7538,7 +7528,7 @@ impl eframe::App for App {
         let bank_height = 104.0 + (self.bank_rows - 1) as f32 * (BANK_BUTTON.y + 6.0);
         egui::Panel::bottom("bank").exact_size(bank_height).frame(egui::Frame::new().fill(PANEL()).inner_margin(egui::Margin::symmetric(14, 6))).show(ui, |ui| self.scene_bank(ui));
         // The column on the right: drag its edge to make it wider (kept with the show).
-        let widest = (ui.available_width() * 0.6).max(COLUMN_WIDTH);
+        let widest = (ui.available_width() * 0.6).max(300.0);
         // Its usual width leaves the program room on a small screen.
         let usual = COLUMN_WIDTH.min((ui.available_width() * 0.38).max(300.0));
         let width = if self.cfg.ui.column_width > 0.0 { self.cfg.ui.column_width } else { usual };
@@ -7708,6 +7698,90 @@ fn monitor_badge(rect: Rect) -> (Rect, f32) {
         (Rect::from_min_size(rect.min + vec2(5.0, 4.0), vec2(66.0, 17.0)), TEXT_SMALL)
     } else {
         (Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(86.0, 24.0)), TEXT_BODY)
+    }
+}
+
+/// Between the program picture and the sources under it, between two
+/// sources, and the height of a source's name bar.
+const MONITOR_GAP: f32 = 12.0;
+const TILE_GAP: f32 = 10.0;
+const TILE_LABEL: f32 = 22.0;
+
+/// The shape of the tallest source (its width over its height).
+fn tallest_shape(sources: &[crate::engine::SourceHandle]) -> f32 {
+    sources.iter().map(|s| s.size.0 as f32 / s.size.1 as f32).fold(f32::MAX, f32::min)
+}
+
+/// How `n` sources go in `area`, as big as they can be: how many across and
+/// how wide each is. `aspect` is the tallest one's shape.
+fn tile_grid(area: egui::Vec2, n: usize, aspect: f32) -> (usize, f32) {
+    let mut best = (1, 0.0f32);
+    for cols in 1..=n {
+        let rows = n.div_ceil(cols);
+        let by_width = (area.x - TILE_GAP * (cols as f32 - 1.0)) / cols as f32;
+        let h_each = (area.y - TILE_GAP * (rows as f32 - 1.0)) / rows as f32 - TILE_LABEL;
+        let w = by_width.min(h_each * aspect);
+        if w > best.1 {
+            best = (cols, w);
+        }
+    }
+    best
+}
+
+/// How tall the program picture is (with the preview or the vertical version
+/// beside it: together `aspect` times as wide as tall, and `gaps` more) over
+/// `n` sources in `area`. At least `share` of the height, and then as much
+/// more as the sources can spare, up to the whole width: they give up at
+/// most a fifth of the size they'd have, and never go under 120 wide for it.
+fn program_height(area: egui::Vec2, aspect: f32, gaps: f32, share: f32, n: usize, tile_aspect: f32) -> f32 {
+    let widest = (area.x - gaps) / aspect;
+    let least = (area.y * share).max(120.0).min(widest);
+    if n == 0 {
+        return (area.y - MONITOR_GAP).clamp(least, widest.max(least));
+    }
+    let (_, tile) = tile_grid(vec2(area.x, area.y - least - MONITOR_GAP), n, tile_aspect);
+    if tile <= 0.0 {
+        return least;
+    }
+    let tile = (tile * 0.8).max(tile.min(120.0));
+    let cols = (((area.x + TILE_GAP) / (tile + TILE_GAP) + 0.001) as usize).clamp(1, n);
+    let rows = n.div_ceil(cols) as f32;
+    let sources = rows * (tile / tile_aspect + TILE_LABEL) + (rows - 1.0) * TILE_GAP;
+    (area.y - MONITOR_GAP - sources).clamp(least, widest.max(least))
+}
+
+/// The program picture takes the room the cameras under it leave, without
+/// making them much smaller, and never less than it always had.
+#[cfg(test)]
+#[test]
+fn the_program_picture_fills_the_desk() {
+    let hd = 16.0 / 9.0;
+    // The desk inside the window at each size (less the rail, the column,
+    // the bars and the margins), with four cameras: about a quarter wider
+    // than the 62% of the height it used to stop at.
+    for (window, desk, grows) in [("1480x920", vec2(1008.0, 734.0), 1.24), ("1280x800", vec2(780.0, 614.0), 1.14), ("1920x1080", vec2(1420.0, 894.0), 1.25), ("1000x640", vec2(560.0, 454.0), 1.1)] {
+        let h = program_height(desk, hd, 0.0, 0.62, 4, hd);
+        let was = desk.y * 0.62;
+        assert!(h >= was * grows, "{window}: {h} was {was}");
+    }
+    assert!((program_height(vec2(1008.0, 734.0), hd, 0.0, 0.62, 4, hd) * hd - 1008.0).abs() < 1.0, "the whole width at the usual size");
+    for desk in [vec2(1008.0, 734.0), vec2(780.0, 614.0), vec2(1420.0, 894.0), vec2(560.0, 454.0), vec2(260.0, 214.0), vec2(1800.0, 500.0)] {
+        for (aspect, gaps, share) in [(hd, 0.0, 0.62), (hd * 2.0, 14.0, 0.5), (hd + 0.5625, 14.0, 0.62)] {
+            for n in 0..=16 {
+                for shape in [hd, 4.0 / 3.0, 0.5625] {
+                    let h = program_height(desk, aspect, gaps, share, n, shape);
+                    let was = (desk.y * share).max(120.0).min((desk.x - gaps) / aspect);
+                    let what = format!("{desk:?} x{aspect} {n} of {shape}: {h}, was {was}");
+                    assert!(h >= was - 0.01, "smaller than it was: {what}");
+                    assert!(h * aspect + gaps <= desk.x + 0.01, "too wide: {what}");
+                    if n > 0 && desk.y - was - MONITOR_GAP > 60.0 {
+                        let before = tile_grid(vec2(desk.x, desk.y - was - MONITOR_GAP), n, shape).1;
+                        let after = tile_grid(vec2(desk.x, desk.y - h - MONITOR_GAP), n, shape).1;
+                        assert!(after >= before * 0.8 - 0.1 && (after >= before - 0.1 || after >= 119.9), "the sources went from {before} to {after}: {what}");
+                    }
+                }
+            }
+        }
     }
 }
 
