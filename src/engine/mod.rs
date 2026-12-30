@@ -2107,14 +2107,14 @@ impl Engine {
         }
     }
 
-    /// Hear one of an input's channels on both sides, without reopening it
+    /// Hear these of an input's channels left and right, without reopening it
     /// (its WAV carries on, with every channel as before).
-    pub fn centre_input(&self, input: usize, channel: u32) {
+    pub fn set_sides(&self, input: usize, left: u32, right: u32) {
         if let Some(a) = self.audio.get(input) {
-            a.shared.set_centre(channel);
+            a.shared.set_sides(left, right);
         }
         if let Some(a) = self.cfg.lock_ok().audio.get_mut(input) {
-            (a.program_left, a.program_right) = (channel, channel);
+            (a.program_left, a.program_right) = (left, right);
         }
     }
 
@@ -3315,6 +3315,82 @@ mod tests {
             assert!((1.0..length - 2.0).contains(&seconds(&left)), "{} is {:.2} s", left.display(), seconds(&left));
         }
         assert!(crate::recovery::folders(&cfg).iter().all(|f| crate::recovery::find_unfinished(f, crate::recovery::Care::Holding).is_empty()));
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A mic put in the middle is put back (Undo) during a recording: the
+    /// input isn't opened again, its own WAV has every second and is as it was
+    /// captured, and only what's heard changes.
+    #[test]
+    fn a_mic_put_in_the_middle_can_be_put_back_while_recording() {
+        use crate::config::AudioConfig;
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let root = std::env::temp_dir().join(format!("cutaway-sides-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.output.folder = root.clone();
+        cfg.output.mix_wav = true;
+        cfg.podcast.enabled = false;
+        cfg.sources = vec![crate::config::SourceConfig { name: "Bars".into(), device: "test:smpte".into(), width: 320, height: 180, fps: 15, ..Default::default() }];
+        // (One mic in a two-input interface.)
+        cfg.audio = vec![AudioConfig { name: "Host".into(), device: "test:left".into(), ..Default::default() }];
+        cfg.assign_uids();
+        let mut e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return;
+            }
+        };
+        let before = cfg.clone();
+        e.set_sides(0, 1, 1);
+        (cfg.audio[0].program_left, cfg.audio[0].program_right) = (1, 1);
+        if let Err(err) = e.start_recording() {
+            eprintln!("skipping: {err:#}");
+            return;
+        }
+        let input = e.audio[0].shared.clone();
+        std::thread::sleep(Duration::from_millis(2500));
+        // What Undo does with it.
+        for (i, left, right) in cfg.sides_changed(&before) {
+            e.set_sides(i, left, right);
+            (cfg.audio[i].program_left, cfg.audio[i].program_right) = (left, right);
+        }
+        assert!(!cfg.lineup_changed(&before), "nothing left that would open an input again");
+        e.update_config(&before).unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(Arc::ptr_eq(&input, &e.audio[0].shared) && e.audio[0].uid == before.audio[0].uid, "the same input, still open");
+        e.stop_recording();
+        e.wait_finalized();
+        let report = e.status.lock_ok().last_take.clone().expect("a recording");
+        let length = report.duration.as_secs_f64();
+        let read = |name: &str| {
+            let path = &report.files.iter().find(|f| f.0.file_name().unwrap().to_string_lossy().starts_with(name)).unwrap_or_else(|| panic!("{name} in {:?}", report.files)).0;
+            let mut r = crate::media::wav::WavReader::open(path).unwrap();
+            let n = r.frames as usize;
+            (r.read(n).unwrap(), n as f64 / r.rate as f64)
+        };
+        // The loudest on each side in half a second near the start or the end.
+        let loudest = |samples: &[f32], end: bool| {
+            let half = 48_000;
+            let at = if end { samples.len() - 2 * half } else { half };
+            let side = |c: usize| samples[at..at + half].iter().skip(c).step_by(2).fold(0f32, |a, s| a.max(s.abs()));
+            (side(0), side(1))
+        };
+        let (own, secs) = read("Audio_01_Host");
+        assert!((secs - length).abs() < 0.3, "its WAV is {secs:.2} s of {length:.2}");
+        for end in [false, true] {
+            let (l, r) = loudest(&own, end);
+            assert!(l > 0.01 && r == 0.0, "its WAV is as captured: {l} {r}");
+        }
+        let (mix, _) = read("Mix");
+        let (l, r) = loudest(&mix, false);
+        assert!(l > 0.01 && (l - r).abs() < 1e-3, "in the middle to begin with: {l} {r}");
+        let (l, r) = loudest(&mix, true);
+        assert!(l > 0.01 && r < 1e-4, "and put back: {l} {r}");
         e.shutdown();
         let _ = std::fs::remove_dir_all(&root);
     }
