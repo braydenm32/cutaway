@@ -846,7 +846,8 @@ impl Framer {
             // It's them: they look it, nobody else it could be is missing,
             // and they're in a seat (their own, or they changed seats) or were
             // gone only a moment.
-            let seated = self.people.iter().any(|o| (o.id == p.id || o.stayed()) && from(o.seat) < 1.2);
+            // (Their own chair may not be quite where it was.)
+            let seated = self.people.iter().any(|o| (o.id == p.id || o.stayed()) && from(o.seat) < if o.id == p.id { 2.5 } else { 1.2 });
             let there = if seated { p.settled(t, NS_PER_SEC) } else { p.gone < 5 * NS_PER_SEC };
             if p.like >= 3 && there && !self.could_be_another(&p, t) {
                 self.people[i].guessed = false;
@@ -922,8 +923,12 @@ impl Framer {
         let gone = t - p.last_seen;
         // Can't tell where its person is: hold still, then show them all.
         // (While two pass each other, both are in it.)
-        let sitting = heads_apart(p.at(), p.seat, p.width()) < 1.5 && p.settled(t, NS_PER_SEC / 2);
-        if mixed || (p.here(t) && (p.odd >= 3 || (p.guessed && !sitting))) {
+        // (Whoever sits in their seat has the picture, without the name:
+        // it's likely them, with their jacket off or behind their notes. The
+        // seat of the one it stands in for, too: see `choose_again`.)
+        let seats = [Some(&p), self.person(s.given)];
+        let sitting = seats.iter().flatten().any(|o| heads_apart(p.at(), o.seat, p.width()) < 2.5) && p.settled(t, NS_PER_SEC / 2);
+        if mixed || (p.here(t) && (p.odd >= 3 || p.guessed) && !sitting) {
             let since = s.lost.unwrap_or(t);
             self.subject = Some(Subject { lost: Some(since), ..s });
             return (t - since > HOLD).then(|| self.widest());
@@ -1128,9 +1133,14 @@ impl Framer {
         }
         (s.rival, s.right) = (None, None);
         // Gone. Someone who came in since and sat down in their seat stands in
-        // for them. (On air only there: anywhere else it's somebody else.)
+        // for them. (On air only there: anywhere else it's somebody else.) So
+        // does someone it isn't sure of, as it may have taken them for
+        // another, once they've sat there for longer than it takes to lean over.
         let gone = t - me.last_seen;
-        let came = |b: &Person| b.first_seen > me.last_seen && b.settled(t, 2 * NS_PER_SEC);
+        let came = |b: &Person| {
+            let new = b.first_seen > me.last_seen;
+            (new || b.guessed) && b.settled(t, if new { 2 } else { 8 } * NS_PER_SEC)
+        };
         let several = self.people(t) > 1;
         if gone <= HOLD {
             return;
@@ -1809,6 +1819,82 @@ mod tests {
             let (x, _) = left.run(3.0, |_| vec![(0.3, maya), (0.7, ben)]);
             assert!((x - 0.3).abs() < 0.04 && left.named() && !left.f.ask_who(left.t), "chosen again: {x}");
         }
+    }
+
+    /// Maya holds her notes up in front of her, or takes her jacket off: she's
+    /// still in her seat, so the picture stays on her. Only the name goes.
+    #[test]
+    fn someone_whose_clothes_change_in_their_seat_keeps_the_picture() {
+        let (maya, ben, notes) = (Some(clothes(RED, 2)), Some(clothes(BLUE, 5)), Some(clothes([128.0, 128.0], 7)));
+        let mut s = Stage::new(FramingFollow::Left);
+        s.run(3.0, |_| vec![(0.3, maya), (0.7, ben)]);
+        s.f.set_keep(true);
+        s.run(5.0, |_| vec![(0.3, maya), (0.7, ben)]);
+        s.check(20.0, |_| vec![(0.3, notes), (0.7, ben)], |x, h, _| assert!((x - 0.3).abs() < 0.03 && h < 0.6, "stays on her: {x} {h}"));
+        assert!(!s.named() && s.f.ask_who(s.t), "but it may be someone else");
+        let (x, _) = s.run(3.0, |_| vec![(0.3, maya), (0.7, ben)]);
+        assert!((x - 0.3).abs() < 0.03 && s.named(), "the notes are down: {x}");
+    }
+
+    /// Maya's back in her seat, but her chair isn't quite where it was.
+    #[test]
+    fn someone_back_a_little_beside_their_place_is_known_again() {
+        let (maya, ben) = (Some(clothes(RED, 2)), Some(clothes(BLUE, 5)));
+        for off in [-2.2, 1.3, 1.7, 2.2f32] {
+            let at = 0.3 + off * 200.0 / 3840.0;
+            let mut s = Stage::new(FramingFollow::Left);
+            s.run(3.0, |_| vec![(0.3, maya), (0.7, ben)]);
+            s.f.set_keep(true);
+            s.run(20.0, |_| vec![(0.7, ben)]);
+            let (x, h) = s.run(6.0, |_| vec![(at, maya), (0.7, ben)]);
+            assert!((x - at).abs() < 0.03 && h < 0.6 && s.named(), "{off} head widths: {x} {h} {}", s.named());
+        }
+        // Dressed alike, with Ben still out: the picture, not the name.
+        let mut s = Stage::new(FramingFollow::Left);
+        s.run(3.0, |_| vec![(0.3, maya), (0.7, maya)]);
+        s.f.set_keep(true);
+        s.run(1.0, |_| vec![(0.3, maya), (0.7, maya)]);
+        s.run(20.0, |_| vec![]);
+        let at = 0.3 + 1.7 * 200.0 / 3840.0;
+        let (x, h) = s.run(6.0, |_| vec![(at, maya)]);
+        assert!((x - at).abs() < 0.03 && h < 0.6 && !s.named() && s.f.ask_who(s.t), "alike: {x} {h}");
+    }
+
+    /// Someone walked past earlier. Later Maya looks down for a while, and
+    /// comes up with her notes in front of her: she's taken for them. With the
+    /// notes down she still gets the picture, and the tile asks who it is.
+    #[test]
+    fn someone_taken_for_a_passer_by_is_still_followed() {
+        let (maya, ben, runner) = (Some(clothes(RED, 2)), Some(clothes(BLUE, 5)), Some(clothes([128.0, 128.0], 7)));
+        let mut s = Stage::new(FramingFollow::Left);
+        s.run(3.0, |_| vec![(0.3, maya), (0.7, ben)]);
+        s.f.set_keep(true);
+        s.run(4.0, |t| vec![(0.3, maya), (0.7, ben), (if t < 2.0 { walk(0.0, 0.12, 2.0, t) } else { walk(0.12, 0.0, 2.0, t - 2.0) }, runner)]);
+        s.run(5.0, |_| vec![(0.3, maya), (0.7, ben)]);
+        s.run(4.0, |_| vec![(0.7, ben)]);
+        let known = s.f.people.len();
+        s.check(2.0, |_| vec![(0.3, runner), (0.7, ben)], |_, _, named| assert!(!named));
+        assert_eq!(s.f.people.len(), known, "taken for the one who walked past");
+        let (x, h) = s.check(10.0, |_| vec![(0.3, maya), (0.7, ben)], |_, _, named| assert!(!named));
+        assert!((x - 0.3).abs() < 0.03 && h < 0.6, "followed: {x} {h}");
+        assert!(s.f.ask_who(s.t), "and the tile asks");
+    }
+
+    /// Dressed alike, and Maya's out. Ben looks down for a while, so it isn't
+    /// sure of him any more, then leans over to where she sits: her close-up
+    /// still isn't his.
+    #[test]
+    fn someone_leaning_over_doesnt_take_the_close_up() {
+        let same = Some(clothes(RED, 2));
+        let mut s = Stage::new(FramingFollow::Left);
+        s.run(3.0, |_| vec![(0.3, same), (0.7, same)]);
+        s.f.set_keep(true);
+        s.run(3.0, |_| vec![(0.3, same), (0.7, same)]);
+        s.run(10.0, |t| vec![(walk(0.3, -0.1, 2.0, t), same), (0.7, same)].into_iter().filter(|p| p.0 > 0.0).collect());
+        s.run(4.0, |_| vec![]);
+        s.run(2.0, |_| vec![(0.7, same)]);
+        assert!(s.f.people.iter().any(|p| p.here(s.t) && p.guessed), "not sure of him");
+        s.check(14.0, |t| vec![(if t < 7.0 { walk(0.7, 0.36, 1.5, t) } else { walk(0.36, 0.7, 1.5, t - 7.0) }, same)], |x, h, _| assert!((x - 0.5).abs() < 0.03 && h > 0.95, "{x} {h}"));
     }
 
     /// The lights go down: Maya's grey top is now as dark as Ben's was, and
