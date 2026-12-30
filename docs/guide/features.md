@@ -545,9 +545,12 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   or any tablet's browser, mirrored for a glass if needed, rolled and paused
   from Cutaway, the Stream Deck, the remote or a keyboard on the tablet.
 - **Tally:** red for on air, green for preview, in the multiview, on the
-  phone remote and on MIDI pads. On the Show screen, red means on air or
-  recording: the REC button is grey until you record, then solid red with a
-  pulsing dot and the time. LIVE is pink, and TAKE (blue) and Fade to black
+  phone remote and on MIDI pads. In the multiview, on the scene buttons and
+  on the Stream Deck's scene and source keys a filled dot goes with the red
+  and a hollow ring with the green, for anyone who can't tell the two
+  colours apart. On the Show screen, red means on air or recording: the
+  Record button and the Record area on the left are grey until you record, then
+  the button is solid red with a pulsing dot and the time. LIVE is pink, and TAKE (blue) and Fade to black
   (amber while the program is black) aren't red, so you can tell them apart
   at a glance in a dim room. On the phone and the Stream Deck, the record
   button is dark with a pulsing red dot instead.

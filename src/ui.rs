@@ -4831,12 +4831,30 @@ impl App {
                 job.append(name, 0.0, egui::TextFormat::simple(body.clone(), bar_text));
                 job.append(&format!("  ·  {person}"), 0.0, egui::TextFormat::simple(body, if on_air { Color32::from_white_alpha(220) } else if in_preview { DIM_ON_PREVIEW() } else { TEXT_DIM() }));
             }
+            // On air or next: a filled or a hollow dot before the name, as the
+            // bar's red or green can't be told apart by everyone. (On the
+            // picture where the bar has hardly room for the name, but never
+            // over NO SIGNAL and the like.)
+            let mut name_left = bar.left() + 8.0;
+            if on_air || in_preview {
+                if right - bar.left() >= 80.0 || wait != waiting::TileWait::Fine {
+                    // (Closer in on a small tile, so "Cam 1" stays whole.)
+                    let (dot, words) = if right - bar.left() >= 80.0 { (12.0, 22.0) } else { (8.0, 15.0) };
+                    tally_dot(&painter, pos2(bar.left() + dot, bar.center().y), on_air, Color32::WHITE);
+                    name_left = bar.left() + words;
+                } else {
+                    // (Under a guest's connection warning.)
+                    let at = pic.right_top() + vec2(-11.0, if links.contains_key(name) { 34.0 } else { 11.0 });
+                    painter.circle_filled(at, 8.0, Color32::from_black_alpha(170));
+                    tally_dot(&painter, at, on_air, Color32::WHITE);
+                }
+            }
             // (No room beside a player's buttons on a small tile: its tip says it.)
-            let room = right - bar.left() - 12.0;
+            let room = right - name_left - 4.0;
             if room >= 14.0 {
                 job.wrap = egui::text::TextWrapping::truncate_at_width(room);
                 let galley = ui.fonts_mut(|f| f.layout_job(job));
-                painter.galley(pos2(bar.left() + 8.0, bar.center().y - galley.size().y / 2.0), galley, bar_text);
+                painter.galley(pos2(name_left, bar.center().y - galley.size().y / 2.0), galley, bar_text);
             }
             // A close-up that follows people: who it's following ("AUTO"
             // is the scene bank's auto switching, so not that word here).
@@ -5314,9 +5332,10 @@ impl App {
         let tag_chip = |painter: &egui::Painter, at: egui::Pos2, align: Align2| -> f32 {
             let Some((text, fill, color)) = tag else { return 0.0 };
             let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(TEXT_SMALL), color);
-            let r = align.anchor_size(at, galley.size() + vec2(8.0, 2.0));
+            let r = align.anchor_size(at, galley.size() + vec2(8.0 + TAG_DOT, 2.0));
             painter.rect_filled(r, 3.0, fill);
-            painter.galley(r.min + vec2(4.0, 1.0), galley, color);
+            tally_dot(painter, pos2(r.left() + 8.0, r.center().y), is_live, color);
+            painter.galley(r.min + vec2(4.0 + TAG_DOT, 1.0), galley, color);
             r.width()
         };
         let missing = missing.filter(|m| !m.is_empty());
@@ -5333,9 +5352,11 @@ impl App {
             let th = (tw * canvas.1 as f32 / canvas.0.max(1) as f32).clamp(20.0, 44.0);
             let thumb = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(tw, th));
             self.scene_thumb(&painter, thumb, s, canvas);
-            tag_chip(&painter, thumb.left_bottom() + vec2(2.0, -2.0), Align2::LEFT_BOTTOM);
+            let tag_w = tag_chip(&painter, thumb.left_bottom() + vec2(2.0, -2.0), Align2::LEFT_BOTTOM);
             if sound {
-                let r = Rect::from_min_size(thumb.right_bottom() - vec2(16.0, 16.0), vec2(16.0, 16.0));
+                // (Above the tag where the picture's too narrow for both.)
+                let up = if tag_w + 4.0 + 16.0 > thumb.width() { thumb.height() } else { 16.0 };
+                let r = Rect::from_min_size(thumb.right_bottom() - vec2(16.0, up), vec2(16.0, 16.0));
                 painter.rect_filled(r, 3.0, Color32::from_black_alpha(150));
                 painter.text(r.center(), Align2::CENTER_CENTER, "♪", FontId::proportional(TEXT_SMALL), Color32::WHITE);
             }
@@ -5351,16 +5372,26 @@ impl App {
             painter.text(rect.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, &key, FontId::proportional(TEXT_TITLE), key_color);
             let mut right = rect.right() - 6.0;
             name_left = rect.left() + 9.0 + if key_w > 0.0 { key_w + 4.0 } else { 0.0 };
-            // The tag only where it leaves the name room (the fill says it too).
+            // The tag only where it leaves the name room; else its dot alone,
+            // filled for on air and hollow for next, so it's never only red
+            // or green that says it.
             let marks = if missing.is_some() { 18.0 } else { 0.0 } + if sound { 14.0 } else { 0.0 };
-            if right - 56.0 - marks - name_left >= 64.0 {
+            let tag_fits = right - 56.0 - TAG_DOT - marks - name_left >= 64.0;
+            let corner_dot = on_fill && !tag_fits;
+            if !tag_fits {
+                if corner_dot {
+                    // (In the corner, over the end of the name.)
+                    tally_dot(&painter, rect.right_top() + vec2(-9.0, 9.0), is_live, Color32::WHITE);
+                }
+            } else {
                 let w = tag_chip(&painter, pos2(right, rect.center().y), Align2::RIGHT_CENTER);
                 if w > 0.0 {
                     right -= w + 4.0;
                 }
             }
             if missing.is_some() {
-                painter.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, "⚠", FontId::proportional(TEXT_STATE), warn_color);
+                // (A little lower under a dot in the corner.)
+                painter.text(pos2(right, rect.center().y + if corner_dot { 5.0 } else { 0.0 }), Align2::RIGHT_CENTER, "⚠", FontId::proportional(TEXT_STATE), warn_color);
                 right -= 18.0;
             }
             if sound {
@@ -6833,8 +6864,12 @@ impl App {
                             }
                         }
                         painter.rect_stroke(rr, 0.0, Stroke::new(3.0, color), StrokeKind::Outside);
-                        let label = if i == 1 && recording { format!("● {name}") } else { name };
-                        painter.text(rr.left_bottom() + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, label, FontId::proportional(TEXT_HEADING), Color32::WHITE);
+                        // (A hollow dot for next and a filled one for on air, as on the desk.)
+                        let label = if i == 1 && recording { format!("{name}  ·  REC") } else { name };
+                        let r = painter.text(rr.left_bottom() + vec2(24.0, -8.0), Align2::LEFT_BOTTOM, label, FontId::proportional(TEXT_HEADING), Color32::WHITE);
+                        if i == 1 || preview_name.is_some() {
+                            tally_dot(&painter, pos2(rr.left() + 14.0, r.center().y), i == 1, Color32::WHITE);
+                        }
                     }
                     let n = tiles.len().max(1);
                     let cols = (n as f32).sqrt().ceil().max(n.min(4) as f32) as usize;
@@ -6851,7 +6886,11 @@ impl App {
                         }
                         let color = if *on_air { ON_AIR() } else if *pv { GREEN_BRIGHT() } else { Color32::from_gray(70) };
                         painter.rect_stroke(rr, 0.0, Stroke::new(if *on_air || *pv { 3.0 } else { 1.0 }, color), StrokeKind::Outside);
-                        painter.text(rr.left_bottom() + vec2(6.0, -6.0), Align2::LEFT_BOTTOM, format!("{} {}", i + 1, name), FontId::proportional(TEXT_STATE), Color32::WHITE);
+                        let lit = *on_air || *pv;
+                        let r = painter.text(rr.left_bottom() + vec2(if lit { 20.0 } else { 6.0 }, -6.0), Align2::LEFT_BOTTOM, format!("{} {}", i + 1, name), FontId::proportional(TEXT_STATE), Color32::WHITE);
+                        if lit {
+                            tally_dot(&painter, pos2(rr.left() + 11.0, r.center().y), *on_air, Color32::WHITE);
+                        }
                     }
                 }
                 if let Some((segment, rec, twelve)) = &clocks {
@@ -7869,6 +7908,19 @@ fn the_program_picture_fills_the_desk() {
                 }
             }
         }
+    }
+}
+
+/// How much wider the ON AIR and NEXT tags are for their dot.
+const TAG_DOT: f32 = 11.0;
+
+/// On air or next, said by more than red or green (which not everyone can
+/// tell apart): a filled dot for on air, a hollow one for next.
+fn tally_dot(painter: &egui::Painter, center: egui::Pos2, on_air: bool, color: Color32) {
+    if on_air {
+        painter.circle_filled(center, 4.0, color);
+    } else {
+        painter.circle_stroke(center, 3.25, Stroke::new(1.5, color));
     }
 }
 
