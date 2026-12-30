@@ -197,7 +197,11 @@ async function join() {
   const name = $('name').value.trim();
   try { localStorage.setItem('cutaway_guest_name', name); } catch (e) {}
   say('Connecting…');
-  pc = new RTCPeerConnection({ iceServers: info.iceServers });
+  try { pc = new RTCPeerConnection({ iceServers: info.iceServers }); } catch (e) {
+    say('Couldn\'t join: ' + e.message, true);
+    pc = null; $('join').disabled = false;
+    return;
+  }
   const vt = stream.getVideoTracks()[0], at = stream.getAudioTracks()[0];
   const audio = pc.addTransceiver(at, { direction: 'sendrecv', streams: [stream] });
   const video = pc.addTransceiver(vt, { direction: info.returnVideo ? 'sendrecv' : 'sendonly', streams: [stream], sendEncodings: [{ maxBitrate: 2500000, maxFramerate: 30 }] });
@@ -275,7 +279,11 @@ async function share() {
   try { t.contentHint = 'detail'; } catch (e) {}
   t.onended = () => stopShare();
   shareSay('Starting to share…');
-  spc = new RTCPeerConnection({ iceServers: info.iceServers });
+  try { spc = new RTCPeerConnection({ iceServers: info.iceServers }); } catch (e) {
+    shareSay('Couldn\'t share the screen: ' + e.message, true);
+    stopShare(true);
+    return;
+  }
   const tr = spc.addTransceiver(t, { direction: 'sendonly', streams: [sstream], sendEncodings: [{ maxBitrate: 4000000, maxFramerate: 30 }] });
   try {
     const caps = RTCRtpSender.getCapabilities('video').codecs;

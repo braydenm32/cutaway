@@ -389,6 +389,52 @@ pub fn turn_login(secret: &str, expires: u64, who: &str) -> (String, String) {
     (username, crate::control::ws::base64(&mac.finalize().into_bytes()))
 }
 
+/// The addresses typed as the TURN server (more than one with commas), as a
+/// browser wants them: "turn:" added when it's left out. Err: one that isn't
+/// an address a browser takes, as typed.
+fn turn_urls(typed: &str) -> Vec<Result<String, String>> {
+    typed.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| turn_url(s).ok_or_else(|| s.to_string())).collect()
+}
+
+fn turn_url(s: &str) -> Option<String> {
+    let (scheme, rest) = match s.split_once(':') {
+        Some((a, rest)) if ["turn", "turns", "stun", "stuns"].iter().any(|x| a.eq_ignore_ascii_case(x)) => (a.to_ascii_lowercase(), rest),
+        _ => ("turn".to_string(), s),
+    };
+    let (place, query) = rest.split_once('?').map_or((rest, None), |(a, b)| (a, Some(b)));
+    if query.is_some_and(|q| !scheme.starts_with("turn") || !matches!(q, "transport=udp" | "transport=tcp")) {
+        return None;
+    }
+    // host, host:port, [IPv6] or [IPv6]:port
+    let (host, port) = match place.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        Some((ip, after)) => (ip.parse::<std::net::Ipv6Addr>().is_ok(), if after.is_empty() { None } else { Some(after.strip_prefix(':')?) }),
+        None => {
+            let (host, port) = place.split_once(':').map_or((place, None), |(h, p)| (h, Some(p)));
+            (!host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')), port)
+        }
+    };
+    let port = port.is_none_or(|p| p.chars().all(|c| c.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0));
+    (host && port).then(|| format!("{scheme}:{rest}"))
+}
+
+/// Whether a TURN server's login is filled in (with a shared secret,
+/// Cutaway makes the username).
+fn has_turn_login(g: &GuestsConfig) -> bool {
+    !g.turn_password.is_empty() && (g.turn_shared_secret || !g.turn_username.is_empty())
+}
+
+/// What's wrong with the TURN server as typed, for Settings.
+pub fn turn_problem(g: &GuestsConfig) -> Option<String> {
+    let urls = turn_urls(&g.turn_url);
+    if let Some(Err(bad)) = urls.iter().find(|u| u.is_err()) {
+        return Some(format!("\"{bad}\" isn't an address browsers can use, so guests aren't given it. It should look like turn:turn.example.com:3478"));
+    }
+    if urls.iter().flatten().any(|u| u.starts_with("turn")) && !has_turn_login(g) {
+        return Some(if g.turn_shared_secret { "Type the shared secret in the Password box: until then guests aren't given this server.".into() } else { "It needs a username and a password: until both are filled in, guests aren't given this server.".into() });
+    }
+    None
+}
+
 pub fn screen_key(id: &str) -> String {
     format!("{id}.screen")
 }
@@ -977,7 +1023,13 @@ impl GuestHub {
             } else {
                 (cfg.turn_username.clone(), cfg.turn_password.clone())
             };
-            v.push(RTCIceServer { urls: cfg.turn_url.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(), username, credential });
+            // (Only what a browser takes: one bad address, or a missing login,
+            // and a guest couldn't join at all. Settings says what's wrong.)
+            let login = has_turn_login(&cfg);
+            let urls: Vec<String> = turn_urls(&cfg.turn_url).into_iter().flatten().filter(|u| login || u.starts_with("stun")).collect();
+            if !urls.is_empty() {
+                v.push(RTCIceServer { urls, username, credential });
+            }
         }
         v
     }
@@ -1827,6 +1879,38 @@ mod tests {
         // Odd characters in who it's for don't end up in the username.
         assert_eq!(turn_login("north", 5, "a:b c").0, "5:abc");
         assert_eq!(turn_login("north", 5, "").0, "5");
+    }
+
+    #[test]
+    fn a_turn_address_is_tidied_and_a_bad_one_never_reaches_guests() {
+        let one = |s: &str| turn_urls(s).pop().unwrap().ok();
+        assert_eq!(one("turn.example.com:3478").as_deref(), Some("turn:turn.example.com:3478"));
+        assert_eq!(one(" turn.example.com ").as_deref(), Some("turn:turn.example.com"));
+        assert_eq!(one("203.0.113.7:3478?transport=tcp").as_deref(), Some("turn:203.0.113.7:3478?transport=tcp"));
+        for as_it_is in ["turn:turn.example.com:3478", "turns:turn.example.com:5349?transport=tcp", "stun:stun.example.com", "turn:[2001:db8::1]:3478"] {
+            assert_eq!(one(as_it_is).as_deref(), Some(as_it_is));
+        }
+        for bad in ["https://turn.example.com", "turn://turn.example.com:3478", "turn example.com", "turn:", "turn.example.com:port", "turn.example.com:0", "turn:a.com?transport=quic", "stun:a.com?transport=udp", "me@turn.example.com", "turn:[2001:db8::1]3478"] {
+            assert_eq!(one(bad), None, "{bad}");
+        }
+        // Several, with commas: the good one still goes.
+        assert_eq!(turn_urls("a.com, https://b.com,, turns:c.com"), vec![Ok("turn:a.com".into()), Err("https://b.com".into()), Ok("turns:c.com".into())]);
+
+        let mut g = GuestsConfig { turn_url: "turn.example.com:3478".into(), turn_username: "me".into(), turn_password: "secret".into(), ..Default::default() };
+        assert_eq!(turn_problem(&g), None);
+        g.turn_url = "https://turn.example.com".into();
+        assert!(turn_problem(&g).unwrap().contains("https://turn.example.com"));
+        g.turn_url = "turn.example.com".into();
+        g.turn_username.clear();
+        assert!(turn_problem(&g).is_some());
+        g.turn_shared_secret = true;
+        assert_eq!(turn_problem(&g), None, "Cutaway makes the username");
+        g.turn_password.clear();
+        assert!(turn_problem(&g).is_some());
+        g.turn_url = "stun:stun.example.com".into();
+        assert_eq!(turn_problem(&g), None, "no login needed");
+        g.turn_url.clear();
+        assert_eq!(turn_problem(&g), None);
     }
     use std::io::{Read, Write};
 

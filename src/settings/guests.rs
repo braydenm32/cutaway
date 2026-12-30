@@ -227,7 +227,8 @@ impl SettingsUi {
             n => format!("{n} phones"),
         };
         part(ui, "phones", "Phone cameras", &state, phones > 0, |ui| self.phone_cameras(ui, info));
-        let state = if self.draft.guests.turn_url.trim().is_empty() { "not needed by most".to_string() } else { "set".to_string() };
+        let problem = crate::engine::guests::turn_problem(&self.draft.guests);
+        let state = if self.draft.guests.turn_url.trim().is_empty() { "not needed by most" } else if problem.is_some() { "needs a look" } else { "set" }.to_string();
         part(ui, "turn", "Strict networks (TURN)", &state, false, |ui| {
             let g = &mut self.draft.guests;
             egui::Grid::new("turn").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
@@ -244,6 +245,9 @@ impl SettingsUi {
                 ui.checkbox(&mut g.turn_shared_secret, "Made from a shared secret");
                 ui.end_row();
             });
+            if let Some(p) = crate::engine::guests::turn_problem(g) {
+                ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
+            }
             if !g.turn_url.trim().is_empty() && !g.turn_password.is_empty() {
                 if g.turn_shared_secret {
                     hint(ui, "Each guest gets a login of their own that stops working after a day; the secret stays here.");

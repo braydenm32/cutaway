@@ -132,7 +132,12 @@ async function connect() {
   if (!wanted || !stream) return;
   if (pc) { try { pc.close(); } catch (e) {} pc = null; }
   pill('Connecting…');
-  const mine = new RTCPeerConnection({ iceServers: info.iceServers });
+  let mine;
+  try { mine = new RTCPeerConnection({ iceServers: info.iceServers }); } catch (e) {
+    pill('Not connected', 'warn');
+    say('Couldn\'t connect (' + e.message + ').');
+    return;
+  }
   pc = mine;
   const t = stream.getVideoTracks()[0];
   const big = $('quality').value !== '720';
