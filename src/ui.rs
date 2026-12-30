@@ -454,6 +454,9 @@ pub struct App {
     /// Saving a change made as you go: no "Saved settings" message.
     quiet_save: bool,
     drag: Option<Drag>,
+    /// A box was being typed in at the end of the last frame. (Esc has
+    /// taken the keyboard from it by the time the keys are looked at.)
+    was_typing: bool,
     /// Edit layout's Move picture tool: a drag moves the picture inside
     /// its frame (as Alt/Option-drag does).
     pan_tool: bool,
@@ -746,6 +749,7 @@ impl App {
             deferred_settings: Vec::new(),
             quiet_save: false,
             drag: None,
+            was_typing: false,
             pan_tool: false,
             drop_says: None,
             settings: None,
@@ -2492,9 +2496,13 @@ impl App {
         // the one that's picked.
         self.edit_tab(ctx, &mut from_output);
         self.edit_nudge(ctx, &mut from_output);
+        // (Esc out of a box only stops the typing: it isn't a show key too.)
+        let was_typing = self.was_typing;
+        let ends_typing = |e: &egui::Event| was_typing && matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, modifiers, .. } if modifiers.is_none());
         let downs: Vec<(KeyCombo, Option<Key>, bool)> = ctx.input(|i| {
             i.events
                 .iter()
+                .filter(|e| !ends_typing(e))
                 .chain(&from_output)
                 .filter_map(|e| match e {
                     // (Control on a Mac isn't ⌘, so it's left to the system.)
@@ -6932,6 +6940,7 @@ impl App {
             self.toast(a, true);
         }
         self.guest_notes();
+        self.was_typing = ctx.text_edit_focused();
         // (Last in the frame: whatever it changed in the bank.)
         self.sync_engine_scenes();
     }
