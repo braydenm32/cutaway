@@ -2398,7 +2398,7 @@ impl App {
             _ => 0.0,
         };
         let saving = match &st.rec {
-            RecState::Finalizing { step, done, .. } => Some(crate::control::state::SavingState { step: if st.rec_next { NEXT_RECORDS.into() } else { step.clone() }, percent: (done * 100.0).round().clamp(0.0, 100.0) as u32 }),
+            RecState::Finalizing { done, .. } => Some(crate::control::state::SavingState { step: st.rec.saving_line(st.rec_next.then_some(NEXT_RECORDS)).unwrap_or_default(), percent: (done * 100.0).round().clamp(0.0, 100.0) as u32 }),
             _ => None,
         };
         // The same LIVE time as the desk's: from the first destination really live.

@@ -220,7 +220,20 @@ pub enum RecState {
         /// What it's doing now, and how far along it is (0 to 1).
         step: String,
         done: f32,
+        /// Megabytes a slow drive still has to take, while that's what it's
+        /// waiting for (0: it isn't).
+        left_mb: u64,
     },
+}
+
+impl RecState {
+    /// What saving is doing now, for the top bar and the remotes (None: it
+    /// isn't saving). `next`: Record is waiting for it to finish.
+    pub fn saving_line(&self, next: Option<&str>) -> Option<String> {
+        let RecState::Finalizing { step, left_mb, .. } = self else { return None };
+        let what = next.unwrap_or(step);
+        Some(if *left_mb > 0 { format!("{what}: {left_mb} MB still to go to a slow drive") } else { what.to_string() })
+    }
 }
 
 /// Inputs' levels from the meters (see `Engine::input_levels`).

@@ -256,7 +256,7 @@ mod tests {
         fn wait_to_record(&mut self) {
             let e = self.app.engine.as_ref().unwrap();
             let mut st = e.status.lock_ok();
-            st.rec = RecState::Finalizing { folder: PathBuf::new(), step: "Saving".into(), done: 0.5 };
+            st.rec = RecState::Finalizing { folder: PathBuf::new(), step: "Saving".into(), done: 0.5, left_mb: 0 };
             st.rec_next = true;
         }
 

@@ -734,9 +734,9 @@ impl App {
             let st = e.status.lock_ok();
             (st.rec.clone(), st.stream.clone(), st.background.clone())
         };
-        if let RecState::Finalizing { step, .. } = &rec {
-            let next = e.status.lock_ok().rec_next;
-            return Some((if next { super::NEXT_RECORDS.into() } else { step.clone() }, ACCENT()));
+        if matches!(rec, RecState::Finalizing { .. }) {
+            let next = e.status.lock_ok().rec_next.then_some(super::NEXT_RECORDS);
+            return rec.saving_line(next).map(|l| (l, ACCENT()));
         }
         if let Some((what, f)) = &background {
             return Some((format!("{what}… {:.0}%", f * 100.0), ACCENT()));
@@ -1099,11 +1099,14 @@ impl App {
                 ui.ctx().request_repaint_after(Duration::from_millis(50));
                 r.on_hover_text(format!("Hold for a second to stop recording (the key{} asks first)\nRecording to {}", self.key_hint(Builtin::Record), folder.display()));
             }
-            RecState::Finalizing { folder, step, done } => {
+            RecState::Finalizing { folder, done, .. } => {
                 p.rect_filled(rect, radius, RAISED());
                 // A bar along the bottom fills as it goes.
                 let bar = Rect::from_min_size(rect.left_bottom() - vec2(-14.0, 5.0), vec2(rect.width() - 28.0, 3.0));
                 p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * done.clamp(0.02, 1.0), bar.height())), 1.5, ACCENT());
+                // A glint runs along it, so a long wait doesn't look stuck.
+                let at = bar.left() + (ui.input(|i| i.time) * 0.5).fract() as f32 * (bar.width() - 12.0);
+                p.rect_filled(Rect::from_min_size(pos2(at, bar.top()), vec2(12.0, bar.height())), 1.5, TEXT_DIM());
                 let next = self.engine.as_ref().is_some_and(|e| e.status.lock_ok().rec_next);
                 let up = if next { 8.0 } else { 2.0 };
                 p.text(rect.center() - vec2(0.0, up), Align2::CENTER_CENTER, format!("Saving {:.0}%", done * 100.0), FontId::proportional(TEXT_STATE), TEXT_STRONG());
@@ -1111,6 +1114,7 @@ impl App {
                     p.text(rect.center() + vec2(0.0, 7.0), Align2::CENTER_CENTER, "then records", FontId::proportional(TEXT_SMALL), TEXT_DIM());
                 }
                 let press = if next { "The next recording starts as soon as this one is saved. Click to call it off." } else { "Click to start the next recording as soon as this one is saved." };
+                let step = rec.saving_line(None).unwrap_or_default();
                 if r.on_hover_text(format!("{step}\nFinishing the recording in {}\n{press}", folder.display())).clicked() {
                     self.toggle_record();
                 }
