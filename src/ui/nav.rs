@@ -79,7 +79,7 @@ pub const AREAS: &[Area] = &[
         ]},
         Tab { id: "edit", label: "Edit layout", more: false, sections: &[
             Sect { id: "canvas", label: "Layout", help: &[], routes: &["bank.edit", "mon.edit.overlay", "mon.edit.toolbar", "edit.done", "edit.undo", "edit.redo"] },
-            Sect { id: "frame", label: "Frame", help: &[], routes: &["edit.frame.add", "edit.frame.remove", "edit.frame.front", "edit.frame.full", "edit.frame.fitfill", "edit.frame.zoom", "edit.frame.reset"] },
+            Sect { id: "frame", label: "Frame", help: &[], routes: &["edit.frame.add", "edit.frame.remove", "edit.frame.front", "edit.frame.full", "edit.frame.fitfill", "edit.frame.zoom", "edit.frame.reset", "edit.frame.measures", "edit.frame.framing"] },
             Sect { id: "scene", label: "Scene", help: &[], routes: &["edit.scene.name", "menu.edit.audio", "menu.edit.cues", "menu.edit.newscene", "edit.scene.reset", "edit.scene.duplicate", "edit.scene.delete"] },
         ]},
     ]},
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn route_count_is_known() {
-        assert_eq!(ROUTES.len(), 261, "a route was added or removed: update shots/4-route-map.md and this number on purpose");
+        assert_eq!(ROUTES.len(), 263, "a route was added or removed: update shots/4-route-map.md and this number on purpose");
         assert_eq!(route_ids().len(), ROUTES.len(), "duplicate route id");
         assert!(ROUTES.iter().all(|r| !r.was.is_empty() && !r.label.trim().is_empty()), "every route says how it was reached and what it's called");
     }

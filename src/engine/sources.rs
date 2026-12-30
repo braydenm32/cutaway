@@ -276,6 +276,48 @@ pub struct Links {
     pub camera_ids: CameraIds,
 }
 
+/// Whether a source carries on untouched when only its name changes: a
+/// camera, a screen, a test picture, or a close-up cut from another source.
+/// (A player, a network or NDI source, a guest or a phone gives its sound
+/// to the mixer under its name, so those start again under the new one.)
+pub fn keeps_running_when_renamed(cfg: &SourceConfig) -> bool {
+    if cfg.cut_from().is_some() {
+        return true;
+    }
+    let spec = cfg.device.trim();
+    let lower = spec.to_lowercase();
+    if lower == "test" || lower.starts_with("test:") {
+        return true;
+    }
+    !(lower == "media" || super::netsrc::is_network(spec) || lower.starts_with("ndi:") || cfg.link_id().is_some() || cfg.guest_screen_id().is_some())
+}
+
+/// Whether `new` is `old` with nothing changed that it has to be reopened
+/// for: the same, or (for the kinds that carry on through it) only renamed,
+/// a close-up's wide source too. `olds` and `news` are every source before
+/// and after.
+pub fn carries_on(old: &SourceConfig, new: &SourceConfig, olds: &[SourceConfig], news: &[SourceConfig]) -> bool {
+    use crate::config::source_key;
+    let (a, b) = (source_key(old), source_key(new));
+    if a == b {
+        return true;
+    }
+    if !keeps_running_when_renamed(old) || !keeps_running_when_renamed(new) {
+        return false;
+    }
+    let mut a = a;
+    a.name = b.name.clone();
+    // A close-up whose wide source was renamed is still cut from the same one.
+    if let (Some(was), Some(now)) = (old.cut_from(), new.cut_from()) {
+        let by_name = |all: &[SourceConfig], n: &str| all.iter().find(|s| s.name.trim().eq_ignore_ascii_case(n.trim())).map(|s| s.uid);
+        let same_kind = old.framed_from().is_some() == new.framed_from().is_some();
+        if same_kind && by_name(olds, was).is_some_and(|u| u != 0 && by_name(news, now) == Some(u)) {
+            a.device = b.device.clone();
+        }
+    }
+    a == b
+}
+
 /// Start a video source. Returns the running source and a description.
 pub fn start_video(
     index: usize,
@@ -431,6 +473,37 @@ mod tests {
 
     /// A repeated still picture keeps its serial (nothing to upload again)
     /// but still counts as a frame for the health check.
+    /// Which sources carry on through a rename, and what counts as only a
+    /// rename.
+    #[test]
+    fn only_renamed_sources_carry_on() {
+        let src = |uid: u64, name: &str, device: &str| SourceConfig { uid, name: name.into(), device: device.into(), ..Default::default() };
+        for (device, yes) in [("FaceTime HD Camera", true), ("screen:1", true), ("test:smpte", true), ("vptz:Wide", true), ("frame:Wide", true), ("media", false), ("ndi:STUDIO (Cam)", false), ("srt://:9000", false), ("guest:abc", false), ("guest-screen:abc", false)] {
+            assert_eq!(keeps_running_when_renamed(&src(1, "A", device)), yes, "{device}");
+        }
+        let olds = vec![src(1, "Wide", "Camera"), src(2, "Left", "vptz:Wide"), src(3, "Clip", "media"), src(4, "Far", "Camera 2")];
+        let mut news = olds.clone();
+        news[0].name = "Stage".into();
+        news[1].device = "vptz:Stage".into();
+        news[2].name = "Film".into();
+        assert!(carries_on(&olds[0], &news[0], &olds, &news), "a renamed camera");
+        assert!(carries_on(&olds[1], &news[1], &olds, &news), "its close-up");
+        assert!(!carries_on(&olds[2], &news[2], &olds, &news), "a player's sound goes by its name");
+        assert!(carries_on(&olds[3], &news[3], &olds, &news), "untouched");
+        // More than the name: reopened.
+        let mut sized = news[0].clone();
+        sized.width += 2;
+        assert!(!carries_on(&olds[0], &sized, &olds, &news));
+        // A close-up moved to another wide source is a real change.
+        let mut moved = news.clone();
+        moved[1].device = "vptz:Far".into();
+        assert!(!carries_on(&olds[1], &moved[1], &olds, &moved));
+        // ...and so is one turned from aimed to auto-framed.
+        let mut auto = news.clone();
+        auto[1].device = "frame:Stage".into();
+        assert!(!carries_on(&olds[1], &auto[1], &olds, &auto));
+    }
+
     #[test]
     fn repeats_keep_the_serial() {
         let slot = SourceSlot::new(0, 0, 0);

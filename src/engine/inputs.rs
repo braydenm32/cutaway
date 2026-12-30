@@ -30,7 +30,10 @@ pub fn needs_device_list(device: &str) -> bool {
 
 pub struct VideoInput {
     pub index: usize,
+    /// As it was opened. (Its name can change while it runs: see `name`.)
     pub cfg: SourceConfig,
+    /// What it's called now.
+    name: Mutex<String>,
     pub slot: Arc<SourceSlot>,
     hub: Arc<AudioHub>,
     running: Mutex<Option<Box<dyn Running>>>,
@@ -54,6 +57,7 @@ impl VideoInput {
         let ptz = super::ptz::PtzCamera::for_source(&cfg);
         Arc::new(VideoInput {
             index,
+            name: Mutex::new(cfg.name.clone()),
             cfg,
             slot,
             hub,
@@ -64,6 +68,17 @@ impl VideoInput {
             links: sources::Links { peers, framing, ptz: Mutex::new(ptz), camera_ids },
             camera: Mutex::new(None),
         })
+    }
+
+    /// What the source is called now.
+    pub fn name(&self) -> String {
+        self.name.lock_ok().clone()
+    }
+
+    /// Renamed while it runs (the engine does this for the kinds that carry
+    /// on through a rename: `sources::keeps_running_when_renamed`).
+    pub fn set_name(&self, name: &str) {
+        *self.name.lock_ok() = name.to_string();
     }
 
     /// Pan, tilt and zoom controls (a PTZ camera, or a virtual one).
