@@ -103,6 +103,7 @@ async function open(file, show, opts = {}) {
   };
   new Function(...Object.keys(env), html.split("<script>")[1].split("</script>")[0])(...Object.values(env));
   b.els = els;
+  b.fire = (n, e = {}) => (heard[n] || []).forEach((f) => f(e));
   b.press = async (x) => { if (els[x].hidden || els[x].disabled) throw new Error(x + " can't be pressed"); els[x].onclick(); await b.run(0); };
   b.pc = () => b.pcs[b.pcs.length - 1];
   b.live = () => b.tracks.filter((t) => t.readyState === "live").length;
@@ -184,6 +185,36 @@ const tests = {
     await b2.press("rejoin");
     await b2.run(60000);
     nothingSent(b2, "after being turned away");
+  },
+
+  async "nor when the Back button brings the page back as it was"() {
+    // Safari can keep a page they've left, and show it again as it stood.
+    for (const minutes of [0, 3, 60]) {
+      const show = aShow(), b = await onTheShow(show);
+      b.fire("pagehide", { persisted: true });
+      show.you = "gone"; // (the page said they'd left)
+      b.asleep(minutes * 60000);
+      b.pc().connectionState = "closed";
+      b.fire("pageshow", { persisted: true });
+      is("camera and microphone off", b.live(), 0);
+      await b.run(500); // (the last piece of what was recorded while they were on)
+      b.posts = [];
+      await b.run(120000);
+      nothingSent(b, minutes + " minutes later");
+      is("it says so", [b.els.title.textContent, b.els.ended.hidden, b.els.rejoin.textContent], ["Thanks for joining!", false, "Join again"]);
+      show.you = "on";
+      await b.press("rejoin");
+      await b.run(60000);
+      nothingSent(b, "after Join again");
+      await b.press("join");
+      await b.run(10000);
+      is("then they're on, and recorded", [b.count("offer"), b.recording()], [1, true]);
+    }
+    // One they hadn't joined from is as it was, and so is one that's opening.
+    const b = await open("guest.html", aShow());
+    b.fire("pageshow", { persisted: false });
+    b.fire("pageshow", { persisted: true });
+    is("not joined yet", [b.els.join.disabled, b.live(), b.els.ended.hidden], [false, 2, true]);
   },
 
   async "a page that can't get back stops after ten minutes"() {

@@ -934,6 +934,9 @@ $('rejoin').onclick = async () => {
 // (The screen by its own number: if they've joined on another device since,
 // leaving hangs up nothing, but this page's share must still go.)
 window.addEventListener('pagehide', () => { if (spc) navigator.sendBeacon(base + '/screen-stop' + mine(screenNo)); if (pc) navigator.sendBeacon(leaveUrl()); });
+// They came back to it with the Back button, and the browser kept the page as
+// it was: leaving was leaving, so it's Join again that puts them back on.
+window.addEventListener('pageshow', (e) => { if (e.persisted && on) endCall('away'); });
 load();
 </script>
 </body>
