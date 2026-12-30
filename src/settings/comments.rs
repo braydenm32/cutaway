@@ -35,7 +35,7 @@ impl SettingsUi {
             label(ui, "Position");
             ui.horizontal(|ui| {
                 ui.add(fine_percent(&mut c.x, 0.0..=1.0).text("across"));
-                ui.add(fine_percent(&mut c.y, 0.0..=1.0).text("down"));
+                ui.add(fine_percent(&mut c.y, 0.0..=1.0).text(if c.y_is_bottom { "down, to its lower edge" } else { "down" }));
             });
             ui.end_row();
             label(ui, "Width");

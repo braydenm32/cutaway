@@ -254,6 +254,7 @@ language = ""               # e.g. "en-AU"; "" = the computer's language
 size = 0.045                # text height, fraction of the picture
 lines = 2
 place = "bottom"            # bottom | top
+keep_clear = true           # move up (or down) out of the way of titles, tickers and comments
 transcript = true           # Transcript.txt, Captions.srt and Captions.vtt with each take
 model = "fast"              # Windows (Whisper): fast (57 MB) | accurate (181 MB); downloaded in Graphics › Other ▾ › Captions
 
@@ -316,7 +317,7 @@ name = "Ticker"
 kind = "ticker"
 title = "Tonight: cameras, microphones and everything in between\nFollow us for the next show"
 subtitle = "LIVE"
-y = 0.92
+y = 0.932
 speed = 6.0                 # picture widths a minute
 visible = false
 
@@ -462,6 +463,8 @@ twitch_channel = ""         # read anonymously, no sign-in
 youtube = ""                # a live video's address or id…
 youtube_api_key = ""        # …with a YouTube Data API key
 hide_after_s = 0            # 0 = until you hide it
+y = 0.74                    # where its lower edge goes…
+y_is_bottom = true          # …(false: its top edge)
 
 # ---- remote guests and phone cameras -----------------------------------------------
 

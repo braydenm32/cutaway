@@ -373,6 +373,10 @@ pub struct CaptionsConfig {
     pub size: f32,
     pub lines: u32,
     pub place: CaptionPlace,
+    /// They move out of the way of titles, tickers and other graphics that
+    /// are up. Off in shows saved before they could.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_clear: bool,
     /// Save Transcript.txt and Captions.srt / .vtt with each take.
     pub transcript: bool,
     /// Windows and Linux (Whisper): the speech model to use.
@@ -401,6 +405,7 @@ impl Default for CaptionsConfig {
             size: 0.045,
             lines: 2,
             place: CaptionPlace::Bottom,
+            keep_clear: true,
             transcript: true,
             model: SpeechModel::Fast,
         }
@@ -2385,8 +2390,9 @@ impl Graphic {
         Graphic { name: name.into(), kind: GraphicKind::Clock, clock, title: label.into(), x: 0.80, y: 0.05, width: 0.15, use_show_colors: true, ..Default::default() }
     }
 
+    /// (Its lower edge is the picture's.)
     pub fn ticker(name: &str, text: &str, label: &str) -> Graphic {
-        Graphic { name: name.into(), kind: GraphicKind::Ticker, title: text.into(), subtitle: label.into(), x: 0.0, y: 0.92, width: 1.0, box_opacity: 0.85, use_show_colors: true, ..Default::default() }
+        Graphic { name: name.into(), kind: GraphicKind::Ticker, title: text.into(), subtitle: label.into(), x: 0.0, y: 0.932, width: 1.0, box_opacity: 0.85, use_show_colors: true, ..Default::default() }
     }
 
     /// A name title that names whoever is on air, coming on by itself for
@@ -4074,7 +4080,13 @@ pub struct CommentsConfig {
     pub youtube_api_key: String,
     /// Where the comment goes, as fractions of the picture.
     pub x: f32,
+    #[serde(default = "comment_top")]
     pub y: f32,
+    /// `y` is the comment's lower edge: a longer one grows upwards, and
+    /// they stay above other graphics. Off in shows saved before there was
+    /// a choice, whose comments stay where they are (`y` is the top).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub y_is_bottom: bool,
     pub width: f32,
     pub text_color: String,
     pub box_color: String,
@@ -4084,6 +4096,11 @@ pub struct CommentsConfig {
     pub hide_after_s: u32,
 }
 
+/// (Where comments went before `y_is_bottom`, for a show that doesn't say.)
+fn comment_top() -> f32 {
+    0.62
+}
+
 impl Default for CommentsConfig {
     fn default() -> Self {
         CommentsConfig {
@@ -4091,7 +4108,9 @@ impl Default for CommentsConfig {
             youtube: String::new(),
             youtube_api_key: String::new(),
             x: 0.05,
-            y: 0.62,
+            // (Just above a name title.)
+            y: 0.74,
+            y_is_bottom: true,
             width: 0.42,
             text_color: "#ffffff".into(),
             box_color: "#1b1f2a".into(),
@@ -4386,5 +4405,23 @@ mod closeup_size_tests {
         assert!(off.recorded_as_crop_of(&all).is_none() && !off.records_own_file(&all));
         let framed = SourceConfig { device: "frame:Cam 1".into(), ..close.clone() };
         assert!(framed.recorded_as_crop_of(&[wide.clone(), framed.clone()]).is_none());
+    }
+
+    /// A show saved before comments and captions kept clear of other
+    /// graphics has them where they were; a new one has them move, and says
+    /// so in its file.
+    #[test]
+    fn saved_shows_keep_their_comments_and_captions_where_they_are() {
+        let old: Config = toml::from_str("[comments]\ntwitch_channel = \"us\"\nx = 0.05\ny = 0.62\nwidth = 0.42\n[captions]\nenabled = true\nplace = \"bottom\"\n[[graphics]]\nname = \"Ticker\"\nkind = \"ticker\"\nx = 0.0\ny = 0.92\nwidth = 1.0\n").unwrap();
+        assert!(!old.comments.y_is_bottom && old.comments.y == 0.62 && !old.captions.keep_clear && old.graphics[0].y == 0.92);
+        let bare: Config = toml::from_str("[comments]\ntwitch_channel = \"us\"\n").unwrap();
+        assert!(!bare.comments.y_is_bottom && bare.comments.y == 0.62);
+        // Saved again, still so.
+        let again: Config = toml::from_str(&toml::to_string(&old).unwrap()).unwrap();
+        assert_eq!((again.comments, again.captions), (old.comments, old.captions));
+        let new = Config::default();
+        assert!(new.comments.y_is_bottom && new.captions.keep_clear);
+        let again: Config = toml::from_str(&toml::to_string(&new).unwrap()).unwrap();
+        assert_eq!((again.comments, again.captions), (new.comments, new.captions));
     }
 }

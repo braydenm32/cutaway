@@ -441,7 +441,10 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   edge), **Two-tone** (the name on one colour, the second line on another
   under it) or **Bold banner** (large text on a band right across the
   picture). They work for name titles too, with one line or two and with
-  any way of coming on, and a long name gets smaller to fit.
+  any way of coming on, and a long name gets a wider box, not smaller words.
+- **Names in any language:** titles, comments and tickers can be in Chinese,
+  Japanese, Korean, Arabic, Hebrew, Hindi, Thai, Greek, Russian and more, and
+  can have emoji.
 - **Show colours, set once:** a show has three colours of its own (text,
   background and accent) at the top of **Graphics › All graphics**. Every
   title, ticker and clock set to **Show colours** changes with them at once,
@@ -464,7 +467,7 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   nobody with a name is on air. For two people on one camera,
   make a close-up of each (a close-up that follows the person on
   the left or right, or one you aim) and name each close-up. When two or
-  three frames on air are the same size (the two close-ups side by side),
+  three frames on air are about the same size (the two close-ups side by side),
   the title names them all, left to right: **Maya Chen & Sam Lee**, with
   their roles the same way (or the one role they share). With more people
   than that it names nobody rather than guess.
@@ -491,7 +494,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   time that has gone by counts to the same time the next day, so one to
   00:30 set at 23:50 shows 40:00 (for an hour after its time it rests at
   0:00). The second screen can also show the time and the segment clock
-  just for the presenters.
+  just for the presenters. A new clock goes in a corner where no other
+  graphic is.
 - **One clock format:** 24-hour or 12-hour is one setting for the whole
   show: the top bar's clock, clock graphics, the second screen and
   scheduled times all follow it. Choose at the top
@@ -747,7 +751,9 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   a problem report for you to attach. It never sends anything itself. See
   [Getting help](first-hour.md#getting-help).
 - **Pre-show check:** one button checks every source for a picture, every
-  input for sound, the disk, and that every stream server answers. It also
+  input for sound, the disk, and that every stream server answers. It lists
+  a graphic whose picture is missing, a web page that isn't loading and
+  captions that aren't working. It also
   starts every encoder the show needs at the same time (program, each
   recorded source, the stream), so a graphics card that runs out of encoders
   shows up here, not as an empty file after the show. It warns when only the

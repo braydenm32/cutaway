@@ -428,6 +428,8 @@ pub struct SettingsUi {
     report_saved: Option<PathBuf>,
     pending: Option<SettingsAction>,
     previews: std::collections::HashMap<String, (u64, egui::TextureHandle, (u32, u32))>,
+    /// The logo in the graphics preview (and which graphic it is).
+    logo_shown: Option<(usize, std::sync::Arc<image::RgbaImage>)>,
     /// Syrinscape: a connection for testing and browsing, what was opened.
     syrin: Option<crate::control::syrinscape::Syrinscape>,
     syrin_tested: bool,
@@ -577,6 +579,7 @@ impl SettingsUi {
             report_saved: None,
             pending: None,
             previews: Default::default(),
+            logo_shown: None,
             syrin: None,
             syrin_tested: false,
             syrin_link: String::new(),

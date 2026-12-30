@@ -80,7 +80,7 @@ pub(super) struct Entry {
 /// What the pre-show check is and what its tick does: the help beside the
 /// tick, under the status light (top right). Not on a page, so not in the table below; ⌘K
 /// search finds the check by its name (ui/search.rs).
-pub(super) const PRE_SHOW_CHECK: &str = "Off unless you turn it on. When it's on, before you record or go live, Cutaway runs the pre-show check first: that every source has a picture, the inputs have sound, the disk has room, the encoders start together and the stream servers answer. Anything wrong is listed, and you can still go ahead. Separately, while you record, Cutaway warns you if the recording has no sound for 45 seconds.";
+pub(super) const PRE_SHOW_CHECK: &str = "Off unless you turn it on. When it's on, before you record or go live, Cutaway runs the pre-show check first: that every source has a picture, the inputs have sound, the disk has room, the encoders start together, the stream servers answer, and the graphics, web pages and captions are working. Anything wrong is listed, and you can still go ahead. Separately, while you record, Cutaway warns you if the recording has no sound for 45 seconds.";
 
 /// Every (page, name) in `for_page`, read from this file's own table, so the list can't fall out of step with it.
 pub(super) fn entries() -> &'static [Entry] {
@@ -351,7 +351,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Graphics, "Page size") => "The size the page is laid out at, in pixels: usually the program's size, for a page made for a whole screen. Width (below) sets how big it is on the picture.",
         (Graphics, "Drawn by") => "Web pages are drawn by Chrome or Edge, run hidden in the background (nothing opens on screen). Install one if none is found.",
         (Graphics, "Image") => "The picture to show. A PNG with a transparent background works best for logos.",
-        (Graphics, "Names") => "A title can show fixed text, or name whoever is on air: the person set on the source that fills most of the program, changing at each cut (halfway through a mix or wipe). Two or three people side by side are named together, like \"Maya Chen & Sam Lee\". With nobody named on air it stays off until someone is. Its button on the Show screen shows an amber edge while it waits, and amber while it's on screen. A show with no graphics yet gets one from ＋ Make a name title.",
+        (Graphics, "Names") => "A title can show fixed text, or name whoever is on air: the person set on the source that fills most of the program, changing at each cut (halfway through a mix or wipe). Two or three people side by side, in frames about the same size, are named together, like \"Maya Chen & Sam Lee\". With nobody named on air it stays off until someone is. Its button on the Show screen shows an amber edge while it waits, and amber while it's on screen. A show with no graphics yet gets one from ＋ Make a name title.",
         (Graphics, "By itself") => "Brings the name on by itself for a few seconds when someone new comes on air, like a broadcast name strap, so you never have to press it. It won't name the same person again until the minutes you set have passed (0 for every time). Its button still shows and hides it whenever you like.",
         (Graphics, "Sample") => "Text to show in the preview here. On air, the title shows whoever is on.",
         (Graphics, "Name line") => "The title's top line, usually a name. Change it live from the title's button (✎), handy between guests.",
@@ -361,12 +361,12 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Graphics, "Counting down to") => "The time of day it counts down to, like 19:30 or 7:30 pm, by this computer's clock. Once that time has gone by (for more than an hour), it counts to the same time the next day, so a countdown to 00:30 set at 23:50 shows 40:00. For the hour after, it rests at 0:00.",
         (Graphics, "From") => "Where the countdown starts. Start, pause and reset it with ▶ Start and ⇤ at the top of its page in Graphics › Clocks & timers, with ▶ / ⏸ and ⇤ beside its button on the Show screen (right-click the button for Stop and reset), a Stream Deck Timer key, or the timer commands.",
         (Graphics, "Show colours") => "Your show's three colours, set once. Every title, ticker and clock set to Show colours changes with them, straight away: text and background are used by all of them, and accent by a title's Accent bar, Two-tone and Bold banner looks. New ones start on Show colours; graphics from before there were any keep the colours they had until you change them over, under Colours.",
-        (Graphics, "Look") => "How the title is drawn. Box is a plain box. Accent bar adds a solid bar in the accent colour. Two-tone puts the name on the accent colour and the second line on the background colour. Bold banner is large text on a band right across the picture: Position (across) moves its text, and Width doesn't change it. Except for Box, a title set too near the picture's edge is moved in so nothing is cut off, and a very long name gets smaller, then ends in \"…\".",
+        (Graphics, "Look") => "How the title is drawn. Box is a plain box. Accent bar adds a solid bar in the accent colour. Two-tone puts the name on the accent colour and the second line on the background colour. Bold banner is large text on a band right across the picture: Position (across) moves its text, and Width doesn't change it. Except for Box, a title set too near the picture's edge is moved in so nothing is cut off. A long name makes the title wider, not smaller; only one too long for the picture gets smaller, then ends in \"…\".",
         (Graphics, "Colours") => "Show colours follows the three colours at the top of Graphics › All graphics. Its own colours are only for this graphic: the text, the box, and the accent if its look uses one. Box opacity is how solid the box behind the text is, either way.",
         (Graphics, "Font") => "A font file (TTF or OTF) for the text, or the built-in one.",
         (Graphics, "Position") => "Where the graphic's top-left corner sits: across and down, as a share of the picture.",
         (Graphics, "Corner") => "Puts it in a corner in one click.",
-        (Graphics, "Width") => "How wide it is, as a share of the picture; the height follows.",
+        (Graphics, "Width") => "How wide it is, as a share of the picture; the height follows. For a title or a clock, that's its width with a few words in it: longer ones make it wider.",
         (Graphics, "Opacity") => "How solid it is. Lower lets the picture show through, as for a watermark.",
         (Graphics, "Comes on") => "How it arrives and leaves: a fade, a slide in from the nearer side, a wipe from left to right, a gentle rise, or a pop. And how long that takes (0 for straight on and off).",
         (Graphics, "When Cutaway starts") => "Whether it's on screen when Cutaway starts. Its button (or Alt + its number) turns it on and off.",
@@ -379,7 +379,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Captions, "Speech model") => "Windows only: the speech model, downloaded once from Hugging Face (OpenAI's Whisper, open-source). Fast suits any recent computer; Accurate makes fewer mistakes but needs a strong processor.",
         (Captions, "Show on") => "On the stream only, the recording stays clean and gets caption files instead (import the .srt into your editor or YouTube). Or put them on both.",
         (Captions, "When Cutaway starts") => "Whether captions are showing when Cutaway starts. The CC button and the C key turn them on and off.",
-        (Captions, "Look") => "Text size, how many lines show at once, and whether they sit at the bottom or the top.",
+        (Captions, "Look") => "Text size, how many lines show at once, and whether they sit at the bottom or the top. In a new show they move out of the way of titles, tickers and comments.",
         (Captions, "Transcript") => "Saves what was said with every recording: Transcript.txt, and Captions.srt and Captions.vtt for an editor or YouTube.",
 
         // ---- Switching
@@ -437,7 +437,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         // ---- Viewer comments
         (Comments, "Twitch channel") => "Your Twitch channel's name, to read its chat. No sign-in needed.",
         (Comments, "YouTube stream") => "The address of your live stream (watch?v=… or /live/…), to read its chat. It also needs a YouTube API key, set in Record & stream › Upload.",
-        (Comments, "Position") => "Where the comment's top-left corner sits on the picture.",
+        (Comments, "Position") => "Where the comment sits on the picture: its left edge, and its top edge, or in a new show its lower edge, so a long comment grows upwards, clear of the titles. In a new show it also moves up if a title or ticker is in its way.",
         (Comments, "Width") => "How wide the comment box is.",
         (Comments, "Colours") => "The text and box colours, and how solid the box is. The commenter's name shows in their chat colour (Twitch) or the platform's.",
         (Comments, "Fade") => "How long a comment takes to fade in and out.",

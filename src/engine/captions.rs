@@ -133,6 +133,18 @@ fn render(lines: &[String], canvas: (u32, u32), size: f32) -> RgbaImage {
     img
 }
 
+/// Where captions drawn at `rect` go, clear of `others`. It's worked out for
+/// the biggest they get, so they don't jump about as words come in.
+fn clear_place(rect: [f32; 4], style: &CaptionsConfig, others: &[[f32; 4]]) -> [f32; 4] {
+    let [x, y, w, h] = rect;
+    let up = style.place == CaptionPlace::Bottom;
+    // (As `render` makes them: lines of 1.25 times the size, and a pad.)
+    let most = (style.size.clamp(0.02, 0.1) * (1.25 * style.lines.clamp(1, 3) as f32 + 0.45)).max(h);
+    let full = [0.1, if up { y + h - most } else { y }, 0.8, most];
+    let clear = super::graphics::clear_of(full, others, up);
+    [x, y + clear[1] - full[1], w, h]
+}
+
 /// Shared between the captions thread, the compositor and the app.
 struct Shared {
     show: AtomicBool,
@@ -238,6 +250,12 @@ impl Captions {
     }
 
     /// "listening", or why not.
+    /// Why they aren't working, if they aren't (starting isn't a problem).
+    pub fn problem(&self) -> Option<String> {
+        let status = self.status();
+        ["not running: ", "problem: "].iter().find_map(|p| status.strip_prefix(p)).map(str::to_string)
+    }
+
     pub fn status(&self) -> String {
         self.shared.status.lock_ok().clone()
     }
@@ -256,6 +274,17 @@ impl Captions {
         let image = self.shared.image.lock_ok();
         let (version, img, rect) = image.as_ref()?;
         Some(GraphicLayer { key: (CAPTION_KEY, *version), image: img.clone(), rect: *rect, alpha: 1.0, stream_only: !on_recording, uv: FULL_UV })
+    }
+
+    /// The captions to draw, clear of the graphics that are up
+    /// (`in_the_way`), if the show has them move.
+    pub fn layer_clear_of(&self, in_the_way: impl FnOnce() -> Vec<[f32; 4]>) -> Option<GraphicLayer> {
+        let mut l = self.layer()?;
+        let style = self.shared.style.lock_ok().clone();
+        if style.keep_clear {
+            l.rect = clear_place(l.rect, &style, &in_the_way());
+        }
+        Some(l)
     }
 
     /// Final cues overlapping [from, to].
@@ -686,5 +715,29 @@ mod tests {
         // Allowed after all: it sees it isn't wanted, and never listens.
         answer.send(()).unwrap();
         assert!(matches!(gone.recv_timeout(Duration::from_secs(3)), Err(RecvTimeoutError::Disconnected)), "the recogniser is let go");
+    }
+
+    /// Captions go above a title or ticker that's up and back when it's
+    /// gone, don't jump as lines come in, and stay put when there's no room
+    /// (audit M12).
+    #[test]
+    fn captions_keep_clear_of_graphics() {
+        let style = CaptionsConfig::default();
+        let at = |lines: f32| [0.3, 0.93 - 0.06 * lines, 0.4, 0.06 * lines];
+        assert_eq!(clear_place(at(1.0), &style, &[]), at(1.0));
+        let (title, ticker) = ([0.05, 0.76, 0.36, 0.14], [0.0, 0.932, 1.0, 0.0685]);
+        let one = clear_place(at(1.0), &style, &[title]);
+        let two = clear_place(at(2.0), &style, &[title]);
+        assert!(one[1] + one[3] < 0.76 && (one[1] + one[3] - two[1] - two[3]).abs() < 1e-4, "{one:?} {two:?}");
+        assert!(clear_place(at(2.0), &style, &[[0.0, 0.92, 1.0, 0.07]])[1] + 0.12 < 0.92, "an old ticker, a little higher");
+        let c = clear_place(at(2.0), &style, &[ticker]);
+        assert!(c[1] + c[3] < 0.925 && c[1] + c[3] > 0.9, "not touching a new one: {c:?}");
+        let comment = [0.05, 0.55, 0.42, 0.19];
+        let c = clear_place(at(2.0), &style, &[title, comment]);
+        assert!(c[1] + c[3] < 0.55, "{c:?}");
+        assert!((clear_place(at(2.0), &style, &[[0.0, 0.0, 0.9, 0.9]])[1] - at(2.0)[1]).abs() < 1e-4, "no room");
+        // At the top they go down.
+        let top = CaptionsConfig { place: CaptionPlace::Top, ..style };
+        assert!(clear_place([0.3, 0.07, 0.4, 0.06], &top, &[[0.8, 0.05, 0.15, 0.13]])[1] > 0.18);
     }
 }

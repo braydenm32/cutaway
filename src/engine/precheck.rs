@@ -108,6 +108,16 @@ impl Engine {
         if self.audio.is_empty() {
             out.push(item(Level::Warn, "Sound", "no microphone or other input, so nobody's voice will be recorded"));
         }
+        // Graphics that can't be drawn, web pages that don't load, and
+        // captions that aren't listening: a line for each.
+        for (g, (name, _, problem)) in cfg.graphics.iter().zip(self.graphics.list()) {
+            if let Some(p) = graphic_problem(g, problem) {
+                out.push(item(Level::Warn, format!("Graphic: {name}"), p));
+            }
+        }
+        if let Some(p) = self.captions_problem() {
+            out.push(item(Level::Warn, "Live captions", p));
+        }
         // NDI, if the show uses it.
         let ndi_sources = cfg.sources.iter().any(|s| s.device.trim().to_lowercase().starts_with("ndi:"));
         if ndi_sources || cfg.ndi_out.program || cfg.ndi_out.sources {
@@ -158,6 +168,20 @@ impl Engine {
             out.push(item(Level::Fail, "Compositor", f.clone()));
         }
         out
+    }
+}
+
+/// What's wrong with a graphic, if anything: what it says itself, or that
+/// its picture's file has gone since it was read.
+fn graphic_problem(g: &crate::config::Graphic, problem: Option<String>) -> Option<String> {
+    use crate::config::GraphicKind;
+    match g.kind {
+        GraphicKind::Image if g.image.as_os_str().is_empty() => Some("no picture chosen (Graphics › All graphics)".into()),
+        GraphicKind::Image if !g.image.is_file() => Some(format!("can't find its picture file, {} (choose it again in Graphics › All graphics)", g.image.display())),
+        GraphicKind::Image => problem.map(|p| format!("can't open its picture: {p}")),
+        GraphicKind::Web if g.url.trim().is_empty() => Some("no web address set (Graphics › Tickers & web overlays)".into()),
+        GraphicKind::Web => problem.map(|p| format!("the web page isn't showing: {p}")),
+        _ => problem,
     }
 }
 
@@ -404,5 +428,25 @@ mod tests {
         assert_eq!(verdict(1, &[], &[], true, true, "H.264").unwrap().0, Level::Warn);
         let notes = vec!["ISO 2: NVIDIA couldn't start".to_string()];
         assert_eq!(verdict(3, &[], &notes, false, false, "H.264").unwrap().0, Level::Warn);
+    }
+
+    /// A logo whose file is gone, a web page that didn't load: a line each,
+    /// and none for the ones that are fine (audit B22).
+    #[test]
+    fn broken_graphics_are_in_the_check() {
+        use crate::config::{ClockKind, Graphic};
+        let logo = |p: &str| Graphic { image: p.into(), ..Default::default() };
+        assert!(graphic_problem(&logo(""), Some("choose an image file".into())).unwrap().contains("no picture chosen"));
+        let gone = std::env::temp_dir().join(format!("cutaway-gone-{}.png", std::process::id()));
+        image::RgbaImage::new(4, 4).save(&gone).unwrap();
+        assert_eq!(graphic_problem(&logo(gone.to_str().unwrap()), None), None);
+        std::fs::remove_file(&gone).unwrap();
+        // (Still shown from memory, but not after Cutaway is started again.)
+        assert!(graphic_problem(&logo(gone.to_str().unwrap()), None).unwrap().contains("can't find its picture file"));
+        assert!(graphic_problem(&Graphic::web("Alerts", "https://example.com"), Some("it couldn't be opened".into())).unwrap().contains("isn't showing: it couldn't"));
+        assert!(graphic_problem(&Graphic::web("Alerts", " "), None).is_some());
+        assert_eq!(graphic_problem(&Graphic::web("Alerts", "https://example.com"), None), None);
+        assert_eq!(graphic_problem(&Graphic::title("T", "Maya", ""), None), None);
+        assert_eq!(graphic_problem(&Graphic::clock("C", ClockKind::Time, ""), None), None);
     }
 }

@@ -50,6 +50,7 @@ pub mod podcast;
 pub mod precheck;
 pub mod recorder;
 pub mod sessions;
+pub mod shaping;
 pub mod sources;
 pub mod stinger;
 pub mod streamer;
@@ -1103,6 +1104,18 @@ impl Engine {
         if crate::platform::speech::problem(&cfg.language, cfg.model).is_none() {
             *self.captions_cfg.lock_ok() = None;
             self.apply_captions(&cfg);
+        }
+    }
+
+    /// Why live captions that are switched on aren't working, if they aren't.
+    pub fn captions_problem(&self) -> Option<String> {
+        let cfg = self.config().captions.clone();
+        if !cfg.enabled {
+            return None;
+        }
+        match self.captions() {
+            Some(c) => c.problem(),
+            None => Some(crate::platform::speech::problem(&cfg.language, cfg.model).unwrap_or_else(|| "not running".into())),
         }
     }
 
@@ -2456,7 +2469,8 @@ impl CompositorLoop {
                     // A scene that shows no graphics (captions stay).
                     graphics::fade_all(&mut graphics, self.switcher.graphics_shown());
                     if let Some((_, c)) = &*self.captions.lock_ok() {
-                        graphics.extend(c.layer());
+                        let hidden = graphics.is_empty();
+                        graphics.extend(c.layer_clear_of(|| if hidden { Vec::new() } else { self.graphics.in_the_way(t) }));
                     }
                     serial += 1;
                     match self.comp.render(&layout, bus.as_deref(), &graphics, t, serial, &wants) {

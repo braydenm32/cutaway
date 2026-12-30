@@ -49,6 +49,8 @@ something asked for it in the last few seconds.
 | `src/engine/mod.rs` | Starts sources, the compositor and mixer; takes and streams |
 | `src/engine/take.rs`, `recorder.rs` | Recording: retiming, encoders, file writers, WAVs, proxies, backups |
 | `src/engine/compositor.rs` | GPU compositor (wgpu): layers, styling, keying, transitions, graphics |
+| `src/engine/graphics.rs`, `title_looks.rs` | Logos, titles, tickers, clocks and comments: what's on, where, and drawing them |
+| `src/engine/text.rs`, `shaping.rs` | Text in graphics: lines and wrapping; other languages and emoji, with the computer's own fonts |
 | `src/engine/audio.rs`, `dsp.rs` | Drift correction, mixes, voice processing, loudness, limiter |
 | `src/engine/switcher.rs`, `autoswitch.rs` | Live scene, preview, transitions; automatic switching |
 | `src/engine/streamer.rs` | Stream encoder, per-destination connections, reconnects |

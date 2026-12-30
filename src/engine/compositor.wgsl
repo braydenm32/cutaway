@@ -236,7 +236,12 @@ fn sample_area(uv: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_rgba(in: VsOut) -> @location(0) vec4<f32> {
-    let c = sample_area(in.uv);
+    var c = sample_area(in.uv);
+    if (u.style.w > 0.5) {
+        // A graphic: its colours are multiplied by its alpha while they're
+        // averaged, and divided by it here.
+        c = vec4<f32>(c.rgb / max(c.a, 1e-4), c.a);
+    }
     return vec4<f32>(c.rgb, c.a * u.params.x);
 }
 

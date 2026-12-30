@@ -173,6 +173,12 @@ impl SettingsUi {
         self.graphic_picked = true;
     }
 
+    /// A new clock, where no other graphic is.
+    fn add_clock(&mut self, g: Graphic) {
+        let canvas = (self.draft.program.width, self.draft.program.height);
+        self.add_graphic(crate::engine::graphics::place_new_clock(g, &self.draft.graphics, canvas));
+    }
+
     /// The ＋ buttons for a tab's kind of graphic.
     fn graphic_add_buttons(&mut self, ui: &mut egui::Ui, view: GraphicsView) {
         let names: Vec<String> = self.draft.graphics.iter().map(|g| g.name.clone()).collect();
@@ -194,7 +200,7 @@ impl SettingsUi {
                     // Every kind the Other▾ tabs add, so nothing is only there.
                     for (text, kind, base, label) in CLOCK_KINDS {
                         if ui.button(text.trim_start_matches("＋ ")).clicked() {
-                            self.add_graphic(Graphic::clock(&unique(names.clone(), base), kind, label));
+                            self.add_clock(Graphic::clock(&unique(names.clone(), base), kind, label));
                             ui.close();
                         }
                     }
@@ -212,7 +218,7 @@ impl SettingsUi {
             GraphicsView::Timers => {
                 for (text, kind, base, label) in CLOCK_KINDS {
                     if wide(ui, text).clicked() {
-                        self.add_graphic(Graphic::clock(&unique(names.clone(), base), kind, label));
+                        self.add_clock(Graphic::clock(&unique(names.clone(), base), kind, label));
                     }
                 }
             }
@@ -624,10 +630,17 @@ impl SettingsUi {
                 }).unwrap_or(0);
                 let key = format!("gfx{}", self.sel_graphic);
                 let fresh = self.previews.get(&key).is_none_or(|p| p.0 != fp);
-                if fresh {
+                // (A logo that's only moved or faded keeps the picture it has:
+                // reading it again at every step of a slider would drag.)
+                let logo = (fresh && g.kind == GraphicKind::Image).then(|| crate::engine::graphics::picture(&g.image).ok()).flatten();
+                let same_logo = matches!((&logo, &self.logo_shown), (Some(a), Some((i, b))) if *i == self.sel_graphic && Arc::ptr_eq(a, b));
+                if same_logo && self.previews.contains_key(&key) {
+                    self.previews.entry(key.clone()).and_modify(|p| p.0 = fp);
+                } else if fresh {
+                    self.logo_shown = logo.clone().map(|l| (self.sel_graphic, l));
                     let img = match g.kind {
                         GraphicKind::Title => Some(crate::engine::graphics::render_title(g, canvas)),
-                        GraphicKind::Image => image::open(&g.image).ok().map(|i| i.to_rgba8()),
+                        GraphicKind::Image => logo.map(|l| (*l).clone()),
                         GraphicKind::Clock => {
                             let (text, over) = clock_now.clone().unwrap_or_default();
                             Some(crate::engine::graphics::render_clock(g, &text, over, canvas))
@@ -892,7 +905,7 @@ mod tests {
         // A sentence pasted into a title's name, in 4K.
         let name = "Author, speaker and professor of modern history at the University of Melbourne ".repeat(4);
         let title = crate::engine::graphics::render_title(&Graphic::title("t", &name, ""), (3840, 2160));
-        assert!(title.width() > 4000, "{}", title.width());
+        assert!(title.width() > 3000, "{}", title.width());
         assert_eq!(preview_picture(&title).size[0], 960);
         // Its colours stay (see-through white next to clear stays white).
         let mut half = image::RgbaImage::new(1920, 100);
