@@ -20,7 +20,7 @@ pub(super) fn color_button(ui: &mut egui::Ui, value: &mut String, fallback: [u8;
 const PAD_COLORS: [&str; 6] = ["#3b6fd8", "#d8873b", "#3bb36f", "#b33bb3", "#d83b4f", "#3bb3b3"];
 
 impl SettingsUi {
-    pub(super) fn pads(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn pads(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         title(ui, "Sound pads", "Jingles, stings, applause and music beds on buttons, F1–F12, the Stream Deck, MIDI pads and the remote.");
         if !self.draft.audio.iter().any(|a| a.is_pads()) {
             ui.horizontal(|ui| {
@@ -48,7 +48,7 @@ impl SettingsUi {
             if ui.button("＋ Add sounds…").clicked() {
                 super::picks::start(ui.ctx(), "pads-add", super::picks::What::Files, Some(("Sounds", crate::media::audiofile::EXTENSIONS)));
             }
-            hint(ui, "WAV, AIFF, MP3, AAC/M4A, FLAC, Ogg or CAF, loaded into memory so they start instantly.");
+            hint(ui, "WAV, AIFF, MP3, AAC/M4A, FLAC, Ogg or CAF, loaded into memory so they start instantly. A pad plays the first 10 minutes of a file.");
         });
         ui.add_space(8.0);
         let n = self.draft.pads.len();
@@ -62,16 +62,23 @@ impl SettingsUi {
             for (i, p) in self.draft.pads.iter_mut().enumerate() {
                 ui.label(RichText::new(if i < 12 { format!("F{}", i + 1) } else { "—".into() }).monospace());
                 ui.add_sized([130.0, 22.0], egui::TextEdit::singleline(&mut p.name));
-                ui.horizontal(|ui| {
-                    let shown = p.file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "choose a file".into());
-                    let missing = !p.file.as_os_str().is_empty() && !crate::util::exists_recent(&p.file);
-                    ui.add(egui::Label::new(RichText::new(shown).color(if missing { AMBER() } else { TEXT_STRONG() })).truncate()).on_hover_text(if missing { format!("⚠ {} is missing", p.file.display()) } else { p.file.display().to_string() });
-                    let key = format!("pad-{i}-{}", p.name);
-                    if let Some(f) = super::picks::take_one(&key) {
-                        p.file = f;
-                    }
-                    if ui.small_button("…").clicked() {
-                        super::picks::start(ui.ctx(), &key, super::picks::What::File, Some(("Sounds", crate::media::audiofile::EXTENSIONS)));
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        let shown = p.file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "choose a file".into());
+                        let missing = !p.file.as_os_str().is_empty() && !crate::util::exists_recent(&p.file);
+                        ui.add(egui::Label::new(RichText::new(shown).color(if missing { AMBER() } else { TEXT_STRONG() })).truncate()).on_hover_text(if missing { format!("⚠ {} is missing", p.file.display()) } else { p.file.display().to_string() });
+                        let key = format!("pad-{i}-{}", p.name);
+                        if let Some(f) = super::picks::take_one(&key) {
+                            p.file = f;
+                        }
+                        if ui.small_button("…").clicked() {
+                            super::picks::start(ui.ctx(), &key, super::picks::What::File, Some(("Sounds", crate::media::audiofile::EXTENSIONS)));
+                        }
+                    });
+                    // (Longer than a pad plays: said under it, so the row gets no wider.)
+                    let cut = info.cut_pads.iter().find(|(f, _)| *f == p.file).map(|(_, minutes)| *minutes);
+                    if let Some(m) = cut {
+                        ui.label(RichText::new(format!("⚠ first {m} min")).size(TEXT_SMALL).color(AMBER())).on_hover_text(format!("This file is longer than a pad plays: it stops after {m} minutes (or starts again, if it loops). For longer music, play it from a music app added as an input, or from a media player source"));
                     }
                 });
                 egui::ComboBox::from_id_salt(("pad_mode", i)).selected_text(p.mode.label()).width(100.0).show_ui(ui, |ui| {

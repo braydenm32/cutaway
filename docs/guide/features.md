@@ -598,7 +598,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   in Sound › Mixer).
 - **Sound pads:** jingles, stings, applause and music beds on buttons,
   F1–F12, the Stream Deck, MIDI pads and the remote: play once, loop, or
-  play while held, each with its level and fade. They play through their
+  play while held, each with its level and fade. A pad plays the first 10
+  minutes of its file. They play through their
   own input strip, so they're recorded and can duck.
 - **Syrinscape:** start your Syrinscape Online moods and sounds from
   Cutaway's sound panel, scenes, the rundown, the Stream Deck and MIDI, or

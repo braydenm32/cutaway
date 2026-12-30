@@ -80,7 +80,8 @@
 ## Sound pads, Syrinscape and talkback
 
 - **Sound pads:** **Sound › Pads → ＋ Add sounds…** (WAV, AIFF,
-  MP3, AAC/M4A, FLAC, Ogg or CAF). Each pad has a name, colour, how it plays
+  MP3, AAC/M4A, FLAC, Ogg or CAF). A pad plays the first 10 minutes of its
+  file (5 for one at 192 kHz), and a longer file says so on its row. Each pad has a name, colour, how it plays
   (once, loop, or while held), a level and a fade-out. Cutaway adds a **Sound
   pads** audio input for them, with its own fader, meter and WAV file (it
   waits for **Apply** on the bar, as a new input does). Tick

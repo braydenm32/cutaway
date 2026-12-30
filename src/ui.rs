@@ -6713,6 +6713,7 @@ impl App {
                 let st = self.syrinscape.state.lock_ok();
                 crate::control::syrinscape::SyrinState { mood: st.mood, elements: st.elements.clone(), volume: st.volume, problem: st.problem.clone(), busy: st.busy, ..Default::default() }
             },
+            cut_pads: self.engine.as_ref().map(|e| e.pads.cut_files()).unwrap_or_default(),
             stinger: self.engine.as_ref().map(|e| e.stinger.info()),
             guest_reach: crate::engine::guests::hub().reach(),
             guest_base: crate::engine::guests::hub().base_url(),
