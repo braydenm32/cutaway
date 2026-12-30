@@ -858,11 +858,20 @@ pub fn spawn_audio(
         .expect("thread")
 }
 
-/// Stereo that's the same on both sides, as one channel. (Half of each: a mic
+/// Stereo that's the same on both sides, as one channel: half of each. (A mic
 /// put in the middle can be put back during the recording, and then its voice
-/// is on one side only, either one.)
+/// is on one side only, either one: that side as it is.)
 fn one_channel(stereo: &[f32]) -> Vec<f32> {
-    stereo.chunks_exact(2).map(|f| (f[0] + f[1]) * 0.5).collect()
+    let peak = |side: usize| stereo.chunks_exact(2).fold(0.0f32, |m, f| m.max(f[side].abs()));
+    let (left, right) = (peak(0), peak(1));
+    let (l, r) = if right < left * 0.01 {
+        (1.0, 0.0)
+    } else if left < right * 0.01 {
+        (0.0, 1.0)
+    } else {
+        (0.5, 0.5)
+    };
+    stereo.chunks_exact(2).map(|f| f[0] * l + f[1] * r).collect()
 }
 
 /// Makes a sound encoder like the one before.
@@ -2163,7 +2172,9 @@ mod tests {
     #[test]
     fn a_mono_track_keeps_a_mic_thats_put_back_to_one_side() {
         assert_eq!(one_channel(&[0.3, 0.3, -0.7, -0.7]), [0.3, -0.7]);
-        assert_eq!(one_channel(&[0.0, 0.4, 0.4, 0.0]), [0.2, 0.2]);
+        assert_eq!(one_channel(&[0.0, 0.4, 0.001, -0.2]), [0.4, -0.2], "as loud as it was");
+        assert_eq!(one_channel(&[0.4, 0.0, -0.2, 0.0]), [0.4, -0.2]);
+        assert_eq!(one_channel(&[0.0, 0.0]), [0.0]);
     }
 
     #[test]
