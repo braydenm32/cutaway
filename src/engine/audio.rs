@@ -664,6 +664,8 @@ struct Strip {
     level: f32,
     target: f32,
     step: f32,
+    /// The fader's gain at the end of the last block (a move slides from it).
+    gain: f32,
     realigns: u64,
     warned_at: Option<std::time::Instant>,
     meter: MeterAcc,
@@ -685,6 +687,7 @@ impl Strip {
             level: on,
             target: on,
             step: 0.0,
+            gain: shared.gain(),
             realigns: 0,
             warned_at: None,
             meter: MeterAcc::default(),
@@ -974,8 +977,9 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
             let mut talkback_sig: Option<Vec<f32>> = None;
             for (i, inp) in inputs.iter().enumerate() {
                 let strip = &mut strips[i];
-                let Some(buf) = processed[i].as_ref() else { continue };
                 let g = inp.shared.gain();
+                let g_from = std::mem::replace(&mut strip.gain, g);
+                let Some(buf) = processed[i].as_ref() else { continue };
                 if wanted.contains(&MixKind::Input(i)) {
                     solos.push((i, buf.iter().map(|s| s * g).collect()));
                 }
@@ -1013,7 +1017,9 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                     }
                     let duck = if ducked { duck_from + (duck_to - duck_from) * (k as f32 / frames as f32) } else { 1.0 };
                     let am = am_a + (am_b - am_a) * (k as f32 / frames as f32);
-                    let gl = g * strip.level * duck * am;
+                    // (A fader that's moving slides too, or it would click.)
+                    let fader = g_from + (g - g_from) * (k as f32 / frames as f32);
+                    let gl = fader * strip.level * duck * am;
                     let (l, r) = (f[0] * gl, f[1] * gl);
                     if post {
                         post_buf[2 * k] = l;
@@ -1513,6 +1519,45 @@ mod tests {
         assert!(apart.iter().all(|d| (d - 7_200).abs() <= 24), "150 ms is 7200 samples: {apart:?}");
         // (A busy computer can make both late.)
         assert!(later.resyncs() <= now.resyncs(), "{} {}", later.resyncs(), now.resyncs());
+    }
+
+    /// Riding a fader slides the level rather than jumping it a hundred
+    /// times a second. Nothing fades in when the mixer starts.
+    #[test]
+    fn a_moving_fader_leaves_no_steps_in_the_mix() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let shared = InputShared::new(&crate::config::AudioConfig { gain_db: -6.0, ..input(false) });
+        let (audio, rx) = crossbeam_channel::unbounded();
+        let now = clock::now();
+        for t in (now - 300_000_000..now + 8 * NS_PER_SEC).step_by(BLOCK_NS as usize) {
+            audio.send(AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: vec![0.5; BLOCK * 2] }).unwrap();
+        }
+        let inputs = vec![MixInput { rx, left: 1, right: 2, delay: 0, shared: shared.clone(), gaps_expected: false }];
+        let taps: MixTaps = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = crossbeam_channel::unbounded();
+        taps.lock_ok().push((1, MixKind::Recording, tx));
+        let master = MixShared::new(&crate::config::MixConfig { limiter: false, ..Default::default() });
+        let s2 = stop.clone();
+        let th = std::thread::spawn(move || run_mixer(inputs, vec!["Music".into()], taps, master, Arc::new(Mutex::new(Status::default())), s2, 60_000_000));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let at = |db: f32| 0.5 * 10f32.powf(db / 20.0);
+        let start: Vec<f32> = rx.try_iter().flat_map(|b| b.samples).step_by(2).collect();
+        let peak = start.iter().fold(0f32, |a, b| a.max(*b));
+        assert!((peak - at(-6.0)).abs() < 0.01, "starts at its own level: {peak}");
+        // Down 30 dB and back up again, a decibel or so at a time; then all at once.
+        for db in (0..60).map(|k| -6.0 - (30 - i32::abs(30 - k)) as f64) {
+            shared.set_gain_db(db);
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        shared.set_gain_db(-60.0);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        stop.store(true, Ordering::Relaxed);
+        th.join().unwrap();
+        let ride: Vec<f32> = rx.try_iter().flat_map(|b| b.samples).step_by(2).collect();
+        let step = ride.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(step < 0.002, "the biggest step between two samples: {step}");
+        let end = *ride.last().unwrap();
+        assert!((end - at(-60.0)).abs() < 1e-4, "and ends where the fader is: {end}");
     }
 
     #[test]
