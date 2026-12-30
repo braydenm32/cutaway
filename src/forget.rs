@@ -101,6 +101,7 @@ fn remove_all(settings_dir: Option<&Path>, config_path: Option<&Path>, logs_dir:
         if let Some(d) = c.parent() {
             remove(&d.join("uploads.json"), keep, &mut problems);
         }
+        remove(&crate::net::open_events::file(c), keep, &mut problems);
     }
     for dir in [settings_dir, logs_dir].into_iter().flatten().filter(|d| ours(d)) {
         remove(dir, keep, &mut problems);
@@ -159,6 +160,7 @@ mod tests {
         std::fs::write(mine.join("studio.toml"), "x").unwrap();
         std::fs::write(mine.join("notes.txt"), "mine").unwrap();
         std::fs::write(mine.join("uploads.json"), "[]").unwrap();
+        std::fs::write(mine.join("youtube-events.json"), "[]").unwrap();
         std::fs::write(mine.join("this-computer.toml"), "x").unwrap();
         std::fs::write(mine.join("studio (couldn't open 2026-12-30 19-30-00).toml"), "x").unwrap();
         std::fs::write(mine.join("this-computer (couldn't open 2026-12-30 19-30-00).toml"), "x").unwrap();

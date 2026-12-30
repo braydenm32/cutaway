@@ -204,6 +204,9 @@ fn settings_unreadable(path: &std::path::Path, e: &anyhow::Error) -> Result<Conf
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "cutaway".into());
     let copy = path.with_file_name(format!("{stem} (couldn't open {}).toml", chrono::Local::now().format("%Y-%m-%d %H-%M-%S")));
     let kept = std::fs::copy(path, &copy).is_ok();
+    if kept {
+        secure_copy(&copy);
+    }
     let why = format!("{:#}", e.root_cause());
     let mut text = format!("Cutaway couldn't read its settings file:\n\n{why}\n\n");
     if kept {
@@ -228,6 +231,15 @@ fn settings_unreadable(path: &std::path::Path, e: &anyhow::Error) -> Result<Conf
     cfg.save(path)?;
     eprintln!("Started with fresh settings; the old file is {}", copy.display());
     Ok(cfg)
+}
+
+/// A kept copy's passwords go in the Keychain, like the settings' own.
+fn secure_copy(copy: &std::path::Path) {
+    match Config::secure_unreadable(copy) {
+        Ok(true) => eprintln!("{}: its passwords are in the {} now", copy.display(), secrets::place()),
+        Ok(false) => {}
+        Err(e) => eprintln!("{}: its passwords stay in it ({e:#})", copy.display()),
+    }
 }
 
 fn run() -> Result<()> {
@@ -303,6 +315,8 @@ fn run() -> Result<()> {
                 }
             }
         }
+        // (And from the copies an older version kept.)
+        Config::kept_copies(&cfg_path).iter().for_each(|c| secure_copy(c));
     }
     let mut cfg = if let Some(n) = args.demo {
         demo_config(n)
@@ -587,6 +601,12 @@ fn headless(cfg: &Config, seconds: f64, switch_every: Option<f64>, stream: bool,
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+    // (And the scheduled YouTube event is ended, if it had one.)
+    engine.youtube_event.closing();
+    engine.youtube_event.wait_ended(Duration::from_secs(20));
+    for text in engine.youtube_event.take_news().into_iter().filter_map(|n| n.say.map(|(text, _)| text).or(n.log)) {
+        println!("  {text}");
     }
     let st = engine.status.lock_ok();
     for line in st.log.iter().filter(|l| l.level != engine::LogLevel::Info) {

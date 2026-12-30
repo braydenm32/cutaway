@@ -18,7 +18,19 @@ Privacy Principles (the APPs) in mind, and applies wherever you use Cutaway.
 | The log (what Cutaway did, which can include guests' names and file names), and a small note that Cutaway is open, so it can tell if it closed unexpectedly | The log folder | A month at most; the note goes when Cutaway closes |
 | A problem report made for you to email | `Problem reports`, in the log folder | Until the next one, or a month at most |
 | Uploads still to go | `uploads.json`, beside the settings | Until they're sent or cancelled |
+| Scheduled YouTube events that may still be open (the event's title and its YouTube ID) | `youtube-events.json`, beside the settings | Until the event is over |
+| A copy of a settings file Cutaway couldn't open, named "(couldn't open …)" and the date | Beside the settings. Its stream keys and passwords are moved to the Keychain or Credential Manager, as for the settings | Until you delete it, or remove your settings |
 | A remote guest's backup recording, if you turn it on | The recording's own folder, in `Guests` | Until you delete it |
+
+**Old recordings:** the notes saved with each recording (`Take.txt`) list the
+cameras and inputs it used. In recordings made with an older version of
+Cutaway, that can include the whole address of an SRT input that calls another
+computer, with its passphrase. Cutaway doesn't change your old recordings, so
+look in `Take.txt` before you give one of those folders to someone else, or
+change the passphrase. New recordings leave it out.
+
+If the computer won't let Cutaway use the Keychain or Credential Manager, keys
+and passwords stay in the settings file, and Cutaway tells you.
 
 Cutaway doesn't encrypt recordings itself. If the computer could be lost or
 shared, turn on FileVault (Mac) or BitLocker (Windows).
@@ -84,8 +96,8 @@ voice and name, so it's worth telling them:
 
 **More › App › Diagnostics → Remove my settings and keys…** closes Cutaway,
 then removes your settings (the remote's PIN too) and every saved show, the stream keys and
-passwords in the Keychain or Credential Manager, the log, the list of
-uploads still to go and Cutaway's own downloads (the guest tunnel program).
+passwords in the Keychain or Credential Manager, the log, the lists of
+uploads still to go and YouTube events still open, and Cutaway's own downloads (the guest tunnel program).
 Your recordings and Cutaway itself stay. To keep a copy of your settings,
 export them first (**More › Shows → Export settings…**).
 

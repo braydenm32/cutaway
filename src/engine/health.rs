@@ -960,6 +960,7 @@ mod tests {
             backup_space: Default::default(),
             outputs: Default::default(),
             outputs_down: Default::default(),
+            outputs_on: Default::default(),
         };
         let mut tick = || {
             monitor.tick();

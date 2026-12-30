@@ -1,0 +1,225 @@
+//! Quitting while YouTube still has to be told something: the scheduled
+//! event is to be ended, or one is just being made. The recording and the
+//! settings are saved first; then the window stays a moment, saying so,
+//! rather than hanging. What can't be done in time is kept for the next
+//! start (`net::open_events`).
+
+use super::*;
+use crate::platform::quit::SESSION;
+
+/// How long the window stays for YouTube, once everything's saved.
+const PATIENCE: Duration = Duration::from_secs(20);
+/// The same with no window to say it in (a Mac logging out).
+const AT_EXIT: Duration = Duration::from_secs(8);
+
+#[derive(Default)]
+pub(super) struct Leaving {
+    /// Since when the recording is finished (and the settings are saved).
+    safe: Option<Instant>,
+    /// Nothing more to wait for: Cutaway is closing.
+    done: bool,
+}
+
+/// What it's doing, for the card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Saving,
+    Ending,
+    Making,
+}
+
+impl Step {
+    fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Step::Saving => ("Saving your recording…", "Then the YouTube event is ended, and Cutaway closes."),
+            Step::Ending => ("Ending the YouTube event…", "Everything's saved. Cutaway closes by itself when this is done."),
+            Step::Making => ("Finishing with YouTube…", "Everything's saved. Cutaway closes by itself when your scheduled stream is done."),
+        }
+    }
+}
+
+impl Leaving {
+    /// One look: whether to close now. `saving`: a recording or the stream
+    /// is still being finished. `youtube`: something's still to be done there.
+    fn look(&mut self, saving: bool, youtube: bool, now: Instant) -> bool {
+        if saving {
+            self.safe = None;
+        } else {
+            let safe = *self.safe.get_or_insert(now);
+            self.done |= !youtube || now - safe >= PATIENCE;
+        }
+        self.done
+    }
+}
+
+impl App {
+    /// There's something YouTube still has to be told.
+    pub(super) fn youtube_waits(&self) -> bool {
+        self.youtube.busy() || self.google_jobs.borrow().scheduling()
+    }
+
+    /// Quitting should come through the window: it stays for YouTube.
+    pub(super) fn wants_the_window(&self) -> bool {
+        self.leaving.as_ref().map_or_else(|| self.youtube_waits(), |l| !l.done)
+    }
+
+    /// Asked to close: whether the window stays a moment for YouTube. Never
+    /// when Windows is shutting down.
+    pub(super) fn stays_for_youtube(&mut self) -> bool {
+        if SESSION.is_ending() || crate::forget::wanted() {
+            return false;
+        }
+        if let Some(l) = &self.leaving {
+            return !l.done;
+        }
+        if !self.youtube_waits() {
+            return false;
+        }
+        self.leaving = Some(Leaving::default());
+        self.quit_ok = true;
+        if let Some(e) = &self.engine {
+            // (As at any quit: a podcast copy under way stops, and Record
+            // pressed while saving starts nothing.)
+            if !e.is_recording() {
+                e.stop_podcast();
+            }
+            e.status.lock_ok().rec_next = false;
+        }
+        true
+    }
+
+    /// Every pass while it's closing: stop, save, then close once YouTube
+    /// knows (or has had long enough).
+    pub(super) fn tick_leaving(&mut self, ctx: &egui::Context) {
+        let Some(mut l) = self.leaving.take() else { return };
+        if !l.done {
+            let mut saving = self.saving();
+            if let Some(e) = &self.engine {
+                if e.is_streaming() {
+                    e.stop_stream();
+                }
+                if e.is_recording() {
+                    e.stop_recording();
+                    saving = true;
+                }
+                saving |= e.status.lock_ok().stream.stopping;
+            }
+            // (In case it never gets to the end of this.)
+            if self.cfg_dirty || self.scenes_dirty {
+                self.save_config();
+            }
+            if !saving && l.safe.is_none() {
+                self.youtube.closing();
+            }
+            if l.look(saving, self.youtube_waits(), Instant::now()) || SESSION.is_ending() {
+                l.done = true;
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        self.leaving = Some(l);
+    }
+
+    /// What it's waiting for, over the window.
+    pub(super) fn leaving_card(&mut self, ctx: &egui::Context) {
+        let Some(l) = &self.leaving else { return };
+        let step = match l.safe {
+            None => Step::Saving,
+            Some(_) if self.google_jobs.borrow().scheduling() && !self.youtube.busy() => Step::Making,
+            Some(_) => Step::Ending,
+        };
+        // (Not at once: it comes up where Quit was, for a second click.)
+        let can_quit = l.safe.is_some_and(|t| t.elapsed() > Duration::from_secs(1));
+        let (title, body) = step.words();
+        let mut quit = false;
+        egui::Modal::new(egui::Id::unique("leaving")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(20.0));
+                ui.heading(title);
+            });
+            ui.label(body);
+            if step != Step::Saving {
+                ui.add_space(10.0);
+                let hint = if step == Step::Ending { "The event stays open on YouTube for now. Cutaway ends it the next time it starts, or end it in YouTube Studio" } else { "The event may still be made on YouTube: look in YouTube Studio" };
+                quit = ui.add_enabled(can_quit, egui::Button::new("Quit now")).on_hover_text(hint).clicked();
+            }
+        });
+        if quit {
+            if let Some(l) = &mut self.leaving {
+                l.done = true;
+            }
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+        }
+    }
+
+    /// The window has gone, and the recording and the settings are safe: the
+    /// last of what YouTube has to be told, and what came of it kept.
+    pub(super) fn leave_youtube(&mut self) {
+        // (With the window it has had its time already; Windows shutting
+        // down doesn't wait for the internet.)
+        if self.leaving.is_none() && !SESSION.is_ending() && !crate::forget::wanted() {
+            self.youtube.closing();
+            let until = Instant::now() + AT_EXIT;
+            while self.youtube_waits() && !SESSION.is_ending() && Instant::now() < until {
+                self.last_answers();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        self.last_answers();
+        self.youtube_news();
+        if self.cfg_dirty && !crate::forget::wanted() {
+            self.save_config();
+            // (On disk before Cutaway closes.)
+            self.saver.wait();
+        }
+    }
+
+    /// What YouTube has answered, with no page left to show it.
+    fn last_answers(&mut self) {
+        let answers = self.google_jobs.borrow_mut().answers();
+        for a in answers {
+            eprintln!("{}", a.put_in(&mut self.cfg).0);
+            self.cfg_dirty = true;
+        }
+    }
+
+    /// What became of the scheduled YouTube event (engine/youtube_event.rs).
+    pub(super) fn youtube_news(&mut self) {
+        for n in self.youtube.take_news() {
+            if n.over && self.cfg.schedule.youtube_id == n.id && !self.cfg.schedule.youtube_done {
+                self.cfg.schedule.youtube_done = true;
+                self.cfg_dirty = true;
+            }
+            if let Some(text) = n.log {
+                match &self.engine {
+                    Some(e) => e.status.lock_ok().push(LogLevel::Info, text),
+                    None => eprintln!("{text}"),
+                }
+            }
+            if let Some((text, problem)) = n.say {
+                self.toast(text, problem);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Quitting waits for YouTube only once the recording is safe, and never
+    /// for long.
+    #[test]
+    fn closing_saves_first_and_waits_for_youtube_only_so_long() {
+        let t = Instant::now();
+        let s = |n| t + Duration::from_secs(n);
+        let mut l = Leaving::default();
+        assert!(!l.look(true, true, s(0)) && !l.look(true, false, s(500)), "however long the recording takes");
+        assert!(!l.look(false, true, s(501)) && !l.look(false, true, s(515)));
+        assert!(l.look(false, true, s(522)), "YouTube has had long enough");
+        let mut l = Leaving::default();
+        assert!(!l.look(false, true, s(0)));
+        assert!(l.look(false, false, s(1)), "done: closes at once");
+    }
+}

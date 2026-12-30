@@ -78,7 +78,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use streamer::{StreamSession, StreamStatus};
-use youtube_event::{EventNews, YoutubeEvent};
+use youtube_event::YoutubeEvent;
 use switcher::Switcher;
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -243,8 +243,6 @@ pub struct Status {
     /// The cues of scenes automatic switching took (taken by the desk,
     /// which runs cues, as for a take by hand).
     pub auto_cues: Vec<Vec<String>>,
-    /// What became of scheduled YouTube events (for the desk).
-    pub event_news: Vec<EventNews>,
     pub rec: RecState,
     pub last_take: Option<recorder::TakeReport>,
     /// Recordings that are saved, their podcast included, for the automatic
@@ -510,8 +508,9 @@ pub struct Engine {
     take: Mutex<Option<recorder::Take>>,
     /// Background jobs finishing files/streams; joined on shutdown.
     finalizers: Mutex<Vec<JoinHandle<()>>>,
-    /// The scheduled YouTube event: see `youtube_event`.
-    youtube_event: Arc<YoutubeEvent>,
+    /// The scheduled YouTube event: see `youtube_event`. (The window puts
+    /// its own here, which goes from one engine to the next.)
+    pub youtube_event: Arc<YoutubeEvent>,
     /// Set when Cutaway quits: a podcast copy being made stops (quitting
     /// doesn't wait for it).
     podcast_stop: Arc<AtomicBool>,
@@ -1924,7 +1923,7 @@ impl Engine {
         let names: Vec<String> = cfg.streaming.destinations.iter().filter(|d| d.enabled).map(|d| d.name.clone()).collect();
         self.status.lock_ok().push(LogLevel::Info, format!("Going live to {} ({})", names.join(", "), session.encoder));
         *self.stream.lock_ok() = Some(session);
-        self.youtube_event.going_live(&cfg, &self.status, &self.waker);
+        self.youtube_event.going_live(&cfg, &self.waker);
         if cfg.streaming.record_when_live && !self.is_recording() {
             if let Err(e) = self.record_when_saved() {
                 self.status.lock_ok().push(LogLevel::Error, format!("Couldn't start recording: {e:#}"));
@@ -1944,15 +1943,18 @@ impl Engine {
         let handle = std::thread::spawn(move || {
             let since = status.lock_ok().stream.live_clock_from();
             session.stop();
+            // (While it still says it's stopping, so nothing goes live between.)
+            let been_on_youtube = status.lock_ok().stream.been_on_youtube;
+            if been_on_youtube {
+                event.stopped(&cfg, &waker);
+            } else {
+                event.never_arrived();
+            }
             let mut st = status.lock_ok();
-            let been_on_youtube = st.stream.been_on_youtube;
             let length = since.map(|s| fmt_duration(s.elapsed())).unwrap_or_else(|| "it never connected".into());
             st.stream = StreamStatus::default();
             st.push(LogLevel::Info, format!("Stream ended ({length})"));
             drop(st);
-            if been_on_youtube {
-                event.stopped(&cfg, &status, &waker);
-            }
             waker();
         });
         self.finalizers.lock_ok().push(handle);
@@ -2174,7 +2176,8 @@ impl Engine {
         s
     }
 
-    /// Stop everything. Finishes an active recording and stream first.
+    /// Stop everything. Finishes an active recording and stream first. (Not
+    /// the scheduled YouTube event: whoever holds it waits for that.)
     pub fn shutdown(&mut self) {
         if self.stop.load(Ordering::Relaxed) {
             return;
@@ -2183,9 +2186,7 @@ impl Engine {
         if self.is_recording() {
             self.stop_recording();
         }
-        self.youtube_event.closing();
         self.wait_finalized();
-        self.youtube_event.wait_ended(Duration::from_secs(20));
         guests::hub().detach_engine();
         if let Some((_, outs)) = self.ndi_out.lock_ok().take() {
             self.stop_ndi_outputs(outs);
@@ -2944,6 +2945,33 @@ mod tests {
         }
         e.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.output.folder);
+    }
+
+    /// Opening another show can start the engine again: the YouTube event
+    /// still to be ended isn't given up along with the old one.
+    #[test]
+    fn a_new_engine_carries_on_ending_the_youtube_event() {
+        use super::youtube_event::tests::{event, nobody, show};
+        use crate::net::{open_events::OpenEvents, youtube_live::Patience};
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.sources = vec![small("Bars", "test:smpte")];
+        let mut e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("skipped: {e:#}");
+                return;
+            }
+        };
+        let yt = event(nobody(), OpenEvents::default(), Patience { first: Duration::ZERO, again: vec![Duration::from_secs(600)], ..Default::default() });
+        e.youtube_event = yt.clone();
+        yt.stopped(&show(crate::config::Service::Youtube), &e.waker);
+        e.shutdown();
+        assert!(yt.busy(), "it goes on trying");
+        yt.closing();
+        yt.wait_ended(Duration::from_secs(60));
     }
 
     /// A close-up saved with another frame rate than its camera's runs at

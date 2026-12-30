@@ -1020,7 +1020,7 @@ impl SettingsUi {
             Section::Guests => self.guests(ui, info),
             Section::Captions => self.captions(ui, info),
             Section::Recording => self.recording(ui, info),
-            Section::Streaming => self.streaming(ui),
+            Section::Streaming => self.streaming(ui, info),
             Section::Vertical => self.vertical(ui),
             Section::Upload => self.upload(ui),
             Section::Outputs => self.outputs(ui, info),
@@ -2001,7 +2001,7 @@ impl SettingsUi {
 
     // ---- Streaming ----------------------------------------------------------------
 
-    fn streaming(&mut self, ui: &mut egui::Ui) {
+    fn streaming(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         let scheduled = self.draft.schedule.start_time().is_some() || !self.draft.schedule.youtube_id.is_empty();
         if self.draft.streaming.destinations.is_empty() && !scheduled {
             self.streaming_empty(ui);
@@ -2209,7 +2209,7 @@ impl SettingsUi {
                 ui.end_row();
             });
         });
-        self.scheduled(ui);
+        self.scheduled(ui, info.streaming);
     }
 
     /// A new destination of this service, picked.

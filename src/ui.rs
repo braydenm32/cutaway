@@ -28,6 +28,7 @@ mod frames;
 mod guide;
 mod people;
 mod production;
+mod leaving;
 mod starting;
 mod undo;
 mod takes;
@@ -273,6 +274,8 @@ pub fn run(cfg: Config, save_path: Option<PathBuf>, self_test: bool, made_pin: b
             if let Some(q) = queue {
                 app.uploads.load(q);
             }
+            // YouTube events still open since last time.
+            app.youtube.left_open(&app.cfg, &app.waker);
             // Its progress (and whether it was open) from last time.
             let was_open = app.load_guide(cc.storage);
             app.guide_open = first_run || was_open || std::env::var_os("CUTAWAY_UI_TEST_GUIDE").is_some();
@@ -530,6 +533,10 @@ pub struct App {
     /// What Google and YouTube have been asked (Record & stream), answered
     /// or not, whatever page is open.
     google_jobs: std::rc::Rc<std::cell::RefCell<crate::settings::GoogleJobs>>,
+    /// The scheduled YouTube event, from Go live until it's ended.
+    youtube: Arc<crate::engine::youtube_event::YoutubeEvent>,
+    /// Closing, once YouTube knows (see `leaving`).
+    leaving: Option<leaving::Leaving>,
     /// The scheduled start this session already went live for.
     scheduled_done: Option<String>,
     /// Slow motion ticked in the Replay button's menu.
@@ -654,6 +661,7 @@ impl App {
         let syrinscape = control::syrinscape::Syrinscape::new(&cfg.syrinscape, waker.clone());
         // A crash mid-take: put the files back together while the window opens.
         let rescue = rescue.map(|care| waiting::Rescue::new(crate::recovery::start_rescue(&crate::recovery::folders(&cfg), care, waker.clone())));
+        let open_events = save_path.as_deref().map(|p| crate::net::open_events::OpenEvents::load(crate::net::open_events::file(p))).unwrap_or_default();
         let mut app = App {
             rescue,
             crash_card: None,
@@ -676,7 +684,9 @@ impl App {
             dropped: None,
             offline_sources: Vec::new(),
             one_side_logged: HashSet::new(),
-            google_jobs: Default::default(),
+            google_jobs: std::rc::Rc::new(std::cell::RefCell::new(crate::settings::GoogleJobs::new(open_events.clone()))),
+            youtube: Arc::new(crate::engine::youtube_event::YoutubeEvent::new(open_events)),
+            leaving: None,
             scheduled_done: None,
             replay_slow: false,
             qr_for: None,
@@ -2706,7 +2716,7 @@ impl App {
         self.search_key(ctx);
         // (Tab onto a button isn't typing: the show keys carry on.)
         let focus = deskkeys::focus(ctx, &mut self.focus_seen);
-        if focus == deskkeys::Focus::Typing || self.search_open() || self.settings.as_ref().is_some_and(|s| s.busy()) || self.title_edit.is_some() || self.marker_name.is_some() || self.confirm.is_some() || self.precheck.is_some() || self.sync.is_some() {
+        if focus == deskkeys::Focus::Typing || self.search_open() || self.settings.as_ref().is_some_and(|s| s.busy()) || self.title_edit.is_some() || self.marker_name.is_some() || self.confirm.is_some() || self.precheck.is_some() || self.sync.is_some() || self.leaving.is_some() {
             return;
         }
         // Edit layout: Tab picks the next frame, the arrow keys move and size
@@ -3054,10 +3064,22 @@ impl App {
             return;
         }
         let ask = !self.quit_ok && (self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) || self.busy().is_some() || self.settings.as_ref().is_some_and(|w| w.waiting_for_apply().is_some()));
-        crate::platform::quit::set_ask_first(ask);
+        // (A quit from the Dock comes here as well while YouTube has to be told something.)
+        crate::platform::quit::set_ask_first(ask || self.wants_the_window());
         let window = ctx.input(|i| i.viewport().close_requested());
         let outside = crate::platform::quit::take_request();
-        if !(window || outside) || self.quit_ok {
+        if !(window || outside) {
+            return;
+        }
+        // Stopped and saved, and the scheduled YouTube event ended, with the
+        // window still there to say so.
+        if !ask && self.stays_for_youtube() {
+            if window {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            return;
+        }
+        if self.quit_ok {
             return;
         }
         if !ask {
@@ -3082,6 +3104,9 @@ impl App {
     /// Going live by itself at the scheduled start time (if Cutaway is open
     /// then; up to ten minutes late, never later, and only once).
     fn scheduled_go_live(&mut self, ctx: &egui::Context) {
+        if self.leaving.is_some() {
+            return;
+        }
         let s = &self.cfg.schedule;
         let Some(at) = s.start_time() else { return };
         let left = at - chrono::Local::now();
@@ -3155,19 +3180,6 @@ impl App {
             self.toast("Cutaway is still talking to YouTube about this show's scheduled stream. Try again in a moment.".into(), true);
         }
         waiting
-    }
-
-    /// What became of the scheduled YouTube event (engine/youtube_event.rs).
-    fn event_news(&mut self, news: Vec<crate::engine::youtube_event::EventNews>) {
-        for n in news {
-            if n.over && self.cfg.schedule.youtube_id == n.id && !self.cfg.schedule.youtube_done {
-                self.cfg.schedule.youtube_done = true;
-                self.cfg_dirty = true;
-            }
-            if let Some((text, problem)) = n.say {
-                self.toast(text, problem);
-            }
-        }
     }
 
     /// The header line before a scheduled stream (within a day).
@@ -3540,9 +3552,6 @@ impl App {
         for c in cues {
             self.run_cues(&c);
         }
-        let Some(e) = &self.engine else { return };
-        let news = std::mem::take(&mut e.status.lock_ok().event_news);
-        self.event_news(news);
         self.watch_dropped_sources();
         let Some(e) = &self.engine else { return };
         // A sharper monitor picture while a second screen shows it big (the
@@ -7718,6 +7727,7 @@ impl App {
         self.guide_window(ctx);
         self.search_window(ctx);
         self.confirm_dialog(ctx);
+        self.leaving_card(ctx);
         self.title_dialog(ctx);
         self.marker_name_dialog(ctx);
         self.precheck_dialog(ctx);
@@ -7774,6 +7784,7 @@ impl eframe::App for App {
         self.handle_requests();
         self.poll_status();
         self.google_answers(ctx);
+        self.youtube_news();
         // A comment's time on screen and the prompter's scrolling keep
         // going while the window is minimised (the phone and the second
         // screen still show them).
@@ -7788,6 +7799,7 @@ impl eframe::App for App {
         // start, saving settings, a macro's next step after a wait, and the
         // scheduled start.
         self.close_guard(ctx);
+        self.tick_leaving(ctx);
         // No sleeping (computer or screens) while recording or live, or while
         // the program shows on a second screen or the virtual camera; nor
         // the computer while the take is still saved or uploads go.
@@ -7970,22 +7982,6 @@ impl eframe::App for App {
             if !crate::forget::wanted() {
                 self.uploads.keep_saved(&self.cfg, &e);
             }
-            // (The YouTube event it just ended.)
-            let news = std::mem::take(&mut e.status.lock_ok().event_news);
-            self.event_news(news);
-        }
-        self.saver.wait();
-        // An event being made on YouTube right now isn't forgotten.
-        let until = Instant::now() + Duration::from_secs(20);
-        while self.google_jobs.borrow().scheduling() && !crate::forget::wanted() && Instant::now() < until {
-            for a in self.google_jobs.borrow_mut().answers() {
-                a.put_in(&mut self.cfg);
-                self.cfg_dirty = true;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        if self.cfg_dirty && !crate::forget::wanted() {
-            self.save_config();
         }
         // (Nothing asked for is lost: this returns once it's on disk. What
         // couldn't be saved before is tried again.)
@@ -7997,6 +7993,8 @@ impl eframe::App for App {
         if let Some((e, _)) = self.saver.take_failure() {
             eprintln!("Couldn't save settings: {e}");
         }
+        // Everything's safe now: only then what YouTube still has to be told.
+        self.leave_youtube();
         if let Some(h) = crate::engine::guests::started_hub() {
             h.shutdown();
         }
