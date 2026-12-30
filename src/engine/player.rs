@@ -160,6 +160,11 @@ impl Player {
         }
     }
 
+    /// The files' names, for the window.
+    fn items(&self) -> Vec<String> {
+        self.cfg.files.iter().map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string()).collect()
+    }
+
     fn command(&mut self, c: PlayerCmd) -> Option<Outcome> {
         let idx = self.control.state.lock_ok().index;
         let n = self.cfg.files.len().max(1);
@@ -177,7 +182,22 @@ impl Player {
                 self.playing = true;
                 return Some(Outcome::Goto(i.min(n - 1)));
             }
-            PlayerCmd::Playlist(cfg) => return Some(Outcome::NewPlaylist(cfg)),
+            PlayerCmd::Playlist(cfg) => {
+                // The item playing is still in it: it carries on, from its
+                // new place (the nearest, if it's in more than once).
+                let at = self.cfg.files.get(idx).and_then(|now| {
+                    let places = cfg.files.iter().enumerate().filter(|(_, f)| *f == now).map(|(i, _)| i);
+                    places.min_by_key(|i| i.abs_diff(idx))
+                });
+                let Some(at) = at else { return Some(Outcome::NewPlaylist(cfg)) };
+                self.cfg = cfg;
+                let items = self.items();
+                self.set_state(|s| {
+                    s.items = items;
+                    s.index = at;
+                });
+                return None;
+            }
         }
         let playing = self.playing;
         self.set_state(|s| s.playing = playing);
@@ -191,7 +211,7 @@ impl Player {
             if self.stop.load(Ordering::Relaxed) {
                 return;
             }
-            let items: Vec<String> = self.cfg.files.iter().map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string()).collect();
+            let items = self.items();
             let playing = self.playing;
             self.set_state(|s| {
                 s.items = items;
@@ -221,6 +241,8 @@ impl Player {
                     }
                 }
             };
+            // (Its place may have changed with the playlist, meanwhile.)
+            index = self.control.state.lock_ok().index;
             match outcome {
                 Outcome::Stop => return,
                 Outcome::Goto(i) => index = i,
@@ -275,15 +297,19 @@ impl Player {
         let img = image::open(path).with_context(|| format!("{}", path.display()))?.to_rgba8();
         self.last = Some(image_frame(&img, self.size, clock::now()));
         self.held = false;
-        let len = (self.cfg.image_seconds.max(0.5) * 1e9) as Ns;
-        // A single image with nothing else to show stays up.
-        let forever = self.cfg.files.len() == 1;
         let mut shown: Ns = 0;
-        self.set_state(|s| {
-            s.duration = if forever { 0 } else { len };
-            s.position = 0;
-        });
+        let mut alone = false;
+        self.set_state(|s| s.position = 0);
         loop {
+            // (Worked out each time: the settings can change while it's up.)
+            let len = (self.cfg.image_seconds.max(0.5) * 1e9) as Ns;
+            // A single image with nothing else to show stays up. With another
+            // added, it has its time from then.
+            let forever = self.cfg.files.len() == 1;
+            if std::mem::replace(&mut alone, forever) && !forever {
+                shown = 0;
+            }
+            self.set_state(|s| s.duration = if forever { 0 } else { len });
             if self.stop.load(Ordering::Relaxed) {
                 return Ok(Outcome::Stop);
             }
@@ -502,6 +528,51 @@ pub fn playable_in(dir: &Path) -> Vec<PathBuf> {
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::*;
+
+    /// Settings changed while it plays (a file added, Loop, the picture
+    /// time) don't send the item on air back to the first.
+    #[test]
+    fn changing_its_settings_keeps_the_item_playing() {
+        let dir = std::env::temp_dir().join(format!("cutaway-player-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [a, b, c] = ["a.png", "b.png", "c.png"].map(|n| {
+            let p = dir.join(n);
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 0, 0, 255])).save(&p).unwrap();
+            p
+        });
+        let slot = SourceSlot::new(0, 0, 50_000_000);
+        let of = |files: &[&PathBuf], secs: f32| MediaConfig { files: files.iter().map(|p| p.to_path_buf()).collect(), image_seconds: secs, ..Default::default() };
+        let (running, control, _) = start("Media", &of(&[&a, &b], 30.0), (160, 120), slot.clone(), AudioHub::new()).unwrap();
+        let state = |ms: u64| {
+            std::thread::sleep(Duration::from_millis(ms));
+            control.state.lock_ok().clone()
+        };
+        control.send(PlayerCmd::Select(1));
+        let was = state(800);
+        assert!(was.index == 1 && was.position > 0, "{was:?}");
+        // One added at the end, Loop off: the same item carries on.
+        control.send(PlayerCmd::Playlist(MediaConfig { loop_playlist: false, ..of(&[&a, &b, &c], 20.0) }));
+        let now = state(400);
+        assert!(now.index == 1 && now.items.len() == 3 && now.position > was.position, "{now:?}");
+        assert_eq!(now.duration, 20 * NS_PER_SEC, "the new picture time");
+        // The one before it goes: it's the first now, and still carries on.
+        control.send(PlayerCmd::Playlist(of(&[&b, &c], 20.0)));
+        let then = state(400);
+        assert!(then.index == 0 && then.items == ["b.png", "c.png"] && then.position > now.position, "{then:?}");
+        // It goes itself: from the first, as ever.
+        control.send(PlayerCmd::Playlist(of(&[&a, &c], 20.0)));
+        let from_start = state(300);
+        assert!(from_start.index == 0 && from_start.position < then.position, "{from_start:?}");
+        // A picture on its own stays up; with another added it has its time, then moves on.
+        control.send(PlayerCmd::Playlist(of(&[&c], 0.5)));
+        control.send(PlayerCmd::Play);
+        assert_eq!(state(1200).items, ["c.png"]);
+        control.send(PlayerCmd::Playlist(of(&[&c, &a], 2.0)));
+        assert_eq!(state(400).index, 0, "not at once");
+        assert_eq!(state(2400).index, 1, "but after its time");
+        drop(running);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn plays_a_file_in_time() {
