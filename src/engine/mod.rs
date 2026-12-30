@@ -527,6 +527,8 @@ pub struct Engine {
     /// Live captions (with the mix tap feeding them) and their settings.
     captions: CaptionsSlot,
     captions_cfg: Mutex<Option<crate::config::CaptionsConfig>>,
+    /// They're on, but their speech model isn't downloaded yet.
+    captions_waiting: AtomicBool,
     /// Background removal: each source's masks, and what makes them.
     masks: Vec<Arc<cutout::MaskSlot>>,
     cutouts: Mutex<Vec<CutoutState>>,
@@ -971,6 +973,7 @@ impl Engine {
             vcam: Mutex::new(None),
             captions: captions_slot,
             captions_cfg: Mutex::new(None),
+            captions_waiting: AtomicBool::new(false),
             cutouts: Mutex::new(masks.iter().map(|_| CutoutState::Off).collect()),
             masks,
             hub,
@@ -1043,6 +1046,7 @@ impl Engine {
             return;
         }
         *current = Some(cfg.clone());
+        self.captions_waiting.store(false, Ordering::Relaxed);
         drop(current);
         // Stop what's running.
         if let Some((id, c)) = self.captions.lock_ok().take() {
@@ -1054,6 +1058,8 @@ impl Engine {
         }
         if let Some(p) = crate::platform::speech::problem(&cfg.language, cfg.model) {
             self.status.lock_ok().push(LogLevel::Warning, format!("Live captions: {p}"));
+            // (On Windows the only thing missing is the model.)
+            self.captions_waiting.store(cfg!(all(not(target_os = "macos"), feature = "whisper")), Ordering::Relaxed);
             return;
         }
         let kind = match cfg.source.trim() {
@@ -1073,6 +1079,19 @@ impl Engine {
         let (language, model) = (cfg.language.clone(), cfg.model);
         let c = captions::Captions::start(cfg, self.info.canvas, rx, Box::new(move || crate::platform::speech::start(&language, model)), self.status.clone(), self.waker.clone());
         *self.captions.lock_ok() = Some((id, Arc::new(c)));
+    }
+
+    /// Start captions that were waiting for their speech model, once it's
+    /// downloaded. Called every frame.
+    pub fn captions_when_ready(&self) {
+        if !self.captions_waiting.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(cfg) = self.captions_cfg.lock_ok().clone() else { return };
+        if crate::platform::speech::problem(&cfg.language, cfg.model).is_none() {
+            *self.captions_cfg.lock_ok() = None;
+            self.apply_captions(&cfg);
+        }
     }
 
     pub fn captions(&self) -> Option<Arc<captions::Captions>> {
@@ -2652,6 +2671,50 @@ mod tests {
         status.lock_ok().fatal = Some("something else".into());
         assert!(steady.step(&status, || ()));
         assert_eq!(status.lock_ok().fatal.as_deref(), Some("something else"));
+    }
+
+    /// Captions switched on before their speech model is there start by
+    /// themselves once it's downloaded, and the log says they can't yet just
+    /// once (audit B5).
+    #[cfg(all(not(target_os = "macos"), feature = "whisper"))]
+    #[test]
+    fn captions_start_when_their_speech_model_arrives() {
+        use crate::platform::whisper;
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let dir = std::env::temp_dir().join(format!("cutaway-models-{}", std::process::id()));
+        std::env::set_var("XDG_DATA_HOME", &dir);
+        std::env::set_var("LOCALAPPDATA", &dir);
+        let Some((cfg, e, _rx)) = small_engine(vec![small("Bars", "test:smpte")]) else { return };
+        let mut on = cfg.clone();
+        on.captions.enabled = true;
+        let (language, model) = (on.captions.language.clone(), on.captions.model);
+        let said = || e.status.lock_ok().log.iter().filter(|l| l.text.contains("isn't downloaded yet")).count();
+        e.update_config(&on).unwrap();
+        for g in [-1.0, -2.0] {
+            on.mix.monitor_volume_db = g;
+            e.update_config(&on).unwrap();
+            e.captions_when_ready();
+        }
+        assert!(e.captions().is_none());
+        assert_eq!(said(), 1, "not again for every other change");
+        // The file is there but still being checked.
+        let file = whisper::models_dir().join(whisper::model_file(&language, model).file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        whisper::pretend_downloading(&language, model, true);
+        std::fs::write(&file, vec![0u8; 1_200_000]).unwrap();
+        e.captions_when_ready();
+        assert!(e.captions().is_none(), "not before the download is over");
+        whisper::pretend_downloading(&language, model, false);
+        e.captions_when_ready();
+        // (Not a real model, so it won't listen: it did start.)
+        assert!(e.captions().is_some());
+        // Switched off, it stays off.
+        on.captions.enabled = false;
+        e.update_config(&on).unwrap();
+        e.captions_when_ready();
+        assert!(e.captions().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An engine with small test sources, and its program pictures as they

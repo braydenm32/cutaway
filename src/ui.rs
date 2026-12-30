@@ -6979,6 +6979,9 @@ impl eframe::App for App {
             self.end_temp_preview();
         }
         self.sync_engine_scenes();
+        if let Some(e) = &self.engine {
+            e.captions_when_ready();
+        }
         self.handle_requests();
         self.poll_status();
         // A comment's time on screen and the prompter's scrolling keep
