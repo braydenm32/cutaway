@@ -11,8 +11,9 @@
 <title>Cutaway Remote</title>
 <style>
   :root { --bg:#0e1014; --panel:#16191f; --raised:#22262e; --line:#343944; --text:#e8eaf0; --dim:#8c93a0;
-          --red:#e83440; --onair:#e83440; --rec:#ff4040; --recpill:#281e22; --take:#3470cc; --green:#3ac470; --amber:#f5a623; --live:#d62878; --accent:#5aa0ff;
-          /* Text on a coloured button or over the picture; text-strength amber; the
+          --error:#ff744c; --onair:#e83440; --rec:#ff4040; --recpill:#281e22; --take:#3470cc; --green:#3ac470; --amber:#f5a623; --live:#d62878; --accent:#5aa0ff;
+          /* (Errors are an orange red, so they're never taken for on air: as on the desk.)
+             Text on a coloured button or over the picture; text-strength amber; the
              quiet outlines of the warning, REC and LIVE buttons; the hold-to-confirm
              fill; the small line on a sound pad. */
           --onfill:#e8eaf0; --ambertext:#f5a623; --warnline:#5a4520; --recline:#783038; --liveline:#6a2a48; --hold:#ffffff55; --padsmall:#fffb;
@@ -23,7 +24,7 @@
      stay on black. */
   @media (prefers-color-scheme: light) {
     :root { --bg:#e9ecf1; --panel:#f5f6f9; --raised:#ffffff; --line:#c2c8d2; --text:#14171d; --dim:#5d6674;
-            --red:#d42634; --onair:#dc2634; --rec:#e02832; --recpill:#fde7e9; --take:#2868d2; --live:#c41e6e; --accent:#1c68d6;
+            --error:#ba3604; --onair:#dc2634; --rec:#e02832; --recpill:#fde7e9; --take:#2868d2; --live:#c41e6e; --accent:#1c68d6;
             --onfill:#fff; --ambertext:#96580a; --warnline:#d9b36a; --recline:#e58a92; --liveline:#e3a2c4; --hold:#00000030; --padsmall:#000a; }
   }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -65,7 +66,7 @@
   @keyframes going { 50% { opacity:1; } }
   .dests { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:6px; font-size:13px; color:var(--dim); }
   .dests span::before { content:'●'; margin-right:5px; }
-  .dests .d-live::before { color:var(--green); } .dests .d-connecting::before, .dests .d-retrying::before { color:var(--amber); } .dests .d-failed::before { color:var(--red); }
+  .dests .d-live::before { color:var(--green); } .dests .d-connecting::before, .dests .d-retrying::before { color:var(--amber); } .dests .d-failed::before { color:var(--error); }
   .sheet { margin-top:8px; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:10px 12px; font-size:14px; }
   /* A long list never pushes the scenes off the screen: it scrolls. */
   #top .sheet { max-height:35vh; overflow:auto; }
@@ -80,7 +81,7 @@
   body.stale main button, body.stale .pills button, body.stale .actions button { opacity:.45; }
   .sheet .row { margin-top:8px; }
   .warntext { color:var(--ambertext); }
-  .failtext { color:var(--red); }
+  .failtext { color:var(--error); }
 
   /* ---- tabs ---- */
   main { padding-top:10px; padding-bottom:calc(var(--bottom) + 16px); }
@@ -102,7 +103,7 @@
   .segline { width:100%; margin-top:8px; text-align:left; display:flex; gap:8px; align-items:center; min-height:44px; background:var(--panel); font-size:14px; }
   .segline .grow { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .segline .num { font-variant-numeric:tabular-nums; font-weight:700; }
-  .segline .over { color:var(--red); }
+  .segline .over { color:var(--error); }
 
   .switchrow { display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin-top:10px; }
   .switchrow button { font-weight:650; }
@@ -171,7 +172,7 @@
   /* ---- titles and more ---- */
   .segment { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; }
   .segment .big { font-size:30px; font-weight:700; font-variant-numeric:tabular-nums; float:right; }
-  .segment .big.over { color:var(--red); }
+  .segment .big.over { color:var(--error); }
   .clock.running { background:#1e7a45; border-color:var(--green); color:var(--onfill); }
   .replay.on { background:var(--onair); border-color:var(--onair); color:var(--onfill); }
   .macro { min-height:56px; text-align:left; border-left-width:6px; }
