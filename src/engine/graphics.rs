@@ -872,6 +872,31 @@ pub fn render_ticker_strip(cfg: &Graphic, canvas: (u32, u32)) -> (RgbaImage, f32
     (img, cycle)
 }
 
+/// A comment's words as up to four lines no wider than `max_w` pixels: a
+/// word too long for a line (a web address) goes on to the next, and what
+/// doesn't fit in four ends with "…".
+fn comment_lines(font: &ab_glyph::FontArc, size: f32, text: &str, max_w: f32) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let mut part = String::new();
+        for c in word.chars() {
+            part.push(c);
+            if text_width(font, size, &part) > max_w && part.chars().count() > 1 {
+                part.pop();
+                words.push(std::mem::replace(&mut part, c.to_string()));
+            }
+        }
+        words.push(part);
+    }
+    let mut lines = super::text::wrap(font, size, &words.join(" "), max_w);
+    if lines.len() > 4 {
+        let last = format!("{} {}", lines[3], lines[4]);
+        lines.truncate(3);
+        lines.push(super::text::ellipsize(font, size, &last, max_w));
+    }
+    lines
+}
+
 /// A viewer comment: the name in its colour over the message, in a box.
 pub fn render_comment(c: &Comment, style: &crate::config::CommentsConfig, canvas: (u32, u32)) -> RgbaImage {
     let (bold, regular) = fonts(Path::new(""));
@@ -880,8 +905,7 @@ pub fn render_comment(c: &Comment, style: &crate::config::CommentsConfig, canvas
     let text_px = (ch * 0.036).max(9.0);
     let pad = ch * 0.02;
     let w = (style.width.clamp(0.05, 1.0) * canvas.0 as f32).ceil();
-    let lines = super::text::wrap(&regular, text_px, &c.text, w - pad * 2.0);
-    let lines: Vec<String> = lines.into_iter().take(4).collect();
+    let lines = comment_lines(&regular, text_px, &c.text, w - pad * 2.0);
     let h = (pad * 2.0 + name_px * 1.35 + lines.len().max(1) as f32 * text_px * 1.25).ceil() as u32;
     let box_rgb = rgb_of(&style.box_color, 0x1b1f2a);
     let text_rgb = rgb_of(&style.text_color, 0xffffff);
@@ -1100,6 +1124,25 @@ mod tests {
             }
         }
     }
+
+    /// A comment too long for its box says so, and a long address stays
+    /// inside it (audit M15).
+    #[test]
+    fn long_comments_are_shortened_in_their_box() {
+        let (_, font) = fonts(Path::new(""));
+        let (px, w) = (38.0, 700.0);
+        let lines = |t: &str| comment_lines(&font, px, t, w);
+        let fits = |l: &[String]| l.iter().all(|l| text_width(&font, px, l) <= w);
+        assert_eq!(lines("Hello from Perth"), ["Hello from Perth"]);
+        let long = lines(&"loving the show tonight, everyone here says hi ".repeat(8));
+        assert!(long.len() == 4 && long[3].ends_with('…') && fits(&long), "{long:?}");
+        assert!(!long[..3].iter().any(|l| l.contains('…')));
+        let link = format!("look: https://example.com/{} nice", "abc123".repeat(12));
+        let l = lines(&link);
+        assert!(fits(&l), "{l:?}");
+        assert_eq!(l.concat().replace(' ', ""), link.replace(' ', ""), "all of it there");
+        let four = lines(&"W".repeat(60));
+        assert!(four.len() <= 4 && fits(&four), "{four:?}");
     }
 
     #[test]
