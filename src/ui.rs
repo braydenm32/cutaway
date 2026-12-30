@@ -3712,8 +3712,7 @@ impl App {
     }
 
     /// The same report as More › App › Diagnostics, for when the engine won't start.
-    fn save_problem_report(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("Zip", &["zip"]).set_file_name(crate::report::file_name()).save_file() else { return };
+    fn save_problem_report(&mut self, path: PathBuf) {
         let facts = self.settings_context(true).engine_facts;
         let devices: Vec<String> = crate::devices::list(crate::devices::Kind::Video)
             .iter()
@@ -3773,7 +3772,10 @@ impl App {
                     self.start_engine();
                 }
                 if ui.button("Save a problem report…").on_hover_text("One .zip with the log, your settings and devices, to send when asking for help").clicked() {
-                    self.save_problem_report();
+                    crate::settings::picks::start_save(ui.ctx(), DESK_REPORT, ("Zip", &["zip"]), crate::report::file_name());
+                }
+                if let Some(path) = crate::settings::picks::take_one(DESK_REPORT) {
+                    self.save_problem_report(path);
                 }
                 if let (Some(saved), Some(to)) = (self.report_saved.clone(), crate::crash::support_address()) {
                     ui.add_space(6.0);
@@ -8200,6 +8202,9 @@ fn cut_after_drop(dropped: &[String], sources: &[crate::config::SourceConfig], s
     let blind = scene.sources().iter().any(|i| offline.get(*i).copied().unwrap_or(false));
     (scene.name != live && !blind).then(|| scene.clone())
 }
+
+/// Where to save a problem report, asked on the desk (see `settings::picks`).
+const DESK_REPORT: &str = "desk-problem-report";
 
 /// How long after a tile is picked its Put on air starts taking clicks
 /// (a double-click's second click lands well inside this).

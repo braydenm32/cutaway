@@ -3,7 +3,7 @@
 //! is open, the phone, Stream Deck and the rest keep working.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -11,7 +11,13 @@ pub enum What {
     File,
     Files,
     Folder,
+    /// Where to save a file.
+    Save,
 }
+
+/// What a key starts with when its answer is for the desk, not for a
+/// Settings page: opening Settings doesn't drop it.
+pub const DESK: &str = "desk-";
 
 #[derive(Default)]
 struct State {
@@ -31,14 +37,28 @@ fn state() -> &'static Mutex<State> {
 pub fn reset() {
     if let Ok(mut s) = state().lock() {
         s.generation += 1;
-        s.open.clear();
-        s.done.clear();
+        s.open.retain(|k| k.starts_with(DESK));
+        s.done.retain(|k, _| k.starts_with(DESK));
     }
 }
 
 /// Open the dialog for `key` (ignored while that one is already open).
 /// `filter`: its name and file extensions.
 pub fn start(ctx: &eframe::egui::Context, key: &str, what: What, filter: Option<(&str, &[&str])>) {
+    open(ctx, key, what, filter, None, None);
+}
+
+/// `start` for a folder, opening at the one there is now.
+pub fn start_folder(ctx: &eframe::egui::Context, key: &str, now: &Path) {
+    open(ctx, key, What::Folder, None, Some(now.to_path_buf()), None);
+}
+
+/// `start` for a file to save, called `name` unless another's typed.
+pub fn start_save(ctx: &eframe::egui::Context, key: &str, filter: (&str, &[&str]), name: String) {
+    open(ctx, key, What::Save, Some(filter), None, Some(name));
+}
+
+fn open(ctx: &eframe::egui::Context, key: &str, what: What, filter: Option<(&str, &[&str])>, folder: Option<PathBuf>, name: Option<String>) {
     let generation = {
         let Ok(mut s) = state().lock() else { return };
         if !s.open.insert(key.to_string()) {
@@ -56,16 +76,23 @@ pub fn start(ctx: &eframe::egui::Context, key: &str, what: What, filter: Option<
             if let Some((name, ext)) = &filter {
                 d = d.add_filter(name, ext);
             }
+            if let Some(folder) = &folder {
+                d = d.set_directory(folder);
+            }
+            if let Some(name) = &name {
+                d = d.set_file_name(name);
+            }
             let picked: Vec<PathBuf> = pollster::block_on(async {
                 match what {
                     What::File => d.pick_file().await.map(|f| vec![f.path().to_path_buf()]),
                     What::Files => d.pick_files().await.map(|v| v.into_iter().map(|f| f.path().to_path_buf()).collect()),
                     What::Folder => d.pick_folder().await.map(|f| vec![f.path().to_path_buf()]),
+                    What::Save => d.save_file().await.map(|f| vec![f.path().to_path_buf()]),
                 }
                 .unwrap_or_default()
             });
             if let Ok(mut s) = state().lock() {
-                if s.generation == generation {
+                if s.generation == generation || key.starts_with(DESK) {
                     s.open.remove(&key);
                     if !picked.is_empty() {
                         s.done.insert(key, picked);
@@ -90,4 +117,41 @@ pub fn take(key: &str) -> Option<Vec<PathBuf>> {
 /// `take`, for a dialog that picks one file or folder.
 pub fn take_one(key: &str) -> Option<PathBuf> {
     take(key).and_then(|v| v.into_iter().next())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No button opens a file window that stops the desk while it's up
+    /// (settings audit I16): they all go through here.
+    #[test]
+    fn no_file_window_freezes_the_desk() {
+        fn look(dir: &Path, found: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    look(&p, found);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let blocking = concat!("rfd::", "FileDialog");
+                    if std::fs::read_to_string(&p).unwrap().contains(blocking) {
+                        found.push(p.display().to_string());
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        look(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    /// Settings opened afresh drops its own answers, not the desk's.
+    #[test]
+    fn opening_settings_keeps_the_desks_answers() {
+        for k in ["page-test", "desk-test"] {
+            state().lock().unwrap().done.insert(k.into(), vec![PathBuf::from("/a")]);
+        }
+        reset();
+        assert_eq!((take_one("page-test"), take_one("desk-test")), (None, Some(PathBuf::from("/a"))));
+    }
 }

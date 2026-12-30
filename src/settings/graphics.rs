@@ -397,9 +397,10 @@ impl SettingsUi {
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut g.url).desired_width(300.0).hint_text("https://… or an HTML file"));
                         if ui.button("Choose file…").clicked() {
-                            if let Some(f) = rfd::FileDialog::new().add_filter("Web pages", &["html", "htm"]).pick_file() {
-                                g.url = f.display().to_string();
-                            }
+                            super::picks::start(ui.ctx(), &format!("graphic-page-{}", g.name), super::picks::What::File, Some(("Web pages", &["html", "htm"])));
+                        }
+                        if let Some(f) = super::picks::take_one(&format!("graphic-page-{}", g.name)) {
+                            g.url = f.display().to_string();
                         }
                     });
                     ui.end_row();
@@ -879,9 +880,10 @@ fn text_style(ui: &mut egui::Ui, g: &mut Graphic, show: &ShowColors, here: bool)
         let shown = if g.font.as_os_str().is_empty() { "built in".to_string() } else { g.font.file_name().unwrap_or_default().to_string_lossy().to_string() };
         file_text(ui, shown);
         if ui.button("Choose…").clicked() {
-            if let Some(f) = rfd::FileDialog::new().add_filter("Fonts", &["ttf", "otf", "ttc"]).pick_file() {
-                g.font = f;
-            }
+            super::picks::start(ui.ctx(), &format!("graphic-font-{}", g.name), super::picks::What::File, Some(("Fonts", &["ttf", "otf", "ttc"])));
+        }
+        if let Some(f) = super::picks::take_one(&format!("graphic-font-{}", g.name)) {
+            g.font = f;
         }
         if !g.font.as_os_str().is_empty() && ui.button("Built in").clicked() {
             g.font = PathBuf::new();

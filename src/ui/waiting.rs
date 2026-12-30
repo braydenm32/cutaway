@@ -313,6 +313,9 @@ enum CrashStep {
     Saved(PathBuf),
 }
 
+/// Where to save the crash's report, asked on the card (see `settings::picks`).
+const DESK_CRASH_REPORT: &str = "desk-crash-report";
+
 /// Whether the crash card may show: on Show, over the program monitor, and
 /// never while recording or live, editing a layout, or with the rescue card
 /// or the first-show guide up. It waits rather than goes away.
@@ -324,6 +327,14 @@ impl App {
     /// "Cutaway closed unexpectedly last time": offers to write an email
     /// about it, or save a report. Nothing is sent from here.
     pub(super) fn crash_card(&mut self, ctx: &egui::Context) {
+        if let Some(path) = crate::settings::picks::take_one(DESK_CRASH_REPORT) {
+            if self.make_report(&path) {
+                crate::logging::reveal_file(&path);
+                if let Some(c) = &mut self.crash_card {
+                    c.step = CrashStep::Saved(path);
+                }
+            }
+        }
         let Some(card) = &self.crash_card else { return };
         let Some(to) = crate::crash::support_address() else { return };
         let on_air = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
@@ -442,13 +453,7 @@ impl App {
             }
             Some(Do::EmailThis(path)) => self.email_crash(path),
             Some(Do::Save) => {
-                let Some(path) = rfd::FileDialog::new().add_filter("Zip", &["zip"]).set_file_name(crate::report::file_name()).save_file() else { return };
-                if self.make_report(&path) {
-                    crate::logging::reveal_file(&path);
-                    if let Some(c) = &mut self.crash_card {
-                        c.step = CrashStep::Saved(path);
-                    }
-                }
+                crate::settings::picks::start_save(ctx, DESK_CRASH_REPORT, ("Zip", &["zip"]), crate::report::file_name());
             }
         }
     }

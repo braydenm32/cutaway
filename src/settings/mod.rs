@@ -18,7 +18,7 @@ mod prompter;
 mod mixing;
 mod preview;
 mod outputs;
-mod picks;
+pub(crate) mod picks;
 mod rotations;
 mod rundown;
 mod scenes;
@@ -43,7 +43,7 @@ pub use switching::SwitchView;
 pub use upload::GoogleJobs;
 pub use sources::SourcesView;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -1395,17 +1395,19 @@ impl SettingsUi {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button("Export settings…").on_hover_text("A copy of these settings, without stream keys and passwords").clicked() {
-                if let Some(path) = rfd::FileDialog::new().add_filter("Cutaway settings", &["toml"]).set_file_name("cutaway.toml").save_file() {
-                    self.message = Some(match self.live_part().save_without_secrets(&path) {
-                        Ok(()) => (format!("Exported to {} (without stream keys and passwords)", path.display()), false),
-                        Err(e) => (format!("Export failed: {e:#}"), true),
-                    });
-                }
+                picks::start_save(ui.ctx(), "settings-export", ("Cutaway settings", &["toml"]), "cutaway.toml".into());
+            }
+            if let Some(path) = picks::take_one("settings-export") {
+                self.message = Some(match self.live_part().save_without_secrets(&path) {
+                    Ok(()) => (format!("Exported to {} (without stream keys and passwords)", path.display()), false),
+                    Err(e) => (format!("Export failed: {e:#}"), true),
+                });
             }
             if ui.button("Import settings…").on_hover_text("Opens a file's settings as a new show, after asking; the show you have open stays as it is").clicked() {
-                if let Some(path) = rfd::FileDialog::new().add_filter("Cutaway settings", &["toml"]).pick_file() {
-                    self.ask_import(&path, info.profiles_dir.as_deref());
-                }
+                picks::start(ui.ctx(), "settings-import", picks::What::File, Some(("Cutaway settings", &["toml"])));
+            }
+            if let Some(path) = picks::take_one("settings-import") {
+                self.ask_import(&path, info.profiles_dir.as_deref());
             }
             if ui.button("Reset to defaults…").on_hover_text("Every setting back to how it was the first time, after asking; the show you have open stays as it is").clicked() {
                 let mut fresh = Config::default();
@@ -1716,9 +1718,10 @@ impl SettingsUi {
                     o.folder = PathBuf::from(folder);
                 }
                 if ui.button("Choose…").clicked() {
-                    if let Some(f) = rfd::FileDialog::new().set_directory(&o.folder).pick_folder() {
-                        o.folder = f;
-                    }
+                    picks::start_folder(ui.ctx(), "recording-folder", &o.folder);
+                }
+                if let Some(f) = picks::take_one("recording-folder") {
+                    o.folder = f;
                 }
             });
             ui.end_row();
@@ -1745,9 +1748,10 @@ impl SettingsUi {
                     o.backup_folder = if text.trim().is_empty() { None } else { Some(PathBuf::from(text.trim())) };
                 }
                 if ui.button("Choose…").clicked() {
-                    if let Some(f) = rfd::FileDialog::new().pick_folder() {
-                        o.backup_folder = Some(f);
-                    }
+                    picks::start(ui.ctx(), "backup-folder", picks::What::Folder, None);
+                }
+                if let Some(f) = picks::take_one("backup-folder") {
+                    o.backup_folder = Some(f);
                 }
                 if o.backup_folder.is_some() && ui.button("Off").clicked() {
                     o.backup_folder = None;
@@ -2261,14 +2265,7 @@ impl SettingsUi {
 
     // ---- Diagnostics ----------------------------------------------------------------
 
-    fn save_report(&mut self, info: &SettingsContext) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Zip", &["zip"])
-            .set_file_name(crate::report::file_name())
-            .save_file()
-        else {
-            return;
-        };
+    fn save_report(&mut self, path: &Path, info: &SettingsContext) {
         let devices: Vec<String> = self
             .video
             .iter()
@@ -2276,10 +2273,10 @@ impl SettingsUi {
             .chain(self.audio.iter().map(|d| format!("Audio: {} {}", d.name, d.summary)))
             .collect();
         let report = crate::report::Report { cfg: &self.draft, facts: &info.engine_facts, devices: &devices, log: crate::logging::path() };
-        self.message = Some(match report.write(&path) {
+        self.message = Some(match report.write(path) {
             Ok(()) => {
-                crate::logging::reveal_file(&path);
-                self.report_saved = Some(path.clone());
+                crate::logging::reveal_file(path);
+                self.report_saved = Some(path.to_path_buf());
                 (format!("Saved {}. Send it by email or attach it to your message.", path.display()), false)
             }
             Err(e) => (format!("Couldn't save the report: {e:#}"), true),
@@ -2314,7 +2311,10 @@ impl SettingsUi {
             label(ui, "Problem report");
             ui.vertical(|ui| {
                 if ui.button("Save a problem report…").clicked() {
-                    self.save_report(info);
+                    picks::start_save(ui.ctx(), "problem-report", ("Zip", &["zip"]), crate::report::file_name());
+                }
+                if let Some(path) = picks::take_one("problem-report") {
+                    self.save_report(&path, info);
                 }
                 if let (Some(saved), Some(to)) = (&self.report_saved, crate::crash::support_address()) {
                     ui.horizontal(|ui| {

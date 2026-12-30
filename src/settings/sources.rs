@@ -1751,13 +1751,14 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
                 let shown = l.lut.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "none".into());
                 file_text(ui, shown);
                 if ui.button("Choose…").on_hover_text("A .cube file, e.g. your camera's log-to-Rec.709 LUT").clicked() {
-                    if let Some(f) = rfd::FileDialog::new().add_filter("Colour look file", &["cube", "CUBE"]).pick_file() {
-                        // (Picked again: read again, here and on air.)
-                        crate::engine::compositor::look_file_chosen(&f);
-                        *lut_check = None;
-                        l.lut = Some(f);
-                        l.lut_strength = 1.0;
-                    }
+                    super::picks::start(ui.ctx(), &format!("look-file-{uid}"), super::picks::What::File, Some(("Colour look file", &["cube", "CUBE"])));
+                }
+                if let Some(f) = super::picks::take_one(&format!("look-file-{uid}")) {
+                    // (Picked again: read again, here and on air.)
+                    crate::engine::compositor::look_file_chosen(&f);
+                    *lut_check = None;
+                    l.lut = Some(f);
+                    l.lut_strength = 1.0;
                 }
                 if l.lut.is_some() && ui.button("Clear").clicked() {
                     l.lut = None;
