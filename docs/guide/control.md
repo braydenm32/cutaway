@@ -12,7 +12,8 @@ remote always has one (Cutaway makes a
 six-digit PIN if you don't set your own), and a device that guesses five
 different wrong PINs in a row waits a minute before it can try again (a
 phone or Stream Deck still using an old PIN after you change it just asks
-for the new one). If the phone or a Stream Deck key asks for something that
+for the new one). The remote, its port and its PIN belong to this computer,
+not to a show, so opening another show doesn't disconnect anyone. If the phone or a Stream Deck key asks for something that
 can't be done, the message shows on the laptop too. Talkback, a held pad or
 a camera move started from the phone or Stream Deck lets go by itself if the
 connection drops or the phone locks.
@@ -230,7 +231,8 @@ Scenes and rundown segments can run commands as **cues** when they start
 starts a Syrinscape mood and a "Back in" countdown. A scene's cues run however
 it's taken: by hand, from a controller, or by automatic switching.
 
-**MIDI** (macOS and Windows): pick the controller, then **＋ Add a mapping**, press
+**MIDI** (macOS and Windows): pick the controller (it stays picked on this
+computer whichever show is open; the mappings go with the show), then **＋ Add a mapping**, press
 **Learn** and hit the pad, key or fader. Pads can run any command above
 (a "while held" sound pad or `talkback:on` stops when you let go);
 faders (CC) can set an input's level. Pads light up for the scene on air, the

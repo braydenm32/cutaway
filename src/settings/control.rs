@@ -390,15 +390,7 @@ impl SettingsUi {
                         let to = to.trim().to_string();
                         let old = old.clone();
                         if ui.add_enabled(!to.is_empty() && to != old, egui::Button::new("Rename")).clicked() || (enter && !to.is_empty() && to != old) {
-                            self.message = Some(match profiles::rename(&dir, &old, &to) {
-                                Ok(()) => {
-                                    if is_current {
-                                        self.draft.ui.profile = to.clone();
-                                    }
-                                    (format!("Renamed to \"{to}\""), false)
-                                }
-                                Err(e) => (format!("{e:#}"), true),
-                            });
+                            self.pending = Some(SettingsAction::Shows(ShowsEdit::Rename(old, to)));
                             self.renaming = None;
                         } else if ui.button("Cancel").clicked() {
                             self.renaming = None;
@@ -432,16 +424,16 @@ impl SettingsUi {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Delete this show?").color(AMBER()));
                         if ui.add(egui::Button::new(RichText::new("Delete for good").color(Color32::WHITE)).fill(ERROR()).small()).clicked() {
-                            self.message = Some(match profiles::delete(&dir, name) {
-                                Ok(()) => (format!("Deleted \"{name}\""), false),
-                                Err(e) => (format!("{e:#}"), true),
-                            });
+                            self.pending = Some(SettingsAction::Shows(ShowsEdit::Delete(name.clone())));
                             self.deleting = None;
                         }
                         if ui.small_button("Keep it").clicked() {
                             self.deleting = None;
                         }
                     });
+                    if *name == current {
+                        hint(ui, "This is the show you have open. You carry on with the same settings, as \"No show\".");
+                    }
                 }
             }
         });
@@ -472,14 +464,8 @@ impl SettingsUi {
             };
             if save {
                 self.replacing = None;
-                // What's in effect (not changes still waiting for Apply).
-                let mut cfg = self.live_part();
-                cfg.ui.profile = name.clone();
-                self.draft.ui.profile = name.clone();
-                self.message = Some(match profiles::save(&dir, &name, &cfg) {
-                    Ok(()) => (format!("Saved \"{name}\""), false),
-                    Err(e) => (format!("{e:#}"), true),
-                });
+                // (What's in effect, not changes still waiting for Apply.)
+                self.pending = Some(SettingsAction::Shows(ShowsEdit::Save(name)));
                 self.profile_name.clear();
             }
         });

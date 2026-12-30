@@ -9,6 +9,7 @@
 // Windows: an app, not a console program (no black window behind it).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod computer;
 mod config;
 mod control;
 mod crash;
@@ -304,6 +305,10 @@ fn run() -> Result<()> {
         eprintln!("Created settings file {}", cfg_path.display());
         cfg
     };
+    if args.demo.is_none() {
+        // The remote and the devices are this computer's, whichever show is open.
+        computer::Computer::start(&mut cfg, &cfg_path);
+    }
     // The remote always has a PIN: one is made (and kept) for settings
     // from before that.
     let made_pin = cfg.remote.ensure_pin() && args.demo.is_none();

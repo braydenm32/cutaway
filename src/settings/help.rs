@@ -303,7 +303,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         // ---- Sound › Mixer, and Headphones & talkback
         (Mixing, "Limiter") => "Catches peaks, so the recording and stream mixes never clip. The ceiling is the loudest they can get; −1 dB is a safe choice.",
         (Mixing, "Stream loudness") => "Levels the stream mix slowly toward this loudness. YouTube, Spotify and most platforms play everything at about −14 LUFS, so this gets you there without riding faders. It works slowly (no pumping), and the recording stays as mixed.",
-        (Mixing, "Output") => "The device your headphones are on. You hear the mix in sync with the program picture, a few frames behind live.",
+        (Mixing, "Output") => "The device your headphones are on. You hear the mix in sync with the program picture, a few frames behind live. It's this computer's setting: switching shows leaves it as it is.",
         (Mixing, "Listen to") => "What you hear: the recording mix, the stream mix, or one input on its own. The 🎧 buttons on the Show screen's audio strips solo an input quickly too (until an output is chosen here, they open this page instead).",
         (Mixing, "Volume") => "Headphone level only; no mix changes.",
         (Mixing, "Ducking") => "Turns music, pads and ambience down while people talk, and back up in the pauses. Tick which inputs go down; everything else counts as voices.",
@@ -537,19 +537,19 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
 
         (Control, "Remote control") => "Lets phones, tablets, the Stream Deck, Companion and scripts on this network run the show through a web page. They need the PIN below (there's always one: Cutaway makes it if the box is empty); the phone's address is on More › Remote control › Phone remote. Taps you can't take back, like stopping or going live, need a one-second hold. The page is light on a phone in light mode and dark on one in dark mode (the phone's own setting, not Cutaway's Appearance). Keep screen on (the phone's More tab) is off until you turn it on; a tally light page always keeps its screen on. If the phone loses touch it says Reconnecting…, or \"Cutaway isn't updating\" if Cutaway itself has stopped. For the quickest response, keep Cutaway open behind other windows rather than minimised: a minimised window can take up to a tenth of a second longer to act on a tap.",
         (Control, "Port") => "The port the remote runs on. A new port takes effect when you let go of it (or leave the box); phones then need the new address.",
-        (Control, "PIN") => "The code every phone, Stream Deck and script needs to use the remote. There's always one: Cutaway makes a six-digit PIN if this is empty. A device that gets it wrong five times in a row has to wait a minute before trying again.",
+        (Control, "PIN") => "The code every phone, Stream Deck and script needs to use the remote. There's always one: Cutaway makes a six-digit PIN if this is empty. A device that gets it wrong five times in a row has to wait a minute before trying again. It's this computer's setting, as are the port and whether the remote is on: switching shows leaves them as they are, so nobody is disconnected.",
         (Control, "Quick marker names") => "Names you can give a marker with one tap, so you don't type mid-show: the phone's ◆ ▾ lists them, and a Stream Deck Marker key can use one. Separate them with commas, for example Good, Retake, Cut here. They become chapter and timeline marker names, as a named marker from the Show screen does.",
         (Control, "OSC") => "Accepts OSC commands over the network: QLab, Companion, TouchOSC, lighting desks.",
         (Control, "From other devices") => "Lets QLab, Companion, TouchOSC or a lighting desk on another computer or tablet send OSC. Off, only programs on this computer can. OSC has no PIN, so with this on anything on the same network can start or stop the stream and recording: turn it on only on a network you trust.",
         (Control, "Listen on UDP port") => "The port OSC commands arrive on. A new port takes effect when you let go of it.",
         (Control, "Send state to") => "Where Cutaway sends its state as OSC whenever it changes (scenes, tally, recording, levels, and /stream: connecting, live, or trouble with /stream/live as \"1 of 2\"), so a controller can show it. Optional.",
         (Control, "MIDI control") => "Lets MIDI controllers' pads, keys and faders run commands. Map them below with Learn. A \"while held\" sound pad or talkback:on stops when you let go of the pad.",
-        (Control, "Controller") => "Which MIDI device to listen to, or every one connected.",
+        (Control, "Controller") => "Which MIDI device to listen to, or every one connected. It's this computer's setting: switching shows leaves it as it is. The mappings go with the show.",
         (Control, "Light up pads") => "Lights pads on controllers that support it, to show what's on air.",
 
         // ---- Diagnostics
         (Diagnostics, "Version") => "The Cutaway version you're running.",
-        (Diagnostics, "Settings file") => "Where this show's settings are kept (the same file as --config on the command line). Export, import or reset them in More › Shows.",
+        (Diagnostics, "Settings file") => "Where this show's settings are kept (the same file as --config on the command line). The phone remote's PIN and port, the MIDI controller and the headphones are kept beside it, in this-computer.toml, whichever show is open. Export, import or reset the settings in More › Shows.",
         (Diagnostics, "Log file") => "What Cutaway has been doing, kept in case something goes wrong.",
         (Diagnostics, "Your data") => "Remove my settings and keys: Cutaway closes, then deletes your settings, every saved show, the stream keys and passwords in the Keychain (Credential Manager on Windows), the log and its own downloads. Recordings stay. Export your settings first to keep a copy. More in the guide's Privacy page.",
         (Diagnostics, "Problem report") => "Saves one .zip to send when something goes wrong: the log, the last recording's note (Take.txt), your settings and the devices found. Stream keys, passwords and tokens are taken out first, even where they appear in the log.",

@@ -551,6 +551,20 @@ impl SettingsUi {
         self.scene_rename = None;
     }
 
+    /// The app changed the saved shows as More › Shows asked (`now`: the
+    /// settings in effect; the open show's name may be another).
+    pub fn shows_edited(&mut self, result: Result<String, String>, now: &Config) {
+        self.rebase_any(now);
+        // ("Undo changes on this page" doesn't bring back a deleted show.)
+        if let Some((_, start)) = self.page_start.as_mut() {
+            start.ui.profile = now.ui.profile.clone();
+        }
+        self.message = Some(match result {
+            Ok(done) => (done, false),
+            Err(e) => (e, true),
+        });
+    }
+
     fn rebase_any(&mut self, now: &Config) {
         self.forget_derived();
         if self.original != *now {
