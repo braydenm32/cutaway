@@ -143,7 +143,11 @@ pub fn copy_section(s: Section, from: &Config, into: &mut Config) {
             a.ui.confirm_end_stream = b.ui.confirm_end_stream;
         }
         Section::Vertical => a.vertical = b.vertical.clone(),
-        Section::Upload => a.upload = b.upload.clone(),
+        Section::Upload => {
+            a.upload = b.upload.clone();
+            // (Viewer comments' key for YouTube is in the sign-in card here.)
+            a.comments.youtube_api_key = b.comments.youtube_api_key.clone();
+        }
         Section::Outputs => {
             a.display = b.display.clone();
             a.ndi_out = b.ndi_out.clone();
@@ -583,6 +587,7 @@ impl SettingsUi {
             ([], []) if lp.rundown != o.rundown => "Rundown".into(),
             ([], []) if lp.macros != o.macros => "Macros".into(),
             ([], []) if lp.prompter != o.prompter => "Teleprompter".into(),
+            ([], []) if lp.comments.youtube_api_key != o.comments.youtube_api_key => "YouTube API key".into(),
             ([], []) if lp.comments != o.comments => "Viewer comments settings".into(),
             ([], []) if lp.remote != o.remote => "Phone remote settings".into(),
             ([], []) if lp.osc != o.osc || lp.midi != o.midi => "OSC and MIDI settings".into(),

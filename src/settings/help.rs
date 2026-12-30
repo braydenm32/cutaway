@@ -433,8 +433,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
 
         // ---- Viewer comments
         (Comments, "Twitch channel") => "Your Twitch channel's name, to read its chat. No sign-in needed.",
-        (Comments, "YouTube stream") => "The address of your live stream (watch?v=… or /live/…), to read its chat.",
-        (Comments, "YouTube API key") => "Reading YouTube chat needs a key. It's free: in Google Cloud Console, make a project, turn on \"YouTube Data API v3\", then Credentials → Create credentials → API key.",
+        (Comments, "YouTube stream") => "The address of your live stream (watch?v=… or /live/…), to read its chat. It also needs a YouTube API key, set in Record & stream › Upload.",
         (Comments, "Position") => "Where the comment's top-left corner sits on the picture.",
         (Comments, "Width") => "How wide the comment box is.",
         (Comments, "Colours") => "The text and box colours, and how solid the box is. The commenter's name shows in their chat colour (Twitch) or the platform's.",
@@ -503,8 +502,10 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Vertical, "Graphics") => "Puts the program's titles, logos and tickers on it too, across its width: ones at the top stay near the top, the rest sit low down.",
 
         // ---- Upload
-        (Upload, "Google app ID") | (Upload, "Client secret") => "From the OAuth client (Desktop app) in your own Google Cloud project: the app ID is its client ID. See \"Setting up your Google sign-in\" above. They let Cutaway sign in as an app you control.",
-        (Upload, "Google account") => "The account recordings are uploaded to. Signing in opens Google's page in your browser.",
+        (Upload, "Google app ID") | (Upload, "Client secret") => "From the OAuth client (Desktop app) in your own Google Cloud project: the app ID is its client ID. See \"Setting up your Google sign-in\" above. They let Cutaway sign in as an app you control, for uploads and scheduled streams.",
+        (Upload, "Google account") => "The account recordings are uploaded to and YouTube streams are scheduled on. Signing in opens Google's page in your browser.",
+        (Upload, "Signing in allows") => "What Google lets Cutaway do with your account now. Signing in asks for what's ticked under Upload after the show; scheduling YouTube streams has a button of its own. After ticking something new, sign in again to allow it.",
+        (Upload, "YouTube API key") => "For Viewer comments: reading YouTube chat needs a key, separate from signing in. It's free: in Google Cloud Console, use the same project (or make one), turn on \"YouTube Data API v3\", then Credentials → Create credentials → API key.",
         (Upload, "YouTube") => "Uploads the program to YouTube after each recording.",
         (Upload, "Who can watch") => "The video's visibility on YouTube. Private: only you. Unlisted: anyone with the link. Public: everyone, in your channel and search. YouTube keeps videos from projects Google hasn't audited private; make them public yourself in YouTube Studio.",
         (Upload, "Title") => "The video's title; blank uses the show's name and the date. {show} and {date} are filled in.",

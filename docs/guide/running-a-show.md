@@ -160,9 +160,11 @@ takes you to it.
   late, if the computer was asleep). The top bar counts down the last hour.
   YouTube starts the event when your stream arrives, and ends it when you
   stop.
-- **The first time**, press **Allow Cutaway to schedule YouTube streams**:
-  it signs in with Google again, asking to manage your live streams. This
-  uses the same Google sign-in as [Upload after the show](after-the-show.md#upload-after-the-show),
-  so set that up first.
+- **The first time**, follow the link under those settings to the
+  [YouTube and Google sign-in](after-the-show.md#youtube-and-google-sign-in)
+  card on **Record & stream › Upload**, and press **Sign in to allow
+  scheduling YouTube streams** (**Sign in again…** if you're signed in): it
+  asks Google to let Cutaway manage your live streams. Back here, the line
+  says "Connected as" and your account, and **Schedule on YouTube** appears.
 - **Other destinations** (Twitch, Facebook and the others) go live at the
   same moment; set their titles on their own sites.

@@ -13,9 +13,18 @@ impl SettingsUi {
             label(ui, "YouTube stream");
             ui.add(egui::TextEdit::singleline(&mut c.youtube).desired_width(360.0).hint_text("https://www.youtube.com/watch?v=… or /live/…"));
             ui.end_row();
-            label(ui, "YouTube API key");
-            ui.add(egui::TextEdit::singleline(&mut c.youtube_api_key).password(true).desired_width(360.0).hint_text("needed for YouTube (free)"));
-            ui.end_row();
+        });
+        // (The key itself is in the card on Record & stream › Upload.)
+        let mut to_card = false;
+        ui.horizontal_wrapped(|ui| {
+            let (has_key, wanted) = (!c.youtube_api_key.trim().is_empty(), !c.youtube.trim().is_empty());
+            let (color, text) = match (has_key, wanted) {
+                (true, _) => (GREEN, "✓ YouTube API key added"),
+                (false, true) => (AMBER, "⚠ Reading YouTube chat needs a YouTube API key (free)."),
+                (false, false) => (TEXT_DIM, "Reading YouTube chat also needs a YouTube API key (free)."),
+            };
+            ui.label(RichText::new(text).color(color));
+            to_card = ui.link(if has_key { "Change in Record & stream › Upload ›" } else { "Set up in Record & stream › Upload ›" }).clicked();
         });
         if !c.youtube.trim().is_empty() && crate::net::chat::youtube_video_id(&c.youtube).is_none() {
             ui.label(RichText::new("⚠ That doesn't look like a YouTube video or stream address.").color(AMBER));
@@ -54,6 +63,8 @@ impl SettingsUi {
             });
             ui.end_row();
         });
-
+        if to_card {
+            self.show_google_card("YouTube API key");
+        }
     }
 }

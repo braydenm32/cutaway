@@ -31,7 +31,9 @@
   hidden in the background, so one of them needs to be installed: every
   Windows PC has Edge. A page's sound isn't heard.
 - **Viewer comments:** **More › Show tools › Viewer comments:** your Twitch channel
-  (no sign-in needed) and/or a YouTube live video with a YouTube API key.
+  (no sign-in needed) and/or a YouTube live video, which needs a YouTube API
+  key (free; it goes in the [YouTube and Google sign-in](after-the-show.md#youtube-and-google-sign-in)
+  card on **Record & stream › Upload**, and this page says whether it's there).
   Comments appear in the Show screen's **Comments** panel; click one to put
   it on screen (styled in those settings), or **Show next**. The Comments panel
   appears on **Show** once you've set a Twitch channel or a YouTube stream
