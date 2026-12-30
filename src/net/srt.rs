@@ -3,6 +3,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use bytes::Bytes;
 use futures::SinkExt;
+use srt_tokio::options::ByteCount;
 use srt_tokio::SrtSocket;
 use std::net::ToSocketAddrs;
 use std::time::{Duration, Instant};
@@ -71,6 +72,19 @@ pub fn parse_url(url: &str) -> Result<SrtUrl> {
     Ok(SrtUrl { host: host.to_string(), port, stream_id, latency_ms, passphrase })
 }
 
+/// What to say when the SRT library fails a call without a reason of its own
+/// (a listener that never answers is one: it gives up after 3 seconds).
+pub fn wordless_failure(kind: std::io::ErrorKind, u: &SrtUrl) -> anyhow::Error {
+    match kind {
+        std::io::ErrorKind::TimedOut => anyhow!("no SRT listener answered at {}:{}", u.host, u.port),
+        std::io::ErrorKind::ConnectionRefused => anyhow!("{}:{} refused the SRT connection (is the listener running?)", u.host, u.port),
+        kind => anyhow!("SRT connection to {}:{} failed ({kind:?})", u.host, u.port),
+    }
+}
+
+/// Room for pictures waiting to go out, in bytes.
+const SEND_BUFFER: u64 = 12_000_000;
+
 pub struct SrtSender {
     rt: tokio::runtime::Runtime,
     socket: SrtSocket,
@@ -86,7 +100,13 @@ impl SrtSender {
             .min_by_key(|a| a.is_ipv6())
             .ok_or_else(|| anyhow!("can't find {}", u.host))?;
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
-        let builder = with_passphrase(SrtSocket::builder().latency(Duration::from_millis(u.latency_ms)), u.passphrase.as_deref())?;
+        // A whole picture is handed over at once, and one that doesn't fit in
+        // the send buffer stops the stream for good while it still looks sent.
+        // The library's own buffer is about 40 KB; a sharp HD key picture is
+        // 150 KB or more. (It lets go of what's over a second late, so the
+        // buffer only fills on a bad connection.)
+        let builder = SrtSocket::builder().latency(Duration::from_millis(u.latency_ms)).set(|o| o.sender.buffer_size = ByteCount(SEND_BUFFER));
+        let builder = with_passphrase(builder, u.passphrase.as_deref())?;
         let socket = rt.block_on(async {
             tokio::time::timeout(
                 timeout,
@@ -99,10 +119,7 @@ impl SrtSender {
             Ok(Err(e)) => {
                 let detail = e.to_string();
                 if detail.trim().is_empty() {
-                    match e.kind() {
-                        std::io::ErrorKind::ConnectionRefused => bail!("{}:{} refused the SRT connection (is the listener running?)", u.host, u.port),
-                        kind => bail!("SRT connection to {}:{} failed ({kind:?})", u.host, u.port),
-                    }
+                    return Err(wordless_failure(e.kind(), &u));
                 }
                 bail!("SRT connection to {}:{} failed: {detail}", u.host, u.port)
             }
@@ -153,6 +170,45 @@ mod tests {
         assert_eq!(parse_url("srt://h:1").unwrap().latency_ms, 200);
         let u = parse_url("srt://[::1]:9000?streamid=%23%21%3A%3Ar%3Dlive").unwrap();
         assert_eq!((u.host.as_str(), u.stream_id.as_deref()), ("::1", Some("#!::r=live")));
+    }
+
+    /// A sharp HD picture is far bigger than the library's own send buffer,
+    /// and it's handed over in one go: all of it has to arrive.
+    #[test]
+    fn big_pictures_arrive_whole() {
+        let port = crate::util::free_udp_port();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let listener = rt.spawn(async move {
+            use futures::StreamExt;
+            let b = SrtSocket::builder().latency(Duration::from_millis(500));
+            let mut s = tokio::time::timeout(Duration::from_secs(10), b.listen_on(port)).await.expect("the sender calls").unwrap();
+            let mut got = 0;
+            while let Ok(Some(Ok((_, data)))) = tokio::time::timeout(Duration::from_secs(3), s.next()).await {
+                got += data.len();
+            }
+            got
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let mut s = SrtSender::connect(&format!("srt://127.0.0.1:{port}"), Duration::from_secs(5)).unwrap();
+        // Two seconds of video: a 150 KB key picture each second, 20 KB ones between.
+        for i in 0..60 {
+            s.send(&vec![0x47; 188 * if i % 30 == 0 { 800 } else { 106 }]).unwrap();
+            std::thread::sleep(Duration::from_millis(33));
+        }
+        let sent = s.bytes_sent() as usize;
+        s.close();
+        let got = rt.block_on(listener).unwrap();
+        assert!(got * 100 >= sent * 95, "{got} of {sent} bytes arrived");
+    }
+
+    /// Nothing at the other end (something holds the port but never
+    /// answers): said in words the app explains as "Can't reach…".
+    #[test]
+    fn no_answer_says_so() {
+        let quiet = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = quiet.local_addr().unwrap().port();
+        let e = SrtSender::connect(&format!("srt://127.0.0.1:{port}"), Duration::from_secs(10)).err().expect("nobody answers");
+        assert_eq!(e.to_string(), format!("no SRT listener answered at 127.0.0.1:{port}"));
     }
 
     /// With a passphrase, the sender with the same one gets in; one with

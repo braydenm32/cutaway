@@ -100,10 +100,11 @@ TALK, Undo, the graphics) always show the key as it's set now.
    - Adding your first destination also ticks **When going live: also start
      recording** (Record & stream › Streaming), so a stream that drops still leaves a
      full copy here. Untick it if you'd rather not.
-   - If a service refuses the stream key, retrying won't help, so Cutaway
-     stops after three tries and says so in red ("YouTube didn't accept the
-     stream key. Copy a fresh key from YouTube Studio…"), with a button to the
-     streaming settings.
+   - If a service refuses the stream key before the destination has been live,
+     retrying won't help, so Cutaway stops after three tries and says so in red
+     ("YouTube didn't accept the stream key. Copy a fresh key from YouTube
+     Studio…"), with a button to the streaming settings. Once it has been live,
+     the key is known to be right, so it keeps trying.
    - If the stream's video encoder stops, every destination it feeds turns
      red with the reason, instead of sitting on "Connecting…" or "Live" with
      no picture. A destination that connects but gets no picture for 20

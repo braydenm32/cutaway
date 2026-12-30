@@ -1687,6 +1687,10 @@ pub struct UiConfig {
     pub auto_update: bool,
     /// A newer version you chose not to hear about again.
     pub skip_version: String,
+    /// The scheduled start Cutaway last went live for by itself, so that
+    /// opening it again soon after doesn't go live a second time.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub went_live_for: String,
     /// The panels on the right, in the order you dragged them into (see
     /// `PANELS`; any left out keep their usual place).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1751,13 +1755,14 @@ impl Look {
 
 impl UiConfig {
     /// Settings about this computer rather than the show: interface size,
-    /// look and updates. Switching shows, importing settings or starting over
+    /// look, updates and the scheduled start already used. Switching shows, importing settings or starting over
     /// keeps this computer's, so they never change behind your back.
     pub fn keep_this_computers(&mut self, now: &UiConfig) {
         self.scale = now.scale;
         self.check_updates = now.check_updates;
         self.auto_update = now.auto_update;
         self.skip_version = now.skip_version.clone();
+        self.went_live_for = now.went_live_for.clone();
         self.hide_closeup_help = now.hide_closeup_help;
         self.look = now.look;
     }
@@ -1835,7 +1840,7 @@ impl UiConfig {
 
 impl Default for UiConfig {
     fn default() -> Self {
-        UiConfig { scale: 1.0, confirm_stop_recording: false, confirm_end_stream: true, profile: String::new(), check_before_start: false, check_updates: true, auto_update: false, skip_version: String::new(), panel_order: Vec::new(), folded: Vec::new(), opened: Vec::new(), column_width: 0.0, clock_12h: false, hide_closeup_help: false, look: Look::Dark }
+        UiConfig { scale: 1.0, confirm_stop_recording: false, confirm_end_stream: true, profile: String::new(), check_before_start: false, check_updates: true, auto_update: false, skip_version: String::new(), went_live_for: String::new(), panel_order: Vec::new(), folded: Vec::new(), opened: Vec::new(), column_width: 0.0, clock_12h: false, hide_closeup_help: false, look: Look::Dark }
     }
 }
 
@@ -3339,6 +3344,20 @@ mod tests {
         show.keep_this_computers(&now);
         assert_eq!((show.scale, show.check_updates, show.auto_update, show.skip_version.as_str()), (1.25, false, false, "0.9.9"));
         assert_eq!((show.profile.as_str(), show.clock_12h), ("B", true), "the show's own settings come with it");
+    }
+
+    /// The scheduled start that was used is remembered over a restart, and
+    /// stays used when another show is opened.
+    #[test]
+    fn a_used_scheduled_start_is_remembered() {
+        let mut cfg = Config::default();
+        assert!(!cfg.save_text().unwrap().contains("went_live_for"), "nothing written until there is one");
+        cfg.ui.went_live_for = "2026-12-30 19:30".into();
+        let back: Config = toml::from_str(&cfg.save_text().unwrap()).unwrap();
+        assert_eq!(back.ui.went_live_for, "2026-12-30 19:30");
+        let mut show = UiConfig::default();
+        show.keep_this_computers(&back.ui);
+        assert_eq!(show.went_live_for, "2026-12-30 19:30");
     }
 
     /// The look belongs to the computer too, and a settings file from

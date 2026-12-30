@@ -136,6 +136,27 @@ fn feed_ts(feeder: &mut Feeder, units: Vec<TsUnit>, params: &mut Option<Vec<Vec<
     }
 }
 
+/// Where to call. (The library can't read an IPv6 address written as text,
+/// with or without its brackets, but takes one ready made.)
+fn address(u: &crate::net::srt::SrtUrl) -> Result<srt_tokio::options::SocketAddress> {
+    if let Ok(ip) = u.host.parse::<std::net::IpAddr>() {
+        return Ok(std::net::SocketAddr::new(ip, u.port).into());
+    }
+    format!("{}:{}", u.host, u.port).as_str().try_into().map_err(|e| anyhow!("{e}"))
+}
+
+/// Call an SRT listener.
+async fn call(builder: srt_tokio::SrtSocketBuilder, u: &crate::net::srt::SrtUrl) -> Result<srt_tokio::SrtSocket> {
+    crate::net::srt::with_passphrase(builder, u.passphrase.as_deref())?.call(address(u)?, u.stream_id.as_deref()).await.map_err(|e| {
+        let why = e.to_string();
+        if why.trim().is_empty() {
+            crate::net::srt::wordless_failure(e.kind(), u)
+        } else {
+            anyhow!("{why}")
+        }
+    })
+}
+
 fn srt_loop(spec: NetSpec, latency_ms: u32, mut feeder: Feeder, stop: Arc<AtomicBool>, state: NetStatus) {
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
@@ -151,8 +172,7 @@ fn srt_loop(spec: NetSpec, latency_ms: u32, mut feeder: Feeder, stop: Arc<Atomic
                 match &spec {
                     NetSpec::SrtListen { port, passphrase } => crate::net::srt::with_passphrase(builder, passphrase.as_deref())?.listen_on(*port).await.map_err(|e| anyhow!("can't listen on port {port}: {e}")),
                     NetSpec::SrtCall { url } => {
-                        let u = crate::net::srt::parse_url(url)?;
-                        crate::net::srt::with_passphrase(builder, u.passphrase.as_deref())?.call(format!("{}:{}", u.host, u.port).as_str(), u.stream_id.as_deref()).await.map_err(|e| anyhow!("{e}"))
+                        call(builder, &crate::net::srt::parse_url(url)?).await
                     }
                     _ => bail!("not SRT"),
                 }
@@ -295,6 +315,29 @@ mod tests {
         assert_eq!(parse_spec("rtmp-in:1935/abc"), Some(NetSpec::RtmpListen { port: 1935, key: "abc".into() }));
         assert_eq!(parse_spec("rtmp-in:1936"), Some(NetSpec::RtmpListen { port: 1936, key: String::new() }));
         assert_eq!(parse_spec("FaceTime HD Camera"), None);
+    }
+
+    /// A source that calls out and gets no answer says why on its tile.
+    #[test]
+    fn a_call_nobody_answers_says_so() {
+        let quiet = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = quiet.local_addr().unwrap().port();
+        let u = crate::net::srt::parse_url(&format!("srt://127.0.0.1:{port}")).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let e = rt.block_on(call(srt_tokio::SrtSocket::builder(), &u)).err().expect("nobody answers");
+        assert_eq!(e.to_string(), format!("no SRT listener answered at 127.0.0.1:{port}"));
+    }
+
+    /// The SRT library reads "[fe80::1]:9000" as no address at all, so an
+    /// IPv6 one is handed over ready made.
+    #[test]
+    fn calls_ipv6_addresses() {
+        let to = |url: &str| address(&crate::net::srt::parse_url(url).unwrap()).unwrap();
+        let six = to("srt://[fe80::1]:9000?streamid=cam");
+        assert_eq!((six.host.clone(), six.port), (srt_tokio::options::SocketHost::Ipv6("fe80::1".parse().unwrap()), 9000));
+        assert!(srt_tokio::options::CallerOptions::with(six, None, Default::default()).is_ok(), "the library takes it");
+        assert_eq!(to("srt://10.0.0.4:9000").host, srt_tokio::options::SocketHost::Ipv4("10.0.0.4".parse().unwrap()));
+        assert_eq!(to("srt://camera.local:9000").host, srt_tokio::options::SocketHost::Domain("camera.local".into()));
     }
 
     #[test]

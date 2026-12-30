@@ -511,6 +511,8 @@ pub struct App {
     guest_note: Option<panels::NoteBox>,
     /// A newer Cutaway, once GitHub has said so (More › App › Updates & about).
     update: Arc<std::sync::Mutex<Option<crate::net::update::Release>>>,
+    /// How asking GitHub went.
+    update_checked: Arc<std::sync::Mutex<crate::net::update::Checked>>,
     /// The logo at the top of the rail; clicking it opens About.
     logo: egui::TextureHandle,
     /// When this (just updated) version counts as started properly.
@@ -648,6 +650,7 @@ impl App {
             qr_for: None,
             guest_note: None,
             update: Arc::new(std::sync::Mutex::new(None)),
+            update_checked: Default::default(),
             logo: logo_texture(&cc.egui_ctx),
             settle_at: None,
             uploads: Default::default(),
@@ -804,7 +807,9 @@ impl App {
             }
         }
         if app.cfg.ui.check_updates {
-            let (slot, waker) = (app.update.clone(), app.waker.clone());
+            use crate::net::update::Checked;
+            let (slot, checked, waker) = (app.update.clone(), app.update_checked.clone(), app.waker.clone());
+            *checked.lock_ok() = Checked::Checking;
             let (auto, skip) = (app.cfg.ui.auto_update, app.cfg.ui.skip_version.clone());
             let _ = std::thread::Builder::new().name("update check".into()).spawn(move || {
                 // Not in the way of starting up.
@@ -816,11 +821,15 @@ impl App {
                             crate::net::self_update::start(r.clone(), crate::net::self_update::Finish::OnQuit, waker.clone());
                         }
                         *slot.lock_ok() = Some(r);
-                        waker();
+                        *checked.lock_ok() = Checked::Yes;
                     }
-                    Ok(None) => {}
-                    Err(e) => eprintln!("update check: {e:#}"),
+                    Ok(None) => *checked.lock_ok() = Checked::Yes,
+                    Err(e) => {
+                        *checked.lock_ok() = Checked::Failed;
+                        eprintln!("update check: {e:#}");
+                    }
                 }
+                waker();
             });
         }
         app
@@ -2771,11 +2780,13 @@ impl App {
         if (s.go_live || !s.youtube_id.is_empty()) && left.num_seconds() > 0 && left.num_minutes() < 60 {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
+        // (Used already: in this session, or just before Cutaway was closed.)
+        let done = self.scheduled_done.as_deref() == Some(s.start.as_str()) || self.cfg.ui.went_live_for == s.start;
         // (Woken in time for it, even minimised: nothing else may ask.)
-        if s.go_live && left.num_seconds() > 0 && self.scheduled_done.as_deref() != Some(s.start.as_str()) {
+        if s.go_live && left.num_seconds() > 0 && !done {
             ctx.request_repaint_after(Duration::from_secs(left.num_seconds().clamp(1, 30) as u64));
         }
-        if !s.go_live || left.num_seconds() > 0 || self.scheduled_done.as_deref() == Some(s.start.as_str()) {
+        if !s.go_live || left.num_seconds() > 0 || done {
             return;
         }
         if left.num_minutes() < -10 {
@@ -2787,8 +2798,11 @@ impl App {
             ctx.request_repaint_after(Duration::from_secs(1));
             return;
         };
-        self.scheduled_done = Some(s.start.clone());
+        let start = s.start.clone();
+        self.scheduled_done = Some(start.clone());
         if e.is_streaming() {
+            self.cfg.ui.went_live_for = start;
+            self.cfg_dirty = true;
             return;
         }
         if !self.cfg.streaming.destinations.iter().any(|d| d.enabled) {
@@ -2797,6 +2811,12 @@ impl App {
         }
         self.toast("Going live: it's the scheduled start time".into(), false);
         self.start_stream_now();
+        // Kept in the settings too, so closing Cutaway and opening it again
+        // soon after doesn't go live a second time.
+        if self.engine.as_ref().is_some_and(|e| e.is_streaming()) {
+            self.cfg.ui.went_live_for = start;
+            self.cfg_dirty = true;
+        }
     }
 
     /// The header line before a scheduled stream (within a day).
@@ -5071,8 +5091,8 @@ impl App {
     /// step. With Preview on the first scene goes in preview to edit next;
     /// with it off, the first scene is taken if this one was on air.
     /// A quick tunnel that restarts (after a Wi-Fi blip or sleep) gets a new
-    /// address, so links already sent stop working: say so, and say when it
-    /// gives up. Checked once a second.
+    /// address, so links already sent stop working: say so, and say when
+    /// guests can't get in. Checked once a second.
     fn watch_guest_link(&mut self) {
         use crate::net::tunnel::TunnelState;
         if !self.cfg.guests.enabled || self.guest_link.0.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {

@@ -741,6 +741,36 @@ enum Ended {
     Failed(anyhow::Error),
 }
 
+/// How a destination's connections have gone in this stream.
+#[derive(Default)]
+struct Tries {
+    /// Failures in a row (a minute live clears them).
+    failed: u32,
+    /// How many of those were a refused key or a bad address.
+    refused: u32,
+    /// It has been live, so its key and address are right.
+    been_live: bool,
+}
+
+impl Tries {
+    /// Note a failure: what to say about it, and whether to try again.
+    fn failure(&mut self, raw: &str, service: Service, max_retries: u32) -> (String, bool) {
+        self.failed += 1;
+        let (mut msg, mut hopeless) = explain_failure(raw, service);
+        // The key worked earlier in this stream: the service is still letting
+        // go of the old connection, or the internet dropped again just then.
+        if hopeless && self.been_live {
+            msg = explain_failure("connection lost", service).0;
+            hopeless = false;
+        }
+        self.refused += u32::from(hopeless);
+        // Retrying can't fix a refused key or a bad address: a couple more
+        // tries (in case the service was only slow to get ready), then stop.
+        let again = if hopeless { self.refused < HOPELESS_TRIES } else { max_retries == 0 || self.failed <= max_retries };
+        (msg, again)
+    }
+}
+
 impl Destination {
     fn update(&self, f: impl FnOnce(&mut DestStatus)) {
         let mut st = self.status.lock_ok();
@@ -773,7 +803,7 @@ impl Destination {
     }
 
     fn run(self) {
-        let mut attempts = 0u32;
+        let mut tries = Tries::default();
         loop {
             if let Some(why) = self.video_gone() {
                 self.fail_no_video(why);
@@ -789,7 +819,7 @@ impl Destination {
                     self.shared.need_key.store(true, Ordering::Relaxed);
                     self.shared.connected.store(true, Ordering::Relaxed);
                     self.force_key.store(true, Ordering::Relaxed);
-                    let r = self.session(out, &mut attempts);
+                    let r = self.session(out, &mut tries);
                     self.shared.connected.store(false, Ordering::Relaxed);
                     r
                 }
@@ -803,7 +833,7 @@ impl Destination {
                     break;
                 }
                 Ended::Failed(e) => {
-                    if !self.retry(e, &mut attempts) {
+                    if !self.retry(e, &mut tries) {
                         break;
                     }
                 }
@@ -812,18 +842,14 @@ impl Destination {
     }
 
     /// After a failure: wait and return true to try again, or false to stop.
-    fn retry(&self, e: anyhow::Error, attempts: &mut u32) -> bool {
+    fn retry(&self, e: anyhow::Error, tries: &mut Tries) -> bool {
         if self.stop.load(Ordering::Relaxed) {
             return false;
         }
-        *attempts += 1;
         let raw = format!("{e:#}");
-        let (msg, hopeless) = explain_failure(&raw, self.cfg.service);
-        let n = *attempts;
-        // Retrying can't fix a refused key or a bad address: a couple more
-        // tries (in case the service was only slow to get ready), then stop.
-        let tries_left = if hopeless { n < HOPELESS_TRIES } else { self.max_retries == 0 || n <= self.max_retries };
-        if self.auto_reconnect && tries_left {
+        let (msg, again) = tries.failure(&raw, self.cfg.service, self.max_retries);
+        let n = tries.failed;
+        if self.auto_reconnect && again {
             let wait = (2u64 << n.min(4)).min(30);
             let at = Instant::now() + Duration::from_secs(wait);
             self.update(|d| {
@@ -857,7 +883,7 @@ impl Destination {
         }
     }
 
-    fn session(&self, mut out: Output, attempts: &mut u32) -> Ended {
+    fn session(&self, mut out: Output, tries: &mut Tries) -> Ended {
         let mut q = Interleaver::default();
         let mut base: Option<Ns> = None;
         let mut config: Option<Arc<VideoConfig>> = None;
@@ -935,15 +961,16 @@ impl Destination {
                 let became_live = !live && config.is_some();
                 if became_live {
                     live = true;
-                    if *attempts > 0 {
+                    tries.been_live = true;
+                    if tries.failed > 0 {
                         self.log(LogLevel::Info, format!("Stream to {}: back live", self.cfg.name));
                     }
                 }
                 // Stable for a minute: forget earlier failures.
                 if live && connected_at.elapsed() > Duration::from_secs(60) {
-                    *attempts = 0;
+                    (tries.failed, tries.refused) = (0, 0);
                 }
-                let n = *attempts;
+                let n = tries.failed;
                 self.update(|d| {
                     d.kbps = kbps;
                     d.congested = congested;
@@ -984,6 +1011,29 @@ mod tests {
         assert!(!hopeless && text.starts_with("The connection dropped"), "{text}");
         let (text, hopeless) = explain_failure("something odd", Service::CustomRtmp);
         assert_eq!((text.as_str(), hopeless), ("Something odd", false));
+    }
+
+    /// The internet drops in the middle of a show and the service hangs up
+    /// on the key while it still holds the old connection: the key was fine a
+    /// minute ago, so it keeps trying and doesn't blame it. A key that never
+    /// worked still stops after three refusals, however many times the
+    /// connection failed before them.
+    #[test]
+    fn a_drop_while_live_never_blames_the_key() {
+        let hung_up = "the server hung up when it was sent the stream key (the server closed the connection)";
+        let offline = "can't find live.twitch.tv: lookup failed";
+        let mut t = Tries { been_live: true, ..Default::default() };
+        for raw in [offline, offline, hung_up, hung_up, hung_up, "the server rejected the stream (NetStream.Publish.BadName: in use)"] {
+            let (text, again) = t.failure(raw, Service::Twitch, 0);
+            assert!(again, "still trying after: {raw}");
+            assert!(!text.contains("key"), "{text}");
+        }
+        assert!(!Tries { been_live: true, failed: 5, ..Default::default() }.failure(hung_up, Service::Twitch, 5).1, "Give up after still counts");
+
+        let mut t = Tries::default();
+        let again: Vec<bool> = [offline, offline, offline, hung_up, hung_up, hung_up].map(|raw| t.failure(raw, Service::Twitch, 0).1).to_vec();
+        assert_eq!(again, [true, true, true, true, true, false]);
+        assert!(t.failure(hung_up, Service::Twitch, 0).0.contains("Check the key"));
     }
 
     /// The LIVE clock starts when a destination is really on air, not

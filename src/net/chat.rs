@@ -165,6 +165,11 @@ pub fn parse_twitch(line: &str) -> Option<(String, Option<String>, String)> {
     Some((name, color, text.to_string()))
 }
 
+/// Twitch says something at least every five minutes or so (it checks the
+/// connection is still there), however quiet the chat: longer than this, and
+/// the connection has died without a word (the Wi-Fi changed, a sleep).
+const SILENCE: Duration = Duration::from_secs(6 * 60);
+
 fn twitch(channel: &str, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>, ids: Arc<AtomicU64>, waker: Arc<dyn Fn() + Send + Sync>) {
     let set = |s: String| {
         state.lock_ok().twitch = s;
@@ -172,9 +177,15 @@ fn twitch(channel: &str, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>, ids: A
     };
     let mut wait = 2;
     while !stop.load(Ordering::Relaxed) {
+        let started = Instant::now();
         match twitch_session(channel, &state, &stop, &ids, &waker, &set) {
             Ok(()) => wait = 2,
             Err(e) => set(format!("{e:#}")),
+        }
+        // It worked for a while: only connections failing one after another
+        // wait longer each time.
+        if started.elapsed() > Duration::from_secs(60) {
+            wait = 2;
         }
         for _ in 0..wait * 10 {
             if stop.load(Ordering::Relaxed) {
@@ -200,9 +211,16 @@ fn twitch_session(channel: &str, state: &Arc<Mutex<State>>, stop: &AtomicBool, i
     let nick = format!("justinfan{}", 10_000 + std::process::id() % 80_000);
     write!(s, "CAP REQ :twitch.tv/tags\r\nPASS SCHMOOPIIE\r\nNICK {nick}\r\nJOIN #{channel}\r\n")?;
     s.flush()?;
+    read_twitch(s, channel, state, stop, ids, waker, set, SILENCE)
+}
+
+/// Read the chat until it's told to stop, or the connection ends.
+#[allow(clippy::too_many_arguments)]
+fn read_twitch(s: impl std::io::Read + Write, channel: &str, state: &Arc<Mutex<State>>, stop: &AtomicBool, ids: &AtomicU64, waker: &Arc<dyn Fn() + Send + Sync>, set: &dyn Fn(String), silence: Duration) -> Result<()> {
     let mut reader = BufReader::new(s);
     let mut line = String::new();
     let mut joined = false;
+    let mut heard = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         // A timeout can leave half a line read: keep it for the rest.
         if line.ends_with('\n') {
@@ -211,12 +229,18 @@ fn twitch_session(channel: &str, state: &Arc<Mutex<State>>, stop: &AtomicBool, i
         match reader.read_line(&mut line) {
             Ok(0) => bail!("Twitch closed the chat connection"),
             Ok(_) => {}
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                if heard.elapsed() > silence {
+                    bail!("Twitch chat went quiet, so Cutaway is connecting to it again");
+                }
+                continue;
+            }
             Err(e) => return Err(e.into()),
         }
         if !line.ends_with('\n') {
             continue;
         }
+        heard = Instant::now();
         let l = line.trim_end();
         if let Some(arg) = l.strip_prefix("PING") {
             let s = reader.get_mut();
@@ -357,6 +381,38 @@ mod tests {
         assert_eq!(parse_twitch(me), Some(("someone".into(), None, "waves".into())));
         assert_eq!(parse_twitch(":tmi.twitch.tv 001 justinfan123 :Welcome, GLHF!"), None);
         assert_eq!(parse_twitch("PING :tmi.twitch.tv"), None);
+    }
+
+    /// A connection that has died gives no error, only silence: that ends it
+    /// (so Cutaway connects again), while Twitch's own check-ins keep a chat
+    /// nobody's typing in open.
+    #[test]
+    fn a_silent_twitch_connection_is_given_up() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            for _ in 0..6 {
+                s.write_all(b"PING :tmi.twitch.tv\r\n").unwrap();
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            // Then nothing, with the connection left open.
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        let s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            stop2.store(true, Ordering::Relaxed);
+        });
+        let waker: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let t = Instant::now();
+        let r = read_twitch(s, "show", &Default::default(), &stop, &AtomicU64::new(1), &waker, &|_| {}, Duration::from_secs(1));
+        assert!(r.is_err(), "the silence ends it");
+        assert!(t.elapsed() > Duration::from_secs(2), "not while Twitch still checks in: {:?}", t.elapsed());
+        drop(server);
     }
 
     #[test]

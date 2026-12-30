@@ -153,6 +153,16 @@ pub fn address_in(line: &str) -> Option<String> {
     (url.ends_with(".trycloudflare.com") && !url.contains("api.trycloudflare.com")).then(|| url.to_string())
 }
 
+/// How long to wait after `tries` failures in a row. A minute, after the
+/// first few: each one asks Cloudflare for a new free address.
+fn wait_before(tries: u32) -> Duration {
+    Duration::from_secs(match tries {
+        0..=2 => 2,
+        3..=6 => 10,
+        _ => 60,
+    })
+}
+
 impl Tunnel {
     /// Start a tunnel to `http://127.0.0.1:port` in the background.
     pub fn start(port: u16, provider: Provider, waker: Arc<dyn Fn() + Send + Sync>) -> Tunnel {
@@ -165,7 +175,7 @@ impl Tunnel {
                 *s2.lock_ok() = st;
                 waker();
             };
-            let mut tries = 0;
+            let mut tries = 0u32;
             while !stop2.load(std::sync::atomic::Ordering::Relaxed) {
                 tries += 1;
                 let started = std::time::Instant::now();
@@ -178,15 +188,21 @@ impl Tunnel {
                     Err(e) => set(TunnelState::Failed(format!("{e:#}"))),
                 }
                 // A link that worked for a while starts counting again: only
-                // one failing over and over gives up.
+                // one failing over and over waits longer each time.
                 if started.elapsed() > Duration::from_secs(60) {
                     tries = 1;
                 }
-                if stop2.load(std::sync::atomic::Ordering::Relaxed) || tries > 20 {
+                // It never gives up while guests are on: the internet can be
+                // out for a good while. (But for a Cloudflare program that
+                // can't be had or kept here: it's 20 MB each time.)
+                if tries > 20 && provider == Provider::Cloudflare && find().is_none() {
                     break;
                 }
                 // cloudflared stopped (network change, sleep): try again.
-                std::thread::sleep(Duration::from_secs(if tries < 3 { 2 } else { 10 }));
+                let again = std::time::Instant::now() + wait_before(tries);
+                while std::time::Instant::now() < again && !stop2.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
             }
         });
         Tunnel { child, state, stop }
@@ -403,6 +419,13 @@ mod tests {
         assert!(url.starts_with(&format!("https://github.com/cloudflare/cloudflared/releases/download/{CLOUDFLARED}/cloudflared-")));
         assert!(sha.len() == 64 && sha.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert_eq!(crate::net::fetch::sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    /// The internet can be out for an hour: the link keeps trying, once a
+    /// minute after the first few, and stops when guests are turned off.
+    #[test]
+    fn the_guest_link_keeps_trying() {
+        assert_eq!([1, 2, 3, 6, 7, 21, 500].map(|n| wait_before(n).as_secs()), [2, 2, 10, 10, 60, 60, 60]);
     }
 
     #[test]

@@ -536,25 +536,39 @@ pub fn forget_all() -> Result<(), String> {
     with(|v| v.forget()).unwrap_or(Ok(()))
 }
 
-/// Forget values that no settings file next to `config_path` (or in its
-/// show profiles) uses any more.
-pub fn tidy(config_path: &Path) {
+/// The values that settings files still use, or None if that can't be told.
+fn used_by_files(config_path: &Path) -> Option<HashSet<String>> {
     let mut used = HashSet::new();
-    let mut files: Vec<_> = vec![config_path.to_path_buf()];
-    for dir in [crate::config::profiles_dir(config_path)] {
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            files.extend(rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "toml")));
+    let mut files = Vec::new();
+    // (The usual settings file too, when Cutaway was started with another.)
+    for config in [config_path.to_path_buf(), crate::config::default_config_path()] {
+        // Files beside it count: a copy kept because it couldn't be read can
+        // be mended and put back, and it needs its keys then.
+        let beside = config.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
+        for dir in [beside, crate::config::profiles_dir(&config)] {
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                files.extend(rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "toml") && !p.is_dir()));
+            }
         }
+        files.push(config);
     }
     for f in files {
-        match std::fs::read_to_string(&f) {
-            Ok(text) => used.extend(ids_in(&text)),
+        match std::fs::read(&f) {
+            Ok(bytes) => used.extend(ids_in(&String::from_utf8_lossy(&bytes))),
             // Can't tell what it uses: keep everything.
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return,
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return None,
             Err(_) => {}
         }
     }
-    with(|v| v.tidy(&used));
+    Some(used)
+}
+
+/// Forget values that no settings file (`config_path`, the ones beside it, or
+/// the saved shows) uses any more.
+pub fn tidy(config_path: &Path) {
+    if let Some(used) = used_by_files(config_path) {
+        with(|v| v.tidy(&used));
+    }
 }
 
 #[cfg(test)]
@@ -640,6 +654,25 @@ mod tests {
         v.hide(vec![("k".into(), &mut k)], &[]);
         assert_eq!(k, "secret");
         assert!(v.map.as_ref().unwrap().is_empty());
+    }
+
+    /// "Start with fresh settings" keeps the old file beside the new one, "so
+    /// nothing is lost": its keys have to stay too.
+    #[test]
+    fn a_kept_copy_of_the_settings_keeps_its_keys() {
+        let dir = std::env::temp_dir().join(format!("cutaway-keys-{}", std::process::id()));
+        let config = dir.join("config.toml");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(crate::config::profiles_dir(&config)).unwrap();
+        std::fs::write(&config, format!("key = \"{PREFIX}0000000000aa\"\n")).unwrap();
+        std::fs::write(crate::config::profiles_dir(&config).join("Quiz.toml"), format!("key = \"{PREFIX}0000000000bb\"\n")).unwrap();
+        // (It's kept because it can't be read as settings: it may not even be text.)
+        std::fs::write(dir.join("config (couldn't open 2026-12-30 19-30-00).toml"), [b"key = \"", PREFIX.as_bytes(), b"0000000000cc\"\n\xff\xfe ["].concat()).unwrap();
+        let used = used_by_files(&config).unwrap();
+        for id in ["0000000000aa", "0000000000bb", "0000000000cc"] {
+            assert!(used.contains(id), "{id} is still used: {used:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

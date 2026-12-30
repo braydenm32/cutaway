@@ -1443,7 +1443,8 @@ impl App {
                 }
             }
             None => {
-                ui.label(RichText::new("You have the newest version Cutaway knows about.").color(TEXT_DIM()));
+                let checked = *self.update_checked.lock_ok();
+                ui.label(RichText::new(crate::net::update::nothing_newer(checked, self.cfg.ui.check_updates)).color(TEXT_DIM()));
             }
         }
     }
