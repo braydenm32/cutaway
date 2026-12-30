@@ -406,6 +406,8 @@ pub struct SettingsUi {
     renaming: Option<(String, String)>,
     /// The show waiting for "Delete for good".
     deleting: Option<String>,
+    /// The show (by name) being asked about before it's replaced.
+    replacing: Option<String>,
     ndi_found: Arc<Mutex<Option<Result<Vec<String>, String>>>>,
     capture: capture_picker::CapturePicker,
     vcam_job: Arc<Mutex<Option<Result<String, String>>>>,
@@ -558,6 +560,7 @@ impl SettingsUi {
             profile_name: String::new(),
             renaming: None,
             deleting: None,
+            replacing: None,
             ndi_found: Arc::new(Mutex::new(None)),
             capture: capture_picker::CapturePicker::new(),
             vcam_job: Arc::new(Mutex::new(None)),

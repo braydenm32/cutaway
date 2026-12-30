@@ -91,14 +91,21 @@ pub fn rename(dir: &Path, from: &str, to: &str) -> Result<()> {
     if to.trim().is_empty() {
         bail!("give the show a name");
     }
-    if list(dir).iter().any(|n| n.eq_ignore_ascii_case(to.trim())) {
+    // (Its own name in other capitals is fine: "friday" to "Friday".)
+    if list(dir).iter().any(|n| n.trim() != from.trim() && n.trim().eq_ignore_ascii_case(to.trim())) {
         bail!("there's already a show called \"{to}\"");
     }
     let old = find(dir, from).ok_or_else(|| anyhow!("there's no show called \"{from}\""))?;
     let c = load(dir, from)?;
+    // Only the capitals changed: `save` writes into the file it's in, which
+    // must then stay (removing it as "the old one" would delete the show).
+    let same_file = find(dir, to).as_ref() == Some(&old);
     // A new file first (even when both names have the same safe form), then
     // the old one goes.
     save(dir, to, &c)?;
+    if same_file {
+        return Ok(());
+    }
     std::fs::remove_file(old).with_context(|| format!("removing the old show \"{from}\""))
 }
 
@@ -128,6 +135,24 @@ mod tests {
         rename(&dir, "Podcast_ ep_1", "Podcast  ep 1").unwrap();
         assert_eq!(list(&dir), vec!["Podcast  ep 1".to_string(), "Podcast: ep/1".to_string()]);
         assert!(load(&dir, "Podcast  ep 1").is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn correcting_only_the_capitals_of_a_name_keeps_the_show() {
+        let dir = std::env::temp_dir().join(format!("cutaway-profiles-capitals-{}", std::process::id()));
+        let mut cfg = Config::default();
+        cfg.program.fps = 25;
+        save(&dir, "friday", &cfg).unwrap();
+        save(&dir, "Sunday", &Config::default()).unwrap();
+        rename(&dir, "friday", "Friday night").unwrap();
+        rename(&dir, "Friday night", "FRIDAY NIGHT").unwrap();
+        assert_eq!(list(&dir), vec!["FRIDAY NIGHT".to_string(), "Sunday".to_string()]);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "still one file each");
+        assert_eq!(load(&dir, "FRIDAY NIGHT").unwrap().program.fps, 25, "with everything in it");
+        // Another show's name is refused in any capitals, and nothing's lost.
+        assert!(rename(&dir, "FRIDAY NIGHT", "sunday").is_err());
+        assert_eq!(list(&dir).len(), 2);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

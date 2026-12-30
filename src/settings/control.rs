@@ -426,9 +426,27 @@ impl SettingsUi {
             // Saving over a show that's already there asks first.
             let exists = list.iter().any(|n| n.eq_ignore_ascii_case(&name)) && name != current;
             let label = if exists { "Replace that show with these settings" } else { "Save these settings as a show" };
-            let b = ui.add_enabled(!name.is_empty(), egui::Button::new(label));
-            let b = if exists { b.on_hover_text(format!("There's already a show called \"{name}\": this replaces it")) } else { b };
-            if b.clicked() {
+            // (Typing another name takes the question away.)
+            self.replacing.take_if(|n| *n != name);
+            let save = if exists && self.replacing.is_some() {
+                ui.label(RichText::new("Replace this show?").color(AMBER));
+                // (Not the second click of a double-click on the button that was here.)
+                let yes = ui.add(egui::Button::new(RichText::new("Replace").color(Color32::WHITE)).fill(ERROR));
+                let yes = yes.clicked() && !yes.double_clicked();
+                if ui.button("Keep it").clicked() {
+                    self.replacing = None;
+                }
+                yes
+            } else {
+                let b = ui.add_enabled(!name.is_empty(), egui::Button::new(label));
+                let b = if exists { b.on_hover_text(format!("There's already a show called \"{name}\": this replaces it")) } else { b };
+                if b.clicked() && exists {
+                    self.replacing = Some(name.clone());
+                }
+                b.clicked() && !exists
+            };
+            if save {
+                self.replacing = None;
                 // What's in effect (not changes still waiting for Apply).
                 let mut cfg = self.live_part();
                 cfg.ui.profile = name.clone();
