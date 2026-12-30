@@ -7930,7 +7930,13 @@ impl eframe::App for App {
         self.over_the_window(&ctx);
     }
 
+    /// In this order: the recording is stopped and saved, the settings are on
+    /// disk, and only then whatever could take its time or hang (the internet,
+    /// phones, controllers). Windows shutting down, or someone tired of
+    /// waiting, may end Cutaway at any point.
     fn on_exit(&mut self) {
+        // Windows, if it starts to shut down from here on, waits for this.
+        crate::platform::quit::SESSION.closing();
         // Quitting cleanly soon after an update shows the new version
         // started: say so now, or the update helper takes the quit for a
         // crash and goes back to the old version.
@@ -7944,33 +7950,12 @@ impl eframe::App for App {
             self.cfg = self.cfg.with_edits(&base, &cfg);
             self.cfg_dirty = true;
         }
-        // An event being made on YouTube right now isn't forgotten.
-        let until = Instant::now() + Duration::from_secs(20);
-        while self.google_jobs.borrow().scheduling() && !crate::forget::wanted() && Instant::now() < until {
-            for a in self.google_jobs.borrow_mut().answers() {
-                a.put_in(&mut self.cfg);
-                self.cfg_dirty = true;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
         self.finish_starting();
-        self.remote = None;
-        self.midi = None;
-        self.osc = None;
-        // Saved first: a long shutdown that gets force-quit doesn't lose them.
-        // (Not when everything's about to be removed.)
+        // Written on the saver's own thread while the recording stops, so
+        // neither waits for the other: a long shutdown that gets force-quit
+        // loses no settings. (Not when everything's about to be removed.)
         if (self.cfg_dirty || self.scenes_dirty) && !crate::forget::wanted() {
             self.save_config();
-        }
-        // (Nothing asked for is lost: this returns once it's on disk. What
-        // couldn't be saved before is tried again.)
-        if crate::forget::wanted() {
-            self.saver.wait();
-        } else {
-            self.saver.finish();
-        }
-        if let Some((e, _)) = self.saver.take_failure() {
-            eprintln!("Couldn't save settings: {e}");
         }
         if let Some(mut e) = self.engine.take() {
             // As the quit question says: a podcast copy already under way
@@ -7988,11 +7973,29 @@ impl eframe::App for App {
             // (The YouTube event it just ended.)
             let news = std::mem::take(&mut e.status.lock_ok().event_news);
             self.event_news(news);
-            if self.cfg_dirty && !crate::forget::wanted() {
-                self.save_config();
-                // (On disk before Cutaway closes.)
-                self.saver.finish();
+        }
+        self.saver.wait();
+        // An event being made on YouTube right now isn't forgotten.
+        let until = Instant::now() + Duration::from_secs(20);
+        while self.google_jobs.borrow().scheduling() && !crate::forget::wanted() && Instant::now() < until {
+            for a in self.google_jobs.borrow_mut().answers() {
+                a.put_in(&mut self.cfg);
+                self.cfg_dirty = true;
             }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if self.cfg_dirty && !crate::forget::wanted() {
+            self.save_config();
+        }
+        // (Nothing asked for is lost: this returns once it's on disk. What
+        // couldn't be saved before is tried again.)
+        if crate::forget::wanted() {
+            self.saver.wait();
+        } else {
+            self.saver.finish();
+        }
+        if let Some((e, _)) = self.saver.take_failure() {
+            eprintln!("Couldn't save settings: {e}");
         }
         if let Some(h) = crate::engine::guests::started_hub() {
             h.shutdown();
@@ -8002,6 +8005,10 @@ impl eframe::App for App {
         // Windows shutting down can carry on. (An update isn't started then:
         // it would be cut off halfway. It's offered again next time.)
         crate::platform::quit::SESSION.saved();
+        // Last: a controller's driver, say, may never let go.
+        self.remote = None;
+        self.osc = None;
+        self.midi = None;
         if crate::platform::quit::SESSION.is_ending() {
             return;
         }

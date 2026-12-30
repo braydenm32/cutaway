@@ -3019,6 +3019,27 @@ impl Config {
         }
     }
 
+    /// Picture sizes have to be even (video is made of pairs of pixels): an
+    /// odd one, typed into the file by hand, is a pixel less rather than a
+    /// file that won't open. What was changed, for the log.
+    fn mend_sizes(&mut self) -> Vec<String> {
+        let mut said = Vec::new();
+        let mut even = |what: String, w: &mut u32, h: &mut u32| {
+            let was = (*w, *h);
+            (*w, *h) = (*w & !1, *h & !1);
+            if was != (*w, *h) {
+                said.push(format!("{what} was {}x{}: using {w}x{h}, as picture sizes have to be even", was.0, was.1));
+            }
+        };
+        let (p, st) = (&mut self.program, &mut self.streaming);
+        even("the program's size".into(), &mut p.width, &mut p.height);
+        even("the stream's size".into(), &mut st.width, &mut st.height);
+        for s in &mut self.sources {
+            even(format!("the size of \"{}\"", s.name), &mut s.width, &mut s.height);
+        }
+        said
+    }
+
     /// What a new show starts from (the first run, Reset to defaults): the
     /// defaults, at the frame rate that suits the lights here. (`default()`
     /// stays at 30 everywhere: it's what a show that leaves the rate out has.)
@@ -3037,6 +3058,9 @@ impl Config {
             .with_context(|| format!("reading {}", path.display()))?;
         let mut cfg: Config =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        for line in cfg.mend_sizes() {
+            eprintln!("{}: {line}", path.display());
+        }
         cfg.validate()?;
         cfg.mend_levels();
         cfg.adopt_clock_format();
@@ -3109,6 +3133,9 @@ impl Config {
     pub fn load_import(path: &Path) -> Result<(Self, Vec<String>)> {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let mut cfg: Config = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        for line in cfg.mend_sizes() {
+            eprintln!("{}: {line}", path.display());
+        }
         cfg.validate()?;
         cfg.mend_levels();
         cfg.adopt_clock_format();
@@ -4579,6 +4606,24 @@ mod tests {
         let levels = [Config::load(&path).unwrap(), Config::load_import(&path).unwrap().0].map(|c| c.audio.iter().map(|a| a.gain_db).collect::<Vec<_>>());
         let _ = std::fs::remove_file(&path);
         assert_eq!(levels, [[0.0, f64::NEG_INFINITY], [0.0, f64::NEG_INFINITY]]);
+    }
+
+    /// An odd width or height typed into a settings file doesn't keep Cutaway
+    /// from starting: it's made even. Even ones are left as they are.
+    #[test]
+    fn an_odd_picture_size_in_a_file_is_made_even() {
+        let path = std::env::temp_dir().join(format!("cutaway-odd-{}.toml", std::process::id()));
+        std::fs::write(&path, "[program]\nwidth = 1921\nheight = 1081\n[streaming]\nwidth = 1279\nheight = 720\n[[sources]]\nname = \"Wide\"\nwidth = 3840\nheight = 2161\n").unwrap();
+        for c in [Config::load(&path).unwrap(), Config::load_import(&path).unwrap().0] {
+            assert_eq!((c.program.width, c.program.height), (1920, 1080));
+            assert_eq!((c.streaming.width, c.streaming.height), (1278, 720));
+            assert_eq!((c.sources[0].width, c.sources[0].height), (3840, 2160));
+        }
+        let _ = std::fs::remove_file(&path);
+        let mut c = Config::default();
+        c.program.width = 1921;
+        assert_eq!(c.mend_sizes(), ["the program's size was 1921x1080: using 1920x1080, as picture sizes have to be even"]);
+        assert!(c.mend_sizes().is_empty(), "said once, and even ones are left alone");
     }
 
     /// An input renamed: everything kept that picks it by name goes on

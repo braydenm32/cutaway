@@ -117,6 +117,13 @@ impl Session {
         now.ending
     }
 
+    /// The app is closing already, for whatever reason: Windows shutting
+    /// down, now or before it's done, waits for that.
+    pub fn closing(&self) {
+        self.lock().seen = true;
+        self.changed.notify_all();
+    }
+
     /// The app has saved everything: Windows can carry on.
     pub fn saved(&self) {
         self.lock().saved = true;
@@ -190,6 +197,29 @@ mod tests {
         saved.store(true, Ordering::SeqCst);
         s.saved();
         assert_eq!(held.join().unwrap(), (true, true), "Windows goes on only once it's saved");
+    }
+
+    /// Windows shut down while Cutaway is quitting already (and so not
+    /// looking for a shutdown): it still waits for the recording.
+    #[test]
+    fn a_windows_shutdown_waits_for_a_quit_already_under_way() {
+        let s = Arc::new(Session::new());
+        s.closing();
+        let saved = Arc::new(AtomicBool::new(false));
+        let (windows, done) = (s.clone(), saved.clone());
+        let held = std::thread::spawn(move || {
+            let noticed = windows.end(Duration::from_millis(20));
+            (noticed, done.load(Ordering::SeqCst))
+        });
+        // (Well past the limit: it isn't the limit that lets go.)
+        while !s.lock().ending {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!held.is_finished(), "still saving");
+        saved.store(true, Ordering::SeqCst);
+        s.saved();
+        assert_eq!(held.join().unwrap(), (true, true));
     }
 
     #[test]

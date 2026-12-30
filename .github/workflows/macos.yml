@@ -20,6 +20,10 @@ on:
         description: "Sign with the Developer ID and notarize (needs the MAC_* secrets)"
         type: boolean
         default: false
+      release:
+        description: "This is a release: stop, too, if it would go out without the virtual camera (MAC_PROVISION_PROFILE)"
+        type: boolean
+        default: false
 
 # Builds only read the repository.
 permissions:
@@ -52,7 +56,10 @@ jobs:
       - name: What signing needs is there
         if: inputs.sign == true
         env:
+          RELEASE: ${{ inputs.release == true }}
           MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          MAC_PROVISION_PROFILE: ${{ secrets.MAC_PROVISION_PROFILE }}
           MAC_NOTARY_KEY_P8: ${{ secrets.MAC_NOTARY_KEY_P8 }}
           MAC_NOTARY_KEY_ID: ${{ secrets.MAC_NOTARY_KEY_ID }}
           MAC_NOTARY_ISSUER: ${{ secrets.MAC_NOTARY_ISSUER }}

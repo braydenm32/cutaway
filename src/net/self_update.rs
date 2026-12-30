@@ -262,13 +262,19 @@ pub fn unpack(zip: &Path, into: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Windows' own PowerShell (5.1), by its full path: PATH may not have it.
+#[cfg(windows)]
+fn windows_powershell() -> PathBuf {
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Windows"));
+    root.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe")
+}
+
 /// Unpack with PowerShell's Expand-Archive.
 #[cfg(windows)]
 fn expand_archive(zip: &Path, into: &Path) -> Result<()> {
     let _ = std::fs::remove_dir_all(into);
     std::fs::create_dir_all(into)?;
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Windows"));
-    let mut c = Command::new(root.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe"));
+    let mut c = Command::new(windows_powershell());
     c.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(format!("Expand-Archive -LiteralPath {} -DestinationPath {} -Force", ps(zip), ps(into)));
     quiet(&mut c);
     let out = c.stdin(Stdio::null()).output().context("couldn't unpack the update")?;
@@ -356,8 +362,8 @@ impl Swap {
         let (launch, launch_old) = match me.platform {
             Platform::Mac => (format!("open -W {}", sh(&item)), format!("open {}", sh(&item))),
             Platform::Windows => {
-                let exe = ps(&item.join("Cutaway.exe"));
-                (format!("Start-Process -FilePath {exe} -WorkingDirectory {} -PassThru", ps(&item)), format!("$null = Start-Process -FilePath {exe} -WorkingDirectory {}", ps(&item)))
+                let (exe, dir) = (ps(&item.join("Cutaway.exe")), ps(&no_wildcards(&item)));
+                (format!("Start-Process -FilePath {exe} -WorkingDirectory {dir} -PassThru"), format!("$null = Start-Process -FilePath {exe} -WorkingDirectory {dir}"))
             }
         };
         Swap {
@@ -471,8 +477,9 @@ $Started = {started}
 $Back = {back}
 $Log = {log}
 $Relaunch = ${relaunch}
-# (A log that can't be written, on a full drive say, never stops the rest.)
-function Say($m) {{ try {{ Add-Content -LiteralPath $Log -Value ("{{0}} {{1}}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) }} catch {{}} }}
+# (A log that can't be written, on a full drive say, never stops the rest.
+# UTF-8: Windows PowerShell's own choice couldn't write every folder's name.)
+function Say($m) {{ try {{ Add-Content -LiteralPath $Log -Encoding UTF8 -Value ("{{0}} {{1}}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) }} catch {{}} }}
 function Again([scriptblock]$b) {{
   for ($i = 0; ; $i++) {{ try {{ & $b; return }} catch {{ if ($i -ge 20) {{ throw }}; Start-Sleep -Milliseconds 500 }} }}
 }}
@@ -588,6 +595,16 @@ fn ps(p: &Path) -> String {
     out
 }
 
+/// A folder for one of PowerShell's settings that takes wildcards (and has no
+/// literal kind): a [ in its name would match something else, or nothing.
+fn no_wildcards(p: &Path) -> PathBuf {
+    let name = p.to_string_lossy();
+    if !name.contains(['[', ']']) {
+        return p.to_path_buf();
+    }
+    name.chars().flat_map(|c| matches!(c, '[' | ']' | '`').then_some('`').into_iter().chain([c])).collect::<String>().into()
+}
+
 /// Hand over to the helper: it does the rest once Cutaway has closed.
 pub fn schedule(me: &Install, staged: &Staged, from: &str, relaunch: bool) -> Result<()> {
     std::fs::create_dir_all(&me.work)?;
@@ -625,8 +642,7 @@ pub fn schedule(me: &Install, staged: &Staged, from: &str, relaunch: bool) -> Re
 #[cfg(windows)]
 fn spawn_powershell(script: &Path) -> Result<()> {
     use std::os::windows::process::CommandExt;
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Windows"));
-    let exe = root.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+    let exe = windows_powershell();
     let run = |flags: u32| {
         Command::new(&exe)
             .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
@@ -684,7 +700,8 @@ pub fn after_start(me: &Install, current: &str) -> Option<Outcome> {
     let outcome = if me.rolled_back(&rec.to).exists() {
         Outcome::RolledBack { to: rec.to.clone() }
     } else {
-        let why = std::fs::read_to_string(me.log()).ok().and_then(|l| l.lines().last().map(|l| l.splitn(3, ' ').nth(2).unwrap_or(l).to_string())).unwrap_or_else(|| "the updater didn't run".into());
+        // (Lossy: helpers from older versions wrote it in the PC's own alphabet.)
+        let why = std::fs::read(me.log()).ok().and_then(|l| String::from_utf8_lossy(&l).lines().last().map(|l| l.splitn(3, ' ').nth(2).unwrap_or(l).to_string())).unwrap_or_else(|| "the updater didn't run".into());
         Outcome::NotInstalled { to: rec.to.clone(), why }
     };
     // The old version is back (or never left): the update is done with. The
@@ -874,7 +891,9 @@ pub fn missed_at_exit() -> Option<(String, String)> {
 /// G16); anything else as it is.
 pub fn plain_reason(why: &str) -> String {
     let l = why.to_lowercase();
-    if l.contains("cannot access the file") || l.contains("being used by another process") || l.contains("resource busy") || l.contains("text file busy") {
+    // ("Access to the path '…' is denied": how Windows says a folder has a file
+    // in use. Cutaway's folder was tried first, so it isn't about permission.)
+    if l.contains("cannot access the file") || l.contains("access to the path") || l.contains("being used by another process") || l.contains("resource busy") || l.contains("text file busy") {
         "another program is using Cutaway's files (OBS, Zoom or Teams can hold its virtual camera). Close them, then update again".into()
     } else if l.contains("access is denied") || l.contains("permission denied") || l.contains("operation not permitted") {
         "Cutaway wasn't allowed to replace its own files. Move it to a folder of your own (Windows), or ask an administrator (Mac), then update again".into()
@@ -915,6 +934,7 @@ mod tests {
     #[test]
     fn failures_in_plain_words() {
         assert!(plain_reason("couldn't put the new version in place (The process cannot access the file because it is being used by another process.)").starts_with("another program"));
+        assert!(plain_reason("couldn't put the new version in place (Access to the path 'D:\\Shows\\Cutaway\\licenses' is denied.); putting the old one back").starts_with("another program"));
         assert!(plain_reason("Access is denied. (os error 5)").contains("allowed"));
         assert_eq!(plain_reason("something else"), "something else");
     }
@@ -1030,6 +1050,20 @@ mod tests {
         assert_eq!(after_start(&me, "0.7.1"), Some(Outcome::NotInstalled { to: "9.9.9".into(), why: "couldn't move the old version aside; not updating".into() }));
     }
 
+    /// The log of a helper from an older version, in the PC's own alphabet
+    /// (Windows-1252 here), is still read.
+    #[test]
+    fn a_log_that_isnt_utf8_still_says_why() {
+        let d = temp("ansi-log");
+        let me = Install { platform: Platform::Windows, item: d.clone(), work: d.join(".update") };
+        std::fs::create_dir_all(&me.work).unwrap();
+        std::fs::write(me.record(), serde_json::to_vec(&Record { from: "0.7.1".into(), to: "9.9.9".into(), relaunch: false }).unwrap()).unwrap();
+        std::fs::write(me.log(), b"2026-10-22 09:00:01 couldn't move C:\\Caf\xe9\\Cutaway.exe\r\n").unwrap();
+        let Some(Outcome::NotInstalled { why, .. }) = after_start(&me, "0.7.1") else { panic!() };
+        assert!(why.starts_with("couldn't move C:\\Caf") && why.ends_with("\\Cutaway.exe"), "{why}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// The whole preparation against a stand-in for GitHub: download,
     /// fingerprint, unpack and a first run of the "new version".
     #[cfg(unix)]
@@ -1142,7 +1176,10 @@ mod tests {
     /// elsewhere if CUTAWAY_TEST_PWSH says where PowerShell 7 is (as root:
     /// `hold` needs it). None: nothing to run it with here.
     fn powershell(script: &Path) -> Option<Command> {
-        let mut c = if cfg!(windows) { Command::new("powershell.exe") } else { Command::new(std::env::var_os("CUTAWAY_TEST_PWSH")?) };
+        #[cfg(windows)]
+        let mut c = Command::new(windows_powershell());
+        #[cfg(not(windows))]
+        let mut c = Command::new(std::env::var_os("CUTAWAY_TEST_PWSH")?);
         c.args(["-NoProfile", "-NonInteractive"]).env("POWERSHELL_TELEMETRY_OPTOUT", "1");
         if cfg!(windows) {
             c.args(["-ExecutionPolicy", "Bypass"]);
@@ -1152,7 +1189,7 @@ mod tests {
     }
 
     /// Something in a folder in use by another program until this is dropped:
-    /// it can't be moved or deleted.
+    /// it can't be moved or deleted (nor can a folder it's in).
     struct Held {
         #[cfg(windows)]
         _file: std::fs::File,
@@ -1163,8 +1200,10 @@ mod tests {
     #[cfg(windows)]
     fn hold(item: &Path) -> Held {
         use std::os::windows::fs::OpenOptionsExt;
+        // (FILE_SHARE_READ only, the usual way: others may read it, so the
+        // test can too, but not write, move or delete it.)
         let file = if item.is_dir() { item.join("b.txt") } else { item.to_path_buf() };
-        Held { _file: std::fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap() }
+        Held { _file: std::fs::OpenOptions::new().read(true).share_mode(1).open(file).unwrap() }
     }
 
     #[cfg(not(windows))]
@@ -1180,8 +1219,9 @@ mod tests {
         }
     }
 
-    /// A Cutaway folder for Windows (its name with a space, an apostrophe and
-    /// letters that aren't English) with a new version waiting to go in.
+    /// A Cutaway folder for Windows (its name with a space, an apostrophe,
+    /// square brackets, which PowerShell takes for a wildcard, and letters
+    /// that aren't English) with a new version waiting to go in.
     struct WinApp {
         d: PathBuf,
         dir: PathBuf,
@@ -1197,7 +1237,7 @@ mod tests {
     impl WinApp {
         fn new(name: &str) -> WinApp {
             let d = temp(name);
-            let dir = d.join("Bea O'Neill\u{2019}s caf\u{e9} \u{30ab}\u{30e1}\u{30e9}").join("Cutaway");
+            let dir = d.join("Bea O'Neill\u{2019}s caf\u{e9} [\u{30ab}\u{30e1}\u{30e9}]").join("Cutaway");
             let me = Install { platform: Platform::Windows, item: dir.clone(), work: dir.join(".update") };
             let staged = Staged { version: "9.9.9".into(), new_item: me.work.join("9.9.9").join("new").join("Cutaway") };
             for (at, which) in [(&dir, "old"), (&staged.new_item, "new")] {
@@ -1220,7 +1260,7 @@ mod tests {
         /// "Opening" the new version: it starts properly, or closes at once
         /// (after `first`, some script).
         fn opens(&mut self, starts: bool, first: &str) {
-            let ends = if cfg!(windows) { "Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','exit 1' -WindowStyle Hidden -PassThru" } else { "Start-Process -FilePath 'false' -PassThru" };
+            let ends = if cfg!(windows) { "Start-Process -FilePath $env:ComSpec -ArgumentList '/c','exit 1' -WindowStyle Hidden -PassThru" } else { "Start-Process -FilePath 'false' -PassThru" };
             let started = if starts { format!("New-Item -ItemType File -Path {} | Out-Null; ", ps(&self.swap.started)) } else { String::new() };
             self.swap.launch = format!("& {{ {first} {started}{ends} }}");
         }
@@ -1237,7 +1277,7 @@ mod tests {
         }
 
         fn log(&self) -> String {
-            std::fs::read_to_string(&self.swap.log).unwrap_or_default()
+            std::fs::read(&self.swap.log).map(|l| String::from_utf8_lossy(&l).into_owned()).unwrap_or_default()
         }
     }
 
@@ -1253,14 +1293,24 @@ mod tests {
     fn the_powershell_helper_swaps_and_goes_back() {
         for starts in [true, false] {
             let mut a = WinApp::new(if starts { "ps-ok" } else { "ps-back" });
-            a.opens(starts, "");
-            let mut cutaway = if cfg!(windows) { Command::new("cmd").args(["/c", "ping -n 2 127.0.0.1 > nul"]).spawn() } else { Command::new("sleep").arg("1").spawn() }.unwrap();
+            // "Cutaway" leaves a file as it closes, which has to be there by
+            // the time the new version is opened. (And what the helper says
+            // about a folder is kept, whatever its name's written in.)
+            let closed = a.d.join("closed");
+            let says = "caf\u{e9} \u{30ab}\u{30e1}\u{30e9}";
+            a.opens(starts, &format!("Say '{says}'; if (-not (Test-Path -LiteralPath {})) {{ Say 'too early' }};", ps(&closed)));
+            #[cfg(windows)]
+            let mut cutaway = Command::new(windows_powershell()).args(["-NoProfile", "-NonInteractive", "-Command"]).arg(format!("Start-Sleep -Seconds 4; Set-Content -LiteralPath {} -Value 1", ps(&closed))).spawn().unwrap();
+            #[cfg(not(windows))]
+            let mut cutaway = Command::new("sh").arg("-c").arg(format!("sleep 2; touch {}", sh(&closed))).spawn().unwrap();
             a.swap.pid = cutaway.id();
             let reaper = std::thread::spawn(move || cutaway.wait());
             let Some(mut run) = powershell(&a.script("")) else { return eprintln!("skipping: no PowerShell here") };
             let status = run.status().unwrap();
             let _ = reaper.join();
             let log = a.log();
+            assert!(!log.contains("too early"), "it waited for Cutaway to close: {log}");
+            assert!(log.contains(says), "the log keeps any language's letters: {log}");
             if starts {
                 assert!(status.success(), "{log}");
                 assert!(BOTH.iter().all(|f| a.at(f) == "new") && a.at("new-only.dll") == "new", "{log}");
@@ -1280,6 +1330,53 @@ mod tests {
         }
     }
 
+    /// The helper's own way of opening Cutaway, not a stand-in for it: from a
+    /// folder with [ ] in its name too. (This "Cutaway" closes at once, so
+    /// both the new version and then the old one are opened.)
+    #[test]
+    fn the_powershell_helper_opens_cutaway_whatever_its_folder_is_called() {
+        let mut a = WinApp::new("ps-open");
+        let staged = Staged { version: "9.9.9".into(), new_item: a.swap.new_item.clone() };
+        a.swap = Swap::new(&a.me, &staged, 999_999, true);
+        for at in [&a.dir, &a.swap.new_item] {
+            let exe = at.join("Cutaway.exe");
+            #[cfg(windows)]
+            std::fs::copy(windows_powershell().ancestors().nth(3).unwrap().join("whoami.exe"), &exe).unwrap();
+            #[cfg(not(windows))]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::write(&exe, format!("#!/bin/sh\npwd >> {}\n", sh(&a.opened))).unwrap();
+                std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        // (So it's seen if the last line, opening the old version, fails.)
+        let script = a.script("");
+        let text = std::fs::read_to_string(&script).unwrap();
+        let last = format!("    {}\n    exit 1\n", a.swap.launch_old);
+        assert!(text.contains(&last));
+        std::fs::write(&script, text.replace(&last, &format!("    {}\n    Say 'the old version is open'\n    exit 1\n", a.swap.launch_old))).unwrap();
+        let Some(mut run) = powershell(&script) else { return eprintln!("skipping: no PowerShell here") };
+        assert!(!run.status().unwrap().success());
+        let log = a.log();
+        assert!(!log.contains("couldn't") && log.contains("closed before it had started") && log.contains("the old version is open"), "{log}");
+        #[cfg(not(windows))]
+        {
+            // (Opened without waiting: the old one may still be writing.)
+            let until = Instant::now() + Duration::from_secs(20);
+            let ran = || std::fs::read_to_string(&a.opened).unwrap_or_default();
+            while ran().lines().count() < 2 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(ran(), format!("{0}\n{0}\n", a.dir.display()), "both, from their own folder");
+        }
+    }
+
+    #[test]
+    fn a_folder_named_like_a_wildcard_is_only_that_folder() {
+        assert_eq!(no_wildcards(Path::new("D:\\a`b (1)")), Path::new("D:\\a`b (1)"));
+        assert_eq!(no_wildcards(Path::new("D:\\Shows [2`6]")), Path::new("D:\\Shows `[2``6`]"));
+    }
+
     /// Another program holds one of Cutaway's files the whole time, whichever
     /// one it is, and the log can't be written either: the update doesn't go
     /// in, and every old file is where it was. (`old-only.dll` goes last, so
@@ -1293,7 +1390,7 @@ mod tests {
             let held = hold(&if new { &a.swap.new_item } else { &a.dir }.join(item));
             let Some(mut run) = powershell(&a.script("")) else { return eprintln!("skipping: no PowerShell here") };
             let status = run.status().unwrap();
-            let left: Vec<&str> = BOTH.iter().chain(&["old-only.dll"]).copied().filter(|f| a.at(f) == "missing").collect();
+            let left: Vec<&str> = BOTH.iter().chain(&["old-only.dll"]).copied().filter(|f| !a.dir.join(f).exists()).collect();
             drop(held);
             assert!(!status.success() && a.opened.exists(), "{item}: the old version opens again");
             assert!(left.is_empty(), "{item} held (new: {new}): {left:?} gone");
