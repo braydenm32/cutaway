@@ -7,11 +7,11 @@
 | Action | How |
 |---|---|
 | Take scene 1–10 | Number keys 1–9, and 0 for the tenth, or click the scene button (with Preview on, the keys put it in preview) |
-| Scene buttons | Along the bottom, every one in view. Each shows its key number (large), its name, **ON AIR** or **NEXT** (in preview; a filled dot goes with on air and a hollow ring with next, so you can tell them apart without the colours), ♪ when it changes the sound and ⚠ when a source in it has no signal; a long name has "…" in its middle, keeping its end (so *CamStream 4K 2* and *CamStream 4K 3* stay apart), and shows in full when you hover. With room, each has a live picture of its scene (its sources where its frames are); in a narrower window (a 13" laptop) they become two rows of smaller buttons without pictures, so up to 12 scenes always fit. A bank longer than that scrolls sideways, and the edge says how many more (**+3 ›**: click it). In a window at least 1000 pixels tall they keep their pictures in two rows |
+| Scene buttons | Along the bottom, every one in view. Each shows its key number (large), its name, **ON AIR** or **NEXT** (in preview; a filled dot goes with on air and a hollow ring with next, so you can tell them apart without the colours), ♪ when it changes the sound and ⚠ when a source in it has no signal; a long name has "…" in its middle, keeping its end (so *CamStream 4K 2* and *CamStream 4K 3* stay apart), and shows in full when you hover. With room, each has a live picture of its scene (its sources where its frames are, straight from the camera: one with its background or green screen taken out still shows it there, though not on air); in a narrower window (a 13" laptop) they become two rows of smaller buttons without pictures, so up to 12 scenes always fit. A bank longer than that scrolls sideways, and the edge says how many more (**+3 ›**: click it). In a window at least 1000 pixels tall they keep their pictures in two rows |
 | Cut straight to a scene | Shift + number (Shift+0 for the tenth), or Shift + click |
 | Back to the last scene | **⟲ Back** under the transitions, `Backspace` or the `back` command: the scene on air before this one goes back on air with the current transition and its cues (in Preview mode too, without passing through preview). Press it again to go back the other way. In Edit layout `Backspace` takes out the picked frame instead, and never switches the show |
 | Put a source full screen | With Preview off, click its tile in the multiview to pick it (a blue edge), then **Put on air** on the tile: so clicking a tile to look closer never switches the show (Put on air ignores clicks for the first moment after you pick the tile, so a double-click can't put it on air). Shift+click a tile cuts to it at once. With Preview on, a click puts it in preview. Each tile shows the source's name and who's in it. On air it goes by the source's name, or, when a scene is already called that (a "Screen" scene with a camera in the corner), "Screen (full screen)", so it's never taken for that scene |
-| Preview, then take | Turn on **Preview**; scene keys then load the preview. Space = Take (with the transition), Enter = Cut. A second press of Take or Cut within a third of a second does nothing, so a double-click can't put the old scene straight back; a double-click on a scene takes it once. (Only for the mouse and keys: the phone, a Stream Deck, OSC, MIDI and macros aren't held up.) |
+| Preview, then take | Turn on **Preview**; scene keys then load the preview. Space = Take (with the transition), Enter = Cut, or press **TAKE** and **CUT**, which sit over a small part of the preview picture. A second press of Take or Cut within a third of a second does nothing, so a double-click can't put the old scene straight back; a double-click on a scene takes it once. (Only for the mouse and keys: the phone, a Stream Deck, OSC, MIDI and macros aren't held up.) |
 | Transition | **CUT** or **MIX** beside the scenes, with the length (it's greyed for Cut and Stinger, where it does nothing: a stinger lasts as long as its video). Wipe, Push, Dip and Stinger are under **⋯** (which then reads WIPE ▾ and so on). `T` toggles between Cut and the last transition |
 | Automatic switching | **AUTO** or `A`. Until it has rules (Scenes › Other ▾ › Auto-switching) AUTO is greyed, and a click says so with a **Set up rules ›** link |
 | Captions on screen | **CC** or `C` |
@@ -25,7 +25,7 @@
 | Macros, close-ups & PTZ, teleprompter, comments | Their panels on the right, the Stream Deck, the remote, MIDI or OSC. Set them up in **More › Show tools** |
 | Teleprompter page keys | On the prompter page on a computer: Space rolls or pauses, ← → jump a paragraph, ↑ ↓ change the speed, Home goes to the top (the bar under the script says so) |
 | Sound pads 1–12 | F1–F12, or the pad buttons in the **SOUND PADS** panel (hold for "while held" pads). On a MacBook the F-keys change brightness and volume unless you hold **Fn** with them, or turn on "Use F1, F2, etc. keys as standard function keys" in System Settings › Keyboard › Keyboard Shortcuts › Function Keys; the Shortcuts page and the cheat sheet say so on a Mac |
-| Talkback | Hold `B`, or hold **TALK** in the **SOUND PADS** panel |
+| Talkback | Hold `B`, or hold **TALK** in the **SOUND PADS** panel. If you hide or minimise Cutaway while you hold a key, talkback stops, and so does a camera you're moving |
 | Next rundown segment | `N` (Shift+N goes back), or **Next ▶** in the rundown panel. You can edit the rundown while it runs: the segment you're in stays the one you're in, and one you remove while it's running carries on until you go to the next |
 | Timers | **▶ / ⏸** and **⇤** beside a countdown or stopwatch's graphic button: start, pause, back to the start (right-click it for Stop and reset too) |
 | Graphics 1–10 | Alt/Option + number (0 for the tenth), or the graphic buttons; ✎ edits a title's text live |
@@ -60,7 +60,7 @@
 - **Recording or live:** opening Edit layout (`E` or the tab) turns Preview on for you and says so, so a stray `E` and a scroll can't change the picture on air.
 - **Undo and redo:** **↶ Undo** and **↷ Redo** sit at the top.
 - **Picture** (the picture inside the selected frame): **Fit in frame** shows all of it, **Fill frame** crops it to the frame's shape; then **Zoom**, **✥ Move picture** (drag inside a frame, or use the arrow keys, to move its picture; Option/Alt-drag and Option/Alt + arrows do the same) and **Reset picture** (back to fitted, no zoom, centred; the frame and the scene stay as they are).
-- **Scene:** its name, **Audio** (inputs it turns on or off), **Also run…** (commands it runs when it's taken: a title, a pad, a mood; and **Hide graphics**, so titles, logos and the rest fade out while this scene is on air and come back when you leave it), **＋ New scene** (blank, from a layout, or **Add missing layouts**), **Reset scene to layout** (on a scene made from a layout: its frames go back as the layout has them), **Duplicate**, and **Remove** (Undo brings it back; it asks first only when something uses the scene or it's on air, and says what). Scenes › Scenes has the same list.
+- **Scene:** its name, **Audio** (inputs it turns on or off), **Also run…** (commands it runs when it's taken: a title, a pad, a mood; and **Hide graphics**, so titles, logos and the rest fade out while this scene is on air and come back when you leave it), **＋ New scene**, **Reset scene to layout** (both are in the table above), **Duplicate**, and **Remove** (Undo brings it back; it asks first only when something uses the scene or it's on air, and says what). Scenes › Scenes has the same list.
 - **Frames:** **Frame** has **Add source** (a new frame showing the source you pick) and, once you click a frame, **Remove**, **To front**, **Whole screen** (the frame itself grows to cover the whole program picture), **Swap for ▾**, the frame's place and size (**X**, **Y**, **W**, **H**) and **⋯**. Drag frames, drag a corner to resize (Shift keeps the shape), scroll to zoom, and double-click to fit or fill. A line under the bar says what the mouse does.
 - **Snapping:** as you drag a frame, or its corner, it snaps to the edges and centre of the picture and to the edges and centres of the other frames, and a pink line shows what it's lined up with. The lines are only on your monitor, never in the program. Hold ⌘ (Ctrl on Windows) to put it exactly where you drag it, without snapping.
 - **Exact place and size:** with a frame picked, **X** and **Y** are how far its top left corner is from the top left of the program, and **W** and **H** its width and height, all in pixels of the program. Click one, type a number and press Enter (Tab goes on to the next box, Esc leaves it as it was). Each is one step to undo. When the window is too narrow for the boxes they're under **⋯**, at the end of the frame's buttons.
@@ -178,7 +178,8 @@ takes you to it.
   If your internet drops, the event stays open and carries on when
   Cutaway reconnects.
 - **At the end:** when you stop the stream, Cutaway waits until YouTube says
-  the picture has stopped arriving, then ends the event. It only ends this
+  the picture has stopped arriving, then ends the event. That can take a few
+  minutes, so leave Cutaway open: the Log says when the event has ended. It only ends this
   show's event, after you've stopped the show. If you're offline it says so
   and keeps trying while it's open, whatever show you open next. If you're
   signed out of Google, or signed in to another account, it says so: end the
@@ -212,6 +213,8 @@ takes you to it.
   give it a stream key of its own: in the second show, empty the YouTube
   destination's stream key, then press **Schedule on YouTube**, and Cutaway
   makes a new key. (If it's scheduled already, take it off YouTube first.)
+  While a picture is arriving on a stream key, Cutaway won't schedule another
+  show on it, as that would start at once.
 - **Take it off YouTube…** deletes the event, and its video if it has been
   live. It shows the event's title and asks first, because it can't be undone.
   An event that's on air can't be deleted: end it first.

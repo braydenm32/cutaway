@@ -76,7 +76,8 @@
   it back on.
 - **Nothing before Join:** opening the page, or pressing **Join again**, only
   shows guests their own camera. Nothing of them is recorded or sent to the
-  show until they press **Join**.
+  show until they press **Join**. The same goes if they open another page and
+  come back with the browser's Back button.
 
 - **Their ON AIR light:** a guest's page says **ON THE SHOW** in green while
   they're connected, and a big red **ON AIR**, with a red frame round their
@@ -148,4 +149,5 @@
   their page asks them to keep it open until it's done, and the guests panel
   shows how much has arrived. Their page tells them it's happening. If the main
   recording drive stops, their recording ends there and carries on in a new
-  file on the backup drive.
+  file on the backup drive; what hadn't arrived by then is missing from it. If
+  some of it couldn't be saved, their page says so when it's done.

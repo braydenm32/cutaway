@@ -50,8 +50,8 @@ minutes.
    never joins the next: press **Start** on it to use it again.
 
 Each code is for one phone at a time. If a second phone scans it, that one
-takes over and the first says so and stops, with a **Use this phone instead**
-button. It stays stopped until that's pressed, even if the phone reloads the
+takes over and the first says so, turns its camera off and stops, with a
+**Use this phone instead** button. It stays stopped until that's pressed, even if the phone reloads the
 page. For two phones, add two phone cameras.
 
 The picture goes straight over your network (the tunnel only carries the
@@ -140,10 +140,13 @@ that follows the person on the right of the wide camera's picture.*
   - **Names are only shown when it's sure.** A name title that follows people
     leaves this close-up's name off while its person is out of the picture, or
     while someone else might be in it, from the moment two people come close
-    enough to be mixed up. A missing name is better than a wrong one. The tile
+    enough to be mixed up. It also goes for a moment if they hold something up
+    in front of them. With two close-ups side by side, one it isn't sure of means no
+    names at all. A dark or grainy picture, or a slower computer, makes names
+    go missing more often. A missing name is better than a wrong one. The tile
     then says **looking for them**, or **not sure who: choose again** when it
     can't work it out by itself (**NOT SURE WHO** on a small tile).
-  - **Two people dressed alike**, in matching shirts for example, can't be
+  - **Two people dressed alike**, in matching shirts or two dark tops, can't be
     told apart by their colours. If they cross or leave the picture, the names
     can stay off until you choose again.
   - **To give it to someone else** during the show, choose who it follows

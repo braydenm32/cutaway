@@ -100,14 +100,15 @@ in **More › App › General**, beside **Updates**.
   fingerprints, those have to be signed by Cutaway's maker, and the new
   version has to start. The old one is kept
   until the new one has run for a few seconds, and comes back by itself if it
-  doesn't start.
+  doesn't start. (On Windows, a new version that gets stuck as it opens is closed
+  after about two minutes, and the old one comes back.)
 - **If Cutaway can't change its own folder,** the notice takes you to the
   download page instead. On Windows, move the Cutaway folder somewhere of
   your own. On a Mac, an administrator has to update it.
-- **If an update can't go in,** Cutaway says why and what to do: another
-  program, such as OBS or Zoom, may be holding its virtual camera, or
-  antivirus may have taken part of the new version. The Cutaway you had stays,
-  and still opens.
+- **If an update can't go in,** the Cutaway you had stays, and opens again
+  by itself, after a short wait, if you pressed **Restart to update**. It says why and what
+  to do: another program may be using its files, or antivirus may have taken
+  part of the new version.
 - **On Windows, an update that changes the virtual camera** asks you to
   reinstall it (**Record & stream › Other ▾ › Screens & virtual camera**),
   which needs administrator rights once.

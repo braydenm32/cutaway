@@ -84,7 +84,9 @@
 - **The settings pages** open inside the window, in the area they belong to
   (Video sources is Sources › All sources, Recording is Record & stream › Quality and files, and
   so on); less-used parts fold away, showing how they're set. Hover a
-  setting's name, or its ⓘ, for what it does.
+  setting's name, or its ⓘ, for what it does. In a small window, or at a big
+  interface size, rows go on to a second line, a page's list goes above its
+  settings, and wide tables scroll sideways.
 - **Search (⌘K, Ctrl+K on Windows, or the magnifier in the top bar)** opens
   one box over whatever's open. It finds any setting by its name or by what
   its help says, any area, tab or page (the old Settings page names like
@@ -98,7 +100,8 @@
   straight away and is saved, a box when you press Enter or click elsewhere,
   a port or the interface size when you let go of it. There's no OK or
   Cancel. **↶ Undo** and **↷ Redo** at the bottom of the page (or ⌘Z when
-  you're not typing in a box) take it back one step at a time, and **Undo
+  you're not typing in a box) take it back one step at a time, starting with what
+  you've just typed, and **Undo
   changes on this page** puts the whole page back as it was when you opened
   it. Changes that would add, remove or restart a source or a sound input, or
   the program's size or frame rate, wait in an amber line at the bottom
