@@ -2310,6 +2310,41 @@ pub(super) fn input_advanced_changed(a: &AudioConfig, max: u32) -> Vec<&'static 
     out
 }
 
+/// `text` cut with … where it's wider than `width`, for a name that would
+/// otherwise push what's beside it out of the window.
+pub(crate) fn shorten(ui: &egui::Ui, text: &str, font: egui::FontId, width: f32) -> String {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, Color32::WHITE);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    let g = ui.painter().layout_job(job);
+    if g.elided { g.rows.first().map(|r| r.text()).unwrap_or_default() } else { text.to_string() }
+}
+
+/// A name at most `width` wide: a longer one ends in …, with all of it on
+/// hover, so what comes after it keeps its place.
+pub(super) fn short_label(ui: &mut egui::Ui, text: RichText, width: f32) -> egui::Response {
+    let text = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Truncate), width.max(40.0), egui::TextStyle::Body);
+    ui.add(egui::Label::new(text))
+}
+
+/// A dropdown of names, `width` wide or a little more (`most`) for a long
+/// one, which then ends in … with all of it on hover. (On its own a
+/// dropdown grows with the name, and pushes what's after it away.)
+pub(super) fn dropdown<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, picked: &str, width: f32, most: f32, list: impl FnOnce(&mut egui::Ui) -> R) -> egui::Response {
+    let s = ui.spacing();
+    let room = most - s.button_padding.x * 2.0 - s.icon_width - s.icon_spacing * 2.0;
+    let shown = shorten(ui, picked, egui::TextStyle::Button.resolve(ui.style()), room);
+    let cut = shown != picked;
+    let r = egui::ComboBox::from_id_salt(id).selected_text(shown).width(width).show_ui(ui, list).response;
+    if cut { r.on_hover_text(picked) } else { r }
+}
+
+/// The file picked in a row, before its Choose… and Clear buttons: a long
+/// name is cut to leave them room.
+pub(super) fn file_text(ui: &mut egui::Ui, name: String) {
+    let room = ui.available_width() - 170.0;
+    short_label(ui, RichText::new(name), room);
+}
+
 /// A part of a page that folds away, with how it's set when folded.
 pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, name: &str, state: &str, open: bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
     let mut job = egui::text::LayoutJob::default();

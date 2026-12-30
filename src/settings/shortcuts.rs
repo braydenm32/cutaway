@@ -135,7 +135,7 @@ impl SettingsUi {
                 }
                 let combo = KeyCombo::parse(&k.key);
                 let shown = commands.iter().find(|c| c.0 == k.command).map(|c| c.1.clone()).unwrap_or_else(|| if k.command.is_empty() { "choose…".into() } else { k.command.clone() });
-                egui::ComboBox::from_id_salt(("key_action", i)).selected_text(shown).width(280.0).show_ui(ui, |ui| {
+                dropdown(ui, ("key_action", i), &shown, 280.0, 480.0, |ui| {
                     for (code, text) in &commands {
                         ui.selectable_value(&mut k.command, code.clone(), text);
                     }

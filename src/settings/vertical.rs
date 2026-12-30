@@ -51,7 +51,7 @@ impl SettingsUi {
             for scene in &scenes {
                 let mut l = self.draft.vertical.layout_of(&scene.name);
                 let before = l.clone();
-                ui.label(RichText::new(&scene.name).strong());
+                short_label(ui, RichText::new(&scene.name).strong(), 300.0);
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt(("vmode", &scene.name)).selected_text(l.mode.label()).width(130.0).show_ui(ui, |ui| {
                         for m in VerticalMode::ALL {
@@ -60,7 +60,7 @@ impl SettingsUi {
                     });
                     if l.mode == VerticalMode::One {
                         let current = if l.source.is_empty() { "choose…".to_string() } else { l.source.clone() };
-                        egui::ComboBox::from_id_salt(("vsrc", &scene.name)).selected_text(current).width(130.0).show_ui(ui, |ui| {
+                        dropdown(ui, ("vsrc", &scene.name), &current, 130.0, 180.0, |ui| {
                             for n in &names {
                                 ui.selectable_value(&mut l.source, n.clone(), n);
                             }
@@ -68,7 +68,7 @@ impl SettingsUi {
                     }
                 });
                 let one = names.iter().position(|n| n.eq_ignore_ascii_case(&l.source));
-                ui.label(RichText::new(describe(&vertical::arrange(scene, l.mode, one, aspect), &names)).color(TEXT_DIM).size(TEXT_BODY));
+                ui.add(egui::Label::new(RichText::new(describe(&vertical::arrange(scene, l.mode, one, aspect), &names)).color(TEXT_DIM).size(TEXT_BODY)).truncate());
                 ui.end_row();
                 if l != before {
                     set_layout(&mut self.draft.vertical.layouts, l);
@@ -83,7 +83,7 @@ impl SettingsUi {
             for n in &names {
                 let mut f = self.draft.vertical.framing_of(n);
                 let before = f.clone();
-                ui.label(RichText::new(n).strong());
+                short_label(ui, RichText::new(n).strong(), 250.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("left").color(TEXT_DIM).size(TEXT_BODY));
                     ui.add(egui::Slider::new(&mut f.x, 0.0..=1.0).show_value(false));

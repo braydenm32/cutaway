@@ -107,7 +107,7 @@ impl SettingsUi {
                 label(ui, "Picture");
                 ui.horizontal(|ui| {
                     let shown = s.thumbnail.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "none".into());
-                    ui.label(shown);
+                    file_text(ui, shown);
                     if ui.button("Choose…").on_hover_text("JPEG or PNG, 1280×720 is best, up to 2 MB").clicked() {
                         if let Some(f) = rfd::FileDialog::new().add_filter("Pictures", &["jpg", "jpeg", "png"]).pick_file() {
                             s.thumbnail = Some(f);

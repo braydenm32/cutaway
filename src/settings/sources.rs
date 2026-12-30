@@ -701,7 +701,7 @@ impl SettingsUi {
             ui.horizontal_wrapped(|ui| {
                 ui.label("From");
                 let shown = wides.iter().find(|w| w.0 == from).map(|w| w.1.clone()).unwrap_or_default();
-                egui::ComboBox::from_id_salt("closeup_from_combo").selected_text(shown).width(180.0).show_ui(ui, |ui| {
+                dropdown(ui, "closeup_from_combo", &shown, 180.0, 300.0, |ui| {
                     for (i, name, cuts, _) in &wides {
                         let text = if *cuts > 0 { format!("{name} ({cuts} close-ups)") } else { name.clone() };
                         ui.selectable_value(&mut from, *i, text);
@@ -989,7 +989,7 @@ impl SettingsUi {
                 SourceKind::Framed => {
                     let from = src.framed_from().unwrap_or("").to_string();
                     label(ui, "Close-up of");
-                    egui::ComboBox::from_id_salt("frame_from").selected_text(if from.is_empty() { "choose…" } else { &from }).width(240.0).show_ui(ui, |ui| {
+                    dropdown(ui, "frame_from", if from.is_empty() { "choose…" } else { &from }, 240.0, 420.0, |ui| {
                         if wides.is_empty() {
                             ui.label(RichText::new("Add the wide camera first").color(TEXT_DIM));
                         }
@@ -1008,7 +1008,7 @@ impl SettingsUi {
                 SourceKind::VirtualPtz => {
                     let from = src.virtual_ptz_of().unwrap_or("").to_string();
                     label(ui, "Close-up of");
-                    egui::ComboBox::from_id_salt("vptz_from").selected_text(if from.is_empty() { "choose…" } else { &from }).width(240.0).show_ui(ui, |ui| {
+                    dropdown(ui, "vptz_from", if from.is_empty() { "choose…" } else { &from }, 240.0, 420.0, |ui| {
                         if wides.is_empty() {
                             ui.label(RichText::new("Add the wide camera first").color(TEXT_DIM));
                         }
@@ -1044,7 +1044,7 @@ impl SettingsUi {
                 } else {
                     format!("Cut to {} (no such scene now)", src.on_drop_scene)
                 };
-                egui::ComboBox::from_id_salt("src_on_drop").selected_text(shown).width(240.0).show_ui(ui, |ui| {
+                dropdown(ui, "src_on_drop", &shown, 240.0, 420.0, |ui| {
                     ui.selectable_value(&mut src.on_drop_scene, String::new(), "Don't switch");
                     for n in &scene_names {
                         ui.selectable_value(&mut src.on_drop_scene, n.clone(), format!("Cut to {n}"));
@@ -1689,7 +1689,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 let shown = l.lut.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "none".into());
-                ui.label(shown);
+                file_text(ui, shown);
                 if ui.button("Choose…").on_hover_text("A .cube file, e.g. your camera's log-to-Rec.709 LUT").clicked() {
                     if let Some(f) = rfd::FileDialog::new().add_filter("Colour look file", &["cube", "CUBE"]).pick_file() {
                         l.lut = Some(f);
@@ -1744,7 +1744,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
                     crate::config::BackgroundMode::Replace => {
                         ui.horizontal(|ui| {
                             let shown = l.background_image.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "no picture yet (blurred meanwhile)".into());
-                            ui.label(shown);
+                            file_text(ui, shown);
                             if let Some(f) = super::picks::take_one(&format!("source-background-{uid}")) {
                                 l.background_image = Some(f);
                             }

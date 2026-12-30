@@ -319,7 +319,7 @@ impl SettingsUi {
                         self.learning = if learning { None } else { Some(i) };
                     }
                     let shown = commands.iter().find(|c| c.0 == map.action).map(|c| c.1.clone()).unwrap_or_else(|| if map.action.is_empty() { "choose…".into() } else { map.action.clone() });
-                    egui::ComboBox::from_id_salt(("map_action", i)).selected_text(shown).width(240.0).show_ui(ui, |ui| {
+                    dropdown(ui, ("map_action", i), &shown, 240.0, 360.0, |ui| {
                         for (code, text) in &commands {
                             ui.selectable_value(&mut map.action, code.clone(), text);
                         }

@@ -839,7 +839,7 @@ fn text_style(ui: &mut egui::Ui, g: &mut Graphic, show: &ShowColors, here: bool)
     label(ui, "Font");
     ui.horizontal(|ui| {
         let shown = if g.font.as_os_str().is_empty() { "built in".to_string() } else { g.font.file_name().unwrap_or_default().to_string_lossy().to_string() };
-        ui.label(shown);
+        file_text(ui, shown);
         if ui.button("Choose…").clicked() {
             if let Some(f) = rfd::FileDialog::new().add_filter("Fonts", &["ttf", "otf", "ttc"]).pick_file() {
                 g.font = f;

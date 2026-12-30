@@ -48,10 +48,11 @@ impl SettingsUi {
                             for (gi, g) in r.graphics.iter().enumerate() {
                                 ui.horizontal(|ui| {
                                     ui.label(format!("{}.", gi + 1));
+                                    let room = ui.available_width() - 120.0; // for the buttons
                                     if names.contains(g) {
-                                        ui.label(RichText::new(g).strong());
+                                        short_label(ui, RichText::new(g).strong(), room);
                                     } else {
-                                        ui.label(RichText::new(format!("⚠ {g}: there's no graphic called that now")).color(AMBER));
+                                        short_label(ui, RichText::new(format!("⚠ {g}: there's no graphic called that now")).color(AMBER), room);
                                     }
                                     match row_buttons(ui, gi, len, true) {
                                         Some(RowEdit::Up) => up = Some(gi),

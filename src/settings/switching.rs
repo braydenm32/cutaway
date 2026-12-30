@@ -102,7 +102,7 @@ impl SettingsUi {
                 label(ui, "Video");
                 ui.horizontal(|ui| {
                     let shown = st.file.as_ref().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "none".into());
-                    ui.label(shown);
+                    file_text(ui, shown);
                     if ui.button("Choose…").clicked() {
                         if let Some(f) = rfd::FileDialog::new().add_filter("Video", &["mp4", "mov", "m4v"]).pick_file() {
                             st.file = Some(f);
@@ -238,7 +238,8 @@ impl SettingsUi {
             let mut remove = None;
             egui::Grid::new("rules").num_columns(5).spacing(TABLE_GAP).show(ui, |ui| {
                 for (i, r) in a.rules.iter_mut().enumerate() {
-                    egui::ComboBox::from_id_salt(("rule_in", i)).selected_text(if r.input.is_empty() { "input…" } else { &r.input }).width(150.0).show_ui(ui, |ui| {
+                    let picked = if r.input.is_empty() { "input…".to_string() } else { r.input.clone() };
+                    dropdown(ui, ("rule_in", i), &picked, 150.0, 220.0, |ui| {
                         for (n, _) in &inputs {
                             ui.selectable_value(&mut r.input, n.clone(), n);
                         }
@@ -251,7 +252,8 @@ impl SettingsUi {
                         }
                     });
                     ui.label("→");
-                    egui::ComboBox::from_id_salt(("rule_scene", i)).selected_text(if r.scene.is_empty() { "scene…" } else { &r.scene }).width(170.0).show_ui(ui, |ui| {
+                    let picked = if r.scene.is_empty() { "scene…".to_string() } else { r.scene.clone() };
+                    dropdown(ui, ("rule_scene", i), &picked, 170.0, 330.0, |ui| {
                         for s in &scenes {
                             ui.selectable_value(&mut r.scene, s.clone(), s);
                         }
