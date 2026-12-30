@@ -259,7 +259,14 @@ struct BackupFile {
     take: String,
     /// A piece is being written now.
     writing: bool,
+    /// Its drive stopped, and the recording went on in another folder: the
+    /// rest of this part isn't wanted.
+    given_up: bool,
 }
+
+/// What a page is told about a part that was given up: it drops the rest of
+/// it, and the next part follows.
+const GIVEN_UP: (&str, &str) = ("410 Gone", "the recording carries on in another folder");
 
 /// What the engine lends the hub while it runs.
 pub struct EngineLink {
@@ -924,7 +931,7 @@ impl GuestHub {
     /// Whether a backup piece for `take` from link `id` would be taken, checked
     /// before any of it is read (so the public address can't be used to make
     /// Cutaway hold lots of data for links that don't exist).
-    fn backup_wanted(&self, id: &str, take: &str) -> std::result::Result<(), (&'static str, String)> {
+    fn backup_wanted(&self, id: &str, take: &str, part: &str) -> std::result::Result<(), (&'static str, String)> {
         let inner = self.inner.lock_ok();
         if !inner.cfg.enabled || !inner.cfg.backup {
             return Err(("403 Forbidden", "backup recordings are off".into()));
@@ -935,7 +942,26 @@ impl GuestHub {
         if !inner.takes.iter().any(|t| t.0 == take) {
             return Err(("404 Not Found", "that recording has gone".into()));
         }
+        // (Said before it's all sent, on a slow connection.)
+        if inner.backups.get(&(id.to_string(), take.to_string(), part.to_string())).is_some_and(|b| b.given_up) {
+            return Err((GIVEN_UP.0, GIVEN_UP.1.into()));
+        }
         Ok(())
+    }
+
+    /// Where the recording in `folder` carried on when its drive stopped:
+    /// the same name, on the backup drive.
+    fn moved_to(inner: &mut Inner, folder: &std::path::Path) -> Option<std::path::PathBuf> {
+        // (The one recording now is on the list from here on, the latest last.)
+        Self::recording(inner);
+        let later = inner.takes.iter().map(|t| &t.1).skip_while(|f| f.as_path() != folder).skip(1);
+        later.filter(|f| f.file_name() == folder.file_name()).last().cloned()
+    }
+
+    /// Whether guests' own recordings, or parts of them, are in this
+    /// recording's `folder`.
+    pub fn has_backups_in(&self, folder: &std::path::Path) -> bool {
+        self.inner.lock_ok().backups.values().any(|b| b.next > 0 && b.path.starts_with(folder))
     }
 
     fn backup_piece(&self, id: &str, take: &str, part: &str, seq: u64, ext: &str, at_ms: Option<f64>, last: bool, data: &[u8]) -> std::result::Result<(), (&'static str, String)> {
@@ -962,6 +988,9 @@ impl GuestHub {
                     if seq != 0 {
                         return Err(("409 Conflict", "expected piece 0".into()));
                     }
+                    // (None of it has come yet: all of it can go where the
+                    // recording is now.)
+                    let folder = Self::moved_to(&mut inner, &folder).unwrap_or(folder);
                     let dir = folder.join("Guests");
                     std::fs::create_dir_all(&dir).map_err(|e| ("500 Error", format!("can't make {}: {e}", dir.display())))?;
                     let base = crate::util::safe_file_name(&source);
@@ -971,7 +1000,7 @@ impl GuestHub {
                         // (Numbered whatever the kind of file, so parts read in order.)
                         .find(|p| ["webm", "mp4"].iter().all(|e| !p.with_extension(e).exists() && !taken.contains(&p.with_extension(e))))
                         .unwrap();
-                    inner.backups.insert(key.clone(), BackupFile { id: id.to_string(), path: path.clone(), next: 0, bytes: 0, done: false, take: take.to_string(), writing: false });
+                    inner.backups.insert(key.clone(), BackupFile { id: id.to_string(), path: path.clone(), next: 0, bytes: 0, done: false, take: take.to_string(), writing: false, given_up: false });
                     (path, 0, true, source)
                 }
             };
@@ -999,8 +1028,36 @@ impl GuestHub {
             f.flush()
         };
         let written = write();
-        if let Some(b) = self.inner.lock_ok().backups.get_mut(&key) {
-            b.writing = false;
+        let mut given_up = false;
+        {
+            let mut inner = self.inner.lock_ok();
+            // (Trying again is right when the drive may be back in a moment.
+            // Not when the recording has left it: what's behind this piece
+            // would never come.)
+            let folder = path.parent().and_then(|g| g.parent()).unwrap_or(&path);
+            let gone = written.is_err() && Self::moved_to(&mut inner, folder).is_some();
+            if gone && next == 0 {
+                // (Nothing of it was kept there: sent again, it starts in
+                // the other folder.)
+                inner.backups.remove(&key);
+                return Err(("500 Error", "the recording has just moved to another folder".into()));
+            }
+            if let Some(b) = inner.backups.get_mut(&key) {
+                b.writing = false;
+                if gone {
+                    given_up = !std::mem::replace(&mut b.given_up, true);
+                    b.done = true;
+                }
+            }
+            if gone {
+                drop(inner);
+                if given_up {
+                    let file = path.file_name().unwrap_or_default().to_string_lossy();
+                    self.log(LogLevel::Warning, format!("{source}'s own recording ({file}) stops where the main recording drive did. It carries on in a new file on the backup drive"));
+                }
+                self.wake();
+                return Err((GIVEN_UP.0, GIVEN_UP.1.into()));
+            }
         }
         written.map_err(|e| ("500 Error", format!("can't write {}: {e}", path.display())))?;
         if fresh {
@@ -1888,7 +1945,7 @@ fn handle(mut conn: TcpStream, hub: &Arc<GuestHub>) -> std::io::Result<()> {
             if length > MAX_PIECE {
                 return refuse(&mut conn, unread, "413 Too Large", b"too large");
             }
-            if let Err((status, msg)) = hub.backup_wanted(&id, query.get("take").copied().unwrap_or("")) {
+            if let Err((status, msg)) = hub.backup_wanted(&id, query.get("take").copied().unwrap_or(""), query.get("part").copied().unwrap_or("")) {
                 return refuse(&mut conn, unread, status, msg.as_bytes());
             }
             conn.set_read_timeout(Some(Duration::from_secs(60)))?;
@@ -2986,6 +3043,73 @@ mod tests {
         cfg.guests.enabled = false;
         h.apply(&cfg, Arc::new(|| {}));
         drop(running);
+    }
+
+    /// The main drive stops while guests send their own recordings: a part
+    /// that was on it ends there, and its page goes on to the next one, which
+    /// lands on the backup drive. (It used to send the same piece for ever.)
+    #[test]
+    fn a_guests_recording_moves_with_the_show() {
+        let _turn = turn();
+        let port = crate::util::free_tcp_port();
+        let id = "movingguest1";
+        let root = std::env::temp_dir().join(format!("cutaway-guest-moves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (main, backup) = (root.join("main").join("Take 7"), root.join("backup").join("Take 7"));
+        for d in [&main, &backup] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let src = SourceConfig { name: "Guest M".into(), device: format!("guest:{id}"), width: 320, height: 180, fps: 30, ..Default::default() };
+        let running = start_source(&src, SourceSlot::new(0, 0, 0), AudioHub::new()).unwrap();
+        let mut cfg = guests_on(port, true);
+        let h = hub();
+        let status = Arc::new(Mutex::new(Status::default()));
+        h.attach_engine(EngineLink { mix_taps: Arc::new(Mutex::new(Vec::new())), video_taps: Arc::new(Mutex::new(VideoTaps::default())), inputs: Vec::new(), status: status.clone(), waker: Arc::new(|| {}), on_air: Arc::new(HashSet::new) });
+        let recording_to = |folder: &std::path::Path| status.lock_ok().rec = RecState::Recording { since: Instant::now(), folder: folder.to_path_buf() };
+        let token = || -> String { serde_json::from_str::<serde_json::Value>(get(port, &format!("/g/{id}/state")).split("\r\n\r\n").nth(1).unwrap()).unwrap()["take"].as_str().unwrap().to_string() };
+        let piece = |take: &str, part: &str, seq: u64, body: &[u8]| post(port, &format!("/g/{id}/backup?take={take}&part={part}&seq={seq}&ext=webm"), body);
+        let code = |r: String| r.split_whitespace().nth(1).unwrap().to_string();
+
+        recording_to(&main);
+        let before = token();
+        for (seq, body) in [(0, b"AAA"), (1, b"BBB")] {
+            assert_eq!(code(piece(&before, "one", seq, body)), "204");
+        }
+        assert_eq!(code(piece(&before, "two", 0, b"222")), "204");
+        assert!(h.has_backups_in(&main) && !h.has_backups_in(&backup));
+        // The drive goes. Until the recording has moved, a piece is sent
+        // again (the drive may be back in a moment)...
+        std::fs::remove_dir_all(&main).unwrap();
+        std::fs::write(&main, "in the way").unwrap();
+        assert_eq!(code(piece(&before, "one", 2, b"CCC")), "500");
+        assert_eq!(code(piece(&before, "three", 0, b"333")), "500");
+        // ...then the rest of what was going there is let go of, unread.
+        recording_to(&backup);
+        assert_eq!(code(piece(&before, "one", 2, b"CCC")), "410");
+        assert_eq!(code(piece(&before, "one", 3, b"DDD")), "410");
+        assert_eq!(status.lock_ok().log.iter().filter(|l| l.text.contains("Guest M's own recording")).count(), 1, "said once");
+        // A part none of which had come starts in the new folder.
+        assert_eq!(code(piece(&before, "three", 0, b"333")), "204");
+        // And so does what the page records from now on.
+        let after = token();
+        assert_ne!(before, after);
+        assert_eq!(code(piece(&after, "four", 0, b"444")), "204");
+        assert_eq!(code(piece(&after, "four", 1, b"555")), "204");
+        let read = |n: &str| std::fs::read(backup.join("Guests").join(n)).unwrap();
+        assert_eq!((read("Guest_M_backup.webm"), read("Guest_M_backup_2.webm")), (b"333".to_vec(), b"444555".to_vec()));
+        // The show has ended, with a part still to be let go of.
+        status.lock_ok().rec = RecState::Idle;
+        assert_eq!(code(piece(&before, "two", 1, b"XXX")), "410");
+        // The backup drive goes too: there's nowhere further, so its pieces wait.
+        std::fs::remove_dir_all(&backup).unwrap();
+        std::fs::write(&backup, "in the way").unwrap();
+        assert_eq!(code(piece(&after, "four", 2, b"666")), "500");
+
+        h.detach_engine();
+        cfg.guests.enabled = false;
+        h.apply(&cfg, Arc::new(|| {}));
+        drop(running);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Backup recordings: pieces arrive in order into the take's Guests
