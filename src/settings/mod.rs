@@ -3559,6 +3559,29 @@ mod tests {
         assert_eq!(win.draft.sources.len(), before);
     }
 
+    /// Splitting it again keeps who is in each close-up, and what else was
+    /// set on it, where the close-up keeps its name (audit B21).
+    #[test]
+    fn splitting_again_keeps_who_is_in_each_close_up() {
+        let mut cfg = Config::default();
+        cfg.sources = vec![SourceConfig { name: "Wide".into(), device: "test:bars".into(), width: 3840, height: 2160, fps: 30, ..Default::default() }];
+        let mut win = SettingsUi::new(cfg).with_split(0, 2);
+        let left = &mut win.draft.sources[1];
+        (left.person, left.role, left.on_drop_scene) = ("Maya Chen".into(), "Host".into(), "Break".into());
+        (left.record, left.save_as_crop) = (false, true);
+        left.look.brightness = 0.2;
+        left.ptz.speed = 0.3;
+        win.draft.sources[0].fps = 50;
+        win.split_source(0, 3);
+        let left = &win.draft.sources[1];
+        assert_eq!((left.name.as_str(), left.person.as_str(), left.role.as_str(), left.on_drop_scene.as_str()), ("Wide left", "Maya Chen", "Host", "Break"));
+        assert_eq!((left.record, left.save_as_crop, left.look.brightness, left.ptz.speed), (false, true, 0.2, 0.3));
+        // The shot is the new split's.
+        assert_eq!((left.width, left.height, left.fps), (1280, 720, 50));
+        assert_eq!((left.ptz.presets.len(), left.ptz.presets[0].zoom), (1, 3.0));
+        assert!(win.draft.sources[2].person.is_empty() && win.draft.sources[2].record, "the middle one is new");
+    }
+
     /// The buttons under every list act the same way.
     #[test]
     fn list_buttons_add_copy_remove_and_move() {

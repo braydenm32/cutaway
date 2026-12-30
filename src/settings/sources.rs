@@ -1376,10 +1376,13 @@ impl SettingsUi {
             let base = format!("{} {place}", wide.name);
             let reused = old.iter().find(|o| o.name.eq_ignore_ascii_case(&base));
             let name = unique(names, &base);
+            // (All that was set on the one it takes the place of stays: who's
+            // in it, its colour, its file. Only the shot is new.)
+            let before = reused.cloned().unwrap_or_else(|| SourceConfig { record: true, ptz: crate::config::PtzConfig { max_zoom: 3.0, ..Default::default() }, ..Default::default() });
             let ptz = crate::config::PtzConfig {
-                max_zoom: 3.0,
+                max_zoom: before.ptz.max_zoom.max(n as f32),
                 presets: vec![crate::config::PtzPreset { name: place.to_string(), x: (k as f32 + 0.5) / n as f32, y: 0.5, zoom: n as f32 }],
-                ..Default::default()
+                ..before.ptz.clone()
             };
             let close = SourceConfig {
                 name,
@@ -1390,11 +1393,10 @@ impl SettingsUi {
                 width: (wide.width / n as u32).max(640) & !1,
                 height: (wide.height / n as u32).max(360) & !1,
                 fps: wide.fps,
-                record: true,
                 ptz,
-                // Kept: the same source to the scenes, the desk and the files.
-                uid: reused.map(|o| o.uid).unwrap_or_default(),
-                ..Default::default()
+                // Its identity too: the same source to the scenes, the desk
+                // and the files.
+                ..before
             };
             self.draft.sources.insert(at, close);
             at += 1;
