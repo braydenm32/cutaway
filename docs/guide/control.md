@@ -231,4 +231,6 @@ it's taken: by hand, from a controller, or by automatic switching.
 **Learn** and hit the pad, key or fader. Pads can run any command above
 (a "while held" sound pad or `talkback:on` stops when you let go);
 faders (CC) can set an input's level. Pads light up for the scene on air, the
-one in preview, recording, live, auto, graphics and inputs that are on.
+one in preview, recording, live, auto, graphics and inputs that are on. A
+controller can be plugged in, or unplugged and plugged back in, at any time:
+Cutaway picks it up within a second or two.

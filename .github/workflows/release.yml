@@ -47,8 +47,8 @@ jobs:
   macos:
     needs: check
     uses: ./.github/workflows/macos.yml
-    # Signed with the Developer ID and notarized when the MAC_* secrets are
-    # set (docs/DEVELOPING.md); unsigned with a warning until then.
+    # Signed with the Developer ID and notarized. A release never goes out
+    # unsigned: without the MAC_* secrets (docs/DEVELOPING.md) this stops.
     with:
       sign: true
     secrets: inherit
@@ -91,7 +91,12 @@ jobs:
               echo "::error::$TAG is already published; make a new version instead of replacing its files."
               exit 1
             fi
+            # GitHub makes the tag when the draft is published, on the commit
+            # the draft was made for: move it to the code these files are from.
+            # (If it's been signed already, that was for the old files.)
+            gh release edit "$TAG" --target "$GITHUB_SHA"
             gh release upload "$TAG" dist/* --clobber
+            echo "::notice::$TAG is still a draft, now with these files. Sign SHA256SUMS.txt (again, if it was already) and put the new SHA256SUMS.txt.sig on it before publishing."
           else
             notes=(--generate-notes)
             if [ -f "docs/releases/$TAG.md" ]; then notes=(--notes-file "docs/releases/$TAG.md"); fi

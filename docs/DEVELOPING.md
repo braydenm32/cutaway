@@ -129,7 +129,8 @@ key kept off line (never on GitHub):
 2. Each release: the Release workflow then makes a **draft** release. Download
    its `SHA256SUMS.txt`, run `cutaway --sign-update SHA256SUMS.txt --key
    ~/cutaway-update.key`, add the `SHA256SUMS.txt.sig` it writes to the draft,
-   and publish it.
+   and publish it. Running Release again while it's still a draft replaces the
+   files and moves the draft to the new code: sign the new list again.
 
 From the first version with the public key in it, Cutaway refuses an update
 whose fingerprints aren't signed with that key. Versions before it keep
@@ -140,8 +141,9 @@ updating as they always have.
 The Release workflow signs Cutaway.app with an Apple Developer ID and has
 Apple notarize it, so Macs open it without "Apple could not verify". It only
 does this for releases; builds of ordinary pushes stay ad-hoc signed and never
-see the certificate. Until the secrets below exist, releases are unsigned and
-the workflow says so with a warning.
+see the certificate. If one of the secrets it needs is missing, the release
+stops with an error before anything is built: a Mac app never goes out
+unsigned.
 
 Once (needs the Apple Developer Program):
 

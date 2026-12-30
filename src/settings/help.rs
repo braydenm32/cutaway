@@ -544,7 +544,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Control, "Listen on UDP port") => "The port OSC commands arrive on. A new port takes effect when you let go of it.",
         (Control, "Send state to") => "Where Cutaway sends its state as OSC whenever it changes (scenes, tally, recording, levels, and /stream: connecting, live, or trouble with /stream/live as \"1 of 2\"), so a controller can show it. Optional.",
         (Control, "MIDI control") => "Lets MIDI controllers' pads, keys and faders run commands. Map them below with Learn. A \"while held\" sound pad or talkback:on stops when you let go of the pad.",
-        (Control, "Controller") => "Which MIDI device to listen to, or every one connected.",
+        (Control, "Controller") => "Which MIDI device to listen to, or every one connected. It can be plugged in at any time: it works within a second or two.",
         (Control, "Light up pads") => "Lights pads on controllers that support it, to show what's on air.",
 
         // ---- Diagnostics

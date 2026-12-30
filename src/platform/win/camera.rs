@@ -225,6 +225,16 @@ impl Drop for Camera {
     }
 }
 
+/// The colour matrix and range a format gives, for the log.
+fn colours_of(ty: &IMFMediaType) -> Option<String> {
+    // SAFETY: reading optional attributes.
+    let (matrix, range) = unsafe { (ty.GetUINT32(&MF_MT_YUV_MATRIX).ok(), ty.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).ok()) };
+    let known = [(MFVideoTransferMatrix_BT709, "BT.709"), (MFVideoTransferMatrix_BT601, "BT.601")];
+    let matrix = matrix.map(|m| known.iter().find(|(k, _)| k.0 as u32 == m).map_or_else(|| format!("matrix {m}"), |(_, n)| n.to_string()))?;
+    let known = [(MFNominalRange_0_255, " (0-255)"), (MFNominalRange_16_235, " (16-235)")];
+    Some(matrix + range.and_then(|r| known.iter().find(|(k, _)| k.0 as u32 == r)).map_or("", |(_, n)| n))
+}
+
 /// A source reader giving NV12 at `w`×`h` (or the device's own size, if
 /// Windows can't scale it), and the size it gives. With `card`, decoding
 /// and scaling happen on the graphics card.
@@ -298,6 +308,8 @@ pub fn open_camera(info: &DeviceInfo, w: u32, h: u32, fps: u32, sink: FrameSink)
                         (r, ow, oh, false)
                     }
                 };
+                let pictures = reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32);
+                crate::logging::note(&crate::platform::colour_note(&name, handler.GetCurrentMediaType().ok().and_then(|t| colours_of(&t)), pictures.ok().and_then(|t| colours_of(&t))));
                 let desc = match chosen {
                     Some((_, fmt, cw, ch, cf)) => format!("{name} · {cw}×{ch} {fmt} @ {cf:.0} fps"),
                     None => name.clone(),

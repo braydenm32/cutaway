@@ -72,15 +72,66 @@ local function cutaway_dirs()
   return dirs
 end
 
-local function first_lines(path)
-  local f = io.open(path, "r")
-  if not f then
+-- A file read the way Windows' own programs read it. Lua's io.open takes a
+-- name in the PC's regional alphabet there, and Cutaway's names are UTF-8, so
+-- a folder such as "Café" isn't found by it.
+local function read_windows(path)
+  local ffi = require("ffi")
+  ffi.cdef([[
+    int __stdcall MultiByteToWideChar(uint32_t page, uint32_t flags, const char *from, int length, wchar_t *to, int size);
+    void * __stdcall CreateFileW(const wchar_t *name, uint32_t access, uint32_t share, void *security, uint32_t how, uint32_t flags, void *template);
+    int __stdcall ReadFile(void *file, void *to, uint32_t size, uint32_t *got, void *overlapped);
+    int __stdcall CloseHandle(void *file);
+  ]])
+  local C = ffi.C
+  -- (65001: UTF-8; 8: a name that isn't UTF-8 is refused, not guessed at.)
+  local size = C.MultiByteToWideChar(65001, 8, path, -1, nil, 0)
+  if size <= 0 then
     return nil
   end
-  local line = f:read("*l")
-  local second = f:read("*l")
-  f:close()
-  return line, second
+  local name = ffi.new("wchar_t[?]", size)
+  C.MultiByteToWideChar(65001, 8, path, -1, name, size)
+  -- (To read, whoever else has it open; it must be there already.)
+  local file = C.CreateFileW(name, 0x80000000, 7, nil, 3, 0x80, nil)
+  if file == nil or file == ffi.cast("void *", ffi.cast("intptr_t", -1)) then
+    return nil
+  end
+  local buffer, got, parts = ffi.new("char[?]", 65536), ffi.new("uint32_t[1]"), {}
+  while C.ReadFile(file, buffer, 65536, got, nil) ~= 0 and got[0] > 0 do
+    table.insert(parts, ffi.string(buffer, got[0]))
+  end
+  C.CloseHandle(file)
+  return table.concat(parts)
+end
+
+-- All of a file, or nil.
+local function read_file(path)
+  local f = io.open(path, "rb")
+  if f then
+    local text = f:read("*a")
+    f:close()
+    return text
+  end
+  if sep == "\\" then
+    local ok, text = pcall(read_windows, path)
+    return ok and text or nil
+  end
+  return nil
+end
+
+local function first_lines(path)
+  local text = read_file(path)
+  if not text then
+    return nil
+  end
+  local lines = {}
+  for line in text:gmatch("([^\n]*)\n?") do
+    table.insert(lines, (line:gsub("\r$", "")))
+    if #lines == 2 then
+      break
+    end
+  end
+  return lines[1], lines[2]
 end
 
 -- Open in Resolve leaves a note: build this take now. Fresh (under 15
@@ -175,10 +226,8 @@ end
 -- nothing else to reach: a take folder someone sends can't run anything on
 -- this computer through it (no files, no programs, no Resolve).
 local function read_take(file)
-  local h = io.open(file, "rb")
-  if not h then return nil end
-  local text = h:read("*a")
-  h:close()
+  local text = read_file(file)
+  if not text then return nil end
   if text:sub(1, 1) == "\27" then return nil end -- compiled Lua, not text
   local env = {}
   local chunk
