@@ -20,6 +20,7 @@
 //! mute:Mic  unmute:Mic  audio:Mic (toggle)   gain:Mic:-6
 //! media:Clips:play / pause / toggle / restart / next / previous
 //! source:2                   source 2 full screen (to preview in preview mode)
+//! preview-source:2           source 2 full screen in preview, whatever the mode
 //! captions  captions:on  captions:off   live captions on screen
 //! pad:1  pad:Applause        a sound pad (press: plays, or stops if playing)
 //! pad:1:play / stop / release           pads:stop    every pad
@@ -248,6 +249,9 @@ pub enum Action {
     /// A source full screen: straight on air (to preview with Preview on),
     /// like Shift+clicking its tile on the desk.
     Source(Target),
+    /// A source full screen in preview, whether Preview is on or not (a
+    /// Stream Deck Guest key set to preview).
+    PreviewSource(Target),
     /// Live captions on screen.
     Captions(Toggle),
     Pad(Target, PadCmd),
@@ -381,6 +385,7 @@ impl Action {
                 Action::Media(Target::parse(target), cmd)
             }
             "source" | "camera" => Action::Source(Target::parse(need(rest, &verb)?)),
+            "preview-source" | "previewsource" => Action::PreviewSource(Target::parse(need(rest, &verb)?)),
             "captions" | "cc" | "subtitles" => Action::Captions(toggle(rest)?),
             "pad" | "sound" => {
                 let r = need(rest, &verb)?;
@@ -528,6 +533,7 @@ impl Action {
             Action::Gain(a, db) => format!("{a} to {db:+.1} dB"),
             Action::Media(s, c) => format!("{s}: {}", format!("{c:?}").to_lowercase()),
             Action::Source(s) => format!("Source {s} full screen"),
+            Action::PreviewSource(s) => format!("Preview source {s} full screen"),
             Action::Captions(x) => t(x, "Captions on", "Captions off", "Captions on/off"),
             Action::Pad(p, c) => match c {
                 PadCmd::Press => format!("Pad {p}"),
@@ -753,7 +759,7 @@ impl Action {
     pub fn switches(&self) -> bool {
         matches!(
             self,
-            Action::Scene(_) | Action::CutTo(_) | Action::Preview(_) | Action::Press(_) | Action::PreviewMode(_) | Action::Take | Action::Cut | Action::Back | Action::Transition(_) | Action::Source(_) | Action::Ftb(_) | Action::Macro(_)
+            Action::Scene(_) | Action::CutTo(_) | Action::Preview(_) | Action::Press(_) | Action::PreviewMode(_) | Action::Take | Action::Cut | Action::Back | Action::Transition(_) | Action::Source(_) | Action::PreviewSource(_) | Action::Ftb(_) | Action::Macro(_)
         )
     }
 }
@@ -997,6 +1003,7 @@ mod tests {
         assert_eq!(Action::parse("transition:wipe"), Ok(Action::Transition(TransitionMode::Wipe)));
         assert_eq!(Action::parse("gain:Mic:-6"), Ok(Action::Gain(Target::Name("Mic".into()), -6.0)));
         assert_eq!(Action::parse("source:2"), Ok(Action::Source(Target::Index(1))));
+        assert_eq!(Action::parse("preview-source:#2"), Ok(Action::PreviewSource(Target::Place(1))));
         assert_eq!(Action::parse("cc:off"), Ok(Action::Captions(Toggle::Off)));
         assert_eq!(Action::parse("pad:2"), Ok(Action::Pad(Target::Index(1), PadCmd::Press)));
         assert_eq!(Action::parse("pad:Applause:stop"), Ok(Action::Pad(Target::Name("Applause".into()), PadCmd::Stop)));

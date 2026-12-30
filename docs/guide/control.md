@@ -182,6 +182,7 @@ destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
 | `gain:Mic:-6` | Set an input's level in dB |
 | `media:Clips:play` | Media player: `play`, `pause`, `toggle`, `restart`, `next`, `previous` |
 | `source:2` | A source full screen, straight on air (to preview with Preview on), like Shift+clicking its tile |
+| `preview-source:2` | A source full screen in preview, whether Preview is on or not |
 | `captions`, `captions:on`, `captions:off` | Captions on screen |
 | `transition:stinger` | Use the stinger (set in Scenes › Switching) |
 | `pad:1`, `pad:Applause`, `pad:1:stop`, `pads:stop` | Sound pads (press: play, or stop if playing; `play`, `stop`, `release`) |

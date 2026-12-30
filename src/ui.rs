@@ -1904,6 +1904,19 @@ impl App {
                 self.show_source(i, false);
                 Ok(format!("{} full screen", names[i]))
             }
+            Action::PreviewSource(t) => {
+                let names: Vec<String> = self.cfg.sources.iter().map(|s| s.name.clone()).collect();
+                let i = t.find(&names).ok_or("there's no such source")?;
+                let scene = self.full_screen_scene(i).map(|k| self.scenes[k].clone()).unwrap_or_else(|| self.source_scene(i));
+                if let Some(e) = &self.engine {
+                    // As from a scene button: only sources that exist.
+                    let mut p = scene.clone();
+                    p.retain_sources(e.sources.len());
+                    e.switcher.set_preview(Some(p));
+                    (self.waker)();
+                }
+                Ok(format!("{} in preview", scene.name))
+            }
             Action::Pad(t, cmd) => {
                 let e = self.engine.as_ref().ok_or("the engine isn't running")?;
                 let names = e.pads.names();
@@ -2374,7 +2387,7 @@ impl App {
                         Some(sc) if sc.preview => 32,
                         _ => 0,
                     },
-                    Action::Source(t) => match t.find(&snames).map(|i| state.tally(i)) {
+                    Action::Source(t) | Action::PreviewSource(t) => match t.find(&snames).map(|i| state.tally(i)) {
                         Some("program") => 127,
                         Some("preview") => 32,
                         _ => 0,
@@ -4532,12 +4545,10 @@ impl App {
     /// A source full screen: its own scene if there is one. To preview in
     /// preview mode (unless cutting).
     fn show_source(&mut self, i: usize, cut: bool) {
-        let idx = self.scenes.iter().position(|s| s.layers.len() == 1 && s.layers[0].source == i && s.layers[0].w >= 0.999 && s.layers[0].h >= 0.999);
-        match idx {
+        match self.full_screen_scene(i) {
             Some(idx) => self.press_scene(idx, cut),
             None => {
-                let source = self.cfg.sources.get(i).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {}", i + 1));
-                let scene = Scene { name: shot_name(&self.scenes, &source), layers: vec![Layer::at(i, 0.0, 0.0, 1.0, 1.0)], ..Default::default() };
+                let scene = self.source_scene(i);
                 if self.preview_mode() && !cut {
                     if let Some(e) = &self.engine {
                         e.switcher.set_preview(Some(scene));
@@ -4547,6 +4558,17 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The scene that is just source `i`, full screen, if the show has one.
+    fn full_screen_scene(&self, i: usize) -> Option<usize> {
+        self.scenes.iter().position(|s| s.layers.len() == 1 && s.layers[0].source == i && s.layers[0].w >= 0.999 && s.layers[0].h >= 0.999)
+    }
+
+    /// One made up for it (not kept in the bank).
+    fn source_scene(&self, i: usize) -> Scene {
+        let source = self.cfg.sources.get(i).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {}", i + 1));
+        Scene { name: shot_name(&self.scenes, &source), layers: vec![Layer::at(i, 0.0, 0.0, 1.0, 1.0)], ..Default::default() }
     }
 
     // ---- scene bank -------------------------------------------------------------

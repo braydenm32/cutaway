@@ -601,7 +601,7 @@ function press(ctx) {
     case "guest": {
       const g = (st && st.guests || [])[indexIn(st && st.guests, s.guest)];
       if (!g || !g.source) sdSend({ event: "showAlert", context: ctx });
-      else run(ctx, `${(s.press || "source") === "preview" ? "preview" : "source"}:#${g.source}`);
+      else run(ctx, `${(s.press || "source") === "preview" ? "preview-source" : "source"}:#${g.source}`);
       break;
     }
     case "ftb":
