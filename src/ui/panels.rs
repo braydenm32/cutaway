@@ -597,7 +597,7 @@ impl App {
                 self.talk_held = down;
                 self.act(Action::Talkback(if down { crate::control::Toggle::On } else { crate::control::Toggle::Off }));
             }
-            resp.on_hover_text("Your mic in the presenters' (and guests') ears while held — never in the recording or stream");
+            resp.on_hover_text("Your mic in the presenters' (and guests') ears while held: never in the recording's or the stream's mix (its own WAV file still records it)");
         }
     }
 

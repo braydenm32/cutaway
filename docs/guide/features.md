@@ -560,7 +560,7 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   three-band EQ, compressor and de-esser, with a gain-reduction meter on the
   strip.
 - **Two mixes:** the recording mix and the stream mix. Each input can go to
-  both or just one (e.g. a talkback mic that's recorded but never streamed).
+  both or just one (e.g. music that's streamed but left out of the recording, to add in the edit).
 - **Loudness:** LUFS meters (momentary, short-term and integrated) for both
   mixes (integrated, "I", counts from the start of each recording, or from going
   live for the stream, and shows — until then), a safety limiter, and optional **stream levelling** that slowly
@@ -578,8 +578,12 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   any output channels. They come back by themselves too.
 - **Talkback:** hold **TALK** (or `B`, or a Stream Deck key) and your mic
   goes to the presenters' headphones, and to remote guests if you tick that
-  (it's off to start with). It never goes to the recording or the stream, and
-  the rest is dipped while you talk. Headphones, talkback and
+  (it's off to start with), while the rest is dipped. Use a mic of its own for
+  this: the talkback mic is left out of the recording's and the stream's sound
+  (and what guests hear) all the time, not just while you talk. Cutaway warns
+  you if you pick one that's on in the show, and its strip says **TB**. What
+  you say is still saved if that mic records its own WAV file, or has its own
+  track in the program video. Headphones, talkback and
   more outputs are set in **Sound › Other ▾ › Headphones & talkback**, which
   shows the talkback key as it's set now.
 - **Automatic mic mixing:** for panels and round tables. The mics you tick

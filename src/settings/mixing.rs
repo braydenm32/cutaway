@@ -224,6 +224,7 @@ impl SettingsUi {
             });
             return;
         }
+        let talk_mic = self.draft.mix.talkback_input.trim().to_string();
         let mut edit = None;
         egui::Grid::new("levels").num_columns(5).spacing(TABLE_GAP).show(ui, |ui| {
             for h in ["Input", "Level", "Fader", "On", ""] {
@@ -244,12 +245,21 @@ impl SettingsUi {
                 }
                 gain_slider(ui, &mut a.gain_db);
                 let on = a.in_program;
-                let b = egui::Button::new(RichText::new(if on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if on { Color32::BLACK } else { TEXT_STRONG() }))
-                    .fill(if on { GREEN() } else { OFF() })
+                // (The talkback mic isn't in the mixes, ON or OFF.)
+                let talk = !talk_mic.is_empty() && a.name.trim().eq_ignore_ascii_case(&talk_mic);
+                let lit = on && !talk;
+                let b = egui::Button::new(RichText::new(if on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if talk { TEXT_DIM() } else { TEXT_STRONG() }))
+                    .fill(if lit { GREEN() } else if talk { RAISED() } else { OFF() })
                     .min_size(vec2(48.0, 22.0));
-                if ui.add(b).on_hover_text(if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" }).clicked() {
-                    a.in_program = !on;
-                }
+                let tip = if talk { crate::ui::TALKBACK_MIC } else if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" };
+                ui.horizontal(|ui| {
+                    if ui.add(b).on_hover_text(tip).clicked() {
+                        a.in_program = !on;
+                    }
+                    if talk {
+                        ui.label(RichText::new("TB").strong().size(TEXT_BODY).color(AMBER())).on_hover_text(tip);
+                    }
+                });
                 if ui.button("Set up ›").on_hover_text("Its device, channels, lip sync and voice processing, in Sound › Inputs").clicked() {
                     edit = Some(i);
                 }
@@ -322,6 +332,13 @@ impl SettingsUi {
                     }
                 });
                 ui.end_row();
+                // A mic that's on in the show goes quiet there the moment
+                // it's picked: said here, where it's picked.
+                if let Some(a) = talkback_warning(&m.talkback_input, &self.draft.audio) {
+                    ui.label("");
+                    ui.add(egui::Label::new(RichText::new(a).size(TEXT_BODY).color(AMBER())).wrap());
+                    ui.end_row();
+                }
                 label(ui, "While talking back");
                 ui.add(egui::Slider::new(&mut m.talkback_dim_db, -40.0..=0.0).suffix(" dB").text("dim the rest"));
                 ui.end_row();
@@ -331,8 +348,8 @@ impl SettingsUi {
             });
             // The key as it's set now (numbers audit #22).
             hint(ui, &match info.talkback_key.as_str() {
-                "" => "To talk, hold TALK in the Sound pads panel on the Show screen, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: never the recording or the stream.".to_string(),
-                k => format!("To talk, hold TALK in the Sound pads panel on the Show screen, or hold {k}, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: never the recording or the stream."),
+                "" => "To talk, hold TALK in the Sound pads panel on the Show screen, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: it's never in the recording's or the stream's mix. If this mic records its own WAV (or its own track), what you say is saved there.".to_string(),
+                k => format!("To talk, hold TALK in the Sound pads panel on the Show screen, or hold {k}, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: it's never in the recording's or the stream's mix. If this mic records its own WAV (or its own track), what you say is saved there."),
             });
         });
 
@@ -425,5 +442,31 @@ impl SettingsUi {
                 hint(ui, "Outputs need macOS or Windows.");
             }
         });
+    }
+}
+
+/// The warning for picking `name` as the talkback mic, when it's an input
+/// that's on in the show.
+fn talkback_warning(name: &str, inputs: &[AudioConfig]) -> Option<String> {
+    let name = name.trim();
+    let a = inputs.iter().find(|a| !name.is_empty() && a.name.trim().eq_ignore_ascii_case(name))?;
+    (a.in_program && (a.to_recording || a.to_stream)).then(|| format!("⚠ {} is now left out of the recording, the stream and what guests hear, all the time, even though it's ON: it's only heard while you hold TALK. If you present with this mic, pick a separate one for talkback.", a.name.trim()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Picking a mic that's on in the show for talkback warns that it leaves
+    /// the show; one that's off, or none, doesn't.
+    #[test]
+    fn picking_a_show_mic_for_talkback_warns() {
+        let mic = |name: &str, on| AudioConfig { name: name.into(), in_program: on, ..Default::default() };
+        let mics = [mic("Host mic", true), mic("Desk mic", false)];
+        let w = talkback_warning(" host MIC ", &mics).unwrap();
+        assert!(w.contains("Host mic is now left out of the recording, the stream"), "{w}");
+        assert_eq!(talkback_warning("Desk mic", &mics), None);
+        assert_eq!(talkback_warning("", &mics), None);
+        assert_eq!(talkback_warning("Gone", &mics), None);
     }
 }

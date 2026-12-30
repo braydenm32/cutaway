@@ -3379,6 +3379,7 @@ mod tests {
         cfg.scenes = (1..=3).map(|i| crate::scene::Scene { name: format!("Scene {i}: {NAME}"), layers: vec![crate::scene::Layer::at(0, 0.0, 0.0, 1.0, 1.0), crate::scene::Layer::at(1, 0.6, 0.6, 0.3, 0.3)], ..Default::default() }).collect();
         cfg.mix.automix = true;
         cfg.mix.ducking = true;
+        cfg.mix.talkback_input = cfg.audio[0].name.clone();
         cfg.mix.outputs = vec![crate::config::AudioOutput { name: format!("Headphones: {NAME}"), ..Default::default() }];
         cfg.auto_switch.rules = (1..=3).map(|i| crate::config::AutoRule { input: format!("{i}: {NAME}"), channel: 0, scene: format!("Scene {i}: {NAME}") }).collect();
         cfg.graphics = vec![crate::config::Graphic::title(NAME, NAME, NAME), crate::config::Graphic::ticker(&format!("Ticker: {NAME}"), NAME, NAME)];

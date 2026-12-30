@@ -37,6 +37,16 @@ fn item(level: Level, what: impl Into<String>, detail: impl Into<String>) -> Che
     CheckItem { level, what: what.into(), detail: detail.into() }
 }
 
+/// The talkback mic's line: it isn't in the show, whatever its ON says.
+/// `others`: another mic is on.
+fn talkback_item(what: String, others: bool) -> CheckItem {
+    if others {
+        item(Level::Ok, what, "your talkback mic: left out of the recording and stream, heard only while you hold TALK")
+    } else {
+        item(Level::Warn, what, "your talkback mic, so it's left out of the recording and stream, and no other mic is on: nobody's voice will be recorded (pick a separate mic in Sound › Other › Headphones & talkback)")
+    }
+}
+
 impl Engine {
     /// Checks that run instantly on this computer.
     pub fn local_checks(&self) -> Vec<CheckItem> {
@@ -73,10 +83,17 @@ impl Engine {
         }
         // Sound, at the level its meter shows.
         let levels = self.input_levels();
+        let talk_mic = self.mix.talkback_input();
+        // (Whether anyone else could be heard.)
+        let others = self.audio.iter().enumerate().any(|(i, a)| Some(i) != talk_mic && a.shared.is_on() && !a.input.cfg.is_pads() && !a.input.cfg.device.trim().starts_with("app:"));
         for (i, a) in self.audio.iter().enumerate() {
             let what = format!("Audio: {}", a.name);
             if self.input_offline(i) {
                 out.push(item(Level::Fail, what, "no signal from the device"));
+                continue;
+            }
+            if talk_mic == Some(i) {
+                out.push(talkback_item(what, others));
                 continue;
             }
             let peak = levels.get(i).copied().flatten().unwrap_or(-120.0);
@@ -350,6 +367,18 @@ mod tests {
     /// the software encoder on a busy show is amber (review G3, G10).
     /// A big show gets a "may be too much" line; a usual one doesn't
     /// (review G9).
+    /// The talkback mic isn't reported as on: it's said to be the talkback
+    /// mic, with a warning when it's the only mic there is.
+    #[test]
+    fn the_talkback_mic_is_called_that() {
+        let ok = talkback_item("Audio: Desk".into(), true);
+        assert_eq!(ok.level, Level::Ok);
+        assert!(ok.detail.starts_with("your talkback mic: left out of the recording and stream"));
+        let only = talkback_item("Audio: Desk".into(), false);
+        assert_eq!(only.level, Level::Warn);
+        assert!(only.detail.contains("no other mic is on"));
+    }
+
     #[test]
     fn show_size_line() {
         let file = |w: u32, h: u32| encode::VideoSettings { codec: crate::media::VideoCodec::H264, width: w, height: h, fps: 30, bitrate_kbps: 0, purpose: encode::Purpose::Record, backend: "auto".into() };

@@ -97,7 +97,9 @@
   asked), or route the player to a virtual cable. ▶ beside a button plays
   it now (■ stops it), and **Volume** sets Syrinscape's own volume.
 - **Talkback:** **Sound › Other ▾ › Headphones & talkback → Talkback:** choose your
-  mic. Add the presenters' headphones under **More outputs** (tick
+  mic: one you use only for talkback, as it's left out of the recording, the
+  stream and what guests hear (its strip says **TB**). Its own WAV file, if it
+  records one, still has everything said on it. Add the presenters' headphones under **More outputs** (tick
   **Talkback**). Hold **TALK** or `B` to speak to them. Remote guests don't
   hear it until you tick **remote guests too** (beside **Guests hear it**),
   best done before they join: a guest who's already on has to reload their page.

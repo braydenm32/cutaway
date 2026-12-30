@@ -5726,6 +5726,7 @@ impl App {
         let offline: Vec<bool> = (0..engine.audio.len()).map(|i| engine.input_offline(i)).collect();
         let strips: Vec<(String, String, bool, f32)> = engine.audio.iter().map(|a| (a.name.clone(), a.description(), a.shared.is_on(), a.shared.reduction_db())).collect();
         let automix: Vec<Option<f32>> = engine.audio.iter().map(|a| a.shared.automix_db()).collect();
+        let talk_mic = engine.mix.talkback_input();
         let monitoring = !self.cfg.mix.monitor_device.is_empty();
         let ducking = engine.mix.ducking_db();
         let recording = engine.is_recording();
@@ -5798,10 +5799,18 @@ impl App {
                         });
                         if let Some(ac) = self.cfg.audio.get_mut(i) {
                             ui.add(egui::Label::new(RichText::new(format!("{:+.1} dB", ac.gain_db)).size(TEXT_BODY).color(TEXT_DIM())).truncate());
-                            let btn = egui::Button::new(RichText::new(if *on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if *on { Color32::BLACK } else { TEXT_STRONG() }))
-                                .fill(if *on { GREEN() } else { OFF() })
+                            // The talkback mic isn't in the mixes, ON or OFF:
+                            // its button doesn't look as if it were.
+                            let talk = talk_mic == Some(i);
+                            let lit = *on && !talk;
+                            let btn = egui::Button::new(RichText::new(if *on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if talk { TEXT_DIM() } else { TEXT_STRONG() }))
+                                .fill(if lit { GREEN() } else if talk { RAISED() } else { OFF() })
                                 .min_size(vec2(strip_w.min(56.0), 24.0));
-                            if *on && (recording || live) {
+                            if talk {
+                                if ui.add(btn).on_hover_text(TALKBACK_MIC).clicked() {
+                                    on_changes.push((i, !*on));
+                                }
+                            } else if *on && (recording || live) {
                                 // While recording or live, turning a mic off takes a
                                 // one-second hold (as on the phone and the Stream
                                 // Deck); turning one on stays a click.
@@ -5825,6 +5834,9 @@ impl App {
                                     } else {
                                         set_up_phones = true;
                                     }
+                                }
+                                if talk {
+                                    ui.label(RichText::new("TB").strong().size(TEXT_BODY).color(AMBER())).on_hover_text(TALKBACK_MIC);
                                 }
                                 let mut tags = String::new();
                                 if ac.processing.enabled {
@@ -7320,6 +7332,9 @@ impl eframe::App for App {
         }
     }
 }
+
+/// What the talkback mic's strip says about it.
+pub(crate) const TALKBACK_MIC: &str = "TB: your talkback mic. It's left out of the recording, the stream and what guests hear, whether it says ON or OFF: only outputs with Talkback ticked hear it, while you hold TALK. If you present with this mic, pick another in Sound › Other › Headphones & talkback";
 
 struct Toast {
     text: String,
