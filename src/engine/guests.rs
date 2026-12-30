@@ -84,6 +84,11 @@ const STATE_STEP: Duration = Duration::from_millis(100);
 /// How long the place of someone whose connection dropped is kept (their
 /// name, notes and time on), while their page tries to get back.
 const KEEP_PLACE: Duration = Duration::from_secs(120);
+/// How many pages a link remembers disconnecting.
+const HUNG_UP_KEPT: usize = 8;
+/// How long someone's name stays up once their camera's on, for its first
+/// picture to come.
+const NAME_STAYS: Duration = Duration::from_secs(3);
 
 /// What the window shows about a guest.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -391,9 +396,9 @@ struct Inner {
     talkback: bool,
     slots: HashMap<String, Slot>,
     conns: HashMap<String, Conn>,
-    /// The page last disconnected from the desk, by link id: it doesn't get
-    /// back by itself.
-    hung_up: HashMap<String, String>,
+    /// The pages disconnected from the desk, by link id (the last few): they
+    /// don't get back by themselves.
+    hung_up: HashMap<String, Vec<String>>,
     engine: Option<EngineLink>,
     server: Option<Server>,
     server_problem: Option<String>,
@@ -571,7 +576,7 @@ impl Inner {
     fn refuses(&self, id: &str, page: &str) -> Option<Refused> {
         match self.conns.get(id) {
             Some(c) => (c.page != page).then_some(Refused::Taken),
-            None => self.hung_up.get(id).is_some_and(|p| p == page).then_some(Refused::HungUp),
+            None => self.hung_up.get(id).is_some_and(|p| p.iter().any(|p| p == page)).then_some(Refused::HungUp),
         }
     }
 
@@ -1054,7 +1059,12 @@ impl GuestHub {
     pub fn kick(&self, id: &str) {
         let mut inner = self.inner.lock_ok();
         if let Some(page) = inner.conns.get(id).map(|c| c.page.clone()).filter(|p| !p.is_empty()) {
-            inner.hung_up.insert(id.to_string(), page);
+            let pages = inner.hung_up.entry(id.to_string()).or_default();
+            pages.retain(|p| *p != page);
+            pages.push(page);
+            if pages.len() > HUNG_UP_KEPT {
+                pages.remove(0);
+            }
         }
         drop(inner);
         self.hang_up(id);
@@ -1335,7 +1345,10 @@ impl GuestHub {
             new.lost = c.lost.or_else(|| Some(Instant::now()));
             new.told = c.told;
         }
-        inner.hung_up.remove(&id);
+        // (Only this page's own: another one disconnected stays off.)
+        if let Some(pages) = inner.hung_up.get_mut(&id) {
+            pages.retain(|p| *p != new.page);
+        }
         inner.conns.insert(id, new);
         drop(inner);
         if let Some(c) = old {
@@ -2868,6 +2881,19 @@ mod tests {
             assert_eq!(number(id), None);
             assert!(ask_to_join(port, id, &offer, "first", false).is_ok());
             assert!(ask_to_join(port, id, &offer, "first", true).is_ok());
+            // Someone else on the link since doesn't let one that was
+            // disconnected back in by itself.
+            h.kick(id);
+            let other = ask_to_join(port, id, &offer, "other", false).unwrap();
+            post(port, &format!("/g/{id}/leave?page=other&conn={other}"), b"");
+            assert_eq!(number(id), None);
+            assert_eq!(ask_to_join(port, id, &offer, "first", true), Err("hungup".into()));
+            // (The last few are remembered, not every one there ever was.)
+            for n in 0..2 * HUNG_UP_KEPT {
+                ask_to_join(port, id, &offer, &format!("n{n}"), false).unwrap();
+                h.kick(id);
+            }
+            assert_eq!(h.inner.lock_ok().hung_up[id].len(), HUNG_UP_KEPT);
         }
         // An old page ends its own screen share, not the one they've started
         // on another device since.
