@@ -89,7 +89,8 @@
   it. Changes that would add, remove or restart a source or a sound input, or
   the program's size or frame rate, wait in an amber line at the bottom
   ("Waiting: restarts Couch · adds Couch left") with **Apply (restarts
-  cameras)** (or **Apply (restarts inputs)**) and **Undo these**, and an
+  cameras)** (or **Apply (restarts inputs)**, or just **Apply** when nothing
+  that's running has to restart) and **Undo these**, and an
   amber dot on the area in the rail; going back to the Show screen asks before dropping
   them. A change saved on a page puts on only what you changed there, so a
   fader, ON/OFF, transition or anything else changed on the Show screen meanwhile

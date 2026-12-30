@@ -343,7 +343,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Program, "Drop shadow") => "A soft shadow under those frames, so they lift off the background.",
 
         // ---- Graphics
-        (Graphics, "Name") => "What the graphic's button says. The first nine on All graphics also have Alt+1 to Alt+9 (⌥1 to ⌥9 on a Mac), in that order.",
+        (Graphics, "Name") => "What the graphic's button says. The first ten on All graphics also have a key, in that order: Alt+1 to Alt+9, then Alt+0 for the tenth (⌥1 to ⌥9, then ⌥0, on a Mac).",
         (Graphics, "Text") => "The ticker's items, one per line; they scroll past in turn, again and again. Change them live from the ticker's button (✎).",
         (Graphics, "Label") => "A few words in front, like \"Coming up\" on a ticker or \"Starting in\" on a countdown. Optional.",
         (Graphics, "Speed") => "How fast the ticker scrolls, in picture widths a minute.",

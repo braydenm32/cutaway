@@ -24,6 +24,12 @@ enum SourceKind {
     Guest,
 }
 
+/// The picture a test source shows. With none chosen the engine picks one by
+/// the source's place in the list (start_video in engine/sources.rs).
+fn pattern_shown(device: &str, place: usize) -> &str {
+    device.strip_prefix("test:").unwrap_or(TEST_PATTERN_NAMES[place % TEST_PATTERN_NAMES.len()])
+}
+
 impl SourceKind {
     /// The Type menu, in groups. The SRT and RTMP kinds share one entry
     /// ("Network feed") and are picked under it.
@@ -901,7 +907,7 @@ impl SettingsUi {
                 }
                 SourceKind::Test => {
                     label(ui, "Pattern");
-                    let current = src.device.strip_prefix("test:").unwrap_or("smpte").to_string();
+                    let current = pattern_shown(&src.device, self.sel_source).to_string();
                     egui::ComboBox::from_id_salt("pattern").selected_text(crate::media::testsrc::pattern_label(&current)).show_ui(ui, |ui| {
                         for p in TEST_PATTERN_NAMES {
                             if ui.selectable_label(current == *p, crate::media::testsrc::pattern_label(p)).clicked() {
@@ -1864,6 +1870,17 @@ mod tests {
             let k = SourceKind::of(device);
             assert_eq!((can_have_ptz(k), can_drop(k)), (ptz, drop), "{device}");
         }
+    }
+
+    /// The Pattern box names the picture that's really showing, also when
+    /// none was chosen and the source's place in the list picks it.
+    #[test]
+    fn the_pattern_box_names_the_picture_showing() {
+        use super::pattern_shown;
+        assert_eq!(pattern_shown("test", 0), "smpte");
+        assert_eq!(pattern_shown("test", 1), "ball", "the second test picture is the bouncing ball");
+        assert_eq!(pattern_shown("test", super::TEST_PATTERN_NAMES.len()), "smpte", "round again");
+        assert_eq!(pattern_shown("test:snow", 1), "snow", "a chosen one stays");
     }
 
     /// A duplicate gets its own name, and its own QR link or port where

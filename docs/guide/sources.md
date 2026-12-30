@@ -4,7 +4,7 @@
 
 ## Network sources
 
-In **Sources › Network & phone feeds** (or All sources), add a **Network feed**
+In **Sources › Other ▾ › Network & phone feeds** (or All sources), add a **Network feed**
 (then pick SRT or RTMP under **Feed**) or **NDI** and the settings show the
 address to send to. To
 hear a network source (or the media player), add an audio input whose device

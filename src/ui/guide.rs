@@ -332,7 +332,7 @@ impl App {
                 } else if recorded {
                     ("Recorded. Find it on the Recording saved card, or in Record & stream › Recordings, and watch it back before the real show.".to_string(), Some("Recordings…"))
                 } else {
-                    (format!("Press Record a test (or Record{record_key}), talk for ten seconds while switching cameras, then hold REC to stop."), Some("Record a test"))
+                    (format!("Press Record a test, or Record{record_key} at the top right. Talk for ten seconds while switching cameras, then hold REC to stop."), Some("Record a test"))
                 };
                 if step(ui, rec_state, "Record a test", rec_text, rec_button, None) {
                     if recorded {

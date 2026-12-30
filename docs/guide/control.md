@@ -87,7 +87,7 @@ strip says **Cutaway isn't updating**.
 Coming back to the page (unlocking the phone, switching back to the browser)
 fetches the show and reconnects straight away.
 
-<img src="docs/remote.png" alt="The phone remote" width="300">
+<img src="../remote.png" alt="The phone remote" width="300">
 
 - **Tally lights:** `http://<address>:8790/?tally=2` turns a phone into a
   full-screen tally light for source 2 (red on air, green in preview).
@@ -119,7 +119,7 @@ fetches the show and reconnects straight away.
 
 Double-click `streamdeck/Cutaway.streamDeckPlugin` (or press **Install the
 Stream Deck plugin…** in More › Remote control › Stream Deck, which also lists
-all 30 of the plugin's keys and what each does; the Mac app carries it
+all 29 of the plugin's keys and what each does; the Mac app carries it
 inside). Drag Cutaway actions onto keys, and in any key's settings enter the
 address (`127.0.0.1:8790` on the same computer) and the PIN. Needs Stream
 Deck 6.5 or later, on macOS or Windows. As with the phone, keep Cutaway open behind other

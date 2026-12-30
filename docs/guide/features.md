@@ -46,8 +46,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
 - **Remote guests by link.** Send a guest a link; they open it in their
   browser (computer, tablet or phone), allow the camera and mic, and join —
   no app, no account. Each guest spot is a source and an audio input. They
-  hear the show without their own voice (mix-minus, plus talkback) and can
-  watch the program. A guest can share their screen too (the whole screen,
+  hear the show without their own voice (mix-minus). They can hear your
+  talkback and watch the program too, once you turn each of those on.
+  A guest can share their screen too (the whole screen,
   one window or a browser tab), arriving as a source of its own while their
   camera stays on. Their page shows a red **ON AIR** light while they're in
   the program, and you can write them a note that pops up on it ("On in 2
@@ -118,7 +119,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   **Which one?** on the box below brings it back.
 - **Split a camera into close-ups:** **Sources › Close-ups & PTZ** walks you
   through it: pick the camera and **＋ 2 close-ups** or **＋ 3 close-ups**, drag
-  each box onto a person, then **Apply (restarts cameras)** on the bar at the
+  each box onto a person, then **Apply** on the bar at the
   bottom. (**⋯** on a camera's tile, right-click
   it, or **Split into close-ups…** under the list in Sources › All sources do the same.) Each
   person gets a close-up you aim of their own ("Cam 1 left", "Cam 1
@@ -144,15 +145,16 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   one not in use yet), **Screen, window or app**, **Phone camera**, a single
   **Close-up you aim** or **Close-up that follows people**, **Network feed
   (SRT or RTMP)**, **NDI**, **Media player** and **Test picture** (and
-  **Remote guest ›**, which takes you to Sources › Guests, where guests are
+  **Remote guest ›**, which takes you to Sources › Other ▾ › Guests, where guests are
   added with their sound). The other tabs' add buttons add just their own
   kind, and have **Duplicate** and **Remove** too; **↑** and **↓** are on
   All sources, where the order of the number keys shows.
 - **See it as you change it:** in **Sources** each source shows its picture
   above its settings (the multiview's own, so nothing is opened twice). Crop,
   mirror and colour show as you change them; a source you've only just added,
-  or changed in a way that restarts it, shows once you press **Apply
-  (restarts cameras)** on the bar at the bottom.
+  or changed in a way that restarts it, shows once you press **Apply**
+  on the bar at the bottom (**Apply (restarts cameras)** when a source that's
+  already running has to restart).
 - **The Sources area** has tabs: **All sources** (every source, with **If it drops
   while on air** first), **Close-ups & PTZ** (close-ups you aim, close-ups that
   follow people and PTZ cameras), **People & names**, and under **Other ▾**
@@ -344,7 +346,7 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   close-ups from is left out, because its close-ups take its place. Screen
   captures go in the screen's place. Pictures are cropped to fill their
   frames, with a 20-pixel gap between them and gently rounded corners (a new
-  show starts at 16 px: **Scenes › Program picture › Rounded corners**).
+  show starts at 16 px: **Scenes › Other ▾ › Program picture › Rounded corners**).
   Change any frame in Edit layout.
   A scene made from a layout remembers it: **Reset scene to layout** (in
   Show › Edit layout, or under the scene in Scenes › Scenes) puts its frames
@@ -509,10 +511,12 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   or any tablet's browser, mirrored for a glass if needed, rolled and paused
   from Cutaway, the Stream Deck, the remote or a keyboard on the tablet.
 - **Tally:** red for on air, green for preview, in the multiview, on the
-  phone remote and on MIDI pads. Red means on air and nothing else: the
-  REC button is a dark pill with a pulsing red dot, LIVE is pink, and TAKE
-  (blue) and FTB (amber while the program is black) aren't red, so in a
-  dim room you can tell recording, on air and live apart at a glance.
+  phone remote and on MIDI pads. On the Show screen, red means on air or
+  recording: the REC button is grey until you record, then solid red with a
+  pulsing dot and the time. LIVE is pink, and TAKE (blue) and Fade to black
+  (amber while the program is black) aren't red, so you can tell them apart
+  at a glance in a dim room. On the phone and the Stream Deck, the record
+  button is dark with a pulsing red dot instead.
 
 ### Audio
 
@@ -540,8 +544,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   an input not applied yet says "Apply (below) to hear it". Its level, ON,
   where it's heard, ducking, auto-mix, recording and voice processing save
   as you change them; a new input, a new device, channels, name or delay
-  (which restart the input) wait for **Apply (restarts inputs)** on the bar
-  at the bottom. The rows most inputs never need (**Channels to capture**,
+  (which restart the input) wait for **Apply** on the bar at the bottom
+  (**Apply (restarts inputs)** when one that's already running restarts). The rows most inputs never need (**Channels to capture**,
   **Program left / right**, **Duck under voices**, **Auto-mix**, **One file
   per channel**) are under an **Advanced** fold, which opens by itself for
   an input that has one of them changed; **Delay** stays in view.
@@ -570,8 +574,9 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   on a phone hybrid or video call a mix with their own voice left out, on
   any output channels.
 - **Talkback:** hold **TALK** (or `B`, or a Stream Deck key) and your mic
-  goes to the presenters' headphones and the guests — never the recording or
-  stream — with the rest dipped while you talk. Headphones, talkback and
+  goes to the presenters' headphones, and to remote guests if you tick that
+  (it's off to start with). It never goes to the recording or the stream, and
+  the rest is dipped while you talk. Headphones, talkback and
   more outputs are set in **Sound › Other ▾ › Headphones & talkback**, which
   shows the talkback key as it's set now.
 - **Automatic mic mixing:** for panels and round tables. The mics you tick
@@ -611,7 +616,7 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   and Cutaway can go live by itself at the start time. See
   [Scheduling a stream](running-a-show.md#scheduling-a-stream).
 - **One YouTube and Google sign-in:** uploads, scheduled streams and YouTube
-  chat are all set up in one card, at the top of **Record & stream ›
+  chat are all set up in one card, at the top of **Record & stream › Other ▾ ›
   Upload**; the pages that use it say whether it's ready and link there. See
   [YouTube and Google sign-in](after-the-show.md#youtube-and-google-sign-in).
 - **Vertical streams:** send the 9:16 version to YouTube Shorts, TikTok or
@@ -623,7 +628,7 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   picture of your displays (or leave it on Automatic: any screen but
   Cutaway's). It never fills the screen Cutaway is on by itself, and Esc
   always gets you out: once to leave full screen, twice to close it.
-  **Record & stream › Screens & virtual camera** says what it's showing, with **Full screen**
+  **Record & stream › Other ▾ › Screens & virtual camera** says what it's showing, with **Full screen**
   and **Close** buttons (and **Show the program there** while it's off).
 - **Live captions:** speech recognised on the Mac (nothing leaves it),
   shown on the stream (and optionally burned into the recording), from the

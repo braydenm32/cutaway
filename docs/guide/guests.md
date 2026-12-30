@@ -4,7 +4,7 @@
 
 ## Remote guests
 
-1. **Sources › Guests:** tick **let guests join by link** and press
+1. **Sources › Other ▾ › Guests:** tick **let guests join by link** and press
    **＋ Guest spot** for each guest. A spot is a video source and an audio
    input of the same name, so it can go in scenes, be recorded and be mixed
    like any camera and mic. Press **Apply** on the bar at the bottom.
@@ -21,8 +21,18 @@
    they join (in many places you need their agreement to record them). Their spot
    turns green with their name, and a message in Cutaway says so ("Maya
    joined as Guest 1"); another says when they leave, and if their spot was
-   on air at the time, it's a warning on the status light too. They hear the show without their own voice,
-   your talkback, and see the program.
+   on air at the time, it's a warning on the status light too. They hear the show
+   without their own voice.
+
+   Two things are off until you turn them on:
+   - **Hearing your talkback:** in **Sound › Other ▾ › Headphones & talkback**,
+     under **Talkback**, choose **Your mic** and tick **remote guests too**
+     (beside **Guests hear it**).
+   - **Seeing the program:** in **Sources › Other ▾ › Guests**, tick
+     **the program** (beside **Guests see**).
+
+   Set these before they join. A guest who's already on gets the change when
+   they reload their page.
 4. **During the show:** take their spot like any camera; their level is on
    their audio strip; hold **✕** for a second to disconnect them (a quick
    click only says so, so a slip beside **Copy link** can't drop their call).

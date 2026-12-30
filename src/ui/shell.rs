@@ -1693,7 +1693,7 @@ mod tests {
     }
 
     /// Every link in the manual, the front page and DEVELOPING.md goes to a
-    /// file that's there, and to a heading that's in it.
+    /// file that's there, and to a heading that's in it. So does every picture.
     #[test]
     fn manual_links_work() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1728,11 +1728,42 @@ mod tests {
                     bad.push(format!("{name}: {link} (no such heading)"));
                 }
             }
+            for piece in text.split("<img ").skip(1) {
+                let Some(src) = piece.split_once("src=\"").and_then(|(_, r)| r.split('"').next()) else { continue };
+                if !src.contains("://") && !page.parent().unwrap().join(src).exists() {
+                    bad.push(format!("{}: {src} (no such picture)", page.strip_prefix(root).unwrap().display()));
+                }
+            }
         }
         assert!(bad.is_empty(), "links in the manual that go nowhere:\n{}", bad.join("\n"));
         // Help and About open this version's manual.
         assert_eq!(crate::net::update::manual_url("first-hour.md"), format!("https://github.com/braydenm32/cutaway/blob/v{}/docs/guide/first-hour.md", env!("CARGO_PKG_VERSION")));
         assert!(crate::net::update::manual_url("").ends_with("/docs/guide/README.md"));
+    }
+
+    /// The manual and the front page say "Other ▾" on the way to a tab that's
+    /// under it, so nobody looks for it in the row. (Messages in the app
+    /// don't have to: most are links there.)
+    #[test]
+    fn the_manual_says_when_a_tab_is_under_other() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut pages: Vec<std::path::PathBuf> = std::fs::read_dir(root.join("docs/guide")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md")).collect();
+        pages.push(root.join("README.md"));
+        assert!(pages.len() > 10);
+        let mut bad = Vec::new();
+        for page in &pages {
+            // One long line: an address can run over the end of one.
+            let text = std::fs::read_to_string(page).unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+            for area in AREAS {
+                for tab in area.tabs.iter().filter(|t| t.more) {
+                    let short = format!("{} › {}", area.label, tab.label);
+                    if text.contains(&short) {
+                        bad.push(format!("{}: {short}", page.strip_prefix(root).unwrap().display()));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "these are under Other ▾:\n{}", bad.join("\n"));
     }
 
     /// Every "Area › Tab" that text names is a real tab of that area.

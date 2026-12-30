@@ -63,14 +63,14 @@
 - **Viewer comments:** **More › Show tools › Viewer comments:** your Twitch channel
   (no sign-in needed) and/or a YouTube live video, which needs a YouTube API
   key (free; it goes in the [YouTube and Google sign-in](after-the-show.md#youtube-and-google-sign-in)
-  card on **Record & stream › Upload**, and this page says whether it's there).
+  card on **Record & stream › Other ▾ › Upload**, and this page says whether it's there).
   Comments appear in the Show screen's **Comments** panel; click one to put
   it on screen (styled in those settings), or **Show next**. The Comments panel
   appears on **Show** once you've set a Twitch channel or a YouTube stream
   here. The page itself is always there, so you can set it up before going live.
 - **Teleprompter:** **More › Show tools › Teleprompter:** type or paste the script, or
   use the rundown's segment notes (it then jumps to each segment as the
-  rundown moves on). Show it on the second screen (**Record & stream › Screens &
+  rundown moves on). Show it on the second screen (**Record & stream › Other ▾ › Screens &
   virtual camera › The teleprompter**), or open `http://<address>:8790/prompter` on
   a tablet, which needs the remote control on. Mirror it for a glass
   prompter. Roll, pause, speed and jumps work from the Teleprompter panel,
@@ -95,8 +95,9 @@
   it now (■ stops it), and **Volume** sets Syrinscape's own volume.
 - **Talkback:** **Sound › Other ▾ › Headphones & talkback → Talkback:** choose your
   mic. Add the presenters' headphones under **More outputs** (tick
-  **Talkback**). Hold **TALK** or `B` to speak to them; guests hear it too
-  unless you untick it.
+  **Talkback**). Hold **TALK** or `B` to speak to them. Remote guests don't
+  hear it until you tick **remote guests too** (beside **Guests hear it**),
+  best done before they join: a guest who's already on has to reload their page.
 - **Callers:** **More outputs → ＋ Caller's own mix** (a mix-minus, so they don't hear
   themselves): pick the output channels that go to the phone hybrid or call app, and tick
   the caller's input under **Leave out**.
@@ -144,7 +145,7 @@ Cutaway records from audio *inputs*, so route the DAW's output to one:
 
 ## The vertical version
 
-**Record & stream › Vertical version** makes a 9:16 version of the show (1080×1920
+**Record & stream › Other ▾ › Vertical version** makes a 9:16 version of the show (1080×1920
 or 720×1280) alongside the program, from the same sources. It appears as a
 tall monitor beside the program; click it to change its settings.
 
