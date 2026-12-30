@@ -383,8 +383,8 @@ function check(ok, what) {
     await until("back up again", async () => !(await state()).black, 8000);
     // "End of show" as a Multi Action, pressed twice: the second press starts nothing.
     const multi = (kind, wanted) => {
-      appear(`m-${kind}`, kind, {});
-      for (const event of ["keyDown", "keyUp"]) key(event, `m-${kind}`, kind, { isInMultiAction: true, ...(wanted === undefined ? {} : { userDesiredState: wanted }) });
+      appear(`m-${kind}`, `${kind}.v2`, {});
+      for (const event of ["keyDown", "keyUp"]) key(event, `m-${kind}`, `${kind}.v2`, { isInMultiAction: true, ...(wanted === undefined ? {} : { userDesiredState: wanted }) });
     };
     await until("the last take to be saved", async () => !(await state()).saving, 300000);
     multi("record", 0);
@@ -407,6 +407,32 @@ function check(ok, what) {
     check(!(await state()).recording, "a Multi Action step that isn't told which way does nothing, and says so");
     multi("ftb", 0);
     await until("back up from a Multi Action", async () => !(await state()).black, 8000);
+    // Steps from before there was a choice (0.9.14) do what they did, whatever
+    // the Stream Deck app says was chosen, until they're given one.
+    const oldStep = (kind, settings) => {
+      appear(`o-${kind}`, kind, settings);
+      for (const event of ["keyDown", "keyUp"]) key(event, `o-${kind}`, kind, { settings, isInMultiAction: true, userDesiredState: 0 });
+    };
+    await until("the last take to be saved", async () => !(await state()).saving, 300000);
+    oldStep("record", { holdToStop: false });
+    await until("an old Record step to start recording", async () => (await state()).recording, 8000);
+    oldStep("record", {});
+    await sleep(1500);
+    check((await state()).recording, "an old Record step that asks for a hold leaves a recording going, as it did");
+    oldStep("record", { holdToStop: false });
+    await until("an old Record step to stop recording", async () => !(await state()).recording, 8000);
+    check(true, "an old Record step without the hold starts and stops, as it did");
+    oldStep("ftb", {});
+    await sleep(1500);
+    check(!(await state()).black, "an old Fade to Black step doesn't go to black, as it didn't");
+    for (const press of ["", " again"]) {
+      oldStep("ftb", { multi: "1" });
+      await until("black from an old step", async () => (await state()).black, 8000);
+      await sleep(1000);
+      check((await state()).black, `given a choice, it goes to black${press}`);
+    }
+    oldStep("ftb", {});
+    await until("back up from an old step", async () => !(await state()).black, 8000);
     const sz = await state();
     if ((sz.macros || []).length) {
       appear("k-macro", "macro", { macro: "1" });

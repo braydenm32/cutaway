@@ -178,8 +178,13 @@ key, make a Multi Action with these three steps:
 
 Pressed again, the show is still over. In a Multi Action, a pad, a media player, a timer, the
 teleprompter, a comment or a replay only ever starts; to stop one, use a
-step whose button says so (**Pause**, **Stop**, **Hide**) or a **Command** key
-such as `pads:stop`. If you have Multi Actions from before, open each one and check what its steps are set to.
+step whose button says so (a timer's **Pause** or **Stop**, a comment's **Hide**) or a **Command** key
+such as `pads:stop`, `media:Clips:pause` or `prompter:pause`.
+
+Multi Actions you made with an older plugin (0.9.14 or before) work exactly as
+they did, so a step there can still switch over at each press, or do nothing
+where the key asks for a hold. To set one, click the step and choose what it
+does from **This step** in its settings.
 
 ### OSC
 
@@ -253,7 +258,7 @@ says under or beside the box what it does, or what's wrong with it.
 | `macro:2`, `macro:Open the show` | Run a macro |
 | `wait:2.5` | In macros and cues: wait 2.5 seconds before the next command |
 | `ptz:Cam 2:preset:1`, `ptz:2:home`, `ptz:2:left:0.5`, `ptz:2:in`, `ptz:2:stop`, `ptz:2:store:3` | PTZ cameras: presets, home, moves (`left`, `right`, `up`, `down`, `in`, `out`, with a speed) until `stop`. From your own keys, MIDI pads and OSC buttons the camera moves while you hold, and stops when you let go |
-| `prompter`, `prompter:faster`, `prompter:slower`, `prompter:back`, `prompter:forward`, `prompter:top` | The teleprompter |
+| `prompter`, `prompter:play`, `prompter:pause`, `prompter:faster`, `prompter:slower`, `prompter:back`, `prompter:forward`, `prompter:top` | The teleprompter |
 | `comment:next`, `comment:hide`, `comment`, `comment:<n>` | Viewer comments on screen (`<n>` is a comment's number from `/api/state`) |
 | `precheck:start`, `precheck:cancel` | Answer the pre-show check open on the computer: start (anyway) or cancel |
 | `vcam`, `vcam:on`, `vcam:off` | The virtual camera (the program as a camera in Zoom, Teams, Meet…). Where the computer has none, or it isn't installed yet, the command says so and nothing changes |

@@ -216,8 +216,15 @@ process.on("uncaughtException", (e) => log(`unexpected: ${e && e.stack}`));
 /** context → { kind, settings, controller, image, feedback, hold, hint, fetching, fetched, png } */
 const keys = new Map();
 
+/** The keys that turn something on and off, or start and stop it, are in the
+ *  manifest twice. Those from before a Multi Action step had a choice keep
+ *  their name, hidden from the Stream Deck app's list; the ones in the list
+ *  now end in this. Nothing else tells an old step from a new one: the
+ *  Stream Deck app says "the first state" for both. */
+const NEW = ".v2";
+
 function kindOf(actionUUID) {
-  return actionUUID && actionUUID.startsWith(PREFIX) ? actionUUID.slice(PREFIX.length) : "";
+  return actionUUID && actionUUID.startsWith(PREFIX) ? actionUUID.slice(PREFIX.length).replace(/\.v2$/, "") : "";
 }
 
 function onStreamDeck(m) {
@@ -228,7 +235,7 @@ function onStreamDeck(m) {
       break;
     case "willAppear": {
       const p = m.payload || {};
-      keys.set(ctx, { kind: kindOf(m.action), action: m.action, settings: p.settings || {}, controller: p.controller || "Keypad" });
+      keys.set(ctx, { kind: kindOf(m.action), action: m.action, settings: p.settings || {}, controller: p.controller || "Keypad", multi: !!p.isInMultiAction });
       const k = keys.get(ctx);
       if (k.controller === "Encoder") sdSend({ event: "setFeedbackLayout", context: ctx, payload: { layout: "$B1" } });
       render(ctx, true);
@@ -535,10 +542,8 @@ function micPress(k, st) {
 /** What each on/off key does as a step of a Multi Action: the Stream Deck
  *  app offers the manifest's two states by name, and says which was chosen
  *  (`userDesiredState`, 0 or 1). A step always sends that, never "the other
- *  way", so pressing "End of show" again can't start the show again.
- *
- *  The first is what a step starts at, and what one from an older plugin,
- *  which had nothing to choose, will mean: so it's what those did. */
+ *  way", so pressing "End of show" again can't start the show again. The
+ *  first is what a new step starts at. */
 const STEPS = {
   record: () => ["record:on", "record:off"],
   live: () => ["live:on", "live:off"],
@@ -590,7 +595,11 @@ function press(ctx, m) {
   const st = cutaway.state;
   const s = k.settings;
   const p = (m && m.payload) || {};
-  if (p.isInMultiAction && step(ctx, k, p.userDesiredState)) return;
+  // In a Multi Action the Stream Deck app says which way a new step goes. One
+  // from an older plugin does what it always did, the same as a key of its
+  // own, until it's given a choice in its settings (`multi`).
+  const isNew = k.action.endsWith(NEW);
+  if (p.isInMultiAction && (isNew || s.multi) && step(ctx, k, isNew ? p.userDesiredState : Number(s.multi))) return;
   if (holdNeeded(k, st)) {
     // Long press: guards against ending a recording or stream by accident.
     k.hold = { at: Date.now(), timer: setTimeout(() => finishHold(ctx), HOLD_MS) };
@@ -1145,7 +1154,7 @@ function draw(k) {
       if (button === "toggle") {
         return { image: svg(label(pr.playing ? "ROLLING" : "PAUSED", 70, 24, pr.playing ? "#111111" : C.text) + label(`${Math.round(pr.words_per_minute)} wpm`, 100, 16, pr.playing ? "#111111" : C.dim, 400), { bg: pr.playing ? C.green : C.bg }) };
       }
-      const words = { pause: "PAUSE", faster: "FASTER", slower: "SLOWER", top: "⏮ TOP", back: "◀ BACK", forward: "AHEAD ▶" };
+      const words = { faster: "FASTER", slower: "SLOWER", top: "⏮ TOP", back: "◀ BACK", forward: "AHEAD ▶" };
       return { image: svg(label(words[button] || button, 70, 22) + label(`${Math.round(pr.words_per_minute)} wpm`, 100, 15, C.dim, 400)) };
     }
     case "comment": {
@@ -1278,6 +1287,7 @@ function sendLists(ctx, action) {
     context: ctx,
     payload: {
       kind: "lists",
+      multi: !!(key && key.multi),
       connected: cutaway.connected,
       status: cutaway.connected ? `Connected to Cutaway ${(st && st.version) || ""} at ${host}:${port}` : `Not connected: ${cutaway.problem}`,
       global: cutaway.global,

@@ -34,7 +34,7 @@ fn tally_link(url: &str, n: usize, pin: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{remote_link, tally_link};
+    use super::{remote_link, stream_deck_actions, tally_link};
 
     #[test]
     fn the_qr_link_carries_the_pin() {
@@ -49,6 +49,13 @@ mod tests {
         assert_eq!(tally_link("http://10.0.0.5:8080", 2, " a&b+c#d% "), "http://10.0.0.5:8080/?tally=2&pin=a%26b%2Bc%23d%25");
         assert_eq!(tally_link("http://10.0.0.5:8080", 2, ""), "http://10.0.0.5:8080/?tally=2");
     }
+
+    #[test]
+    fn each_stream_deck_key_is_listed_once() {
+        let names: Vec<String> = stream_deck_actions().into_iter().map(|a| a.0).collect();
+        assert_eq!(names.len(), 29, "the manual says how many: docs/guide/control.md");
+        assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), names.len(), "{names:?}");
+    }
 }
 
 /// The Stream Deck plugin's actions, as its manifest names and explains
@@ -56,7 +63,8 @@ mod tests {
 fn stream_deck_actions() -> Vec<(String, String)> {
     let manifest: serde_json::Value = serde_json::from_str(include_str!("../../streamdeck/app.cutaway.streamdeck.sdPlugin/manifest.json")).unwrap_or_default();
     let actions = manifest["Actions"].as_array().cloned().unwrap_or_default();
-    actions.iter().map(|a| (a["Name"].as_str().unwrap_or_default().to_string(), a["Tooltip"].as_str().unwrap_or_default().to_string())).collect()
+    // (Not the ones kept only for keys and steps set up with an older plugin.)
+    actions.iter().filter(|a| a["VisibleInActionsList"] != false).map(|a| (a["Name"].as_str().unwrap_or_default().to_string(), a["Tooltip"].as_str().unwrap_or_default().to_string())).collect()
 }
 
 /// A part of More › Remote control: folded under its heading when the whole page
