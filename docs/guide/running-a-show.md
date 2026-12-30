@@ -105,7 +105,7 @@ TALK, Undo, the graphics) always show the key as it's set now.
      ("YouTube didn't accept the stream key. Copy a fresh key from YouTube
      Studio…"), with a button to the streaming settings. Once it has been live,
      the key is known to be right, so it keeps trying.
-   - If the stream's video encoder stops, every destination it feeds turns
+   - If the computer stops making the stream's picture, every destination it feeds turns
      red with the reason, instead of sitting on "Connecting…" or "Live" with
      no picture. A destination that connects but gets no picture for 20
      seconds says so too.

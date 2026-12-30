@@ -82,7 +82,7 @@
   (or ⌘K again) closes it, and what you typed is still there next time.
 - **Changes save as you go** on every page: what you change applies
   straight away and is saved, a box when you press Enter or click elsewhere,
-  a port or the interface size when you let go of it. There's no OK, Apply or
+  a port or the interface size when you let go of it. There's no OK or
   Cancel. **↶ Undo** and **↷ Redo** at the bottom of the page (or ⌘Z when
   you're not typing in a box) take it back one step at a time, and **Undo
   changes on this page** puts the whole page back as it was when you opened
@@ -99,15 +99,15 @@
 - **More** (the last area on the rail) holds the rest, in four tabs:
   **Remote control** (Phone remote, Stream Deck, OSC and MIDI, Shortcuts), **Show
   tools** (Rundown, Macros, Teleprompter, Viewer comments), **Shows** (switch
-  show, save as a show, reset) and
+  show, save as a show, export, import, reset) and
   **App** (Help & first-show guide, General, Diagnostics, Updates & about). Viewer comments is always there, so you can set them up before
   streaming. The rundown segment and macro you had picked are picked again
   when you come back.
 - **Starting up:** the window opens straight away; while the cameras come up,
   the monitors show a clapperboard with a line from the studio floor.
 - **Check your hardware:** **More › App › Diagnostics → Check formats**
-  (or `cutaway --probe-encoders`) shows the encoders (including whether
-  ProRes is available), NDI and the GPU Cutaway will use; **List devices
+  (or `cutaway --probe-encoders`) shows the kinds of video and sound file this computer can make (and
+  whether ProRes is one), NDI and the graphics card Cutaway will use; **List devices
   again** there (or `cutaway --list-devices`) lists the cameras, capture
   cards and audio inputs it can see, with **Copy**. Where the settings file
   is: **Diagnostics → Settings file → Show**.
@@ -117,7 +117,7 @@
 ## If something goes wrong
 
 - **The log:** everything Cutaway reports, including the full details of any
-  internal error, goes to `~/Library/Logs/Cutaway/Cutaway.log`. Find it under
+  crash, goes to `~/Library/Logs/Cutaway/Cutaway.log`. Find it under
   **More › App › Diagnostics → Show**, or in Console.app under Log Reports.
 - **The status light** at the top right says **All good**, or **2 to check**
   in amber: problems now (a source with no signal or below its frame rate, a
@@ -128,7 +128,7 @@
   **Checks** has the two things to run before a show, each one click away:
   **Check cameras…** (each camera's colour, brightness, focus and flicker, so
   they match; it opens on **Sources › All sources**) and **Pre-show check**
-  (every source, the sound, the drive, the encoder and the stream servers;
+  (every source, the sound, the drive, the recording and the stream servers;
   it runs straight away). The tick under it, **Run it by itself before
   recording or going live**, is off unless you turn it on. Search (⌘K) finds
   both by name.
@@ -154,7 +154,7 @@
   ("measuring…" for the first second after the cameras start, rather than a
   false 0), each file being recorded (frames written, repeated, dropped,
   queued: Repeated and Dropped turn amber for trouble in the last minute, not
-  for one bad moment hours ago), each input's re-syncs and the drives.
+  for one bad moment hours ago), how often each input had to be put back in time (re-syncs) and the drives.
 - **A device that misbehaves** doesn't stop the app. It's marked offline (the
   same meaning everywhere: the Show screen, the phone remote, OSC and the pre-show
   check), the reason is in the Log, and it's reopened when it comes back.

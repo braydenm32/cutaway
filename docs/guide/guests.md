@@ -20,9 +20,7 @@
    name and may be recorded, streamed or published, so they know before
    they join (in many places you need their agreement to record them). Their spot
    turns green with their name, and a message in Cutaway says so ("Maya
-   joined as Guest 1"); another says when they leave, and if their spot was
-   on air at the time, it's a warning on the status light too. They hear the show
-   without their own voice.
+   joined as Guest 1"). They hear the show without their own voice.
 
    Two things are off until you turn them on:
    - **Hearing your talkback:** in **Sound › Other ▾ › Headphones & talkback**,
@@ -43,11 +41,17 @@
    Their page then says the show has ended their call, and they come back
    only if they press **Join again**.
 
-- **If a guest's connection drops,** their page says **Reconnecting…** and
+- **When a guest leaves:** they press **Leave** on their page. Their spot goes
+  back to waiting in the guests panel, and the Log notes it, with no message on
+  the Show screen. If they were on air, it counts as a source that dropped: a
+  message and a red chip on the program say so.
+- **If a guest's connection drops,** a message says so ("Getting Maya back:
+  their connection dropped"), as a warning on the status light too if they're
+  on air. Their page says **Reconnecting…** and
   gets back by itself, with the same name, camera and mic, in the same spot,
   so your scenes and keys still point at them. The guests panel says
   "reconnecting…" beside their name, and their spot shows it too until
-  they're back. After two minutes without them the spot goes back to waiting,
+  they're back, and then a message says that too. After two minutes without them the spot goes back to waiting,
   but their page keeps trying. A screen they were sharing comes back too. If
   they reload the page instead, they press **Join** again.
 - **One device at a time:** each link is for one guest on one device. If they
