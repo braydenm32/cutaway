@@ -4390,10 +4390,12 @@ impl App {
                 painter.image(tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             let wait = waiting::TileWait::of(slot, *offline, detail.is_some());
+            let mut wait_reason = None;
             if wait != waiting::TileWait::Fine {
                 // A camera that isn't allowed says so on its tile, not just NO SIGNAL.
                 let why = if wait == waiting::TileWait::NoSignal { why_offline.get(name.as_str()).cloned() } else { None };
-                waiting::draw_tile_wait(&painter, pic, wait, detail.as_deref().or(why.as_deref()), ctx.input(|i| i.time) as f32);
+                wait_reason = waiting::wait_reason(wait, detail.as_deref().or(why.as_deref()));
+                waiting::draw_tile_wait(&painter, pic, wait, wait_reason.as_deref(), ctx.input(|i| i.time) as f32);
                 if wait != waiting::TileWait::NoSignal {
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
@@ -4469,9 +4471,13 @@ impl App {
                 job.append(name, 0.0, egui::TextFormat::simple(body.clone(), bar_text));
                 job.append(&format!("  ·  {person}"), 0.0, egui::TextFormat::simple(body, if on_air { Color32::from_white_alpha(220) } else if in_preview { DIM_ON_PREVIEW() } else { TEXT_DIM() }));
             }
-            job.wrap = egui::text::TextWrapping::truncate_at_width((right - bar.left() - 12.0).max(10.0));
-            let galley = ui.fonts_mut(|f| f.layout_job(job));
-            painter.galley(pos2(bar.left() + 8.0, bar.center().y - galley.size().y / 2.0), galley, bar_text);
+            // (No room beside a player's buttons on a small tile: its tip says it.)
+            let room = right - bar.left() - 12.0;
+            if room >= 14.0 {
+                job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                painter.galley(pos2(bar.left() + 8.0, bar.center().y - galley.size().y / 2.0), galley, bar_text);
+            }
             // A close-up that follows people: who it's following ("AUTO"
             // is the scene bank's auto switching, so not that word here).
             if let Some(f) = &framers[i] {
@@ -4539,6 +4545,13 @@ impl App {
                 base.to_string()
             };
             let tip = if self.edit_mode { format!("{tip}\nDrag it onto a frame to show it there.") } else { tip };
+            // Its whole name first (the bar may have cut it), and the whole
+            // of why there's no picture.
+            let who = if person.is_empty() { name.clone() } else { format!("{name}  ·  {person}") };
+            let tip = match &wait_reason {
+                Some(why) => format!("{who}\n{why}\n{tip}"),
+                None => format!("{who}\n{tip}"),
+            };
             resp.on_hover_text(tip);
         }
         if menu_hit || put_on_air.is_some() {
