@@ -497,7 +497,7 @@ impl App {
                         painter.rect_filled(Rect::from_min_size(rect.min, vec2(w, rect.height())), 6.0, base);
                     }
                     painter.rect_stroke(rect, 6.0, Stroke::new(if p.playing { 2.0 } else { 1.0 }, base), StrokeKind::Inside);
-                    let name: String = p.name.chars().take(14).collect();
+                    let name = crate::settings::shorten(ui, &p.name, FontId::proportional(TEXT_BODY), rect.width() - 14.0);
                     let text_color = if p.problem.is_some() { AMBER() } else { TEXT_STRONG() };
                     painter.text(rect.left_top() + vec2(7.0, 6.0), Align2::LEFT_TOP, name, FontId::proportional(TEXT_BODY), text_color);
                     let corner = if p.playing {
