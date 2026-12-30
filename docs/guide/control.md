@@ -50,9 +50,8 @@ one isn't up. Along the bottom, above the tabs: **Names**, **◆ Marker** and
 **✂ Clip**. **◆ ▾** beside the marker lists your quick marker names (set them
 once in More › Remote control › Phone remote → **Quick marker names**; Good, Retake
 and Cut here to start with): one tap adds a marker with that name, so you
-don't type mid-show. On a short screen (a phone on its side) the bars and
-the picture get smaller; a long status list or pre-show check scrolls inside
-its box. With the phone or tablet on its side, the picture, **TAKE** and
+don't type mid-show. On a short screen the bars and the picture get
+smaller, and a long status list or pre-show check scrolls inside its box. With the phone or tablet on its side, the picture, **TAKE** and
 **CUT** stay on the left while the scenes scroll on the right, so TAKE is
 always on screen.
 
@@ -127,10 +126,19 @@ fetches the show and reconnects straight away.
 
 ### Stream Deck
 
-Double-click `streamdeck/Cutaway.streamDeckPlugin` (or press **Install the
-Stream Deck plugin…** in More › Remote control › Stream Deck, which also lists
-all 29 of the plugin's keys and what each does; the Mac app carries it
-inside). Drag Cutaway actions onto keys, and in any key's settings enter the
+Press **Install the Stream Deck plugin…** in **More › Remote control › Stream
+Deck**, which also lists all 29 of the plugin's keys and what each does. The
+plugin comes with Cutaway: inside the app on a Mac, and in the `streamdeck`
+folder beside Cutaway.exe on Windows. It's also a download of its own,
+`Cutaway.streamDeckPlugin`, on the
+[Releases page](https://github.com/braydenm32/cutaway/releases/latest):
+double-click it.
+
+**After an update that changes the plugin, install it again** the same way.
+It doesn't update with Cutaway, so until then your keys work as they did
+before. The keys you've set up stay where they are.
+
+Drag Cutaway actions onto keys, and in any key's settings enter the
 address (`127.0.0.1:8790` on the same computer) and the PIN. Needs Stream
 Deck 6.5 or later, on macOS or Windows. As with the phone, keep Cutaway open behind other
 windows rather than minimised for the quickest response. See [streamdeck/README.md](../../streamdeck/README.md).
@@ -192,8 +200,8 @@ button of a pair can light by itself.
 ### Every command
 
 These work everywhere commands do: your own keys, MIDI pads, macros, cues, a
-Stream Deck **Command** key, web addresses and OSC. When you type one in
-Settings, Cutaway says below the box what it does, or what's wrong with it.
+Stream Deck **Command** key, web addresses and OSC. Where you type one, Cutaway
+says under or beside the box what it does, or what's wrong with it.
 
 | Command | Does |
 |---|---|
@@ -210,6 +218,7 @@ Settings, Cutaway says below the box what it does, or what's wrong with it.
 | `marker`, `marker:Guest arrives` | Add a marker (optionally named) |
 | `auto`, `auto:on`, `auto:off` | Automatic switching |
 | `graphic:1`, `graphic:Logo:off` | Show / hide a graphic |
+| `rotation:Sponsors`, `rotation:Sponsors:on`, `rotation:Sponsors:off` | Rotating graphics: start or stop a group (toggle / on / off) |
 | `mute:Mic`, `unmute:Mic`, `audio:Mic` | An input on / off / toggle |
 | `gain:Mic:-6` | Set an input's level in dB |
 | `media:Clips:play` | Media player: `play`, `pause`, `toggle`, `restart`, `next`, `previous` |
