@@ -272,6 +272,24 @@ impl Drop for CameraRunning {
     }
 }
 
+/// Note in the log the mode the camera is really running in: macOS may not
+/// have kept the one it was given, and scaling the picture would hide it.
+fn log_mode(info: &DeviceInfo, device: &AVCaptureDevice, w: u32, h: u32, fps: u32) {
+    let read = crate::util::guard("Reading the capture mode", || {
+        let fd = unsafe { device.activeFormat().formatDescription() };
+        let dims = unsafe { CMVideoFormatDescriptionGetDimensions(&fd) };
+        let pixels = unsafe { fd.media_sub_type() }.to_be_bytes().map(|b| if b.is_ascii_graphic() { b as char } else { '?' });
+        let d = unsafe { device.activeVideoMinFrameDuration() };
+        let (value, timescale) = (d.value, d.timescale);
+        let rate = if value > 0 && timescale > 0 { format!("{:.2} fps", timescale as f64 / value as f64) } else { "an unknown frame rate".into() };
+        Ok(format!("{}x{} at {rate}, pixel format {}", dims.width, dims.height, pixels.iter().collect::<String>()))
+    });
+    match read {
+        Ok(mode) => crate::logging::note(&format!("{}: running at {mode} (asked for {w}x{h} at {fps} fps)", info.name)),
+        Err(e) => crate::logging::note(&format!("{}: {e:#}", info.name)),
+    }
+}
+
 pub fn open_camera(info: &DeviceInfo, w: u32, h: u32, fps: u32, sink: FrameSink) -> Result<Box<dyn Running>> {
     check_access()?;
     let id = NSString::from_str(&info.id);
@@ -343,5 +361,6 @@ pub fn open_camera(info: &DeviceInfo, w: u32, h: u32, fps: u32, sink: FrameSink)
     if !unsafe { session.isRunning() } {
         bail!("{} didn't start (in use by another app?)", info.name);
     }
+    log_mode(info, &device, w, h, fps);
     Ok(Box::new(CameraRunning { session, output, _delegate: delegate, _queue: queue }))
 }
