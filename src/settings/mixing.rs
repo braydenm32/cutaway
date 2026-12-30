@@ -102,7 +102,7 @@ pub(super) fn processing_editor(ui: &mut egui::Ui, p: &mut VoiceProcessing) {
             ui.end_row();
             label(ui, "Compressor");
             ui.vertical(|ui| {
-                ui.checkbox(&mut p.compressor, "even out loud and quiet speech");
+                ui.tick_box(&mut p.compressor, "even out loud and quiet speech");
                 ui.add_enabled_ui(p.compressor, |ui| {
                     ui.add(egui::Slider::new(&mut p.comp_threshold_db, -40.0..=0.0).suffix(" dB").text("threshold"));
                     ui.add(egui::Slider::new(&mut p.comp_ratio, 1.0..=10.0).suffix(":1").text("ratio"));
@@ -137,13 +137,13 @@ impl SettingsUi {
         egui::Grid::new("master").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Limiter");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut m.limiter, "stop the mixes clipping, at");
+                ui.tick_box(&mut m.limiter, "stop the mixes clipping, at");
                 ui.add_enabled(m.limiter, egui::DragValue::new(&mut m.limiter_ceiling_db).range(-12.0..=0.0).speed(0.1).suffix(" dB")).on_hover_text("The ceiling in dBFS (decibels full scale): 0 is the loudest digital audio can go");
             });
             ui.end_row();
             label(ui, "Stream loudness");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut m.stream_levelling, "keep the stream steady at");
+                ui.tick_box(&mut m.stream_levelling, "keep the stream steady at");
                 ui.add_enabled(m.stream_levelling, egui::DragValue::new(&mut m.stream_target_lufs).range(-30.0..=-8.0).speed(0.1).suffix(" LUFS"));
             });
             ui.end_row();
@@ -157,7 +157,7 @@ impl SettingsUi {
             hint(ui, "For panels and round tables: whoever is talking is up and the other mics go down, so their room noise, echo and breathing don't pile up. Two people talking at once share it. Nothing is cut off: a quiet mic is only ever turned down, never off.");
             egui::Grid::new("automix").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Automatic mixing");
-                ui.checkbox(&mut self.draft.mix.automix, "share the level between the mics below");
+                ui.tick_box(&mut self.draft.mix.automix, "share the level between the mics below");
                 ui.end_row();
                 label(ui, "Mics");
                 tick_names(ui, |ui, room| {
@@ -183,7 +183,7 @@ impl SettingsUi {
             let ducking = self.draft.mix.ducking;
             egui::Grid::new("ducking").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Ducking");
-                ui.checkbox(&mut self.draft.mix.ducking, "turn music, pads and ambience down while people talk");
+                ui.tick_box(&mut self.draft.mix.ducking, "turn music, pads and ambience down while people talk");
                 ui.end_row();
                 if ducking {
                     let m = &mut self.draft.mix;
@@ -249,8 +249,8 @@ impl SettingsUi {
                 let talk = !talk_mic.is_empty() && a.name.trim().eq_ignore_ascii_case(&talk_mic);
                 let lit = on && !talk;
                 let b = egui::Button::new(RichText::new(if on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if talk { TEXT_DIM() } else { TEXT_STRONG() }))
-                    .fill(if lit { GREEN() } else if talk { RAISED() } else { OFF() })
-                    .min_size(vec2(48.0, 22.0));
+                    .fill(if lit { GREEN_BRIGHT() } else if talk { RAISED() } else { OFF() })
+                    .min_size(vec2(48.0, BUTTON_SMALL));
                 let tip = if talk { crate::ui::TALKBACK_MIC } else if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" };
                 ui.horizontal(|ui| {
                     if ui.add(b).on_hover_text(tip).clicked() {
@@ -348,7 +348,7 @@ impl SettingsUi {
                 ui.add(egui::Slider::new(&mut m.talkback_dim_db, -40.0..=0.0).suffix(" dB").text("dim the rest"));
                 ui.end_row();
                 label(ui, "Guests hear it");
-                ui.checkbox(&mut m.talkback_to_guests, "remote guests too");
+                ui.tick_box(&mut m.talkback_to_guests, "remote guests too");
                 ui.end_row();
             });
             // The key as it's set now (numbers audit #22).
@@ -369,7 +369,7 @@ impl SettingsUi {
             let mut remove = None;
             for i in 0..n_out {
                 let o = &mut self.draft.mix.outputs[i];
-                egui::Frame::new().fill(RAISED()).corner_radius(4.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
                     on_card(ui);
                     egui::Grid::new(("out", i)).num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                         label(ui, "Name");
@@ -429,7 +429,7 @@ impl SettingsUi {
                         });
                         ui.end_row();
                         label(ui, "Talkback");
-                        ui.checkbox(&mut o.talkback, "heard here");
+                        ui.tick_box(&mut o.talkback, "heard here");
                         ui.end_row();
                     });
                 });

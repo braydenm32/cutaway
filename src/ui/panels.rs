@@ -43,6 +43,7 @@ pub(super) fn left_text(elapsed: f64, planned: f64) -> (String, bool) {
     }
 }
 
+/// (The show's own colour, not the look's.)
 fn color_of(s: &str, fallback: u32) -> Color32 {
     let c = parse_color(s).unwrap_or(fallback);
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
@@ -66,7 +67,7 @@ impl App {
         let lit = ui.rect_contains_pointer(rect) || dragging;
         let p = ui.painter();
         if lit {
-            p.rect_filled(rect, 4.0, RAISED());
+            p.rect_filled(rect, CORNER_SMALL, RAISED());
         }
         // Two rows of three dots, the usual "drag me" sign (faint mid-show,
         // when they don't move anything).
@@ -145,7 +146,7 @@ impl App {
         let segs = self.cfg.rundown.segments.clone();
         let st = self.rundown.status(&segs);
         let mut cmd = None;
-        egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+        egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
             ui.set_width(ui.available_width());
             match st.index {
                 Some(i) => {
@@ -187,7 +188,7 @@ impl App {
                         });
                     });
                     if let Some(notes) = Some(st.notes.trim().to_string()).filter(|n| !n.is_empty()) {
-                        ui.add(egui::Label::new(RichText::new(notes).color(legacy(Color32::from_gray(200), TEXT_STRONG())).size(TEXT_BODY)).wrap());
+                        ui.add(egui::Label::new(RichText::new(notes).color(TEXT_LABEL()).size(TEXT_BODY)).wrap());
                     }
                     ui.ctx().request_repaint_after(Duration::from_millis(250));
                 }
@@ -206,7 +207,7 @@ impl App {
                 }
                 let next_text = if running { "Next ▶" } else { "Start ▶" };
                 let can_next = !running || st.next.is_some();
-                if ui.add_enabled(can_next, egui::Button::new(RichText::new(next_text).strong()).fill(if can_next { ACCENT() } else { RAISED() }).min_size(vec2(84.0, 0.0))).on_hover_text(format!("Next segment{}", self.key_hint(crate::control::shortcuts::Builtin::NextSegment))).clicked() {
+                if ui.add_enabled(can_next, egui::Button::new(RichText::new(next_text).strong().color(if can_next { Color32::WHITE } else { TEXT_STRONG() })).fill(if can_next { ACCENT_FILL() } else { RAISED() }).min_size(vec2(84.0, 0.0))).on_hover_text(format!("Next segment{}", self.key_hint(crate::control::shortcuts::Builtin::NextSegment))).clicked() {
                     cmd = Some(RundownCmd::Next);
                 }
                 if ui.add_enabled(running, egui::Button::new("■")).on_hover_text("Stop the rundown").clicked() {
@@ -437,7 +438,7 @@ impl App {
                     }
                 }
                 if people.len() > 1 {
-                    let all = ui.checkbox(&mut note.all, "All guests").on_hover_text("Send it to every guest who's on");
+                    let all = ui.tick_box(&mut note.all, "All guests").on_hover_text("Send it to every guest who's on");
                     // (Back to typing, so Enter still sends.)
                     note.fresh |= all.changed();
                 }
@@ -492,12 +493,12 @@ impl App {
                     let painter = ui.painter_at(rect);
                     let base = color_of(&p.color, 0x3b6fd8);
                     let dim = base.gamma_multiply(0.35);
-                    painter.rect_filled(rect, 6.0, if p.playing { dim } else { RAISED() });
+                    painter.rect_filled(rect, CORNER, if p.playing { dim } else { RAISED() });
                     if p.playing {
                         let w = rect.width() * p.progress.clamp(0.0, 1.0);
-                        painter.rect_filled(Rect::from_min_size(rect.min, vec2(w, rect.height())), 6.0, base);
+                        painter.rect_filled(Rect::from_min_size(rect.min, vec2(w, rect.height())), CORNER, base);
                     }
-                    painter.rect_stroke(rect, 6.0, Stroke::new(if p.playing { 2.0 } else { 1.0 }, base), StrokeKind::Inside);
+                    painter.rect_stroke(rect, CORNER, Stroke::new(if p.playing { 2.0 } else { 1.0 }, base), StrokeKind::Inside);
                     let name = crate::settings::shorten(ui, &p.name, FontId::proportional(TEXT_BODY), rect.width() - 14.0);
                     let text_color = if p.problem.is_some() { AMBER() } else { TEXT_STRONG() };
                     painter.text(rect.left_top() + vec2(7.0, 6.0), Align2::LEFT_TOP, name, FontId::proportional(TEXT_BODY), text_color);
@@ -565,7 +566,7 @@ impl App {
                     let text = RichText::new(&b.name).size(TEXT_BODY).color(if playing { Color32::BLACK } else if matches!(b.kind, SyrinKind::StopAll) { Color32::WHITE } else { TEXT_STRONG() });
                     let fill = match (b.kind, playing) {
                         (SyrinKind::StopAll, _) => ERROR_DIM(),
-                        (_, true) => Color32::from_rgb(150, 110, 220),
+                        (_, true) => SOUND_ON(),
                         _ => RAISED(),
                     };
                     let what = match b.kind {
@@ -574,7 +575,7 @@ impl App {
                         SyrinKind::Element => "sound (press again to stop)",
                         SyrinKind::StopAll => "stops everything",
                     };
-                    if ui.add(egui::Button::new(text).fill(fill).min_size(vec2(0.0, 28.0))).on_hover_text(format!("{} — {what}", b.name)).clicked() {
+                    if ui.add(egui::Button::new(text).fill(fill).min_size(vec2(0.0, BUTTON))).on_hover_text(format!("{} — {what}", b.name)).clicked() {
                         pressed = Some(i);
                     }
                 }
@@ -664,13 +665,13 @@ impl App {
         };
         let mut left = vec![(now.format(crate::engine::timers::time_format(twelve, true)).to_string(), big.clone(), Color32::WHITE)];
         if let Some(r) = recording {
-            left.push((format!("● REC {}", super::fmt_clock(r)), small.clone(), REC_DOT()));
+            left.push((format!("● REC {}", super::fmt_clock(r)), small.clone(), DARK.rec_dot));
         }
         boxed(area.left_top() + vec2(pad, pad), Align2::LEFT_TOP, left);
         if let Some((name, elapsed, planned)) = segment {
             let (t, over) = left_text(elapsed, planned);
             // Left of the full-screen button's corner.
-            boxed(area.right_top() + vec2(-76.0, pad), Align2::RIGHT_TOP, vec![(name, small, Color32::from_gray(220)), (t, big, if over { ERROR() } else { Color32::WHITE })]);
+            boxed(area.right_top() + vec2(-76.0, pad), Align2::RIGHT_TOP, vec![(name, small, DARK.text_label), (t, big, if over { DARK.error } else { Color32::WHITE })]);
         }
     }
 }

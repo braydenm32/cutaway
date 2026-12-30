@@ -178,10 +178,10 @@ impl App {
             // A show with no name title yet: make one here (guide #1).
             if !self.has_name_title() {
                 let mut make = false;
-                egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("No name title yet: these names show on screen once there is one.").color(TEXT_DIM()));
-                        let b = egui::Button::new(RichText::new("＋ Make a name title").strong().color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, 28.0));
+                        let b = egui::Button::new(RichText::new("＋ Make a name title").strong().color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, BUTTON));
                         if ui.add(b).on_hover_text("Adds a title that names whoever is on air (Undo takes it away)").clicked() {
                             make = true;
                         }

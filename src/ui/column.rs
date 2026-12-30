@@ -268,7 +268,7 @@ impl App {
                         name.on_hover_text(format!("Not in this show yet: it appears {when}"));
                     }
                     let mut shown = !self.panel_folded(p);
-                    if ui.checkbox(&mut shown, RichText::new("Open").size(TEXT_SMALL)).on_hover_text("Unticked: folded down to its heading").changed() {
+                    if ui.tick_box(&mut shown, RichText::new("Open").size(TEXT_SMALL)).on_hover_text("Unticked: folded down to its heading").changed() {
                         fold = Some((p, !shown));
                     }
                     if ui.add_enabled(k > 0, egui::Button::new("↑").small()).on_hover_text("Move up").clicked() {
@@ -314,12 +314,12 @@ impl App {
     pub(super) fn graphics_empty(&mut self, ui: &mut egui::Ui) {
         let mut make = false;
         let mut more = false;
-        egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+        egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("No titles yet. A name title puts each person's name on screen when they're on air.").size(TEXT_BODY).color(TEXT_DIM()));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let b = egui::Button::new(RichText::new("＋ Make a name title").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, 28.0));
+                let b = egui::Button::new(RichText::new("＋ Make a name title").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, BUTTON));
                 if ui.add(b).on_hover_text("Adds a title that names whoever is on air (Undo takes it away)").clicked() {
                     make = true;
                 }
@@ -397,8 +397,8 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
         let p = ui.painter();
         p.hline(rect.x_range(), rect.top(), Stroke::new(1.0, LINE()));
-        p.text(pos2(rect.left(), rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), legacy(Color32::from_gray(225), TEXT_STRONG()));
-        p.text(pos2(rect.left() + 0.5, rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), legacy(Color32::from_gray(225), TEXT_STRONG()));
+        p.text(pos2(rect.left(), rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), TEXT_SOFT());
+        p.text(pos2(rect.left() + 0.5, rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), TEXT_SOFT());
         rect
     }
 
@@ -460,7 +460,7 @@ fn mics_out_of_sight_are_counted() {
 /// scenes in the bank).
 pub(super) fn count_chip(p: &egui::Painter, r: Rect, text: std::sync::Arc<egui::Galley>, hovered: bool) {
     let color = if hovered { Color32::WHITE } else { TEXT_STRONG() };
-    p.rect_filled(r, r.height() / 2.0, if hovered { TAKE_HOVER() } else { legacy(Color32::from_rgb(58, 64, 78), OFF()) });
+    p.rect_filled(r, r.height() / 2.0, if hovered { TAKE_HOVER() } else { OFF() });
     p.galley_with_override_text_color(r.center() - text.size() / 2.0, text, color);
 }
 

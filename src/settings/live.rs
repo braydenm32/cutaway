@@ -742,7 +742,7 @@ impl SettingsUi {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let blocked = live && self.original.needs_restart(&self.draft);
                     let can = valid.is_ok() && !blocked;
-                    let b = egui::Button::new(RichText::new(apply).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, 28.0));
+                    let b = egui::Button::new(RichText::new(apply).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, BUTTON));
                     let why = if blocked { "Stop recording and streaming to change the program's settings (its size, frame rate or background, or how sharp the monitors are)" } else { "Fix what's marked first" };
                     if ui.add_enabled(can, b).on_hover_text("These changes open, close or restart sources or sound inputs, so they wait for you").on_disabled_hover_text(why).clicked() {
                         action = Some(self.apply(info));

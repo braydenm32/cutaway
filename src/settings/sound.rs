@@ -116,7 +116,7 @@ impl SettingsUi {
         let s = &mut self.draft.syrinscape;
         egui::Grid::new("syrin").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Control Syrinscape");
-            ui.checkbox(&mut s.enabled, "on");
+            ui.tick_box(&mut s.enabled, "on");
             ui.end_row();
             label(ui, "Your Syrinscape key");
             ui.horizontal(|ui| {
@@ -206,8 +206,8 @@ impl SettingsUi {
                     (SyrinKind::Mood, false) => ("▶", "Play this mood now"),
                     (_, false) => ("▶", "Play this sound now"),
                 };
-                let fill = if playing { Color32::from_rgb(150, 110, 220) } else { RAISED() };
-                if ui.add(egui::Button::new(RichText::new(text).color(if playing { Color32::BLACK } else { TEXT_STRONG() })).fill(fill).min_size(vec2(32.0, 22.0))).on_hover_text(tip).clicked() {
+                let fill = if playing { SOUND_ON() } else { RAISED() };
+                if ui.add(egui::Button::new(RichText::new(text).color(if playing { Color32::BLACK } else { TEXT_STRONG() })).fill(fill).min_size(vec2(32.0, BUTTON_SMALL))).on_hover_text(tip).clicked() {
                     run = Some(match (b.kind, playing) {
                         (SyrinKind::StopAll, _) => SyrinCmd::StopAll,
                         (k, true) => SyrinCmd::Stop(k, b.id),

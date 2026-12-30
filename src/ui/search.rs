@@ -465,7 +465,7 @@ impl App {
         let (rect, r) = ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::click());
         let color = if r.hovered() || self.search.open { TEXT_STRONG() } else { TEXT_DIM() };
         if r.hovered() || self.search.open {
-            ui.painter().rect_filled(rect, 4.0, RAISED());
+            ui.painter().rect_filled(rect, CORNER, RAISED());
         }
         // Drawn, not a font glyph, so it's the same on every computer.
         let c = rect.center() - vec2(2.0, 2.0);
@@ -487,7 +487,7 @@ impl App {
         let width = (screen.width() - 32.0).min(600.0);
         let list_h = (screen.height() - super::shell::TOP_BAR - 150.0).clamp(120.0, 420.0);
         let area = egui::Modal::default_area(egui::Id::unique("search")).anchor(Align2::CENTER_TOP, vec2(0.0, super::shell::TOP_BAR + 6.0));
-        let frame = egui::Frame::popup(&ctx.global_style()).fill(PANEL()).inner_margin(egui::Margin::same(12));
+        let frame = egui::Frame::popup(&ctx.global_style()).fill(PANEL()).inner_margin(CARD_FLOATING);
         let mut chosen: Option<Hit> = None;
         let r = egui::Modal::new(egui::Id::unique("search")).area(area).frame(frame).backdrop_color(Color32::from_black_alpha(90)).show(ctx, |ui| {
             ui.set_width(width);

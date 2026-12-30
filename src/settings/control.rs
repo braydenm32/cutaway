@@ -111,7 +111,7 @@ impl SettingsUi {
         control_part(ui, "remote", only, "Phone and tablet remote", &state, true, |ui| {
             egui::Grid::new("remote").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Remote control");
-                ui.checkbox(&mut r.enabled, "devices on this network can run the show (the phone remote and the Stream Deck both use it)");
+                ui.tick_box(&mut r.enabled, "devices on this network can run the show (the phone remote and the Stream Deck both use it)");
                 ui.end_row();
                 label(ui, "Port");
                 ui.add(egui::DragValue::new(&mut r.port).range(1024..=65535));
@@ -242,14 +242,14 @@ impl SettingsUi {
         control_part(ui, "osc", only, "OSC (show-control software)", &state, false, |ui| {
             egui::Grid::new("osc").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "OSC");
-                ui.checkbox(&mut o.enabled, "accept OSC commands");
+                ui.tick_box(&mut o.enabled, "accept OSC commands");
                 ui.end_row();
                 label(ui, "Listen on UDP port");
                 ui.add(egui::DragValue::new(&mut o.port).range(1024..=65535));
                 ui.end_row();
                 label(ui, "From other devices");
                 let mut others = o.from_other_devices();
-                if ui.checkbox(&mut others, "allow other devices on the network").changed() {
+                if ui.tick_box(&mut others, "allow other devices on the network").changed() {
                     o.from_network = Some(others);
                 }
                 ui.end_row();
@@ -299,7 +299,7 @@ impl SettingsUi {
             let m = &mut self.draft.midi;
             egui::Grid::new("midi").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "MIDI control");
-                ui.checkbox(&mut m.enabled, "use MIDI controllers");
+                ui.tick_box(&mut m.enabled, "use MIDI controllers");
                 ui.end_row();
                 label(ui, "Controller");
                 let ports = midi::port_names();
@@ -311,7 +311,7 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "Light up pads");
-                ui.checkbox(&mut m.feedback, "show what's on air on the controller (pads that support it)");
+                ui.tick_box(&mut m.feedback, "show what's on air on the controller (pads that support it)");
                 ui.end_row();
             });
             if !info.midi_connected.is_empty() {
@@ -370,7 +370,7 @@ impl SettingsUi {
         let current = self.draft.ui.profile.clone();
         let list = profiles::list(&dir);
         ui.add_space(4.0);
-        egui::Frame::new().fill(BG()).inner_margin(egui::Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
+        egui::Frame::new().fill(BG()).inner_margin(CARD_TIGHT).corner_radius(CORNER).show(ui, |ui| {
             ui.set_width(ui.available_width().min(560.0));
             if list.is_empty() {
                 hint(ui, "No saved shows yet.");

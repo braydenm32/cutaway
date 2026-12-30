@@ -176,7 +176,7 @@ impl SettingsUi {
                 };
                 let waiting = self.key_capture == Some(KeyCapture::Builtin(b));
                 let text = if waiting { "press a key…".to_string() } else { shown };
-                let rich = if keys.is_empty() && !waiting { RichText::new(text).monospace().color(TEXT_DIM()) } else { RichText::new(text).monospace().strong() };
+                let rich = if keys.is_empty() && !waiting { RichText::new(text).monospace().color(TEXT_DIM()) } else { RichText::new(text).monospace().color(if waiting { ON_SELECTION() } else { TEXT_STRONG() }) };
                 ui.horizontal(|ui| {
                     let r = ui.add(egui::Button::new(rich).selected(waiting).min_size(vec2(110.0, 0.0))).on_hover_text("Click, then press the key (with ⌘/Ctrl, Shift or Alt if you like). Esc to give up.");
                     if r.clicked() {
@@ -211,7 +211,7 @@ impl SettingsUi {
                 } else {
                     KeyCombo::parse(&k.key).map(|c| c.label()).unwrap_or_else(|| if k.key.trim().is_empty() { "choose a key".into() } else { k.key.clone() })
                 };
-                let r = ui.add(egui::Button::new(RichText::new(shown).monospace().strong()).selected(waiting).min_size(vec2(110.0, 0.0))).on_hover_text("Click, then press the key. Esc to give up.");
+                let r = ui.add(egui::Button::new(RichText::new(shown).monospace().color(if waiting { ON_SELECTION() } else { TEXT_STRONG() })).selected(waiting).min_size(vec2(110.0, 0.0))).on_hover_text("Click, then press the key. Esc to give up.");
                 if r.clicked() {
                     capture = Some(if waiting { None } else { Some(KeyCapture::Custom(i)) });
                     r.surrender_focus();

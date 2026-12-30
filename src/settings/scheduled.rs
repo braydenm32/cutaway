@@ -137,12 +137,12 @@ impl SettingsUi {
                 label(ui, "Who can watch");
                 ui.horizontal(|ui| {
                     for p in YoutubePrivacy::ALL {
-                        ui.radio_value(&mut s.privacy, p, p.label());
+                        ui.round_value(&mut s.privacy, p, p.label());
                     }
                 });
                 ui.end_row();
                 label(ui, "At the start time");
-                ui.checkbox(&mut s.go_live, "go live by itself (if Cutaway is open)");
+                ui.tick_box(&mut s.go_live, "go live by itself (if Cutaway is open)");
                 ui.end_row();
             });
 

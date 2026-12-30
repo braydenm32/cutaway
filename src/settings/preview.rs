@@ -149,7 +149,7 @@ impl SettingsUi {
                 };
                 let w = 190.0;
                 let (r, _) = ui.allocate_exact_size(vec2(w, w * out.1 as f32 / out.0 as f32), Sense::hover());
-                ui.painter().rect_filled(r, 2.0, Color32::BLACK);
+                ui.painter().rect_filled(r, CORNER_SMALL, Color32::BLACK);
                 ui.painter().image(pic.tex, r, uv, Color32::WHITE);
                 ui.label(RichText::new(what).size(TEXT_BODY));
                 if let Some(i) = sel {
@@ -196,7 +196,7 @@ fn look_picture(ui: &mut egui::Ui, pic: &Picture, look: &SourceLook) {
             let aspect = (pic.size[0] as f32 * (c[2] - c[0])) / (pic.size[1] as f32 * (c[3] - c[1])).max(1.0);
             let w = 220.0_f32.min(150.0 * aspect);
             let (r, _) = ui.allocate_exact_size(vec2(w, w / aspect.max(0.1)), Sense::hover());
-            ui.painter().rect_filled(r, 2.0, Color32::BLACK);
+            ui.painter().rect_filled(r, CORNER_SMALL, Color32::BLACK);
             ui.painter().image(pic.tex, r, uv, Color32::WHITE);
             ui.label(RichText::new("What it'll look like").size(TEXT_BODY));
             ui.label(RichText::new("Colour changes show on air (Program and Preview) as you make them. The multiview tiles show the camera's own picture.").size(TEXT_BODY).color(TEXT_DIM()));
@@ -210,7 +210,7 @@ pub(super) fn draw_picture(ui: &mut egui::Ui, pic: &Picture, width: f32, sense: 
     let w = width.min(ui.available_width()).max(120.0);
     let aspect = pic.size[1].max(1) as f32 / pic.size[0].max(1) as f32;
     let (r, resp) = ui.allocate_exact_size(vec2(w, w * aspect), sense);
-    ui.painter().rect_filled(r, 2.0, Color32::BLACK);
+    ui.painter().rect_filled(r, CORNER_SMALL, Color32::BLACK);
     ui.painter().image(pic.tex, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     // The pictures change as they arrive.
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(66));
@@ -226,9 +226,9 @@ fn caption(ui: &mut egui::Ui, _r: Rect, text: &str) {
 pub(super) fn placeholder(ui: &mut egui::Ui, text: &str) {
     let w = WIDE.min(ui.available_width());
     let (r, _) = ui.allocate_exact_size(vec2(w, w * 9.0 / 16.0 * 0.5), Sense::hover());
-    ui.painter().rect_filled(r, 4.0, Color32::from_rgb(18, 20, 25));
+    ui.painter().rect_filled(r, CORNER_SMALL, PICTURE_BACK());
     dashed_rect(ui.painter(), r.shrink(1.0), Stroke::new(1.0, LINE()));
-    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(TEXT_BODY), TEXT_DIM());
+    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(TEXT_BODY), DARK.text_dim);
     ui.add_space(8.0);
 }
 

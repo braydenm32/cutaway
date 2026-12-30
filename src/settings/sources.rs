@@ -628,7 +628,7 @@ impl SettingsUi {
         let mut add = None;
         let mut set_up_ptz = false;
         let mut hide = false;
-        egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+        egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
             ui.set_width(ui.available_width().min(760.0));
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Which one do I want?").strong());
@@ -704,7 +704,7 @@ impl SettingsUi {
         let wides = self.closeup_wides();
         let help_hidden = self.original.ui.hide_closeup_help;
         let mut show_help = false;
-        egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+        egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
             on_card(ui);
             ui.set_width(ui.available_width().min(760.0));
             ui.horizontal(|ui| {
@@ -1185,7 +1185,7 @@ impl SettingsUi {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Now").color(TEXT_DIM()));
                         for (text, tip, cmd) in [("⏮", "Previous", M::Previous), ("⏯", "Play or pause", M::Toggle), ("⏭", "Next", M::Next), ("⇤", "From the beginning", M::Restart)] {
-                            if ui.add(egui::Button::new(text).min_size(vec2(36.0, 28.0))).on_hover_text(tip).clicked() {
+                            if ui.add(egui::Button::new(text).min_size(vec2(36.0, BUTTON))).on_hover_text(tip).clicked() {
                                 media_cmd = Some(cmd);
                             }
                         }
@@ -1471,8 +1471,8 @@ fn ptz_editor(ui: &mut egui::Ui, p: &mut crate::config::PtzConfig, is_virtual: b
             ui.end_row();
             label(ui, "Mounted upside down");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut p.invert_pan, "flip left/right");
-                ui.checkbox(&mut p.invert_tilt, "flip up/down");
+                ui.tick_box(&mut p.invert_pan, "flip left/right");
+                ui.tick_box(&mut p.invert_tilt, "flip up/down");
             });
             ui.end_row();
         }
@@ -1546,7 +1546,7 @@ fn media_editor(ui: &mut egui::Ui, m: &mut MediaConfig, uid: u64) {
     subtitle(ui, "Playlist");
     let mut remove = None;
     let mut swap = None;
-    egui::Frame::new().fill(BG()).inner_margin(egui::Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
+    egui::Frame::new().fill(BG()).inner_margin(CARD_TIGHT).corner_radius(CORNER).show(ui, |ui| {
         ui.set_width(ui.available_width().min(520.0));
         if m.files.is_empty() {
             hint(ui, "Empty. Add MP4/MOV videos (H.264, HEVC or ProRes, with AAC sound) or PNG/JPEG images.");
@@ -1598,13 +1598,13 @@ fn media_editor(ui: &mut egui::Ui, m: &mut MediaConfig, uid: u64) {
     ui.add_space(4.0);
     egui::Grid::new("media").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
         label(ui, "Loop");
-        ui.checkbox(&mut m.loop_playlist, "the playlist");
+        ui.tick_box(&mut m.loop_playlist, "the playlist");
         ui.end_row();
         label(ui, "When Cutaway starts");
-        ui.checkbox(&mut m.autoplay, "play");
+        ui.tick_box(&mut m.autoplay, "play");
         ui.end_row();
         label(ui, "When taken");
-        ui.checkbox(&mut m.restart_on_air, "start from the beginning");
+        ui.tick_box(&mut m.restart_on_air, "start from the beginning");
         ui.end_row();
         label(ui, "Show images for");
         ui.add(egui::DragValue::new(&mut m.image_seconds).range(0.5..=600.0).speed(0.1).suffix(" s"));
@@ -1673,7 +1673,7 @@ fn camera_notes_editor(ui: &mut egui::Ui, n: &mut crate::config::CameraNotes, de
     ui.label(RichText::new(format!("Set once on the camera ({done} of {} done)", list.len())).strong().size(TEXT_BODY));
     for item in list {
         let mut on = n.setup_done.iter().any(|d| d == item.key);
-        if ui.checkbox(&mut on, RichText::new(item.text).size(TEXT_BODY)).changed() {
+        if ui.tick_box(&mut on, RichText::new(item.text).size(TEXT_BODY)).changed() {
             n.setup_done.retain(|d| d != item.key);
             if on {
                 n.setup_done.push(item.key.to_string());
@@ -1729,7 +1729,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
         });
         ui.end_row();
         label(ui, "Mirror");
-        ui.checkbox(&mut l.mirror, "flip left to right");
+        ui.tick_box(&mut l.mirror, "flip left to right");
         ui.end_row();
         label(ui, "Brightness");
         ui.add(plus_minus(&mut l.brightness, -0.5..=0.5));
@@ -1786,7 +1786,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
         ui.end_row();
         label(ui, "Background");
         ui.horizontal(|ui| {
-            ui.checkbox(&mut l.remove_background, "change what's behind the people (no green screen)");
+            ui.tick_box(&mut l.remove_background, "change what's behind the people (no green screen)");
         });
         ui.end_row();
         if l.remove_background {
@@ -1850,7 +1850,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
             ui.end_row();
         }
         label(ui, "Green / blue screen");
-        ui.checkbox(&mut l.chroma_key, "remove the screen colour");
+        ui.tick_box(&mut l.chroma_key, "remove the screen colour");
         ui.end_row();
         if l.chroma_key {
             label(ui, "Screen colour");

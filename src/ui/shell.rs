@@ -587,10 +587,10 @@ impl App {
             let on = here == i;
             let p = ui.painter();
             if on {
-                p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), 8.0, RAISED());
+                p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), CORNER, RAISED());
                 p.rect_filled(Rect::from_min_size(rect.left_top() + vec2(0.0, 10.0), vec2(3.0, rect.height() - 20.0)), 1.5, ACCENT());
             } else if r.hovered() {
-                p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), 8.0, NEUTRAL_HOVER().gamma_multiply(0.5));
+                p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), CORNER, NEUTRAL_HOVER().gamma_multiply(0.5));
             }
             let color = if on { TEXT_STRONG() } else { TEXT_DIM() };
             let icon_c = if wide { rect.center_top() + vec2(0.0, 18.0) } else { rect.center() };
@@ -678,7 +678,7 @@ impl App {
         }
         let mut go = None;
         for &i in &shown {
-            let b = egui::Button::selectable(i == active, RichText::new(area.tabs[i].label).size(TEXT_STATE)).min_size(vec2(0.0, 30.0));
+            let b = egui::Button::selectable(i == active, RichText::new(area.tabs[i].label).size(TEXT_STATE)).min_size(vec2(0.0, BUTTON));
             let mut r = ui.add(b);
             if a == 0 && area.tabs[i].id == "edit" {
                 let what = if self.preview_mode() { "Move and resize the frames of the scene in preview" } else { "Move and resize the frames of the scene on air" };
@@ -840,7 +840,7 @@ impl App {
         let idle = "Works while recording";
         if fit >= BarFit::OneMenu {
             // No room for the two: both, and search, under one ⋯.
-            let more = ui.add(egui::Button::new("⋯").min_size(vec2(BAR_MENU, 30.0)));
+            let more = ui.add(egui::Button::new("⋯").min_size(vec2(BAR_MENU, BUTTON)));
             if open_list {
                 egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&more));
             }
@@ -886,11 +886,11 @@ impl App {
                 }
                 let gap = ui.spacing().item_spacing.x;
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let lengths = ui.add(egui::Button::new("▾").min_size(vec2(22.0, 30.0))).on_hover_text("A clip of another length: the last 10, 30 or 60 seconds").on_disabled_hover_text(format!("{idle}: a clip of the last 10, 30 or 60 seconds"));
+                let lengths = ui.add(egui::Button::new("▾").min_size(vec2(22.0, BUTTON))).on_hover_text("A clip of another length: the last 10, 30 or 60 seconds").on_disabled_hover_text(format!("{idle}: a clip of the last 10, 30 or 60 seconds"));
                 egui::Popup::menu(&lengths).show(|ui| clip_menu(ui));
                 ui.spacing_mut().item_spacing.x = gap;
                 if ui
-                    .add(egui::Button::new(if words { "✂ Clip" } else { "✂" }).min_size(vec2(0.0, 30.0)))
+                    .add(egui::Button::new(if words { "✂ Clip" } else { "✂" }).min_size(vec2(0.0, BUTTON)))
                     .on_hover_text(clip_tip)
                     .on_disabled_hover_text(format!("{idle}: saves the last {clip_seconds} seconds as a clip"))
                     .clicked()
@@ -898,7 +898,7 @@ impl App {
                     clip_clicked = true;
                 }
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let list = ui.add(egui::Button::new("▾").min_size(vec2(22.0, 30.0))).on_hover_text("This recording's markers: name one, rename or take them out").on_disabled_hover_text(format!("{idle}: this recording's markers"));
+                let list = ui.add(egui::Button::new("▾").min_size(vec2(22.0, BUTTON))).on_hover_text("This recording's markers: name one, rename or take them out").on_disabled_hover_text(format!("{idle}: this recording's markers"));
                 let mtext = match (words, roomy, markers) {
                     (true, _, 0) => "◆ Marker".to_string(),
                     (true, true, n) => format!("◆ Marker ({n})"),
@@ -907,7 +907,7 @@ impl App {
                     (false, _, n) => format!("◆ {n}"),
                 };
                 if ui
-                    .add(egui::Button::new(mtext).min_size(vec2(0.0, 30.0)))
+                    .add(egui::Button::new(mtext).min_size(vec2(0.0, BUTTON)))
                     .on_hover_text(mark_tip)
                     .on_disabled_hover_text(format!("{idle}: marks the moment as a chapter and a timeline marker"))
                     .clicked()
@@ -1095,7 +1095,7 @@ impl App {
                 let text_x = rect.left() + 32.0;
                 super::bold_text(&p, pos2(text_x, rect.center().y - 7.0), Align2::LEFT_CENTER, &if slim { fmt_clock(t) } else { format!("REC {}", fmt_clock(t)) }, TEXT_STATE, Color32::WHITE);
                 let hint_lit = self.rec_hold.active() || self.rec_hint_until.is_some_and(|u| Instant::now() < u);
-                p.text(pos2(text_x, rect.center().y + 9.0), Align2::LEFT_CENTER, "hold to stop", FontId::proportional(TEXT_SMALL), if hint_lit { Color32::WHITE } else { Color32::from_white_alpha(190) });
+                p.text(pos2(text_x, rect.center().y + 9.0), Align2::LEFT_CENTER, "hold to stop", FontId::proportional(TEXT_SMALL), if hint_lit { Color32::WHITE } else { Color32::from_white_alpha(228) });
                 ui.ctx().request_repaint_after(Duration::from_millis(50));
                 r.on_hover_text(format!("Hold for a second to stop recording (the key{} asks first)\nRecording to {}", self.key_hint(Builtin::Record), folder.display()));
             }
@@ -1167,7 +1167,7 @@ impl App {
                 }
             }
         } else if self.cfg.streaming.destinations.iter().any(|d| d.enabled) {
-            let btn = pill(RichText::new("◉ Go live").size(TEXT_STATE).strong().color(LIVE()), RAISED()).stroke(Stroke::new(1.5, LIVE_EDGE()));
+            let btn = pill(RichText::new("◉ Go live").size(TEXT_STATE).strong().color(LIVE_SOFT()), RAISED()).stroke(Stroke::new(1.5, LIVE_EDGE()));
             let names: Vec<String> = self.cfg.streaming.destinations.iter().filter(|d| d.enabled).map(|d| d.name.clone()).collect();
             if ui.add(btn).on_hover_text(format!("Stream to {}", names.join(", "))).clicked() {
                 self.toggle_stream();
@@ -1301,7 +1301,7 @@ impl App {
                     ui.end_row();
                     ui.label("");
                     let mut always = self.cfg.ui.check_before_start;
-                    if ui.checkbox(&mut always, PRE_SHOW_CHECK_TICK).on_hover_text(crate::settings::pre_show_check_help()).changed() {
+                    if ui.tick_box(&mut always, PRE_SHOW_CHECK_TICK).on_hover_text(crate::settings::pre_show_check_help()).changed() {
                         self.remember(super::undo::Kind::Settings, "Pre-show check before starting");
                         self.cfg.ui.check_before_start = always;
                         self.cfg_dirty = true;
@@ -1363,7 +1363,7 @@ impl App {
         if ui.button("Replay").on_hover_text(format!("Play the last {:.0} seconds again, on air", self.cfg.replay.seconds)).clicked() {
             play = Some((None, None));
         }
-        ui.checkbox(&mut self.replay_slow, "Slow");
+        ui.tick_box(&mut self.replay_slow, "Slow");
         ui.label(RichText::new("from").color(TEXT_DIM()));
         if ui.small_button("Program").clicked() {
             play = Some((None, Some(control::ReplayAngle::Program)));
@@ -1546,7 +1546,7 @@ impl App {
         };
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-            ui.painter().circle_filled(rect.center(), 4.5, if shown.is_some() { GREEN() } else { LINE() });
+            ui.painter().circle_filled(rect.center(), 4.5, if shown.is_some() { GREEN() } else { TEXT_DIM() });
             match shown {
                 Some(what) => {
                     let how = if self.display_fullscreen { "full screen" } else { "in a window" };

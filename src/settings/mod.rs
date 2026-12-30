@@ -1379,9 +1379,9 @@ impl SettingsUi {
             ui.end_row();
             label(ui, "Updates");
             ui.vertical(|ui| {
-                ui.checkbox(&mut self.draft.ui.check_updates, "look for a newer Cutaway when it starts");
+                ui.tick_box(&mut self.draft.ui.check_updates, "look for a newer Cutaway when it starts");
                 let can = self.draft.ui.check_updates;
-                ui.add_enabled(can, egui::Checkbox::new(&mut self.draft.ui.auto_update, "download it by itself, and put it in when I quit"));
+                outlined(ui, |ui| ui.add_enabled(can, egui::Checkbox::new(&mut self.draft.ui.auto_update, "download it by itself, and put it in when I quit")));
             });
             ui.end_row();
         });
@@ -1562,12 +1562,12 @@ impl SettingsUi {
                     gain_slider(ui, &mut a.gain_db);
                     ui.end_row();
                     label(ui, "On");
-                    ui.checkbox(&mut a.in_program, "heard in the mixes");
+                    ui.tick_box(&mut a.in_program, "heard in the mixes");
                     ui.end_row();
                     label(ui, "Heard in");
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut a.to_recording, "the recording");
-                        ui.checkbox(&mut a.to_stream, "the live stream");
+                        ui.tick_box(&mut a.to_recording, "the recording");
+                        ui.tick_box(&mut a.to_stream, "the live stream");
                     });
                     ui.end_row();
                     label(ui, "Record to WAV");
@@ -1612,7 +1612,7 @@ impl SettingsUi {
                         ui.end_row();
                         label(ui, "Duck under voices");
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut a.duck, "turn down while others talk");
+                            ui.tick_box(&mut a.duck, "turn down while others talk");
                             if a.duck && !ducking_on {
                                 hint(ui, "(ducking is off: Sound › Mixer)");
                             }
@@ -1620,14 +1620,14 @@ impl SettingsUi {
                         ui.end_row();
                         label(ui, "Auto-mix");
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut a.automix, "a mic: up while talking, down while others talk");
+                            ui.tick_box(&mut a.automix, "a mic: up while talking, down while others talk");
                             if a.automix && !automix_on {
                                 hint(ui, "(automatic mic mixing is off: Sound › Mixer)");
                             }
                         });
                         ui.end_row();
                         label(ui, "One file per channel");
-                        ui.checkbox(&mut a.split_channels, "mono WAVs");
+                        ui.tick_box(&mut a.split_channels, "mono WAVs");
                         ui.end_row();
                     });
                 });
@@ -1862,7 +1862,7 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "Program audio in sources");
-                ui.checkbox(&mut o.iso_audio, "the recording mix");
+                ui.tick_box(&mut o.iso_audio, "the recording mix");
                 ui.end_row();
                 label(ui, "WAV files");
                 egui::ComboBox::from_id_salt("wav").selected_text(format!("{}-bit{}", o.wav_bit_depth, if o.wav_bit_depth == 32 { " float" } else { "" })).show_ui(ui, |ui| {
@@ -1896,12 +1896,12 @@ impl SettingsUi {
             // Resolve script's file with the button that installs the script.
             egui::Grid::new("rec_editing_grid").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Editor timelines");
-                ui.checkbox(&mut o.export_timelines, "Final Cut Pro, DaVinci Resolve and Premiere Pro");
+                ui.tick_box(&mut o.export_timelines, "Final Cut Pro, DaVinci Resolve and Premiere Pro");
                 ui.end_row();
                 label(ui, "DaVinci Resolve");
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut o.resolve_project, "a project from each recording");
+                        ui.tick_box(&mut o.resolve_project, "a project from each recording");
                         if ui.button("Install the Resolve script").on_hover_text("Adds \"Cutaway - Build project from a recording\" to Resolve's Workspace → Scripts menu").clicked() {
                             self.resolve_note = Some(match crate::engine::sessions::install_resolve_script() {
                                 Ok(p) => {
@@ -1924,19 +1924,19 @@ impl SettingsUi {
             ui.add_space(8.0);
             egui::Grid::new("rec_editing_more_grid").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Timecode");
-                ui.checkbox(&mut o.timecode, "the time of day, in every file");
+                ui.tick_box(&mut o.timecode, "the time of day, in every file");
                 ui.end_row();
                 label(ui, "Audio sessions");
-                ui.checkbox(&mut o.daw_sessions, "REAPER and other music apps");
+                ui.tick_box(&mut o.daw_sessions, "REAPER and other music apps");
                 ui.end_row();
                 label(ui, "Proxy files");
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut o.proxies, "small copies, up to");
+                    ui.tick_box(&mut o.proxies, "small copies, up to");
                     ui.add_enabled(o.proxies, egui::DragValue::new(&mut o.proxy_width).range(320..=1920).speed(16).suffix(" px wide"));
                 });
                 ui.end_row();
                 label(ui, "Each input on its own track");
-                ui.checkbox(&mut o.input_tracks, "in the Program file");
+                ui.tick_box(&mut o.input_tracks, "in the Program file");
                 ui.end_row();
                 if o.input_tracks {
                     label(ui, "Input tracks");
@@ -1947,13 +1947,13 @@ impl SettingsUi {
                     ui.end_row();
                 }
                 label(ui, "Program without graphics");
-                ui.checkbox(&mut o.clean_program, "Program_Clean, to redo titles and logos in the edit");
+                ui.tick_box(&mut o.clean_program, "Program_Clean, to redo titles and logos in the edit");
                 ui.end_row();
                 label(ui, "Mix WAV");
                 if podcast_on {
-                    ui.add_enabled(false, egui::Checkbox::new(&mut true.clone(), "saved (the podcast copy is made from it)"));
+                    outlined(ui, |ui| ui.add_enabled(false, egui::Checkbox::new(&mut true.clone(), "saved (the podcast copy is made from it)")));
                 } else {
-                    ui.checkbox(&mut o.mix_wav, "Mix.wav");
+                    ui.tick_box(&mut o.mix_wav, "Mix.wav");
                 }
                 ui.end_row();
             });
@@ -1964,7 +1964,7 @@ impl SettingsUi {
         part(ui, "rec_podcast", "Podcast", &state, false, |ui| {
             egui::Grid::new("podcast").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Podcast copy");
-                ui.checkbox(&mut p.enabled, "an .m4a of the mix after each recording");
+                ui.tick_box(&mut p.enabled, "an .m4a of the mix after each recording");
                 ui.end_row();
                 if p.enabled {
                     label(ui, "Loudness");
@@ -2110,8 +2110,8 @@ impl SettingsUi {
                     ui.end_row();
                     label(ui, "Sends");
                     ui.horizontal(|ui| {
-                        ui.radio_value(&mut d.vertical, false, "the program");
-                        ui.radio_value(&mut d.vertical, true, "the vertical version (9:16)");
+                        ui.round_value(&mut d.vertical, false, "the program");
+                        ui.round_value(&mut d.vertical, true, "the vertical version (9:16)");
                     });
                     ui.end_row();
                 });
@@ -2186,7 +2186,7 @@ impl SettingsUi {
         part(ui, "stream_rel", "Going live", &state, false, |ui| {
             egui::Grid::new("stream_rel_grid").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "If a connection drops");
-                ui.checkbox(&mut s.auto_reconnect, "reconnect");
+                ui.tick_box(&mut s.auto_reconnect, "reconnect");
                 ui.end_row();
                 label(ui, "Give up after");
                 ui.add_enabled(
@@ -2197,15 +2197,15 @@ impl SettingsUi {
                 );
                 ui.end_row();
                 label(ui, "When going live");
-                ui.checkbox(&mut s.record_when_live, "also start recording");
+                ui.tick_box(&mut s.record_when_live, "also start recording");
                 ui.end_row();
                 // Stopping a recording always takes a hold (the REC button) or a
                 // yes (keys), so only the stream has a choice here.
                 label(ui, "Ask before");
-                ui.checkbox(ask_end, "ending a live stream");
+                ui.tick_box(ask_end, "ending a live stream");
                 ui.end_row();
                 label(ui, "Slow connection");
-                ui.checkbox(&mut s.adaptive_bitrate, "lower the bitrate while it can't keep up");
+                ui.tick_box(&mut s.adaptive_bitrate, "lower the bitrate while it can't keep up");
                 ui.end_row();
             });
         });
@@ -2411,7 +2411,7 @@ impl SettingsUi {
                 self.message = Some(("Log copied to the clipboard".into(), false));
             }
         });
-        egui::Frame::new().fill(BG()).inner_margin(egui::Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
+        egui::Frame::new().fill(BG()).inner_margin(CARD_TIGHT).corner_radius(CORNER).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if info.log.is_empty() {
                 hint(ui, "empty");
@@ -2555,17 +2555,16 @@ pub(super) fn tick_names(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui, f32
 pub(super) fn tick_name(ui: &mut egui::Ui, on: &mut bool, name: &str, room: f32) -> egui::Response {
     let shown = shorten(ui, name, egui::TextStyle::Button.resolve(ui.style()), room);
     let cut = shown != name;
-    let r = ui.checkbox(on, shown);
+    let r = ui.tick_box(on, shown);
     if cut { r.on_hover_text(name) } else { r }
 }
 
-/// For a grey card (a frame filled with RAISED): the fill of buttons,
-/// dropdowns, tick boxes and sliders is that same grey, so on the card they
-/// get a lighter one. Call it first thing inside the frame.
+/// For a grey card (a frame filled with RAISED): the fill of buttons and
+/// dropdowns is that same grey, so on the card they get a lighter one. Call
+/// it first thing inside the frame.
 pub(super) fn on_card(ui: &mut egui::Ui) {
     let v = &mut ui.visuals_mut().widgets.inactive;
     v.weak_bg_fill = LINE();
-    v.bg_fill = LINE();
 }
 
 /// What a list's row says, laid out `width` wide (with a button's
@@ -2723,7 +2722,7 @@ pub(super) fn box_size(ui: &egui::Ui, width: f32) -> egui::Vec2 {
 /// as a row, its box would start to the right of the others.)
 pub(super) fn tick(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let row = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 20.0);
-    let r = ui.checkbox(on, "");
+    let r = ui.tick_box(on, "");
     ui.spacing_mut().interact_size.y = row;
     r
 }
@@ -2742,7 +2741,7 @@ pub(super) fn label(ui: &mut egui::Ui, text: &str) {
             if first {
                 r.scroll_to_me(Some(Align::Center));
             }
-            ui.painter().rect_filled(r.rect.expand2(vec2(6.0, 3.0)), 4.0, ACCENT().gamma_multiply(0.45 * glow));
+            ui.painter().rect_filled(r.rect.expand2(vec2(6.0, 3.0)), CORNER_SMALL, ACCENT().gamma_multiply(0.45 * glow));
             ui.ctx().request_repaint();
         }
         if let Some(h) = help {
@@ -2778,7 +2777,7 @@ pub(super) fn column_head(ui: &mut egui::Ui, text: &str) {
 /// A small ⓘ.
 pub(super) fn info_icon(ui: &mut egui::Ui) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(15.0, 15.0), egui::Sense::hover());
-    let c = if resp.hovered() { ACCENT() } else { legacy(Color32::from_rgb(120, 128, 142), PLACEHOLDER()) };
+    let c = if resp.hovered() { ACCENT() } else { PLACEHOLDER() };
     let p = ui.painter();
     p.circle_stroke(rect.center(), 6.5, egui::Stroke::new(1.1, c));
     p.text(rect.center() + vec2(0.0, 0.5), egui::Align2::CENTER_CENTER, "i", egui::FontId::proportional(TEXT_SMALL), c);
@@ -2789,7 +2788,7 @@ pub(super) fn info_icon(ui: &mut egui::Ui) -> egui::Response {
 pub(super) fn check(ui: &mut egui::Ui, value: &mut bool, text: impl Into<egui::WidgetText>) -> egui::Response {
     let text: egui::WidgetText = text.into();
     let help = help::get(text.text());
-    let r = ui.checkbox(value, text);
+    let r = ui.tick_box(value, text);
     match help {
         Some(h) => r.on_hover_ui(|ui| help_text(ui, h)),
         None => r,
@@ -2919,7 +2918,7 @@ pub(super) fn list_buttons(ui: &mut egui::Ui, n: usize, sel: usize, add: Option<
 /// Some(false): keep it.
 pub(super) fn remove_question(ui: &mut egui::Ui, name: &str, used: &str) -> Option<bool> {
     let mut answer = None;
-    egui::Frame::new().fill(legacy(Color32::from_rgb(52, 30, 34), PANEL().lerp_to_gamma(ERROR(), 0.15))).corner_radius(6).inner_margin(10).show(ui, |ui| {
+    egui::Frame::new().fill(ERROR_SOFT()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
         ui.label(RichText::new(format!("Remove {name}?")).strong().color(TEXT_STRONG()));
         hint(ui, used);
         ui.horizontal(|ui| {
@@ -3185,7 +3184,7 @@ pub(super) fn encoder_combo(ui: &mut egui::Ui, id: &str, value: &mut String, det
 pub(super) fn bitrate_field(ui: &mut egui::Ui, value: &mut u32, auto_hint: &str) {
     ui.horizontal(|ui| {
         let mut auto = *value == 0;
-        if ui.checkbox(&mut auto, "Automatic").changed() {
+        if ui.tick_box(&mut auto, "Automatic").changed() {
             *value = if auto { 0 } else { 20_000 };
         }
         if auto {
@@ -3282,31 +3281,32 @@ pub(crate) fn display_map_with(ui: &mut egui::Ui, displays: &[crate::platform::d
         let r = Rect::from_min_size(pos2(area.left() + (d.x - min_x) * scale, area.top() + (d.y - min_y) * scale), vec2(d.w * scale, d.h * scale)).shrink(3.0);
         let resp = ui.interact(r, ui.scope_id().with(("display", i)), Sense::click());
         let chosen = selected == Some(i);
-        let fill = if chosen { ACCENT().gamma_multiply(0.35) } else if resp.hovered() { RAISED().gamma_multiply(1.4) } else { RAISED() };
-        painter.rect_filled(r, 6.0, fill);
+        let fill = if chosen { ACCENT().gamma_multiply(0.35) } else if resp.hovered() { HOVER() } else { RAISED() };
+        painter.rect_filled(r, CORNER, fill);
+        let on_picture = matches!(pictures.get(i), Some(Some(_)));
         if let Some(Some(tex)) = pictures.get(i) {
             let pic = r.shrink(4.0);
             painter.image(*tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             // Darker, so the number and name read over it.
-            painter.rect_filled(pic, 3.0, Color32::from_black_alpha(if chosen { 70 } else { 120 }));
+            painter.rect_filled(pic, CORNER_SMALL, Color32::from_black_alpha(if chosen { 70 } else { 120 }));
         }
-        painter.rect_stroke(r, 6.0, Stroke::new(if chosen { 2.5 } else { 1.0 }, if chosen { ACCENT() } else { LINE() }), StrokeKind::Inside);
+        painter.rect_stroke(r, CORNER, Stroke::new(if chosen { 2.5 } else { 1.0 }, if chosen { ACCENT() } else { LINE() }), StrokeKind::Inside);
         if d.main {
             // The menu bar / taskbar side.
             let bar = if cfg!(windows) { Rect::from_min_max(pos2(r.left() + 6.0, r.bottom() - 9.0), pos2(r.right() - 6.0, r.bottom() - 5.0)) } else { Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 5.0), pos2(r.right() - 6.0, r.top() + 9.0)) };
-            painter.rect_filled(bar, 2.0, Color32::from_white_alpha(60));
+            painter.rect_filled(bar, 2.0, if on_picture { Color32::WHITE } else { TEXT_STRONG() }.gamma_multiply(0.24));
         }
         let small = r.height() < 70.0 || r.width() < 110.0;
-        painter.text(r.center() - vec2(0.0, if small { 0.0 } else { 14.0 }), Align2::CENTER_CENTER, format!("{}", i + 1), FontId::proportional(if small { 16.0 } else { 22.0 }), Color32::WHITE);
+        painter.text(r.center() - vec2(0.0, if small { 0.0 } else { 14.0 }), Align2::CENTER_CENTER, format!("{}", i + 1), FontId::proportional(if small { TEXT_HEADING } else { TEXT_TITLE }), if on_picture { Color32::WHITE } else { TEXT_STRONG() });
         if !small {
             let mut name = d.name.clone();
             let max_chars = ((r.width() - 12.0) / 6.5).max(4.0) as usize;
             if name.chars().count() > max_chars {
                 name = name.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…";
             }
-            painter.text(r.center() + vec2(0.0, 8.0), Align2::CENTER_CENTER, name, FontId::proportional(TEXT_SMALL), Color32::from_gray(225));
+            painter.text(r.center() + vec2(0.0, 8.0), Align2::CENTER_CENTER, name, FontId::proportional(TEXT_SMALL), if on_picture { DARK.text_label } else { TEXT_SOFT() });
             let note = if ours == Some(i) { format!("{}×{} · Cutaway is here", d.pixels.0, d.pixels.1) } else { format!("{}×{}", d.pixels.0, d.pixels.1) };
-            painter.text(r.center() + vec2(0.0, 23.0), Align2::CENTER_CENTER, note, FontId::proportional(TEXT_SMALL), TEXT_DIM());
+            painter.text(r.center() + vec2(0.0, 23.0), Align2::CENTER_CENTER, note, FontId::proportional(TEXT_SMALL), if on_picture { DARK.text_label } else { TEXT_DIM() });
         }
         let resp = resp.on_hover_text(format!("{} {}: {}×{}{}", i + 1, d.name, d.pixels.0, d.pixels.1, if d.main { " (main display)" } else { "" }));
         if resp.clicked() {
@@ -3406,7 +3406,7 @@ pub(super) fn input_channels<'a>(applied: &Config, levels: &'a [Vec<f32>], uid: 
 /// A level meter (dB) filling `rect` as far as the level reaches: green, amber near the top, red at the limit.
 fn paint_level(ui: &egui::Ui, rect: egui::Rect, db: f32) {
     let p = ui.painter();
-    p.rect_filled(rect, 2.0, Color32::from_black_alpha(90));
+    p.rect_filled(rect, 2.0, METER_BACK());
     let frac = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
     if frac > 0.0 {
         let colour = if db > -3.0 { METER_RED() } else if db > -12.0 { AMBER_BRIGHT() } else { GREEN_BRIGHT() };
@@ -3419,14 +3419,14 @@ fn paint_level(ui: &egui::Ui, rect: egui::Rect, db: f32) {
 pub fn qr_code(ui: &mut egui::Ui, text: &str, size: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
     let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else {
-        ui.painter().rect_filled(rect, 4.0, egui::Color32::from_gray(40));
+        ui.painter().rect_filled(rect, CORNER_SMALL, LINE());
         return resp;
     };
     let n = code.width();
     let quiet = 2.0;
     let cell = size / (n as f32 + quiet * 2.0);
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 6.0, egui::Color32::WHITE);
+    p.rect_filled(rect, CORNER, egui::Color32::WHITE);
     let colors = code.to_colors();
     for y in 0..n {
         let mut x = 0;

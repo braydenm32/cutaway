@@ -42,7 +42,7 @@ impl SettingsUi {
         ui.add_space(FORM_GAP[1] - ui.spacing().item_spacing.y);
         egui::Grid::new("prompter").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Rundown");
-            ui.add_enabled(has_rundown, egui::Checkbox::new(&mut p.use_rundown, "follow it, with each segment's notes"));
+            outlined(ui, |ui| ui.add_enabled(has_rundown, egui::Checkbox::new(&mut p.use_rundown, "follow it, with each segment's notes")));
             ui.end_row();
             label(ui, "Speed");
             ui.add(egui::Slider::new(&mut p.words_per_minute, 60.0..=260.0).step_by(5.0).suffix(" words a minute"));
@@ -51,7 +51,7 @@ impl SettingsUi {
             ui.add(percent(&mut p.text_size, 0.03..=0.15, " of the screen's height"));
             ui.end_row();
             label(ui, "Mirror");
-            ui.checkbox(&mut p.mirror, "flip left to right");
+            ui.tick_box(&mut p.mirror, "flip left to right");
             ui.end_row();
             label(ui, "Colours");
             ui.horizontal(|ui| {

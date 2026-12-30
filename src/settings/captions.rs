@@ -20,7 +20,7 @@ impl SettingsUi {
         let c = &mut self.draft.captions;
         egui::Grid::new("captions").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Live captions");
-            ui.checkbox(&mut c.enabled, "listen and caption, on this computer");
+            ui.tick_box(&mut c.enabled, "listen and caption, on this computer");
             ui.end_row();
             if c.enabled {
                 label(ui, "Status");
@@ -100,7 +100,7 @@ impl SettingsUi {
             });
             ui.end_row();
             label(ui, "When Cutaway starts");
-            ui.checkbox(&mut c.show, "showing");
+            ui.tick_box(&mut c.show, "showing");
             ui.end_row();
             label(ui, "Look");
             ui.horizontal(|ui| {
@@ -112,7 +112,7 @@ impl SettingsUi {
             });
             ui.end_row();
             label(ui, "Transcript");
-            ui.checkbox(&mut c.transcript, "with each recording (text, .srt and .vtt)");
+            ui.tick_box(&mut c.transcript, "with each recording (text, .srt and .vtt)");
             ui.end_row();
         });
         if cfg!(target_os = "macos") {
