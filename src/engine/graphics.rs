@@ -590,7 +590,8 @@ impl Graphics {
         let mut changes = Vec::new();
         let mut items = self.items.lock_ok();
         for it in items.iter_mut().filter(|i| i.follows()) {
-            if it.auto_until.is_some_and(|u| t >= u) {
+            // (Not while it's still being drawn: that wait is added when it's done.)
+            if it.drawing.is_none() && it.auto_until.is_some_and(|u| t >= u) {
                 it.auto_until = None;
             }
             let on = someone && (it.wanted || it.auto_until.is_some());
@@ -1047,20 +1048,22 @@ pub fn picture(path: &Path) -> Result<Arc<RgbaImage>, String> {
     if let Some(img) = known.lock_ok().get(path).filter(|k| k.0 == stamp).and_then(|k| k.1.upgrade()) {
         return Ok(img);
     }
-    let img = Arc::new(multiply(load_image(path)?));
+    let img = Arc::new(load_image(path)?);
     let mut known = known.lock_ok();
     known.retain(|_, k| k.1.strong_count() > 0);
     known.insert(path.to_path_buf(), (stamp, Arc::downgrade(&img)));
     Ok(img)
 }
 
+/// A picture from a file, multiplied (see `multiply`).
 fn load_image(path: &Path) -> Result<RgbaImage, String> {
     if path.as_os_str().is_empty() {
         return Err("choose an image file".into());
     }
     let img = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    // Keep GPU textures reasonable.
-    Ok(shrunk(img.to_rgba8(), 4096))
+    // Keep GPU textures reasonable. (Multiplied first, or what's under the
+    // see-through part darkens the edges as it's made smaller.)
+    Ok(shrunk(multiply(img.to_rgba8()), 4096))
 }
 
 /// A picture made smaller, all round, if a side is over `max`.
@@ -1454,6 +1457,19 @@ mod tests {
             assert_eq!(load_image(&p).unwrap().dimensions(), want, "{w}x{h}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// White, with black where it's see-through, made smaller: its edge is as
+    /// white as it is solid, not grey.
+    #[test]
+    fn a_big_logo_has_no_dark_edge() {
+        let p = std::env::temp_dir().join(format!("cutaway-logo-edge-{}.png", std::process::id()));
+        RgbaImage::from_fn(6001, 40, |x, _| if x < 3000 { image::Rgba([255, 255, 255, 255]) } else { image::Rgba([0, 0, 0, 0]) }).save(&p).unwrap();
+        let img = load_image(&p).unwrap();
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(img.width(), 4096);
+        assert!(img.pixels().any(|p| p[3] > 20 && p[3] < 235), "a soft edge");
+        assert!(img.pixels().all(|p| p[0].abs_diff(p[3]) <= 1), "a grey edge: {:?}", img.pixels().find(|p| p[0].abs_diff(p[3]) > 1));
     }
 
     /// A page of text pasted into a title at 4K is still something the
@@ -1940,6 +1956,31 @@ mod tests {
     // (Other languages' letters are written as codes here: a test in
     // `ui::fonts` checks that the app's own fonts have every letter in the
     // app's own words.)
+
+    /// Finding the font for a name takes longer than the title's few seconds
+    /// on screen: they start when it can be seen.
+    #[test]
+    fn a_name_that_waits_for_its_font_still_gets_its_time() {
+        const SEC: Ns = 1_000_000_000;
+        let g = Graphics::new(&[Graphic { fade_ms: 0, auto_secs: 6, ..Graphic::names("Names") }], (1280, 720), Timers::new());
+        g.set_people(vec![Person { guest: Some("k3x9".into()), ..Default::default() }]);
+        let t = clock::now();
+        let at = |secs: i64| {
+            g.follow(&[0], t + secs * SEC, &|_| Some("\u{9f96}\u{9f97}".into()));
+            g.items.lock_ok()[0].visible
+        };
+        let slow = shaping::hold_searches();
+        assert!(at(0) && g.items.lock_ok()[0].drawing.is_some(), "waiting for its font");
+        assert!(at(10), "its time was up before it was seen");
+        drop(slow);
+        let since = std::time::Instant::now();
+        while g.items.lock_ok()[0].drawing.is_some() {
+            assert!(since.elapsed() < std::time::Duration::from_secs(60), "the title was never drawn");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(g.items.lock_ok()[0].image.is_some() && at(5), "then its six seconds");
+        assert!(!at(6 + 1 + since.elapsed().as_secs() as i64 + (clock::now() - t) / SEC), "and no more");
+    }
 
     /// A guest cut to with a name in letters nobody has used yet, and a
     /// title typed on air in some: however long their fonts take to find,
