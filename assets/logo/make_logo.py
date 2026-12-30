@@ -17,7 +17,7 @@ This file is the one place it's drawn; everything below is made from it:
     assets/logo/social-preview.png    the picture GitHub shows when the repo is linked
                                       (needs the Inter font; skipped without it)
     macos/Cutaway.icns                Cutaway.app's icon
-    windows/cutaway.ico               Cutaway.exe's icon
+    windows/cutaway.ico               Cutaway.exe's icon (only the letters at 16 and 20 px)
 
 The Stream Deck plugin's icons use it too (streamdeck/make_icons.py).
 """
@@ -70,6 +70,12 @@ STYLES = {
     "square": dict(tile=(3, 3, 97, 97), radius=17, shadow=False, edge=0.12, edge_w=1.2,
                    brackets=(12, 88, 14), bracket_w=4.5, dot=(78.5, 21.5, 4.2), letters=(13, 74)),
 }
+# Too small for the corner brackets (they blur into grey smudges): the letters
+# alone, as big as fits. For Windows' title bar and small lists.
+STYLES["small"] = dict(STYLES["square"], brackets=None, dot=None, letters=(-11, 122))
+SMALL = 20  # pixels, and under
+# A phone rounds the corners itself: no rim, which would show as a stray arc.
+STYLES["phone"] = dict(STYLES["square"], edge=0)
 
 
 def _brackets(lo, hi, arm):
@@ -89,7 +95,7 @@ def _place(pts, at, size):
 
 def render(style, size, ss=8):
     """The icon as a size×size RGBA picture."""
-    s = STYLES[style]
+    s = STYLES["small" if style == "square" and size <= SMALL else style]
     n = size * ss
     u = n / 100  # pixels per unit
     img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
@@ -104,13 +110,14 @@ def render(style, size, ss=8):
     inset = s["edge_w"] * u
     d.rounded_rectangle([x0 + inset, y0 + inset, x1 - inset, y1 - inset], radius=s["radius"] * u - inset, fill=TILE)
     w = s["bracket_w"] * u
-    for line in _brackets(*s["brackets"]):
+    for line in _brackets(*s["brackets"]) if s["brackets"] else []:
         pts = [(x * u, y * u) for x, y in line]
         d.line(pts, fill=WHITE, width=round(w), joint="curve")
         for x, y in (pts[0], pts[-1]):
             d.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=WHITE)
-    cx, cy, r = s["dot"]
-    d.ellipse([(cx - r) * u, (cy - r) * u, (cx + r) * u, (cy + r) * u], fill=RED)
+    if s["dot"]:
+        cx, cy, r = s["dot"]
+        d.ellipse([(cx - r) * u, (cy - r) * u, (cx + r) * u, (cy + r) * u], fill=RED)
     at, span = s["letters"]
     for pts, colour in mark():
         d.polygon([(x * u, y * u) for x, y in _place(pts, at, span)], fill=colour)
@@ -203,7 +210,7 @@ if __name__ == "__main__":
     letters.crop(letters.getbbox()).save(os.path.join(HERE, "mark.png"), optimize=True)
     # A phone puts its own mask on a home-screen icon, so the tile fills it.
     full = Image.new("RGBA", (180, 180), TILE)
-    full.alpha_composite(render("square", 196).crop((8, 8, 188, 188)))
+    full.alpha_composite(render("phone", 196).crop((8, 8, 188, 188)))
     full.convert("RGB").save(os.path.join(HERE, "remote.png"), optimize=True)
     preview = social_preview()
     if preview:
