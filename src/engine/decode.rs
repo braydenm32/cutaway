@@ -8,7 +8,7 @@
 //!
 //! Decoded audio is converted to 48 kHz stereo, the mixer's format.
 
-use crate::media::{Ns, VideoCodec, VideoFrame};
+use crate::media::{Ns, VideoCodec, VideoFrame, NS_PER_SEC};
 use anyhow::Result;
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType, WindowFunction};
@@ -159,6 +159,11 @@ impl ToMix {
 
     pub fn matches(&self, rate: u32, channels: u16) -> bool {
         self.rate == rate && self.channels == channels
+    }
+
+    /// How much sound it's holding back (it comes out before what's pushed next).
+    pub fn held(&self) -> Ns {
+        (self.pending.len() / 2) as i64 * NS_PER_SEC / self.rate.max(1) as i64
     }
 
     /// Interleaved input -> interleaved 48 kHz stereo (may hold some back).
