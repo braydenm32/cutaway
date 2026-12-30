@@ -2031,7 +2031,9 @@ impl Engine {
         s += &format!("Program: {}x{} @ {} fps, composited on {}\n", self.info.canvas.0, self.info.canvas.1, self.info.fps, self.info.compositor);
         s += &format!("Video encoding: {}\n", self.encoder_description());
         if !self.audio.is_empty() {
-            s += &format!("Audio encoding: AAC {} kbps, 48 kHz stereo\n", self.config().output.audio_bitrate_kbps);
+            // (Windows' encoder tops out at 192.)
+            let most = if cfg!(windows) { 192 } else { u32::MAX };
+            s += &format!("Audio encoding: AAC {} kbps, 48 kHz stereo\n", self.config().output.audio_bitrate_kbps.min(most));
         }
         s += "\nSources:\n";
         for (i, src) in self.sources.iter().enumerate() {
