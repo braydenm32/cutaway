@@ -355,6 +355,10 @@ pub struct EngineInfo {
     pub fps: u32,
 }
 
+/// Watcher ids for NDI outputs count from here (clear of everything else that
+/// watches a camera: see `cutout::WATCHER_IDS`).
+const NDI_WATCHERS: u64 = 1 << 50;
+
 /// Running NDI outputs.
 pub struct NdiOutputs {
     stop: Arc<AtomicBool>,
@@ -1208,7 +1212,7 @@ impl Engine {
             for s in &self.sources {
                 let Ok(mut sender) = ndi::NdiSender::new(&format!("{name} - {}", s.name)) else { continue };
                 let (tx, rx) = bounded::<VideoFrame>(3);
-                let wid = (1u64 << 50) + self.tap_ids.fetch_add(1, Ordering::Relaxed);
+                let wid = NDI_WATCHERS + self.tap_ids.fetch_add(1, Ordering::Relaxed);
                 s.slot.add_watcher(wid, tx);
                 outs.watchers.push((s.slot.clone(), wid));
                 let (stop, sfps) = (outs.stop.clone(), s.fps);
