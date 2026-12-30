@@ -377,6 +377,48 @@ fn a_show_without_scenes_doesnt_get_anothers() {
     d.end();
 }
 
+/// The same with the cameras running, reset and undone: the program goes
+/// blank, then shows what it did, and the desk carries on.
+#[test]
+fn a_reset_with_cameras_running_can_be_undone() {
+    let _turn = guests::test_turn();
+    let _gpu = crate::engine::compositor::test_gpu_turn();
+    let mut next = 100_000;
+    let mut d = Desk::new("reset-running", &["Friday"], &mut next);
+    // (The size and rate a reset has: nothing restarts.)
+    d.app.cfg.program = Config::new_show().program;
+    d.app.scenes[1].layers = vec![toml::from_str("source = 0\nx = 0.0\ny = 0.0\nw = 1.0\nh = 1.0").unwrap()];
+    d.fade(1_000_000);
+    d.saved();
+    let friday = d.here();
+    NO_CAMERAS.set(false);
+    d.app.start_engine();
+    let mut frame = eframe::Frame::_new_kittest();
+    let t0 = Instant::now();
+    while d.app.engine.is_none() && d.app.engine_error.is_none() {
+        assert!(t0.elapsed() < Duration::from_secs(90), "the cameras never opened");
+        eframe::App::logic(&mut d.app, &d.ctx, &mut frame);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if d.app.engine.is_none() {
+        eprintln!("skipping: the engine can't start here");
+        return d.end();
+    }
+    let same = d.app.scenes[1].clone();
+    d.app.take_scene(&same, true);
+    d.reset();
+    assert!(d.app.engine.is_some() && d.app.scenes.is_empty() && d.here().is_empty());
+    eframe::App::logic(&mut d.app, &d.ctx, &mut frame);
+    assert!(d.app.engine.as_ref().unwrap().switcher.live().layers.is_empty(), "nothing of Friday's on air");
+    d.undo();
+    eframe::App::logic(&mut d.app, &d.ctx, &mut frame);
+    assert_eq!((d.here(), d.open_name()), (friday, "Friday"));
+    assert_eq!(d.app.engine.as_ref().unwrap().switcher.live().name, "Same in all");
+    assert_eq!(d.names(), ["Friday"]);
+    d.app.engine.take().unwrap().shutdown();
+    d.end();
+}
+
 /// Saved over another show: the one that was there is gone, and going back
 /// past that doesn't write it over what has its name now.
 #[test]
