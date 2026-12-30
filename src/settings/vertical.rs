@@ -15,7 +15,7 @@ impl SettingsUi {
         let v = &mut self.draft.vertical;
         egui::Grid::new("vertical").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Make it");
-            ui.checkbox(&mut v.enabled, "shown beside the program monitor");
+            ui.tick_box(&mut v.enabled, "shown beside the program monitor");
             ui.end_row();
             label(ui, "Size");
             ui.horizontal(|ui| {
@@ -27,13 +27,13 @@ impl SettingsUi {
             });
             ui.end_row();
             label(ui, "Record");
-            ui.checkbox(&mut v.record, "into each recording");
+            ui.tick_box(&mut v.record, "into each recording");
             ui.end_row();
             label(ui, "Stream");
             hint(ui, "choose it for a destination in Streaming");
             ui.end_row();
             label(ui, "Graphics");
-            ui.checkbox(&mut v.graphics, "the program's titles, logos and tickers");
+            ui.tick_box(&mut v.graphics, "the program's titles, logos and tickers");
             ui.end_row();
         });
         if !v.enabled {

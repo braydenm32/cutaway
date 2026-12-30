@@ -61,12 +61,12 @@ impl SettingsUi {
         let g = &mut self.draft.guests;
         egui::Grid::new("guests").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Guests");
-            ui.checkbox(&mut g.enabled, "let guests join by link");
+            ui.tick_box(&mut g.enabled, "let guests join by link");
             ui.end_row();
             label(ui, "Reached through");
             ui.vertical(|ui| {
-                ui.radio_value(&mut g.access, GuestAccess::Tunnel, "a free Cloudflare tunnel (nothing to set up)");
-                ui.radio_value(&mut g.access, GuestAccess::Tailscale, "Tailscale Funnel (free, and the links stay the same)");
+                ui.round_value(&mut g.access, GuestAccess::Tunnel, "a free Cloudflare tunnel (nothing to set up)");
+                ui.round_value(&mut g.access, GuestAccess::Tailscale, "Tailscale Funnel (free, and the links stay the same)");
                 if g.access == GuestAccess::Tailscale && crate::net::tunnel::tailscale_exe().is_none() {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Tailscale isn't on this computer yet:").color(AMBER()).size(TEXT_BODY));
@@ -74,7 +74,7 @@ impl SettingsUi {
                         ui.label(RichText::new("and sign in (a free account).").color(TEXT_DIM()).size(TEXT_BODY));
                     });
                 }
-                ui.radio_value(&mut g.access, GuestAccess::Custom, "my own https:// address");
+                ui.round_value(&mut g.access, GuestAccess::Custom, "my own https:// address");
                 if g.access == GuestAccess::Custom {
                     ui.add(egui::TextEdit::singleline(&mut g.public_url).hint_text("https://guests.example.com").desired_width(320.0));
                 }
@@ -84,10 +84,10 @@ impl SettingsUi {
             ui.add(egui::DragValue::new(&mut g.port).range(1024..=65535));
             ui.end_row();
             label(ui, "Guests see");
-            ui.checkbox(&mut g.return_video, "the program");
+            ui.tick_box(&mut g.return_video, "the program");
             ui.end_row();
             label(ui, "Backup recordings");
-            ui.checkbox(&mut g.backup, "their browsers record them too");
+            ui.tick_box(&mut g.backup, "their browsers record them too");
             ui.end_row();
         });
         if g.enabled {
@@ -162,7 +162,7 @@ impl SettingsUi {
                     }
                 }
                 let mut on = screens.contains(&id);
-                if ui.checkbox(&mut on, "Screen share").on_hover_text("Adds a source for their screen: they can share it (or one window) from their page, as well as their camera.").changed() {
+                if ui.tick_box(&mut on, "Screen share").on_hover_text("Adds a source for their screen: they can share it (or one window) from their page, as well as their camera.").changed() {
                     screen = Some((id.clone(), s.name.clone(), on));
                 }
                 if ui.button("Remove").clicked() {
@@ -246,7 +246,7 @@ impl SettingsUi {
                 ui.add(egui::TextEdit::singleline(&mut g.turn_password).password(true).desired_width(200.0));
                 ui.end_row();
                 label(ui, "Logins for guests");
-                ui.checkbox(&mut g.turn_shared_secret, "Made from a shared secret");
+                ui.tick_box(&mut g.turn_shared_secret, "Made from a shared secret");
                 ui.end_row();
             });
             if let Some(p) = crate::engine::guests::turn_problem(g) {

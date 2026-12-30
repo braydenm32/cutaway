@@ -250,7 +250,7 @@ impl SettingsUi {
     fn graphics_empty(&mut self, ui: &mut egui::Ui) {
         ui.add_space(24.0);
         ui.vertical_centered(|ui| {
-            egui::Frame::new().fill(RAISED()).corner_radius(8.0).inner_margin(egui::Margin::same(20)).show(ui, |ui| {
+            egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD_BIG).show(ui, |ui| {
                 ui.set_max_width(520.0);
                 ui.vertical(|ui| {
                     ui.label(RichText::new("No graphics yet").size(TEXT_HEADING).strong().color(TEXT_STRONG()));
@@ -290,10 +290,10 @@ impl SettingsUi {
         let follow: Vec<(usize, String, u32)> = self.draft.graphics.iter().enumerate().filter(|(_, g)| g.kind == GraphicKind::Title && g.follow).map(|(i, g)| (i, g.name.clone(), g.auto_secs)).collect();
         match follow.first() {
             None => {
-                egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("No name title yet: one puts each person's name on screen when they're on air.").color(TEXT_DIM()));
-                        let b = egui::Button::new(RichText::new("＋ Make a name title").strong().color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, 28.0));
+                        let b = egui::Button::new(RichText::new("＋ Make a name title").strong().color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, BUTTON));
                         if ui.add(b).on_hover_text("Adds a title that names whoever is on air (Undo takes it away)").clicked() {
                             self.pending = Some(SettingsAction::MakeNameTitle);
                         }
@@ -445,8 +445,8 @@ impl SettingsUi {
                 GraphicKind::Title => {
                     label(ui, "Names");
                     ui.vertical(|ui| {
-                        ui.radio_value(&mut g.follow, false, "the text below");
-                        ui.radio_value(&mut g.follow, true, "whoever is on air");
+                        ui.round_value(&mut g.follow, false, "the text below");
+                        ui.round_value(&mut g.follow, true, "whoever is on air");
                         if g.follow {
                             // (How many have a name is on the line at the top.)
                             hint(ui, "Their name and role come from Sources › People & names; guests' from the name they type.");
@@ -458,7 +458,7 @@ impl SettingsUi {
                         ui.vertical(|ui| {
                             let mut auto = g.auto_secs > 0;
                             ui.horizontal(|ui| {
-                                if ui.checkbox(&mut auto, "comes on when someone new is on air, for").changed() {
+                                if ui.tick_box(&mut auto, "comes on when someone new is on air, for").changed() {
                                     g.auto_secs = if auto { 6 } else { 0 };
                                 }
                                 ui.add_enabled(auto, egui::DragValue::new(&mut g.auto_secs).range(1..=60).suffix(" s"));
@@ -497,7 +497,7 @@ impl SettingsUi {
                         ClockKind::Time => {
                             label(ui, "Format");
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut g.show_seconds, "seconds");
+                                ui.tick_box(&mut g.show_seconds, "seconds");
                                 hint(ui, if twelve { "12-hour, as the show's clock (Graphics › Clocks & timers, or More › App › General)" } else { "24-hour, as the show's clock (Graphics › Clocks & timers, or More › App › General)" });
                             });
                             ui.end_row();
@@ -582,7 +582,7 @@ impl SettingsUi {
             });
             ui.end_row();
             label(ui, "When Cutaway starts");
-            ui.checkbox(&mut g.visible, "showing");
+            ui.tick_box(&mut g.visible, "showing");
             ui.end_row();
         });
         if g.kind == GraphicKind::Web {
@@ -674,7 +674,7 @@ impl SettingsUi {
                 let pw = if ui.available_width() > 760.0 { 320.0 } else { 260.0 };
                 let (rect, _) = ui.allocate_exact_size(vec2(pw, pw * canvas.1 as f32 / canvas.0.max(1) as f32), egui::Sense::hover());
                 // (Stands for the picture behind it.)
-                ui.painter().rect_filled(rect, 3.0, Color32::from_rgb(40, 46, 56));
+                ui.painter().rect_filled(rect, CORNER_SMALL, Color32::from_rgb(40, 46, 56));
                 if let Some((_, tex, size)) = self.previews.get(&key) {
                     // (Where the program puts it.)
                     let [x, y, w, h] = crate::engine::graphics::place(g, *size, canvas);
@@ -685,7 +685,7 @@ impl SettingsUi {
                 } else if g.kind == GraphicKind::Web {
                     let w = g.width * rect.width();
                     let r = egui::Rect::from_min_size(rect.min + vec2(g.x * rect.width(), g.y * rect.height()), vec2(w, w * g.page_size[1] as f32 / g.page_size[0].max(1) as f32));
-                    ui.painter().with_clip_rect(rect).rect_stroke(r, 2.0, egui::Stroke::new(1.5, ACCENT()), egui::StrokeKind::Inside);
+                    ui.painter().with_clip_rect(rect).rect_stroke(r, CORNER_SMALL, egui::Stroke::new(1.5, ACCENT()), egui::StrokeKind::Inside);
                     ui.painter().with_clip_rect(rect).text(r.center(), egui::Align2::CENTER_CENTER, "web page", egui::FontId::proportional(TEXT_BODY), ACCENT());
                 }
             });
@@ -716,22 +716,22 @@ impl SettingsUi {
                 ui.horizontal_wrapped(|ui| {
                     let target = crate::control::Target::Name(g.name.clone());
                     let (text, tip) = if now.on { ("Take off", "Take it off the program") } else { ("Show", "Put it on the program now") };
-                    let b = egui::Button::new(RichText::new(text).strong().color(if now.on { Color32::BLACK } else { TEXT_STRONG() })).fill(if now.on { AMBER_BRIGHT() } else { RAISED() }).min_size(vec2(84.0, 28.0));
+                    let b = egui::Button::new(RichText::new(text).strong().color(if now.on { Color32::BLACK } else { TEXT_STRONG() })).fill(if now.on { AMBER_BRIGHT() } else { RAISED() }).min_size(vec2(84.0, BUTTON));
                     if ui.add(b).on_hover_text(tip).clicked() {
                         self.pending = Some(SettingsAction::Run(crate::control::Action::Graphic(target.clone(), crate::control::Toggle::Toggle)));
                     }
                     if g.kind == GraphicKind::Clock && g.clock.is_timer() {
                         use crate::control::TimerCmd;
                         let (t, cmd) = if now.running { ("⏸ Pause", TimerCmd::Pause) } else { ("▶ Start", TimerCmd::Start) };
-                        if ui.add(egui::Button::new(t).min_size(vec2(0.0, 28.0))).clicked() {
+                        if ui.add(egui::Button::new(t).min_size(vec2(0.0, BUTTON))).clicked() {
                             self.pending = Some(SettingsAction::Run(crate::control::Action::Timer(target.clone(), cmd)));
                         }
                         let back = if g.clock == ClockKind::Countdown { "⇤ Back to the start" } else { "⇤ Back to zero" };
-                        if ui.add(egui::Button::new(back).min_size(vec2(0.0, 28.0))).clicked() {
+                        if ui.add(egui::Button::new(back).min_size(vec2(0.0, BUTTON))).clicked() {
                             self.pending = Some(SettingsAction::Run(crate::control::Action::Timer(target.clone(), TimerCmd::Reset)));
                         }
                     }
-                    if g.kind == GraphicKind::Web && ui.add(egui::Button::new("⟳ Load again").min_size(vec2(0.0, 28.0))).on_hover_text("Load the page again (restarts its animations)").clicked() {
+                    if g.kind == GraphicKind::Web && ui.add(egui::Button::new("⟳ Load again").min_size(vec2(0.0, BUTTON))).on_hover_text("Load the page again (restarts its animations)").clicked() {
                         self.pending = Some(SettingsAction::ReloadGraphic(g.name.clone()));
                     }
                 });
@@ -785,13 +785,13 @@ fn look_picker(ui: &mut egui::Ui, g: &mut Graphic, show: &ShowColors) {
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, picked, look.label()));
             let p = ui.painter_at(rect);
             let pic = egui::Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(rect.width() - 8.0, 58.0));
-            p.rect_filled(rect, 5.0, if r.hovered() || r.has_focus() { HOVER() } else { RAISED() });
+            p.rect_filled(rect, CORNER, if r.hovered() || r.has_focus() { HOVER() } else { RAISED() });
             // (Stands for the picture behind the title.)
-            p.rect_filled(pic, 2.0, Color32::from_rgb(78, 88, 104));
+            p.rect_filled(pic, CORNER_SMALL, Color32::from_rgb(78, 88, 104));
             look_sample(&p.with_clip_rect(pic), pic, &Graphic { look, ..shown.clone() });
             p.text(egui::pos2(rect.center().x, rect.bottom() - 12.0), egui::Align2::CENTER_CENTER, look.label(), egui::FontId::proportional(TEXT_BODY), if picked { TEXT_STRONG() } else { TEXT_DIM() });
             let edge = if picked { egui::Stroke::new(2.0, ACCENT()) } else { egui::Stroke::new(1.0, LINE()) };
-            p.rect_stroke(rect, 5.0, edge, egui::StrokeKind::Inside);
+            p.rect_stroke(rect, CORNER, edge, egui::StrokeKind::Inside);
             if r.on_hover_text(look.tip()).clicked() {
                 g.look = look;
             }
@@ -853,10 +853,10 @@ fn text_style(ui: &mut egui::Ui, g: &mut Graphic, show: &ShowColors, here: bool)
     label(ui, "Colours");
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
-            if ui.radio(g.use_show_colors, "Show colours").clicked() {
+            if ui.round(g.use_show_colors, "Show colours").clicked() {
                 g.use_show_colors = true;
             }
-            if ui.radio(!g.use_show_colors, "Its own colours").clicked() && g.use_show_colors {
+            if ui.round(!g.use_show_colors, "Its own colours").clicked() && g.use_show_colors {
                 g.start_own_colors(show);
             }
             if g.use_show_colors && !here {

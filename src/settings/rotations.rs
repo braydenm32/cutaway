@@ -15,7 +15,7 @@ impl SettingsUi {
             let mut remove = None;
             for (ri, r) in self.draft.rotations.iter_mut().enumerate() {
                 ui.add_space(6.0);
-                egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
                     on_card(ui);
                     egui::Grid::new(("rotation", ri)).num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                         label(ui, "Group name");

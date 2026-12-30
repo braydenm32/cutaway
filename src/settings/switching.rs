@@ -83,7 +83,7 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "Preview, then take");
-                ui.checkbox(&mut t.preview_mode, "a preview monitor, then Take (Space) or Cut (Enter)");
+                ui.tick_box(&mut t.preview_mode, "a preview monitor, then Take (Space) or Cut (Enter)");
                 ui.end_row();
             });
         });
@@ -156,7 +156,7 @@ impl SettingsUi {
                 ui.add(egui::DragValue::new(&mut t.ftb_ms).range(0..=10_000).speed(20).suffix(" ms"));
                 ui.end_row();
                 label(ui, "Sound fades too");
-                ui.checkbox(&mut t.ftb_audio, "the recording and the stream");
+                ui.tick_box(&mut t.ftb_audio, "the recording and the stream");
                 ui.end_row();
             });
         });
@@ -193,7 +193,7 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "Label");
-                ui.checkbox(&mut r.label, "REPLAY in the corner");
+                ui.tick_box(&mut r.label, "REPLAY in the corner");
                 ui.end_row();
             });
         });
@@ -231,7 +231,7 @@ impl SettingsUi {
         part(ui, "auto", "Auto-switching", &state, true, |ui| {
             egui::Grid::new("auto_on").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "When Cutaway starts");
-                ui.checkbox(&mut a.enabled, "on (AUTO and the A key turn it on and off)");
+                ui.tick_box(&mut a.enabled, "on (AUTO and the A key turn it on and off)");
                 ui.end_row();
             });
             ui.add_space(6.0);
@@ -307,7 +307,7 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "When several talk at once");
-                ui.checkbox(&mut a.wide_on_crosstalk, "go to the wide shot (otherwise: the loudest)");
+                ui.tick_box(&mut a.wide_on_crosstalk, "go to the wide shot (otherwise: the loudest)");
                 ui.end_row();
                 label(ui, "After one person for");
                 ui.horizontal(|ui| {

@@ -165,9 +165,9 @@ impl CapturePicker {
                     let (rect, resp) = ui.allocate_exact_size(vec2(card_w, pic_h + 40.0), Sense::click());
                     let p = ui.painter_at(rect.expand(3.0));
                     let selected = t.device == device;
-                    p.rect_filled(rect, 6.0, if resp.hovered() { HOVER() } else { RAISED() });
+                    p.rect_filled(rect, CORNER, if resp.hovered() { HOVER() } else { RAISED() });
                     let pic = Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(card_w - 12.0, pic_h - 6.0));
-                    p.rect_filled(pic, 3.0, PICTURE_BACK());
+                    p.rect_filled(pic, CORNER_SMALL, PICTURE_BACK());
                     match (self.texture(&t.device), &t.thumb) {
                         (Some(tex), Some(th)) => {
                             let aspect = th.size[0] as f32 / th.size[1].max(1) as f32;
@@ -181,7 +181,7 @@ impl CapturePicker {
                     let clip = |s: &str, n: usize| if s.chars().count() > n { s.chars().take(n - 1).collect::<String>() + "…" } else { s.to_string() };
                     p.text(pos2(rect.left() + 8.0, rect.bottom() - 26.0), Align2::LEFT_CENTER, clip(&t.name, 26), FontId::proportional(TEXT_BODY), TEXT_SOFT());
                     p.text(pos2(rect.left() + 8.0, rect.bottom() - 11.0), Align2::LEFT_CENTER, clip(&t.detail, 30), FontId::proportional(TEXT_SMALL), TEXT_DIM());
-                    p.rect_stroke(rect, 6.0, Stroke::new(if selected { 2.5 } else { 1.0 }, if selected { ACCENT() } else { LINE() }), StrokeKind::Inside);
+                    p.rect_stroke(rect, CORNER, Stroke::new(if selected { 2.5 } else { 1.0 }, if selected { ACCENT() } else { LINE() }), StrokeKind::Inside);
                     if resp.on_hover_text(format!("{}\n{}", t.name, t.detail)).clicked() {
                         chosen = Some(t.device.clone());
                     }

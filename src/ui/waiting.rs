@@ -6,7 +6,7 @@ use super::App;
 use crate::engine::FrameSlot;
 use crate::recovery::RescueState;
 use crate::util::LockExt;
-use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, RichText, Stroke};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Stroke};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -45,7 +45,7 @@ pub(super) fn draw_link_warning(painter: &egui::Painter, pic: Rect, q: crate::en
     let wide = pic.width() > galley.size().x + 60.0;
     let size = if wide { vec2(galley.size().x + 32.0, 20.0) } else { vec2(24.0, 20.0) };
     let chip = Rect::from_min_size(pos2(pic.right() - size.x - 5.0, pic.top() + 5.0), size);
-    painter.rect_filled(chip, 4.0, Color32::from_black_alpha(190));
+    painter.rect_filled(chip, CORNER_SMALL, Color32::from_black_alpha(190));
     link_bars(painter, Rect::from_min_size(chip.min + vec2(6.0, 4.0), vec2(14.0, 12.0)), q);
     if wide {
         painter.galley(pos2(chip.left() + 25.0, chip.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
@@ -115,7 +115,7 @@ pub(super) fn draw_tile_wait(painter: &egui::Painter, pic: Rect, wait: TileWait,
     if wait == TileWait::Fine {
         return;
     }
-    painter.rect_filled(pic, 3.0, Color32::from_black_alpha(170));
+    painter.rect_filled(pic, CORNER_SMALL, Color32::from_black_alpha(170));
     let small = pic.height() < 90.0;
     let (title, color) = match wait {
         TileWait::Connecting => ("Connecting", DARK.text_label),
@@ -201,8 +201,8 @@ impl App {
             egui::Frame::new()
                 .fill(RAISED())
                 .stroke(Stroke::new(1.0, LINE()))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(egui::Margin::same(20))
+                .corner_radius(CORNER)
+                .inner_margin(CARD_BIG)
                 .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: SHADOW() })
                 .show(ui, |ui| {
                     ui.set_width(440.0);
@@ -255,17 +255,17 @@ impl App {
                         }
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.add(egui::Button::new(RichText::new("OK").color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(80.0, 28.0))).clicked() {
+                            if ui.add(egui::Button::new(RichText::new("OK").color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(80.0, BUTTON))).clicked() {
                                 close = true;
                             }
                             if let Some(dir) = st.rescued.first().or(st.takes.first()) {
-                                if ui.add(egui::Button::new("Show the folder").min_size(vec2(0.0, 28.0))).clicked() {
+                                if ui.add(egui::Button::new("Show the folder").min_size(vec2(0.0, BUTTON))).clicked() {
                                     let _ = crate::util::open_with_system(dir);
                                     close = true;
                                 }
                             }
                             // It's in Record & stream › Recordings too, marked Recovered.
-                            if saved > 0 && ui.add(egui::Button::new("See it in Recordings").min_size(vec2(0.0, 28.0))).clicked() {
+                            if saved > 0 && ui.add(egui::Button::new("See it in Recordings").min_size(vec2(0.0, BUTTON))).clicked() {
                                 to_takes = true;
                                 close = true;
                             }
@@ -353,14 +353,14 @@ impl App {
         let mut act: Option<Do> = None;
         let files = crate::crash::file_manager();
         let width = (self.desk.width() - 60.0).clamp(300.0, 520.0);
-        let big = |text: &str| egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, 28.0));
-        let plain = |text: &str| egui::Button::new(text.to_string()).min_size(vec2(0.0, 28.0));
+        let big = |text: &str| egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, BUTTON));
+        let plain = |text: &str| egui::Button::new(text.to_string()).min_size(vec2(0.0, BUTTON));
         egui::Area::new(egui::Id::unique("crash_card")).order(egui::Order::Foreground).pivot(Align2::CENTER_TOP).fixed_pos(pos2(self.desk.center().x, self.desk.top() + 10.0)).show(ctx, |ui| {
             egui::Frame::new()
                 .fill(PANEL())
                 .stroke(Stroke::new(1.0, LINE()))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(egui::Margin::same(18))
+                .corner_radius(CORNER)
+                .inner_margin(CARD_BIG)
                 .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: SHADOW() })
                 .show(ui, |ui| {
                     ui.set_width(width);
@@ -506,7 +506,7 @@ impl App {
 fn film_strip(painter: &egui::Painter, area: Rect, t: f32, done: bool) {
     let painter = painter.with_clip_rect(area);
     let band = Rect::from_center_size(area.center(), vec2(area.width(), 44.0));
-    painter.rect_filled(band, 4.0, Color32::from_rgb(20, 22, 27));
+    painter.rect_filled(band, CORNER_SMALL, Color32::from_rgb(20, 22, 27));
     let fw = 52.0;
     let shift = (t * 40.0) % fw;
     let mut x = band.left() - fw + shift;
@@ -522,7 +522,7 @@ fn film_strip(painter: &egui::Painter, area: Rect, t: f32, done: bool) {
         let frame = Rect::from_min_size(pos2(x + 3.0, band.top() + 8.0), vec2(fw - 6.0, band.height() - 16.0));
         // Frames past the splicer are mended (lit); the ones still to come are dim. (In every look.)
         let mended = done || frame.center().x > mid;
-        painter.rect_filled(frame, 2.0, if mended { Color32::from_rgb(52, 74, 104) } else { Color32::from_rgb(36, 39, 46) });
+        painter.rect_filled(frame, CORNER_SMALL, if mended { Color32::from_rgb(52, 74, 104) } else { Color32::from_rgb(36, 39, 46) });
         holes(band.top() + 2.0, x);
         holes(band.bottom() - 6.0, x);
         x += fw;

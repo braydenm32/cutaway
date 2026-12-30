@@ -37,7 +37,7 @@ impl SettingsUi {
         // Some(live): sign in, also asking to schedule live streams or not.
         let mut sign_in: Option<bool> = None;
         let mut cancel = false;
-        egui::Frame::new().fill(PANEL()).stroke(egui::Stroke::new(1.0, if palette().dark { RAISED() } else { LINE() })).corner_radius(6.0).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+        egui::Frame::new().fill(PANEL()).stroke(egui::Stroke::new(1.0, if palette().dark { RAISED() } else { LINE() })).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
             ui.set_width(ui.available_width() - 10.0);
             ui.label(RichText::new("YouTube and Google sign-in").size(TEXT_HEADING).color(TEXT_STRONG()));
             hint(ui, "Set up once, here. Uploads, Scheduled stream and Viewer comments all use it. (A stream key stays with its destination, on Streaming.)");
@@ -160,13 +160,13 @@ impl SettingsUi {
 
         egui::Grid::new("upload_yt").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "YouTube");
-            ui.checkbox(&mut u.youtube, "upload the program");
+            ui.tick_box(&mut u.youtube, "upload the program");
             ui.end_row();
             if u.youtube {
                 label(ui, "Who can watch");
                 ui.horizontal(|ui| {
                     for p in YoutubePrivacy::ALL {
-                        ui.radio_value(&mut u.youtube_privacy, p, p.label());
+                        ui.round_value(&mut u.youtube_privacy, p, p.label());
                     }
                 });
                 ui.end_row();
@@ -177,7 +177,7 @@ impl SettingsUi {
                 ui.add(egui::TextEdit::multiline(&mut u.youtube_description).desired_width(380.0).desired_rows(3));
                 ui.end_row();
                 label(ui, "Chapters");
-                ui.checkbox(&mut u.youtube_chapters, "the markers, in the description");
+                ui.tick_box(&mut u.youtube_chapters, "the markers, in the description");
                 ui.end_row();
             }
         });
@@ -188,13 +188,13 @@ impl SettingsUi {
         ui.add_space(12.0);
         egui::Grid::new("upload_drive").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Google Drive");
-            ui.checkbox(&mut u.drive, "upload files from the recording");
+            ui.tick_box(&mut u.drive, "upload files from the recording");
             ui.end_row();
             if u.drive {
                 label(ui, "What");
                 ui.vertical(|ui| {
                     for d in DriveFiles::ALL {
-                        ui.radio_value(&mut u.drive_files, d, d.label());
+                        ui.round_value(&mut u.drive_files, d, d.label());
                     }
                 });
                 ui.end_row();
@@ -211,8 +211,8 @@ impl SettingsUi {
         egui::Grid::new("upload_when").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "When");
             ui.vertical(|ui| {
-                ui.radio_value(&mut u.automatic, false, "when I press Upload (it appears as a recording is saved)");
-                ui.radio_value(&mut u.automatic, true, "by themselves, as each recording is saved (after the show if you're still streaming)");
+                ui.round_value(&mut u.automatic, false, "when I press Upload (it appears as a recording is saved)");
+                ui.round_value(&mut u.automatic, true, "by themselves, as each recording is saved (after the show if you're still streaming)");
             });
             ui.end_row();
         });

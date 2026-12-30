@@ -12,8 +12,10 @@
 //! drawn over a picture or a coloured fill stays white; text on a panel is
 //! `TEXT_STRONG()`. What's drawn on black in every look (over a picture, on a
 //! meter) takes `DARK`'s greys, not the chosen look's.
+//!
+//! Corners, margins and button heights are named here too, under the colours.
 #![allow(non_snake_case)]
-use eframe::egui::Color32;
+use eframe::egui::{Color32, Margin, Response, Stroke, Ui, WidgetText};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
@@ -58,8 +60,8 @@ palette! {
     placeholder PLACEHOLDER,
     /// A button's words, and the tick in a tick box.
     button_text BUTTON_TEXT,
-    /// Tick boxes, round buttons and sliders: seen against the page, a panel
-    /// and a card.
+    /// The outline of a tick box or a round button, and a slider: seen
+    /// against the page, a panel and a card.
     control CONTROL,
     /// A button under the pointer.
     hover HOVER,
@@ -188,9 +190,13 @@ pub fn SOUND_ON() -> Color32 {
     rgb(150, 110, 220)
 }
 /// The background of a question about removing something: a panel with a
-/// little of the error colour in it.
+/// little of the error colour in it (less in the light look, or the grey
+/// text on it gets faint).
 pub fn ERROR_SOFT() -> Color32 {
-    PANEL().lerp_to_gamma(ERROR(), 0.12)
+    error_soft(palette())
+}
+fn error_soft(p: &Palette) -> Color32 {
+    p.panel.lerp_to_gamma(p.error, if p.dark { 0.12 } else { 0.06 })
 }
 /// The shadow under a card that floats over the desk.
 pub fn SHADOW() -> Color32 {
@@ -376,6 +382,40 @@ pub fn palette_for(look: crate::config::Look, system_dark: Option<bool>) -> usiz
     }
 }
 
+/// Draws `add`'s tick boxes and round buttons with an outline that can be
+/// seen. (egui gives them a button's outline, and a slider's fill: a plain
+/// grey square looks ticked.)
+pub fn outlined<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let w = &mut ui.visuals_mut().widgets;
+    let was = (w.inactive.bg_fill, w.inactive.bg_stroke, w.hovered.bg_fill);
+    w.inactive.bg_fill = FIELD();
+    w.inactive.bg_stroke = Stroke::new(1.0, CONTROL());
+    w.hovered.bg_fill = HOVER();
+    let r = add(ui);
+    let w = &mut ui.visuals_mut().widgets;
+    (w.inactive.bg_fill, w.inactive.bg_stroke, w.hovered.bg_fill) = was;
+    r
+}
+
+/// `ui.checkbox` and egui's round buttons, `outlined`.
+pub trait TickBoxes {
+    fn tick_box(&mut self, on: &mut bool, text: impl Into<WidgetText>) -> Response;
+    fn round(&mut self, on: bool, text: impl Into<WidgetText>) -> Response;
+    fn round_value<V: PartialEq>(&mut self, now: &mut V, this: V, text: impl Into<WidgetText>) -> Response;
+}
+
+impl TickBoxes for Ui {
+    fn tick_box(&mut self, on: &mut bool, text: impl Into<WidgetText>) -> Response {
+        outlined(self, |ui| ui.checkbox(on, text.into()))
+    }
+    fn round(&mut self, on: bool, text: impl Into<WidgetText>) -> Response {
+        outlined(self, |ui| ui.radio(on, text.into()))
+    }
+    fn round_value<V: PartialEq>(&mut self, now: &mut V, this: V, text: impl Into<WidgetText>) -> Response {
+        outlined(self, |ui| ui.radio_value(now, this, text.into()))
+    }
+}
+
 /// Makes palette `index` the one the colours come from. True if it changed
 /// (the caller then restyles the window).
 pub fn choose(index: usize) -> bool {
@@ -394,6 +434,26 @@ pub const TEXT_STATE: f32 = 14.0;
 pub const TEXT_HEADING: f32 = 16.0;
 /// Big: clocks, "The engine couldn't start", the clap.
 pub const TEXT_TITLE: f32 = 22.0;
+
+/// Corners: cards, messages, lists and big buttons (as egui's own buttons
+/// and windows have).
+pub const CORNER: f32 = 6.0;
+/// Pictures, tiles, and the labels on them. (Pills are half their height.)
+pub const CORNER_SMALL: f32 = 3.0;
+
+/// The room inside a card on a page or in the column.
+pub const CARD: Margin = Margin::symmetric(12, 10);
+/// Inside a box with a list or a log in it.
+pub const CARD_TIGHT: Margin = Margin::same(8);
+/// Inside a small card that floats (the search, "Recording saved").
+pub const CARD_FLOATING: Margin = Margin::same(12);
+/// Inside a card that stands alone and waits for you.
+pub const CARD_BIG: Margin = Margin::same(20);
+
+/// The least height of a button: the usual one, and the small one in a row
+/// of other things.
+pub const BUTTON: f32 = 28.0;
+pub const BUTTON_SMALL: f32 = 24.0;
 
 #[cfg(test)]
 mod tests {
@@ -445,14 +505,14 @@ mod tests {
                 check(&format!("an error on {surface}"), p.error, s, 4.5);
                 check(&format!("green on {surface}"), p.green, s, 4.5);
                 check(&format!("amber on {surface}"), p.amber, s, 4.5);
-                check(&format!("example text's grey (the ⓘ) on {surface}"), p.placeholder, s, 3.0);
+                check(&format!("example text's grey, and the info mark, on {surface}"), p.placeholder, s, 3.0);
             }
             check("example text in a text box", p.placeholder, p.field, 4.5);
             // Tick boxes and sliders show where they are, and a tick shows in its box.
             for (surface, s) in [("the page", p.bg), ("a panel", p.panel), ("a card", p.raised)] {
                 check(&format!("a tick box on {surface}"), p.control, s, 3.0);
             }
-            check("a tick in its box", p.button_text, p.control, 3.0);
+            check("a tick in its box", p.button_text, p.field, 4.5);
             // White text sits on these fills in every look.
             for (fill, f) in [
                 ("the selection", p.selection), ("Take", p.take), ("Take under the pointer", p.take_hover), ("on air", p.on_air_fill), ("the on-air bar", p.on_air_dim),
@@ -472,7 +532,7 @@ mod tests {
             }
             check("strong text on the soft amber fill", p.text_strong, p.amber_dim, 4.5);
             check("black on a sound that's playing", Color32::BLACK, SOUND_ON(), 4.5);
-            check("text on a question about removing", p.text_dim, p.panel.lerp_to_gamma(p.error, 0.12), 4.5);
+            check("text on a question about removing", p.text_dim, error_soft(p), 4.5);
             // On black in every look: the dark look's greys and reds, and what's lit on a meter.
             for (what, c) in [("dim text", DARK.text_dim), ("an error", DARK.error), ("recording", DARK.rec_dot), ("green", p.green_bright), ("amber", p.amber_bright)] {
                 check(&format!("{what} on black"), c, METER_BACK(), 4.5);
@@ -548,6 +608,11 @@ mod tests {
                 }
             }
         }
+        let plain: Vec<String> = files.iter().filter(|f| !f.ends_with("theme.rs")).flat_map(|f| {
+            let text = std::fs::read_to_string(f).unwrap();
+            text.lines().enumerate().filter(|(_, l)| ["ui.checkbox(", "ui.radio(", "ui.radio_value("].iter().any(|c| l.contains(c))).map(|(i, _)| format!("{}:{}", f.display(), i + 1)).collect::<Vec<_>>()
+        }).collect();
+        assert!(plain.is_empty(), "use ui.tick_box, ui.round or ui.round_value, whose outline can be seen:\n{}", plain.join("\n"));
         assert!(found.is_empty(), "colours typed in by hand (use one from ui/theme.rs):\n{}", found.join("\n"));
     }
 }

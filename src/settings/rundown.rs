@@ -141,7 +141,7 @@ impl SettingsUi {
         ui.add_space(12.0);
         egui::Grid::new("rundown_marks").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Chapters");
-            ui.checkbox(&mut self.draft.rundown.markers, "mark each segment in the recording");
+            ui.tick_box(&mut self.draft.rundown.markers, "mark each segment in the recording");
             ui.end_row();
         });
         hint(ui, "For a countdown on the program, add a clock graphic showing \"Rundown segment time left\"; for the presenters only, turn on clocks on the second screen.");

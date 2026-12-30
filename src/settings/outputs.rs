@@ -26,10 +26,10 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "Full screen");
-                ui.checkbox(&mut d.fullscreen, "fill the screen it's on");
+                ui.tick_box(&mut d.fullscreen, "fill the screen it's on");
                 ui.end_row();
                 label(ui, "Clocks");
-                ui.checkbox(&mut d.clocks, "the time and the segment's time left");
+                ui.tick_box(&mut d.clocks, "the time and the segment's time left");
                 ui.end_row();
             });
             subtitle(ui, "Screen");
@@ -74,13 +74,13 @@ impl SettingsUi {
         part(ui, "ndi_out", "NDI output", &state, n.program || n.sources, |ui| {
             egui::Grid::new("ndi_out_grid").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Program");
-                ui.checkbox(&mut n.program, "send it, with the recording mix");
+                ui.tick_box(&mut n.program, "send it, with the recording mix");
                 ui.end_row();
                 label(ui, "Name");
                 ui.add(egui::TextEdit::singleline(&mut n.name).desired_width(200.0));
                 ui.end_row();
                 label(ui, "Sources");
-                ui.checkbox(&mut n.sources, format!("send every source too, as \"{name} - Cam 1\"…"));
+                ui.tick_box(&mut n.sources, format!("send every source too, as \"{name} - Cam 1\"…"));
                 ui.end_row();
             });
             if n.program || n.sources {
@@ -143,7 +143,7 @@ impl SettingsUi {
             });
             egui::Grid::new("vcam_grid").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "When Cutaway starts");
-                ui.checkbox(&mut self.draft.display.virtual_camera, "turn it on");
+                ui.tick_box(&mut self.draft.display.virtual_camera, "turn it on");
                 ui.end_row();
             });
             hint(ui, "It shows the program (1920×1080, 30 fps). In the call app, pick your audio interface (or a virtual audio device such as BlackHole) as the microphone.");

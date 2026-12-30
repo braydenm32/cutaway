@@ -268,7 +268,7 @@ impl App {
                         name.on_hover_text(format!("Not in this show yet: it appears {when}"));
                     }
                     let mut shown = !self.panel_folded(p);
-                    if ui.checkbox(&mut shown, RichText::new("Open").size(TEXT_SMALL)).on_hover_text("Unticked: folded down to its heading").changed() {
+                    if ui.tick_box(&mut shown, RichText::new("Open").size(TEXT_SMALL)).on_hover_text("Unticked: folded down to its heading").changed() {
                         fold = Some((p, !shown));
                     }
                     if ui.add_enabled(k > 0, egui::Button::new("↑").small()).on_hover_text("Move up").clicked() {
@@ -314,12 +314,12 @@ impl App {
     pub(super) fn graphics_empty(&mut self, ui: &mut egui::Ui) {
         let mut make = false;
         let mut more = false;
-        egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+        egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("No titles yet. A name title puts each person's name on screen when they're on air.").size(TEXT_BODY).color(TEXT_DIM()));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let b = egui::Button::new(RichText::new("＋ Make a name title").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, 28.0));
+                let b = egui::Button::new(RichText::new("＋ Make a name title").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, BUTTON));
                 if ui.add(b).on_hover_text("Adds a title that names whoever is on air (Undo takes it away)").clicked() {
                     make = true;
                 }

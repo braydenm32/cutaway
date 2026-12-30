@@ -163,8 +163,8 @@ impl App {
         let t = s.since.elapsed().as_secs_f32();
         let open = (((t * 1.4).sin() + 1.0) * 0.5).powf(3.0) * 0.32;
         // (Artwork, the same in every look.)
-        painter.rect_filled(board, 6.0, Color32::from_rgb(28, 31, 38));
-        painter.rect_stroke(board, 6.0, Stroke::new(1.5, slate.line), egui::StrokeKind::Inside);
+        painter.rect_filled(board, CORNER, Color32::from_rgb(28, 31, 38));
+        painter.rect_stroke(board, CORNER, Stroke::new(1.5, slate.line), egui::StrokeKind::Inside);
         let stripes = |r: egui::Rect, angle: f32| {
             let pivot = r.left_bottom();
             let rot = egui::emath::Rot2::from_angle(-angle);

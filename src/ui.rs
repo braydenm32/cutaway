@@ -15,7 +15,7 @@ use crate::engine::{Engine, FrameSlot, LogLevel, RecState, Waker};
 use crate::scene::{Layer, Scene};
 use crate::settings::{Section, SettingsAction, SettingsContext, SettingsUi, ShowsEdit};
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Stroke, StrokeKind};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Rect, RichText, Sense, Stroke, StrokeKind};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1255,8 +1255,8 @@ impl App {
                 let place = shell::place_named(&t.text);
                 let r = egui::Frame::new()
                     .fill(if t.error { ERROR_DIM() } else { RAISED() })
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .corner_radius(CORNER)
+                    .inner_margin(CARD)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             // A long one goes on in more lines: its button
@@ -1866,14 +1866,14 @@ impl App {
         ui.label(RichText::new("Also send the show to").color(TEXT_DIM()).size(TEXT_SMALL));
         let mut screen = self.cfg.display.output != DisplayOutput::Off;
         let tip = format!("Program, multiview or prompter on another screen (Record & stream › Screens & virtual camera). Esc closes it.{}", self.key_hint(Builtin::SecondScreen));
-        if ui.checkbox(&mut screen, "Second screen").on_hover_text(tip).changed() {
+        if ui.tick_box(&mut screen, "Second screen").on_hover_text(tip).changed() {
             self.set_second_screen(screen);
             ui.close();
         }
         if crate::platform::vcam::available() {
             let mut on = self.engine.as_ref().is_some_and(|e| e.virtual_camera_on());
             let tip = format!("Send the program to the \"Cutaway\" camera for Zoom, Teams, Meet…{}", self.key_hint(Builtin::VirtualCamera));
-            if ui.checkbox(&mut on, "Virtual camera").on_hover_text(tip).changed() {
+            if ui.tick_box(&mut on, "Virtual camera").on_hover_text(tip).changed() {
                 self.toggle_virtual_camera();
                 ui.close();
             }
@@ -3876,7 +3876,7 @@ impl App {
     fn preview_monitor(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
         let painter = ui.painter_at(rect.expand(4.0));
-        painter.rect_filled(rect, 4.0, Color32::BLACK);
+        painter.rect_filled(rect, CORNER_SMALL, Color32::BLACK);
         let engine = self.engine.as_ref().unwrap();
         let slot = engine.preview_bus.clone();
         let pv = engine.switcher.preview();
@@ -3887,7 +3887,7 @@ impl App {
         } else {
             painter.text(rect.center(), Align2::CENTER_CENTER, "Click a scene to preview it", FontId::proportional(TEXT_STATE), DARK.text_dim);
         }
-        painter.rect_stroke(rect, 4.0, Stroke::new(2.0, GREEN()), StrokeKind::Outside);
+        painter.rect_stroke(rect, CORNER_SMALL, Stroke::new(2.0, GREEN()), StrokeKind::Outside);
         // (At the bottom while editing, out of the way of the frames' names.)
         let (mut badge, badge_text) = monitor_badge(rect);
         if self.edit_mode {
@@ -3897,7 +3897,7 @@ impl App {
             self.edit_overlay(ui, rect, p, Some(badge));
         }
         // (Over the frames' lines, so none goes through the word.)
-        painter.rect_filled(badge, 3.0, GREEN_DIM());
+        painter.rect_filled(badge, CORNER_SMALL, GREEN_DIM());
         bold_text(&painter, badge.center(), Align2::CENTER_CENTER, "PREVIEW", badge_text, Color32::WHITE);
         if let Some(p) = pv {
             if !self.edit_mode {
@@ -3924,9 +3924,9 @@ impl App {
         let font = FontId::proportional(TEXT_STATE.min(26.0 * k));
         let rt = ui.interact(take, ui.scope_id().with("take_btn"), Sense::click());
         let rc = ui.interact(cut, ui.scope_id().with("cut_btn"), Sense::click());
-        painter.rect_filled(take, 6.0, if rt.hovered() { TAKE_HOVER() } else { TAKE() });
+        painter.rect_filled(take, CORNER, if rt.hovered() { TAKE_HOVER() } else { TAKE() });
         painter.text(take.center(), Align2::CENTER_CENTER, "TAKE", font.clone(), Color32::WHITE);
-        painter.rect_filled(cut, 6.0, if rc.hovered() { NEUTRAL_HOVER() } else { RAISED() });
+        painter.rect_filled(cut, CORNER, if rc.hovered() { NEUTRAL_HOVER() } else { RAISED() });
         painter.text(cut.center(), Align2::CENTER_CENTER, "CUT", font, TEXT_STRONG());
         if rt.on_hover_text(format!("{} to program{}", self.cfg.transition.mode.label(), self.key_hint(Builtin::Take))).clicked() {
             self.press_take(false);
@@ -3940,16 +3940,16 @@ impl App {
     fn tall_monitor(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
         let painter = ui.painter_at(rect.expand(4.0));
-        painter.rect_filled(rect, 4.0, Color32::BLACK);
+        painter.rect_filled(rect, CORNER_SMALL, Color32::BLACK);
         let engine = self.engine.as_ref().unwrap();
         let slot = engine.tall_preview.clone();
         let recording = engine.is_recording() && self.cfg.vertical.record;
         if let Some(tex) = self.texture(&ctx, "tall", &slot) {
             painter.image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
-        painter.rect_stroke(rect, 4.0, Stroke::new(if recording { 2.0 } else { 1.0 }, if recording { ON_AIR() } else { ON_AIR_DIM() }), StrokeKind::Outside);
+        painter.rect_stroke(rect, CORNER_SMALL, Stroke::new(if recording { 2.0 } else { 1.0 }, if recording { ON_AIR() } else { ON_AIR_DIM() }), StrokeKind::Outside);
         let badge = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(26.0, 18.0));
-        painter.rect_filled(badge, 3.0, Color32::from_black_alpha(170));
+        painter.rect_filled(badge, CORNER_SMALL, Color32::from_black_alpha(170));
         painter.text(badge.center(), Align2::CENTER_CENTER, "9:16", FontId::proportional(TEXT_SMALL), Color32::WHITE);
         let r = ui.interact(rect, ui.scope_id().with("tall_monitor"), Sense::click());
         if r.on_hover_text("The vertical version (click to set its layouts and framing in Record & stream › Vertical version)").clicked() {
@@ -3960,20 +3960,20 @@ impl App {
     fn program_monitor(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
         let painter = ui.painter_at(rect.expand(4.0));
-        painter.rect_filled(rect, 4.0, Color32::BLACK);
+        painter.rect_filled(rect, CORNER_SMALL, Color32::BLACK);
         let slot = self.engine.as_ref().unwrap().program_preview.clone();
         if let Some(tex) = self.texture(&ctx, "program", &slot) {
             painter.image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
         let engine = self.engine.as_ref().unwrap();
         let recording = engine.is_recording();
-        painter.rect_stroke(rect, 4.0, Stroke::new(if recording { 3.0 } else { 1.5 }, if recording { ON_AIR() } else { ON_AIR_DIM() }), StrokeKind::Outside);
+        painter.rect_stroke(rect, CORNER_SMALL, Stroke::new(if recording { 3.0 } else { 1.5 }, if recording { ON_AIR() } else { ON_AIR_DIM() }), StrokeKind::Outside);
         let live = engine.switcher.live();
         if self.edit_mode && !self.preview_mode() {
             return self.edit_overlay(ui, rect, live, None);
         }
         let (badge, badge_text) = monitor_badge(rect);
-        painter.rect_filled(badge, 3.0, ON_AIR_FILL());
+        painter.rect_filled(badge, CORNER_SMALL, ON_AIR_FILL());
         bold_text(&painter, badge.center(), Align2::CENTER_CENTER, "PROGRAM", badge_text, Color32::WHITE);
         // Then the scene's name, and status chips after it (the top right is where logos usually sit).
         let auto = engine.auto_switch_enabled();
@@ -4023,11 +4023,11 @@ impl App {
             };
             let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
             let r = Rect::from_min_size(next[row], vec2(galley.size().x + 14.0, 24.0));
-            painter.rect_filled(r, 3.0, color);
+            painter.rect_filled(r, CORNER_SMALL, color);
             painter.galley(r.min + vec2(7.0, 4.0), galley, Color32::WHITE);
             if chip == Chip::Lost {
                 // (An outline too: REC beside it is a red label as well.)
-                painter.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
+                painter.rect_stroke(r, CORNER_SMALL, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
             }
             // (These two can be clicked: they turn off what they name.)
             if matches!(chip, Chip::VirtualCamera | Chip::SecondScreen) {
@@ -4037,7 +4037,7 @@ impl App {
                 };
                 let hit = ui.interact(r, ui.scope_id().with(id), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
                 if hit.hovered() {
-                    painter.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
+                    painter.rect_stroke(r, CORNER_SMALL, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
                 }
                 if hit.clicked() {
                     chip_clicked = Some(chip);
@@ -4054,7 +4054,7 @@ impl App {
                 let galley = painter.layout(text, font, Color32::WHITE, rect.width() * 0.8);
                 let size = galley.size();
                 let at = pos2(rect.center().x - size.x / 2.0, rect.bottom() - size.y - rect.height() * 0.07);
-                painter.rect_filled(Rect::from_min_size(at, size).expand(6.0), 4.0, Color32::from_black_alpha(190));
+                painter.rect_filled(Rect::from_min_size(at, size).expand(6.0), CORNER_SMALL, Color32::from_black_alpha(190));
                 painter.galley(at, galley, Color32::WHITE);
                 let tag = Rect::from_min_size(pos2(at.x - 6.0, at.y - 26.0), vec2(88.0, 16.0));
                 painter.text(tag.left_center(), Align2::LEFT_CENTER, "CC · stream only", FontId::proportional(TEXT_SMALL), Color32::from_white_alpha(170));
@@ -4239,15 +4239,15 @@ impl App {
                 let shown = crate::settings::shorten(ui, &name, FontId::proportional(TEXT_BODY), name_to - (seen.left() + 6.0));
                 let g = painter.layout_no_wrap(shown, FontId::proportional(TEXT_BODY), Color32::WHITE);
                 let at = Rect::from_min_size(seen.min + vec2(6.0, 5.0), g.size());
-                painter.rect_filled(at.expand(3.0), 2.0, Color32::from_black_alpha(150));
+                painter.rect_filled(at.expand(3.0), CORNER_SMALL, Color32::from_black_alpha(150));
                 painter.galley(at.min, g, Color32::WHITE);
             }
             if let Some((at, g)) = tag {
-                painter.rect_filled(at.expand(3.0), 2.0, Color32::from_black_alpha(150));
+                painter.rect_filled(at.expand(3.0), CORNER_SMALL, Color32::from_black_alpha(150));
                 painter.galley(at.min, g, Color32::WHITE);
             }
             let corner = Rect::from_min_max(r.right_bottom() - vec2(handle, handle), r.right_bottom());
-            painter.rect_filled(corner, 2.0, color);
+            painter.rect_filled(corner, CORNER_SMALL, color);
         }
         // Where it snapped, right across the monitor. (Drawn on the desk's
         // monitor only: the program itself never has them.)
@@ -4847,7 +4847,7 @@ impl App {
                 }
             }
             let painter = ui.painter_at(full.expand(4.0));
-            painter.rect_filled(pic, 3.0, Color32::BLACK);
+            painter.rect_filled(pic, CORNER_SMALL, Color32::BLACK);
             if let Some(tex) = self.texture(&ctx, &format!("src{i}"), slot) {
                 painter.image(tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
@@ -4885,7 +4885,7 @@ impl App {
             if has_menu {
                 let br = Rect::from_min_size(pos2(right - 24.0, bar.top() + 1.0), vec2(24.0, label_h - 2.0));
                 let dots = ui.interact(br, ui.scope_id().with(("tile_menu", i)), Sense::click());
-                painter.rect_filled(br, 3.0, if dots.hovered() { LINE() } else { Color32::TRANSPARENT });
+                painter.rect_filled(br, CORNER_SMALL, if dots.hovered() { LINE() } else { Color32::TRANSPARENT });
                 painter.text(br.center(), Align2::CENTER_CENTER, "⋯", FontId::proportional(TEXT_STATE), bar_text);
                 if dots.clicked() {
                     menu_hit = true;
@@ -4909,7 +4909,7 @@ impl App {
                 for (glyph, cmd, tip) in [("⏭", PlayerCmd::Next, "Next"), (if st.playing { "⏸" } else { "▶" }, PlayerCmd::TogglePause, "Play / pause"), ("⇤", PlayerCmd::Restart, "From the start")] {
                     let br = Rect::from_min_size(pos2(right - 22.0, bar.top() + 1.0), vec2(22.0, label_h - 2.0));
                     let rr = ui.interact(br, ui.scope_id().with(("media", i, tip)), Sense::click());
-                    painter.rect_filled(br, 3.0, if rr.hovered() { LINE() } else { Color32::TRANSPARENT });
+                    painter.rect_filled(br, CORNER_SMALL, if rr.hovered() { LINE() } else { Color32::TRANSPARENT });
                     painter.text(br.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(TEXT_BODY), bar_text);
                     if rr.on_hover_text(tip).clicked() {
                         picked = Some((i, TilePick::Player(cmd)));
@@ -4922,7 +4922,7 @@ impl App {
                     let item = crate::settings::shorten(ui, item, font.clone(), tile_w - 20.0);
                     let galley = painter.layout_no_wrap(item, font, Color32::WHITE);
                     let chip = Rect::from_min_size(pic.left_top() + vec2(5.0, 5.0), galley.size() + vec2(10.0, 4.0));
-                    painter.rect_filled(chip, 3.0, Color32::from_black_alpha(150));
+                    painter.rect_filled(chip, CORNER_SMALL, Color32::from_black_alpha(150));
                     painter.galley(chip.min + vec2(5.0, 2.0), galley, Color32::WHITE);
                 }
             }
@@ -4978,7 +4978,7 @@ impl App {
                 if let Some(text) = following_chip(problem, people, lost[i], cfg.shot.label(), cfg.follow.label(), tile_w - 20.0, width) {
                     let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
                     let chip = Rect::from_min_size(pic.left_top() + vec2(5.0, 5.0), galley.size() + vec2(10.0, 4.0));
-                    painter.rect_filled(chip, 3.0, Color32::from_black_alpha(150));
+                    painter.rect_filled(chip, CORNER_SMALL, Color32::from_black_alpha(150));
                     painter.galley(chip.min + vec2(5.0, 2.0), galley, Color32::WHITE);
                 }
             }
@@ -4993,7 +4993,7 @@ impl App {
             } else {
                 Stroke::new(1.0, LINE())
             };
-            painter.rect_stroke(full, 3.0, stroke, StrokeKind::Outside);
+            painter.rect_stroke(full, CORNER_SMALL, stroke, StrokeKind::Outside);
             // Picked (Preview off): one button puts it on air with the transition.
             if selected {
                 // (Shorter on a small tile, clear of what's written on it.)
@@ -5001,7 +5001,7 @@ impl App {
                 let size = vec2((tile_w - 16.0).min(120.0), h);
                 let br = Rect::from_min_size(pos2(pic.center().x - size.x / 2.0, pic.bottom() - size.y - up), size);
                 let rb = ui.interact(br, ui.scope_id().with(("put_on_air", i)), Sense::click());
-                painter.rect_filled(br, 6.0, if rb.hovered() { TAKE_HOVER() } else { TAKE() });
+                painter.rect_filled(br, CORNER, if rb.hovered() { TAKE_HOVER() } else { TAKE() });
                 painter.text(br.center(), Align2::CENTER_CENTER, "Put on air", FontId::proportional(TEXT_STATE), Color32::WHITE);
                 let ready = self.mv_selected_at.is_none_or(|at| put_on_air_ready(at.elapsed()));
                 if rb.on_hover_text(format!("{} to {name} full screen", self.cfg.transition.mode.label())).clicked() && ready {
@@ -5229,7 +5229,7 @@ impl App {
         let mut mode = self.cfg.transition.mode;
         let mut open_switching = false;
         for m in [TransitionMode::Cut, TransitionMode::Mix] {
-            let b = ui.add(egui::Button::selectable(mode == m, RichText::new(m.label().to_uppercase()).strong().size(TEXT_BODY)).min_size(vec2(46.0, 26.0)));
+            let b = ui.add(egui::Button::selectable(mode == m, RichText::new(m.label().to_uppercase()).color(if mode == m { ON_SELECTION() } else { TEXT_STRONG() }).size(TEXT_BODY)).min_size(vec2(46.0, 26.0)));
             let tip = format!("{}{}", m.describe(), self.key_hint(Builtin::Transition));
             if b.on_hover_text(tip).clicked() {
                 mode = m;
@@ -5246,7 +5246,7 @@ impl App {
         }
         let other = !matches!(mode, TransitionMode::Cut | TransitionMode::Mix);
         let label = if other { format!("{} ▾", mode.label().to_uppercase()) } else { "⋯".to_string() };
-        let more = ui.add(egui::Button::selectable(other, RichText::new(label).strong().size(TEXT_BODY)).min_size(vec2(30.0, 26.0)));
+        let more = ui.add(egui::Button::selectable(other, RichText::new(label).color(if other { ON_SELECTION() } else { TEXT_STRONG() }).size(TEXT_BODY)).min_size(vec2(30.0, 26.0)));
         egui::Popup::menu(&more).show(|ui| {
             ui.label(RichText::new("More transitions").color(TEXT_DIM()).size(TEXT_SMALL));
             for m in [TransitionMode::Wipe, TransitionMode::Push, TransitionMode::Dip, TransitionMode::Stinger] {
@@ -5435,9 +5435,9 @@ impl App {
         } else {
             RAISED()
         };
-        painter.rect_filled(rect, 6.0, fill);
+        painter.rect_filled(rect, CORNER, fill);
         if is_preview {
-            painter.rect_stroke(rect, 6.0, Stroke::new(2.0, GREEN()), StrokeKind::Inside);
+            painter.rect_stroke(rect, CORNER, Stroke::new(2.0, GREEN()), StrokeKind::Inside);
         }
         let on_fill = is_live || is_preview;
         let name_color = if on_fill { Color32::WHITE } else { TEXT_STRONG() };
@@ -5448,7 +5448,7 @@ impl App {
             let Some((text, fill, color)) = tag else { return 0.0 };
             let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(TEXT_SMALL), color);
             let r = align.anchor_size(at, galley.size() + vec2(8.0 + TAG_DOT, 2.0));
-            painter.rect_filled(r, 3.0, fill);
+            painter.rect_filled(r, CORNER_SMALL, fill);
             tally_dot(painter, pos2(r.left() + 8.0, r.center().y), is_live, color);
             painter.galley(r.min + vec2(4.0 + TAG_DOT, 1.0), galley, color);
             r.width()
@@ -5472,7 +5472,7 @@ impl App {
                 // (Above the tag where the picture's too narrow for both.)
                 let up = if tag_w + 4.0 + 16.0 > thumb.width() { thumb.height() } else { 16.0 };
                 let r = Rect::from_min_size(thumb.right_bottom() - vec2(16.0, up), vec2(16.0, 16.0));
-                painter.rect_filled(r, 3.0, Color32::from_black_alpha(150));
+                painter.rect_filled(r, CORNER_SMALL, Color32::from_black_alpha(150));
                 painter.text(r.center(), Align2::CENTER_CENTER, "♪", FontId::proportional(TEXT_SMALL), Color32::WHITE);
             }
             painter.text(rect.right_top() + vec2(-8.0, 4.0), Align2::RIGHT_TOP, &key, FontId::proportional(TEXT_TITLE), key_color);
@@ -5542,7 +5542,7 @@ impl App {
     /// multiview last showed it (no extra GPU work), placed, cropped and
     /// filled as on air; a grey box for a source with no picture yet.
     fn scene_thumb(&self, painter: &egui::Painter, thumb: Rect, scene: &Scene, canvas: (u32, u32)) {
-        painter.rect_filled(thumb, 2.0, Color32::from_black_alpha(140));
+        painter.rect_filled(thumb, CORNER_SMALL, Color32::from_black_alpha(140));
         let p = painter.with_clip_rect(thumb.intersect(painter.clip_rect()));
         let k = thumb.width() / canvas.0.max(1) as f32;
         for l in &scene.layers {
@@ -5928,7 +5928,7 @@ impl App {
                 };
                 let label = shown.clone();
                 let text = RichText::new(shown).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if over { ERROR() } else { TEXT_STRONG() });
-                let mut b = egui::Button::new(text).fill(if lit { AMBER_BRIGHT() } else { RAISED() }).min_size(vec2(64.0, 28.0));
+                let mut b = egui::Button::new(text).fill(if lit { AMBER_BRIGHT() } else { RAISED() }).min_size(vec2(64.0, BUTTON));
                 if armed {
                     b = b.stroke(egui::Stroke::new(1.5, AMBER()));
                 }
@@ -5998,7 +5998,7 @@ impl App {
             for (i, r) in rotations.iter().enumerate() {
                 let Some(cfg) = self.cfg.rotations.iter().find(|c| c.name == r.name) else { continue };
                 let text = RichText::new(format!("⟳ {}", r.name)).strong().size(TEXT_BODY).color(if r.running { Color32::BLACK } else { TEXT_STRONG() });
-                let b = egui::Button::new(text).fill(if r.running { AMBER_BRIGHT() } else { RAISED() }).min_size(vec2(64.0, 28.0));
+                let b = egui::Button::new(text).fill(if r.running { AMBER_BRIGHT() } else { RAISED() }).min_size(vec2(64.0, BUTTON));
                 let state = match (&r.showing, r.next_in) {
                     _ if !r.running => format!("Stopped. {}", match cfg.start {
                         crate::config::RotationStart::Manual => "Click to start it.".to_string(),
@@ -6294,7 +6294,7 @@ impl App {
                             let lit = *on && !talk;
                             let btn = egui::Button::new(RichText::new(if *on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if talk { TEXT_DIM() } else { TEXT_STRONG() }))
                                 .fill(if lit { GREEN_BRIGHT() } else if talk { RAISED() } else { OFF() })
-                                .min_size(vec2(strip_w.min(56.0), 24.0));
+                                .min_size(vec2(strip_w.min(56.0), BUTTON_SMALL));
                             if talk {
                                 if ui.add(btn).on_hover_text(TALKBACK_MIC).clicked() {
                                     on_changes.push((i, !*on));
@@ -6474,7 +6474,7 @@ impl App {
         };
         self.log_seen = logged;
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.log_warnings_only, "Warnings only");
+            ui.tick_box(&mut self.log_warnings_only, "Warnings only");
             if ui.small_button("Copy").on_hover_text("Copy what's shown, to paste into a message").clicked() {
                 let text: Vec<String> = log.iter().filter(|l| !self.log_warnings_only || l.level != LogLevel::Info).map(|l| format!("{}  {}", l.time, l.text)).collect();
                 ui.ctx().copy_text(text.join("\n"));
@@ -6801,7 +6801,7 @@ impl App {
                         ui.end_row();
                         for (k, (kind, item)) in r.video.iter().map(|i| ("Video", i)).chain(r.audio.iter().map(|i| ("Audio", i))).enumerate() {
                             let can = item.event.is_some() && item.suggested_ms != item.current_ms;
-                            ui.add_enabled(can, egui::Checkbox::without_text(&mut w.apply[k]));
+                            outlined(ui, |ui| ui.add_enabled(can, egui::Checkbox::without_text(&mut w.apply[k])));
                             ui.label(format!("{kind}: {}", item.name));
                             if item.event.is_some() {
                                 ui.label(RichText::new("✔ found").color(GREEN()));
@@ -7049,7 +7049,7 @@ impl App {
                 let showing = b.hovered() || c.hovered() || controls_until.is_some_and(|t| Instant::now() < t);
                 if showing {
                     for (r, hovered) in [(button, b.hovered()), (close_button, c.hovered())] {
-                        painter.rect_filled(r, 8.0, if hovered { Color32::from_black_alpha(220) } else { Color32::from_black_alpha(150) });
+                        painter.rect_filled(r, CORNER, if hovered { Color32::from_black_alpha(220) } else { Color32::from_black_alpha(150) });
                     }
                     full_screen_icon(&painter, button.shrink(12.0), !full_now, Color32::WHITE);
                     let x = close_button.shrink(14.0);
@@ -8326,7 +8326,7 @@ fn label_chip(painter: &egui::Painter, left_center: egui::Pos2, text: &str) -> R
     let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(TEXT_STATE), Color32::WHITE);
     let r = Rect::from_min_size(left_center - vec2(0.0, galley.size().y / 2.0), galley.size());
     let bg = r.expand2(vec2(8.0, 4.0));
-    painter.rect_filled(bg, 3.0, Color32::from_black_alpha(170));
+    painter.rect_filled(bg, CORNER_SMALL, Color32::from_black_alpha(170));
     painter.galley(r.min, galley, Color32::WHITE);
     bg
 }
@@ -8366,7 +8366,7 @@ fn mic_strips_slim_to_fit() {
 fn draw_meter(ui: &mut egui::Ui, size: egui::Vec2, peak: &[f32], rms: &[f32], hold: &[f32], offline: bool, muted: bool) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 3.0, METER_BACK());
+    painter.rect_filled(rect, CORNER_SMALL, METER_BACK());
     let floor = -60.0f32;
     let to_y = |db: f32| {
         let t = ((db.max(floor) - floor) / -floor).clamp(0.0, 1.0);
@@ -8516,7 +8516,7 @@ fn drag_chip(ui: &egui::Ui, id: &str, name: &str) {
         let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with(id)));
         let galley = layer.layout_no_wrap(name.to_string(), FontId::proportional(TEXT_BODY), Color32::WHITE);
         let r = Rect::from_min_size(p + vec2(10.0, -30.0), galley.size() + vec2(16.0, 10.0));
-        layer.rect_filled(r, 5.0, ACCENT_SOLID());
+        layer.rect_filled(r, CORNER, ACCENT_SOLID());
         layer.galley(r.min + vec2(8.0, 5.0), galley, Color32::WHITE);
     }
 }
@@ -8593,7 +8593,7 @@ const NAME_LEAST: f32 = 92.0;
 
 /// A group of tools on the edit bar ("PICTURE", "SCENE"), on one line.
 fn tool_group(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().stroke(Stroke::new(1.0, LINE())).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
+    egui::Frame::new().stroke(Stroke::new(1.0, LINE())).corner_radius(CORNER).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.set_min_height(TOOL_HEIGHT);
             if let Some(title) = title {

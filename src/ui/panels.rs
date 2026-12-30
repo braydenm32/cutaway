@@ -67,7 +67,7 @@ impl App {
         let lit = ui.rect_contains_pointer(rect) || dragging;
         let p = ui.painter();
         if lit {
-            p.rect_filled(rect, 4.0, RAISED());
+            p.rect_filled(rect, CORNER_SMALL, RAISED());
         }
         // Two rows of three dots, the usual "drag me" sign (faint mid-show,
         // when they don't move anything).
@@ -146,7 +146,7 @@ impl App {
         let segs = self.cfg.rundown.segments.clone();
         let st = self.rundown.status(&segs);
         let mut cmd = None;
-        egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+        egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
             ui.set_width(ui.available_width());
             match st.index {
                 Some(i) => {
@@ -438,7 +438,7 @@ impl App {
                     }
                 }
                 if people.len() > 1 {
-                    let all = ui.checkbox(&mut note.all, "All guests").on_hover_text("Send it to every guest who's on");
+                    let all = ui.tick_box(&mut note.all, "All guests").on_hover_text("Send it to every guest who's on");
                     // (Back to typing, so Enter still sends.)
                     note.fresh |= all.changed();
                 }
@@ -493,12 +493,12 @@ impl App {
                     let painter = ui.painter_at(rect);
                     let base = color_of(&p.color, 0x3b6fd8);
                     let dim = base.gamma_multiply(0.35);
-                    painter.rect_filled(rect, 6.0, if p.playing { dim } else { RAISED() });
+                    painter.rect_filled(rect, CORNER, if p.playing { dim } else { RAISED() });
                     if p.playing {
                         let w = rect.width() * p.progress.clamp(0.0, 1.0);
-                        painter.rect_filled(Rect::from_min_size(rect.min, vec2(w, rect.height())), 6.0, base);
+                        painter.rect_filled(Rect::from_min_size(rect.min, vec2(w, rect.height())), CORNER, base);
                     }
-                    painter.rect_stroke(rect, 6.0, Stroke::new(if p.playing { 2.0 } else { 1.0 }, base), StrokeKind::Inside);
+                    painter.rect_stroke(rect, CORNER, Stroke::new(if p.playing { 2.0 } else { 1.0 }, base), StrokeKind::Inside);
                     let name = crate::settings::shorten(ui, &p.name, FontId::proportional(TEXT_BODY), rect.width() - 14.0);
                     let text_color = if p.problem.is_some() { AMBER() } else { TEXT_STRONG() };
                     painter.text(rect.left_top() + vec2(7.0, 6.0), Align2::LEFT_TOP, name, FontId::proportional(TEXT_BODY), text_color);
@@ -575,7 +575,7 @@ impl App {
                         SyrinKind::Element => "sound (press again to stop)",
                         SyrinKind::StopAll => "stops everything",
                     };
-                    if ui.add(egui::Button::new(text).fill(fill).min_size(vec2(0.0, 28.0))).on_hover_text(format!("{} — {what}", b.name)).clicked() {
+                    if ui.add(egui::Button::new(text).fill(fill).min_size(vec2(0.0, BUTTON))).on_hover_text(format!("{} — {what}", b.name)).clicked() {
                         pressed = Some(i);
                     }
                 }

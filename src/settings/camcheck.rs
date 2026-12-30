@@ -308,7 +308,7 @@ impl SettingsUi {
     }
 
     fn camcheck_setup(&mut self, ui: &mut egui::Ui, c: &mut CamCheck) -> bool {
-        egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+        egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
             on_card(ui);
             ui.set_width(ui.available_width().min(760.0));
             ui.label(RichText::new("Check cameras").size(TEXT_HEADING).strong());
@@ -331,7 +331,7 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "White page");
-                ui.checkbox(&mut c.use_page, "hold a sheet of plain white paper in front of each camera (best for colour)");
+                ui.tick_box(&mut c.use_page, "hold a sheet of plain white paper in front of each camera (best for colour)");
                 ui.end_row();
             });
             ui.add_space(6.0);
@@ -420,7 +420,7 @@ impl SettingsUi {
                 let (r, _) = draw_picture(ui, pic, 560.0, Sense::hover());
                 if let Some(p) = seen.filter(|_| page_stage) {
                     let b = Rect::from_min_max(r.lerp_inside(vec2(p.rect[0], p.rect[1])), r.lerp_inside(vec2(p.rect[2], p.rect[3])));
-                    ui.painter().rect_stroke(b, 2.0, Stroke::new(2.5, GREEN()), StrokeKind::Outside);
+                    ui.painter().rect_stroke(b, CORNER_SMALL, Stroke::new(2.5, GREEN()), StrokeKind::Outside);
                 }
             }
             None => placeholder(ui, "No picture from it right now."),
@@ -495,8 +495,8 @@ impl SettingsUi {
                                     let rgb = camcheck::apply_look(p.rgb, &look).map(|v| (v * 255.0).round() as u8);
                                     let sw = Rect::from_min_size(r.right_bottom() - vec2(44.0, 30.0), vec2(40.0, 26.0));
                                     // (The page's colour, as the picture has it.)
-                                    ui.painter().rect_filled(sw, 3.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
-                                    ui.painter().rect_stroke(sw, 3.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
+                                    ui.painter().rect_filled(sw, CORNER_SMALL, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                                    ui.painter().rect_stroke(sw, CORNER_SMALL, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
                                 }
                             }
                             None => {
@@ -522,7 +522,7 @@ impl SettingsUi {
             let src = self.draft.sources.iter().find(|s| s.uid == *u);
             let worst = camcheck::overall(found);
             let changed_light = Self::slot_of(info, *u).and_then(|s| s.latest()).zip(c.readings.get(u)).is_some_and(|((_, f), r)| r.level > 0.02 && (level_of(&f) - r.level).abs() / r.level > 0.25);
-            egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+            egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
                 on_card(ui);
                 ui.set_width(ui.available_width().min(760.0));
                 ui.horizontal(|ui| {

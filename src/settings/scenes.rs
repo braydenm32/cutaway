@@ -197,12 +197,12 @@ pub(super) fn rename_scene(cfg: &mut Config, i: usize, text: &str) -> Result<boo
 fn sketch(ui: &mut egui::Ui, scene: &Scene, sources: &[String], size: egui::Vec2) {
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 3.0, PICTURE_BACK());
+    p.rect_filled(rect, CORNER_SMALL, PICTURE_BACK());
     for l in &scene.layers {
         let r = egui::Rect::from_min_size(rect.min + vec2(l.x * rect.width(), l.y * rect.height()), vec2(l.w * rect.width(), l.h * rect.height())).intersect(rect);
         // (Stands for the picture in it.)
-        p.rect_filled(r, 2.0, Color32::from_rgb(44, 52, 66));
-        p.rect_stroke(r, 2.0, egui::Stroke::new(1.0, ACCENT()), egui::StrokeKind::Inside);
+        p.rect_filled(r, CORNER_SMALL, Color32::from_rgb(44, 52, 66));
+        p.rect_stroke(r, CORNER_SMALL, egui::Stroke::new(1.0, ACCENT()), egui::StrokeKind::Inside);
         let name = sources.get(l.source).cloned().unwrap_or_else(|| format!("Source {}", l.source + 1));
         p.text(r.min + vec2(5.0, 4.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(TEXT_SMALL), Color32::WHITE);
     }
