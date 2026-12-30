@@ -15,6 +15,9 @@ pub(super) enum Focus {
     Control,
     /// In a box that takes text or a number.
     Typing,
+    /// In an open menu or dropdown, or a dialog: the arrows, Enter, Space, Esc
+    /// and letters are for that, never for the show.
+    Menu,
 }
 
 /// Where the keyboard is now. `seen`: what had it when this was last asked.
@@ -23,6 +26,9 @@ pub(super) enum Focus {
 pub(super) fn focus(ctx: &egui::Context, seen: &mut Option<egui::Id>) -> Focus {
     let now = ctx.memory(|m| m.focused());
     let was = std::mem::replace(seen, now);
+    if egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some() {
+        return Focus::Menu;
+    }
     match now {
         None => Focus::Desk,
         Some(_) if ctx.text_edit_focused() || now != was => Focus::Typing,
@@ -30,28 +36,56 @@ pub(super) fn focus(ctx: &egui::Context, seen: &mut Option<egui::Id>) -> Focus {
     }
 }
 
-/// With the keyboard on a control: whether this key is for it, rather than
-/// for the show. The arrows move a slider. Space and Enter press a button,
-/// except on Show (`on_show`), where they do what they do for the show: a
-/// Tab pressed by mistake mustn't turn Space into "press Record". There,
-/// Enter still presses it while Preview is off (it cuts nothing then), and
-/// Shift+Enter always does. `binding`: what the key does for the show, and
-/// whether that was set for just this key (not for it without Shift).
-pub(super) fn is_the_controls(combo: KeyCombo, (binding, own): (Option<&Binding>, bool), on_show: bool, preview: bool) -> bool {
+/// Who a key is for, with the keyboard on a control.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Whose {
+    Show,
+    Control,
+    /// It does nothing.
+    Nobodys,
+}
+
+/// Who a key is for, with the keyboard on a control.
+///
+/// On Show (`on_show`, Edit layout too) nearly all are the show's: a Tab
+/// pressed by mistake mustn't turn the number keys off, or Space into "press
+/// Record". The arrows move a slider, and Enter presses the control while
+/// Preview is off (it cuts nothing then). With Preview on, Shift+Enter does
+/// nothing: it's too near Enter to press something else.
+///
+/// On a page of settings they're the control's: going from box to box with
+/// Tab, digits typed a box too far mustn't switch the show. Only what gets
+/// about the app still works: ⌘K, ⌘Z, ⌘1 and the like, and Esc.
+///
+/// `binding`: what the key does for the show, and whether that was set for
+/// just this key (not for it without Shift).
+pub(super) fn whose(combo: KeyCombo, (binding, own): (Option<&Binding>, bool), on_show: bool, preview: bool) -> Whose {
+    let the_controls = |yes| if yes { Whose::Control } else { Whose::Show };
+    if !on_show {
+        return the_controls(!match binding {
+            None => combo.command || combo.key == Key::Escape,
+            Some(Binding::Builtin(Builtin::Settings | Builtin::Search | Builtin::Undo | Builtin::Redo)) => combo.command,
+            Some(_) => false,
+        });
+    }
     match combo.key {
-        Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => binding.is_none(),
-        Key::Space | Key::Enter if !on_show => true,
-        Key::Enter if combo.shift && !combo.command && !combo.alt && !own => true,
-        Key::Enter => matches!(binding, None | Some(Binding::Builtin(Builtin::Take | Builtin::CutPreview))) && !preview,
-        Key::Space => binding.is_none(),
-        _ => false,
+        Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::Space => the_controls(binding.is_none()),
+        Key::Enter if combo.shift && !combo.command && !combo.alt && !own => if preview { Whose::Nobodys } else { Whose::Control },
+        Key::Enter => the_controls(!preview && matches!(binding, None | Some(Binding::Builtin(Builtin::Take | Builtin::CutPreview)))),
+        _ => Whose::Show,
     }
 }
 
-/// Edit layout: the keys that take a frame out of the scene (a Mac's delete
-/// key is Backspace).
+/// Backspace or Delete going down, whatever's held with it: in Edit layout
+/// it's never the show's (a Mac's delete key is Backspace).
+pub(super) fn is_a_delete_key(e: &egui::Event) -> bool {
+    matches!(e, egui::Event::Key { key: Key::Backspace | Key::Delete, pressed: true, .. })
+}
+
+/// Whether it takes the picked frame out of the scene: pressed by itself, or
+/// with Shift (held for ten-pixel moves, or to keep a frame's shape).
 pub(super) fn removes_a_frame(e: &egui::Event) -> bool {
-    matches!(e, egui::Event::Key { key: Key::Backspace | Key::Delete, pressed: true, modifiers, .. } if modifiers.is_none())
+    is_a_delete_key(e) && matches!(e, egui::Event::Key { repeat: false, modifiers, .. } if modifiers.is_none() || modifiers.shift_only())
 }
 
 /// A second press this soon after the last is the same one again: a
@@ -148,24 +182,121 @@ mod tests {
         let mine = Binding::Command("graphic:1".into());
         for preview in [true, false] {
             // On Show and on every page.
+            for k in [Key::Num2, Key::M, Key::F1, Key::Backspace] {
+                assert_eq!(whose(plain(k), (None, false), true, preview), Whose::Show, "{k:?}");
+            }
             for on_show in [true, false] {
-                for k in [Key::Num2, Key::M, Key::F1, Key::Backspace] {
-                    assert!(!is_the_controls(plain(k), (None, false), on_show, preview), "{k:?}");
-                }
-                assert!(is_the_controls(plain(Key::ArrowLeft), (None, false), on_show, preview), "a slider's");
+                assert_eq!(whose(plain(Key::ArrowLeft), (None, false), on_show, preview), Whose::Control, "a slider's");
             }
             // On Show, Space never presses the button it's on.
-            assert!(!is_the_controls(plain(Key::Space), (Some(&take), true), true, preview));
-            assert!(is_the_controls(shift_enter, (Some(&cut), false), true, preview));
-            assert!(!is_the_controls(shift_enter, (Some(&mine), true), true, true));
-            assert!(!is_the_controls(plain(Key::Enter), (Some(&mine), true), true, preview), "given a job of your own");
-            // On a page, they tick boxes and press buttons.
-            assert!(is_the_controls(plain(Key::Space), (Some(&take), true), false, preview));
-            assert!(is_the_controls(plain(Key::Enter), (Some(&cut), true), false, preview));
+            assert_eq!(whose(plain(Key::Space), (Some(&take), true), true, preview), Whose::Show);
+            assert_eq!(whose(shift_enter, (Some(&mine), true), true, preview), Whose::Show, "given a job of your own");
+            assert_eq!(whose(plain(Key::Enter), (Some(&mine), true), true, preview), Whose::Show, "given a job of your own");
         }
         // Enter cuts with Preview on; with it off it has nothing to cut.
-        assert!(!is_the_controls(plain(Key::Enter), (Some(&cut), true), true, true));
-        assert!(is_the_controls(plain(Key::Enter), (Some(&cut), true), true, false));
+        // Shift+Enter never presses the button when Enter would have cut.
+        assert_eq!(whose(plain(Key::Enter), (Some(&cut), true), true, true), Whose::Show);
+        assert_eq!(whose(shift_enter, (Some(&cut), false), true, true), Whose::Nobodys);
+        for enter in [(plain(Key::Enter), (Some(&cut), true)), (shift_enter, (Some(&cut), false))] {
+            assert_eq!(whose(enter.0, enter.1, true, false), Whose::Control);
+        }
+    }
+
+    /// On a settings page, digits and letters typed with the keyboard on a
+    /// button or a tick box (Tab, one box too far) don't switch the show, and
+    /// nor does a key given to a scene or a macro. Getting about still works.
+    #[test]
+    fn on_a_settings_page_the_show_keys_wait_while_tab_is_on_a_control() {
+        let (plain, command) = (KeyCombo::plain, |k| KeyCombo { command: true, ..KeyCombo::plain(k) });
+        let b = Binding::Builtin;
+        let mine = Binding::Command("scene:2".into());
+        for preview in [true, false] {
+            for k in [Key::Num3, Key::Num0, Key::F1] {
+                assert_eq!(whose(plain(k), (None, false), false, preview), Whose::Control, "{k:?}");
+            }
+            for (k, does) in [(Key::M, Builtin::Marker), (Key::A, Builtin::Auto), (Key::C, Builtin::Captions), (Key::T, Builtin::Transition), (Key::N, Builtin::NextSegment), (Key::Backspace, Builtin::Back), (Key::Space, Builtin::Take), (Key::Enter, Builtin::CutPreview), (Key::R, Builtin::Record)] {
+                assert_eq!(whose(plain(k), (Some(&b(does)), true), false, preview), Whose::Control, "{k:?}");
+            }
+            for combo in [plain(Key::G), command(Key::G)] {
+                assert_eq!(whose(combo, (Some(&mine), true), false, preview), Whose::Control);
+            }
+            for (k, does) in [(Key::K, Builtin::Search), (Key::Z, Builtin::Undo), (Key::Comma, Builtin::Settings)] {
+                assert_eq!(whose(command(k), (Some(&b(does)), true), false, preview), Whose::Show, "{k:?}");
+            }
+            assert_eq!(whose(command(Key::Num2), (None, false), false, preview), Whose::Show, "to an area");
+            assert_eq!(whose(plain(Key::Escape), (None, false), false, preview), Whose::Show);
+        }
+    }
+
+    /// While a menu, a dropdown, a right-click menu or a dialog is up every
+    /// key is for it (review keys 2): the arrows and Enter choose in it, and
+    /// nothing goes on air. Closed, they're the show's again.
+    #[test]
+    fn keys_in_an_open_menu_are_the_menus() {
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Kind {
+            Menu,
+            Dropdown,
+            RightClick,
+            Dialog,
+        }
+        for kind in [Kind::Menu, Kind::Dropdown, Kind::RightClick, Kind::Dialog] {
+            let ctx = egui::Context::default();
+            let (mut seen, mut at, mut chosen, mut asked) = (None, Focus::Desk, false, false);
+            let mut button = egui::Rect::NOTHING;
+            let mut frame = |events: Vec<Event>, chosen: &mut bool| {
+                let input = RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))), ..Default::default() };
+                let _ = ctx.run_ui(input, |ui| {
+                    at = focus(ui.ctx(), &mut seen);
+                    let items = |ui: &mut egui::Ui| {
+                        if ui.button("Push").clicked() {
+                            *chosen = true;
+                            ui.close();
+                        }
+                    };
+                    let r = match kind {
+                        Kind::Menu => ui.menu_button("More", items).response,
+                        Kind::Dropdown => egui::ComboBox::from_id_salt("list").selected_text("Add").show_ui(ui, items).response,
+                        Kind::RightClick => {
+                            let r = ui.button("Scene");
+                            r.context_menu(items);
+                            r
+                        }
+                        Kind::Dialog => {
+                            let r = ui.button("Ask");
+                            asked |= r.clicked();
+                            if asked {
+                                egui::Modal::new(egui::Id::unique("question")).show(ui.ctx(), items);
+                                asked = !*chosen;
+                            }
+                            r
+                        }
+                    };
+                    button = r.rect;
+                });
+                (at, button)
+            };
+            assert_eq!(frame(vec![], &mut chosen).0, Focus::Desk);
+            let pos = frame(vec![], &mut chosen).1.center();
+            let which = if kind == Kind::RightClick { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
+            for pressed in [true, false] {
+                frame(vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: which, pressed, modifiers: Modifiers::NONE }], &mut chosen);
+            }
+            assert_eq!(frame(vec![], &mut chosen).0, Focus::Menu, "{kind:?}: opened with the mouse");
+            for _ in 0..4 {
+                if !chosen {
+                    // (In a dialog Tab goes to its buttons.)
+                    let on = if kind == Kind::Dialog { Key::Tab } else { Key::ArrowDown };
+                    assert_eq!(frame(vec![press(on, Modifiers::NONE)], &mut chosen).0, Focus::Menu, "{kind:?}");
+                    assert_eq!(frame(vec![], &mut chosen).0, Focus::Menu, "{kind:?}");
+                    assert_eq!(frame(vec![press(Key::Enter, Modifiers::NONE)], &mut chosen).0, Focus::Menu, "{kind:?}: Enter");
+                }
+            }
+            assert!(chosen, "{kind:?}: Enter chose it");
+            frame(vec![], &mut chosen);
+            frame(vec![], &mut chosen);
+            assert_ne!(frame(vec![], &mut chosen).0, Focus::Menu, "{kind:?}: closed");
+        }
     }
 
     /// A double-click on TAKE takes once (audit H6); another scene, or
@@ -187,9 +318,19 @@ mod tests {
 
     #[test]
     fn backspace_and_delete_take_a_frame_out() {
-        assert!(removes_a_frame(&press(Key::Backspace, Modifiers::NONE)));
-        assert!(removes_a_frame(&press(Key::Delete, Modifiers::NONE)));
-        assert!(!removes_a_frame(&press(Key::Backspace, Modifiers::COMMAND)));
-        assert!(!removes_a_frame(&press(Key::X, Modifiers::NONE)));
+        for k in [Key::Backspace, Key::Delete] {
+            // (Shift is held for ten-pixel moves: review keys 3.)
+            for m in [Modifiers::NONE, Modifiers::SHIFT] {
+                assert!(removes_a_frame(&press(k, m)));
+            }
+            // Held down, it takes out one.
+            assert!(!removes_a_frame(&Event::Key { key: k, physical_key: Some(k), pressed: true, repeat: true, modifiers: Modifiers::NONE }));
+            // However it's pressed, it isn't left for the show.
+            for m in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::CTRL, Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+                assert!(is_a_delete_key(&press(k, m)), "{m:?}");
+            }
+            assert!(!removes_a_frame(&press(k, Modifiers::COMMAND)));
+        }
+        assert!(!is_a_delete_key(&press(Key::X, Modifiers::NONE)) && !removes_a_frame(&press(Key::X, Modifiers::NONE)));
     }
 }

@@ -2714,9 +2714,10 @@ impl App {
         }
         // ⌘K works even while typing; the search box keeps the rest.
         self.search_key(ctx);
-        // (Tab onto a button isn't typing: the show keys carry on.)
+        // (Tab onto a button isn't typing: the show keys carry on. A menu
+        // that's open has them all.)
         let focus = deskkeys::focus(ctx, &mut self.focus_seen);
-        if focus == deskkeys::Focus::Typing || self.search_open() || self.settings.as_ref().is_some_and(|s| s.busy()) || self.title_edit.is_some() || self.marker_name.is_some() || self.confirm.is_some() || self.precheck.is_some() || self.sync.is_some() || self.leaving.is_some() {
+        if matches!(focus, deskkeys::Focus::Typing | deskkeys::Focus::Menu) || self.search_open() || self.settings.as_ref().is_some_and(|s| s.busy()) || self.title_edit.is_some() || self.marker_name.is_some() || self.confirm.is_some() || self.precheck.is_some() || self.sync.is_some() || self.leaving.is_some() {
             return;
         }
         // Edit layout: Tab picks the next frame, the arrow keys move and size
@@ -2752,11 +2753,15 @@ impl App {
             });
             if on_control && here {
                 let own = self.keymap.as_ref().is_some_and(|(_, m)| m.find(combo).is_some());
-                if deskkeys::is_the_controls(combo, (binding.as_ref(), own), self.on_show(), self.preview_mode()) {
+                let whose = deskkeys::whose(combo, (binding.as_ref(), own), self.on_show(), self.preview_mode());
+                if whose == deskkeys::Whose::Control {
                     continue;
                 }
                 // (Taken here, or the button would be pressed as well.)
                 ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key, pressed: true, .. } if *key == combo.key)));
+                if whose == deskkeys::Whose::Nobodys {
+                    continue;
+                }
             }
             match binding {
                 // Only undo and redo repeat while the key is held.
@@ -2813,22 +2818,17 @@ impl App {
     }
 
     /// Edit layout: Backspace or Delete takes the picked frame out of the
-    /// scene, as the Remove button does. With none picked, Backspace doesn't
-    /// put the last scene on air either: a second press mustn't switch the show.
+    /// scene, as the Remove button does. With none picked, or with other keys
+    /// held, it does nothing: it never switches the show here.
     fn edit_remove(&mut self, ctx: &egui::Context, from_output: &mut Vec<egui::Event>) {
         if !self.edit_mode || !self.on_show() {
             return;
         }
         let picked = self.edit_target().and_then(|s| Some((self.selected_layer.filter(|&i| i < s.layers.len())?, s)));
-        let goes_back = |e: &egui::Event| match (e, &self.keymap) {
-            (egui::Event::Key { key, .. }, Some((_, m))) => m.find(KeyCombo::plain(*key)) == Some(&Binding::Builtin(Builtin::Back)),
-            _ => false,
-        };
         let mut pressed = false;
         let mut take = |e: &egui::Event| {
-            let ours = deskkeys::removes_a_frame(e) && (picked.is_some() || goes_back(e));
-            pressed |= ours && matches!(e, egui::Event::Key { repeat: false, .. });
-            !ours
+            pressed |= deskkeys::removes_a_frame(e);
+            !deskkeys::is_a_delete_key(e)
         };
         ctx.input_mut(|inp| inp.events.retain(&mut take));
         from_output.retain(&mut take);

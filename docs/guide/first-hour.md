@@ -128,8 +128,9 @@ whole list, and what to tell the people you record.
 4. **A screen source is black (Mac).** Turn Cutaway on in **Screen
    Recording** (above), then quit and reopen Cutaway.
 5. **Keys do nothing.** If the top bar says **⌨ Typing**, a box has the
-   keyboard: press Esc. (An outline on a button, from the Tab key, doesn't
-   stop them.) On a MacBook, F1–F12 change brightness and volume
+   keyboard: press Esc. An open menu has it too (Esc closes
+   it), and so does a page of settings while an outline from the Tab key is on
+   it: click elsewhere. On a MacBook, F1–F12 change brightness and volume
    unless you hold **Fn**.
 6. **The phone remote won't connect.** The phone must be on the same Wi-Fi.
    Allow Local Network and the firewall (above), and type the PIN shown in
