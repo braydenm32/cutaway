@@ -35,7 +35,7 @@ impl SettingsUi {
                                 }
                                 None => hint(ui, "being saved…"),
                             }
-                            if ui.small_button("Remove").on_hover_text("Undo puts it back").clicked() {
+                            if ui.button("Remove").on_hover_text("Undo puts it back").clicked() {
                                 remove = Some(ri);
                             }
                         });

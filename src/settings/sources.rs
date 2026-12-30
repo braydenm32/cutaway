@@ -907,7 +907,7 @@ impl SettingsUi {
                     let b = ui
                         .horizontal(|ui| {
                             let c = ui.add(egui::TextEdit::singleline(&mut pass).desired_width(200.0).hint_text("none (anyone can send)")).changed();
-                            let d = ui.small_button("New").on_hover_text("A random passphrase").clicked();
+                            let d = ui.button("New").on_hover_text("A random passphrase").clicked();
                             if d {
                                 pass = format!("{}{}", crate::engine::guests::new_id(), crate::engine::guests::new_id());
                             }
@@ -944,7 +944,7 @@ impl SettingsUi {
                     let b = ui
                         .horizontal(|ui| {
                             let c = ui.add(egui::TextEdit::singleline(&mut key).desired_width(160.0).hint_text("any")).changed();
-                            let d = ui.small_button("New key").clicked();
+                            let d = ui.button("New key").clicked();
                             if d {
                                 key = random_key();
                             }
@@ -1701,7 +1701,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
                         l.lut_strength = 1.0;
                     }
                 }
-                if l.lut.is_some() && ui.small_button("Clear").clicked() {
+                if l.lut.is_some() && ui.button("Clear").clicked() {
                     l.lut = None;
                 }
             });

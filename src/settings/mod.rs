@@ -2617,6 +2617,11 @@ pub(super) fn list_buttons(ui: &mut egui::Ui, n: usize, sel: usize, add: Option<
     if ui.add_enabled(n > 0, egui::Button::new("Remove")).on_hover_text("Undo puts it back").clicked() {
         edit = Some(ListEdit::Remove);
     }
+    // (↑ and ↓ stay together: both go to the next line when there's only room for one.)
+    let arrow = |t: &str| ui.painter().layout_no_wrap(t.to_string(), egui::TextStyle::Button.resolve(ui.style()), Color32::WHITE).size().x + ui.spacing().button_padding.x * 2.0;
+    if ui.layout().main_wrap() && ui.available_size_before_wrap().x < arrow("↑") + arrow("↓") + ui.spacing().item_spacing.x {
+        ui.end_row();
+    }
     if ui.add_enabled(n > 0 && sel > 0, egui::Button::new("↑")).on_hover_text("Move up").clicked() {
         edit = Some(ListEdit::Up);
     }

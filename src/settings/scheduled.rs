@@ -113,7 +113,7 @@ impl SettingsUi {
                             s.thumbnail = Some(f);
                         }
                     }
-                    if s.thumbnail.is_some() && ui.small_button("Clear").clicked() {
+                    if s.thumbnail.is_some() && ui.button("Clear").clicked() {
                         s.thumbnail = None;
                     }
                 });

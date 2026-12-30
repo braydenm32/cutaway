@@ -250,7 +250,7 @@ impl SettingsUi {
                 if ui.add(b).on_hover_text(if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" }).clicked() {
                     a.in_program = !on;
                 }
-                if ui.small_button("Set up ›").on_hover_text("Its device, channels, lip sync and voice processing, in Sound › Inputs").clicked() {
+                if ui.button("Set up ›").on_hover_text("Its device, channels, lip sync and voice processing, in Sound › Inputs").clicked() {
                     edit = Some(i);
                 }
                 ui.end_row();
@@ -353,7 +353,7 @@ impl SettingsUi {
                         label(ui, "Name");
                         ui.horizontal(|ui| {
                             ui.add(egui::TextEdit::singleline(&mut o.name).desired_width(200.0));
-                            if ui.small_button("Remove").clicked() {
+                            if ui.button("Remove").clicked() {
                                 remove = Some(i);
                             }
                         });

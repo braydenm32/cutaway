@@ -108,7 +108,7 @@ impl SettingsUi {
                             st.file = Some(f);
                         }
                     }
-                    if st.file.is_some() && ui.small_button("Clear").clicked() {
+                    if st.file.is_some() && ui.button("Clear").clicked() {
                         st.file = None;
                     }
                 });

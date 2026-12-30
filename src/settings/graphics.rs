@@ -190,26 +190,24 @@ impl SettingsUi {
                 if wide(ui, "＋ Logo").clicked() {
                     self.add_logo(ui.ctx());
                 }
-                ui.horizontal(|ui| {
-                    ui.menu_button("＋ More kinds…", |ui| {
-                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                        // Every kind the Other▾ tabs add, so nothing is only there.
-                        for (text, kind, base, label) in CLOCK_KINDS {
-                            if ui.button(text.trim_start_matches("＋ ")).clicked() {
-                                self.add_graphic(Graphic::clock(&unique(names.clone(), base), kind, label));
-                                ui.close();
-                            }
-                        }
-                        ui.separator();
-                        if ui.button("Scrolling ticker").clicked() {
-                            self.add_graphic(Graphic::ticker(&unique(names.clone(), "Ticker"), "Your first headline\nAnd another", ""));
+                egui::containers::menu::MenuButton::from_button(egui::Button::new("＋ More kinds…").min_size(vec2(220.0, 0.0))).ui(ui, |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    // Every kind the Other▾ tabs add, so nothing is only there.
+                    for (text, kind, base, label) in CLOCK_KINDS {
+                        if ui.button(text.trim_start_matches("＋ ")).clicked() {
+                            self.add_graphic(Graphic::clock(&unique(names.clone(), base), kind, label));
                             ui.close();
                         }
-                        if ui.button("Web page").on_hover_text("A web page or HTML file over the picture, see-through where it's empty: alerts, chat boxes, scoreboards.").clicked() {
-                            self.add_web_page(names.clone());
-                            ui.close();
-                        }
-                    });
+                    }
+                    ui.separator();
+                    if ui.button("Scrolling ticker").clicked() {
+                        self.add_graphic(Graphic::ticker(&unique(names.clone(), "Ticker"), "Your first headline\nAnd another", ""));
+                        ui.close();
+                    }
+                    if ui.button("Web page").on_hover_text("A web page or HTML file over the picture, see-through where it's empty: alerts, chat boxes, scoreboards.").clicked() {
+                        self.add_web_page(names.clone());
+                        ui.close();
+                    }
                 });
             }
             GraphicsView::Timers => {
@@ -847,7 +845,7 @@ fn text_style(ui: &mut egui::Ui, g: &mut Graphic, show: &ShowColors, here: bool)
                 g.font = f;
             }
         }
-        if !g.font.as_os_str().is_empty() && ui.small_button("Built in").clicked() {
+        if !g.font.as_os_str().is_empty() && ui.button("Built in").clicked() {
             g.font = PathBuf::new();
         }
     });
