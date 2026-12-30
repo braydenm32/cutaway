@@ -18,7 +18,7 @@ dials and the Stream Deck app's virtual decks).
 
 | Action | Key | Notes |
 |---|---|---|
-| Scene | like the Show screen's scene button (the default: into preview when Preview is on, otherwise taken), or always take, always preview, or cut | live picture of the scene, red border on air, green in preview |
+| Scene | like the Show screen's scene button (the default: into preview when Preview is on, otherwise taken), or always take, always preview, or cut | live picture of the scene, red border and a filled dot on air, green border and a hollow ring in preview |
 | Source | a source full screen | live picture and tally |
 | Take / Cut | preview to program | lit while something is in preview |
 | Preview | Preview mode on/off, as the Show screen's Preview button | green while on, with the scene in preview |

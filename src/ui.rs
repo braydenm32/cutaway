@@ -3809,6 +3809,7 @@ impl App {
         let (cw, ch) = engine.info.canvas;
         let canvas_aspect = cw as f32 / ch as f32;
         let n = engine.sources.len();
+        let tile_aspect = tallest_shape(&engine.sources);
         if self.edit_mode {
             // With Preview on, Edit layout works on the scene in preview:
             // the one on air (as saved) goes there if nothing is.
@@ -3824,7 +3825,6 @@ impl App {
         let avail = ui.available_rect_before_wrap();
         ui.allocate_rect(avail, Sense::hover());
         let preview_mode = self.preview_mode();
-        let top_h = (avail.height() * if preview_mode { 0.5 } else { 0.62 }).max(120.0);
         // The vertical version's monitor sits to the right of the program.
         let tall_aspect = self.cfg.vertical.enabled.then(|| {
             let (w, h) = self.cfg.vertical.size();
@@ -3837,31 +3837,32 @@ impl App {
         if preview_mode {
             // Preview (left) and program (right).
             let ta = tall_aspect.unwrap_or(0.0);
-            let mut h = top_h;
+            let h = program_height(avail.size(), canvas_aspect * 2.0 + ta, gap + tall_gap, 0.5, n, tile_aspect);
             let width = |h: f32| h * canvas_aspect * 2.0 + gap + h * ta + tall_gap;
-            if width(h) > avail.width() {
-                h = (avail.width() - gap - tall_gap) / (canvas_aspect * 2.0 + ta);
-            }
             let w = h * canvas_aspect;
             let left = avail.center().x - width(h) / 2.0;
-            let pv = Rect::from_min_size(pos2(left, avail.top()), vec2(w, h));
-            let pg = Rect::from_min_size(pos2(left + w + gap, avail.top()), vec2(w, h));
+            let mut pv = Rect::from_min_size(pos2(left, avail.top()), vec2(w, h));
+            let mut pg = Rect::from_min_size(pos2(left + w + gap, avail.top()), vec2(w, h));
+            // (Too narrow for two side by side, as at a big interface size in
+            // a small window: one over the other, so TAKE stays readable.)
+            let over = vec2(avail.width(), avail.width() / canvas_aspect).min(vec2((avail.height() - gap) / 2.0 * canvas_aspect, (avail.height() - gap) / 2.0));
+            if tall_aspect.is_none() && w < 110.0 && over.x > w {
+                pv = Rect::from_min_size(pos2(avail.center().x - over.x / 2.0, avail.top()), over);
+                pg = pv.translate(vec2(0.0, over.y + gap));
+            }
             self.preview_monitor(ui, pv);
             self.program_monitor(ui, pg);
             tall_rect = Rect::from_min_size(pos2(pg.right() + tall_gap, avail.top()), vec2(h * ta, h));
-            mv_top = pg.bottom() + 12.0;
+            mv_top = pg.bottom() + MONITOR_GAP;
         } else {
             let ta = tall_aspect.unwrap_or(0.0);
-            let mut prog_h = top_h;
-            if prog_h * (canvas_aspect + ta) + tall_gap > avail.width() {
-                prog_h = (avail.width() - tall_gap) / (canvas_aspect + ta);
-            }
+            let prog_h = program_height(avail.size(), canvas_aspect + ta, tall_gap, 0.62, n, tile_aspect);
             let prog_w = prog_h * canvas_aspect;
             let total = prog_w + tall_gap + prog_h * ta;
             let prog_rect = Rect::from_min_size(pos2(avail.center().x - total / 2.0, avail.top()), vec2(prog_w, prog_h));
             self.program_monitor(ui, prog_rect);
             tall_rect = Rect::from_min_size(pos2(prog_rect.right() + tall_gap, avail.top()), vec2(prog_h * ta, prog_h));
-            mv_top = prog_rect.bottom() + 12.0;
+            mv_top = prog_rect.bottom() + MONITOR_GAP;
         }
         if tall_aspect.is_some() && !(self.edit_mode && !preview_mode) {
             self.tall_monitor(ui, tall_rect);
@@ -3888,17 +3889,24 @@ impl App {
         }
         painter.rect_stroke(rect, 4.0, Stroke::new(2.0, GREEN()), StrokeKind::Outside);
         // (At the bottom while editing, out of the way of the frames' names.)
-        let at = if self.edit_mode { pos2(rect.left() + 10.0, rect.bottom() - 32.0) } else { rect.min + vec2(10.0, 10.0) };
-        let badge = Rect::from_min_size(at, vec2(86.0, 24.0));
+        let (mut badge, badge_text) = monitor_badge(rect);
+        if self.edit_mode {
+            badge = badge.translate(vec2(0.0, rect.bottom() - 8.0 - badge.bottom()));
+        }
+        if let Some(p) = pv.clone().filter(|_| self.edit_mode) {
+            self.edit_overlay(ui, rect, p, Some(badge));
+        }
+        // (Over the frames' lines, so none goes through the word.)
         painter.rect_filled(badge, 3.0, GREEN_DIM());
-        bold_text(&painter, badge.center(), Align2::CENTER_CENTER, "PREVIEW", TEXT_BODY, Color32::WHITE);
+        bold_text(&painter, badge.center(), Align2::CENTER_CENTER, "PREVIEW", badge_text, Color32::WHITE);
         if let Some(p) = pv {
-            if self.edit_mode {
-                self.edit_overlay(ui, rect, p);
-            } else {
+            if !self.edit_mode {
                 let at = badge.right_center() + vec2(12.0, 0.0);
-                let name = crate::settings::shorten(ui, &p.name, FontId::proportional(TEXT_STATE), rect.right() - 16.0 - at.x);
-                label_chip(&painter, at, &name);
+                let room = rect.right() - 16.0 - at.x;
+                // (No room for a letter or two: the scene button has it.)
+                if room >= 30.0 {
+                    label_chip(&painter, at, &crate::settings::shorten(ui, &p.name, FontId::proportional(TEXT_STATE), room));
+                }
             }
         }
         // Take / cut at the bottom right of the preview. While editing they
@@ -3907,14 +3915,19 @@ impl App {
         if self.edit_mode {
             return;
         }
-        let take = Rect::from_min_size(pos2(rect.right() - 170.0, rect.bottom() - 46.0), vec2(80.0, 36.0));
-        let cut = Rect::from_min_size(pos2(rect.right() - 86.0, rect.bottom() - 46.0), vec2(76.0, 36.0));
+        // (Smaller on a small picture, so both are always whole.)
+        let k = ((rect.width() - 24.0) / 156.0).clamp(0.3, 1.0);
+        let bh = 36.0f32.min(rect.height() * 0.45);
+        let up = if rect.height() < SMALL_MONITOR { 4.0 } else { 10.0 };
+        let cut = Rect::from_min_size(pos2(rect.right() - 10.0 - 76.0 * k, rect.bottom() - up - bh), vec2(76.0 * k, bh));
+        let take = Rect::from_min_size(pos2(cut.left() - 4.0 - 80.0 * k, cut.top()), vec2(80.0 * k, bh));
+        let font = FontId::proportional(TEXT_STATE.min(26.0 * k));
         let rt = ui.interact(take, ui.scope_id().with("take_btn"), Sense::click());
         let rc = ui.interact(cut, ui.scope_id().with("cut_btn"), Sense::click());
         painter.rect_filled(take, 6.0, if rt.hovered() { TAKE_HOVER() } else { TAKE() });
-        painter.text(take.center(), Align2::CENTER_CENTER, "TAKE", FontId::proportional(TEXT_STATE), Color32::WHITE);
+        painter.text(take.center(), Align2::CENTER_CENTER, "TAKE", font.clone(), Color32::WHITE);
         painter.rect_filled(cut, 6.0, if rc.hovered() { NEUTRAL_HOVER() } else { RAISED() });
-        painter.text(cut.center(), Align2::CENTER_CENTER, "CUT", FontId::proportional(TEXT_STATE), TEXT_STRONG());
+        painter.text(cut.center(), Align2::CENTER_CENTER, "CUT", font, TEXT_STRONG());
         if rt.on_hover_text(format!("{} to program{}", self.cfg.transition.mode.label(), self.key_hint(Builtin::Take))).clicked() {
             self.press_take(false);
         }
@@ -3957,89 +3970,67 @@ impl App {
         painter.rect_stroke(rect, 4.0, Stroke::new(if recording { 3.0 } else { 1.5 }, if recording { ON_AIR() } else { ON_AIR_DIM() }), StrokeKind::Outside);
         let live = engine.switcher.live();
         if self.edit_mode && !self.preview_mode() {
-            return self.edit_overlay(ui, rect, live);
+            return self.edit_overlay(ui, rect, live, None);
         }
-        let badge = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(86.0, 24.0));
+        let (badge, badge_text) = monitor_badge(rect);
         painter.rect_filled(badge, 3.0, ON_AIR());
-        bold_text(&painter, badge.center(), Align2::CENTER_CENTER, "PROGRAM", TEXT_BODY, Color32::WHITE);
+        bold_text(&painter, badge.center(), Align2::CENTER_CENTER, "PROGRAM", badge_text, Color32::WHITE);
         // Then the scene's name, and status chips after it (the top right is where logos usually sit).
         let auto = engine.auto_switch_enabled();
         let (auto_st, rec_since) = {
             let st = engine.status.lock_ok();
             (st.auto_switch.clone(), if let RecState::Recording { since, .. } = &st.rec { Some(*since) } else { None })
         };
-        // (The last two can be clicked: they turn off what they name.)
-        #[derive(Clone, Copy, PartialEq)]
-        enum Chip {
-            Plain,
-            VirtualCamera,
-            SecondScreen,
-        }
-        let mut chips: Vec<(String, Color32, Chip)> = Vec::new();
-        let mut chip_clicked = Chip::Plain;
+        let mut chip_clicked = None;
         // A source on air with no signal, first.
         let lost: Vec<(&str, &str)> = self.scene_offline(&live).into_iter().filter_map(|i| engine.sources.get(i)).map(|s| (s.name.as_str(), if s.input.self_managed() { "" } else { ", reconnecting…" })).collect();
-        for (name, more) in &lost {
-            chips.push((format!("⚠ {name}: no signal{more}"), ERROR(), Chip::Plain));
-        }
+        let mut rest: Vec<(String, Chip)> = Vec::new();
         // Recording, where your eyes are (REC itself is at the far right).
         if let Some(since) = rec_since {
-            chips.push((format!("● REC {}", fmt_clock(since.elapsed())), REC_LIVE(), Chip::Plain));
+            rest.push((format!("● REC {}", fmt_clock(since.elapsed())), Chip::Rec));
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         if auto {
             let talking = auto_st.talking.iter().filter(|t| **t).count();
             let text = if auto_st.paused_for > 0.0 { format!("AUTO (paused {:.0}s)", auto_st.paused_for.ceil()) } else if talking > 0 { format!("AUTO · {talking} talking") } else { "AUTO".into() };
-            chips.push((text, ACCENT(), Chip::Plain));
+            rest.push((text, Chip::Auto));
         }
         if engine.virtual_camera_on() {
-            chips.push(("VIRTUAL CAMERA".into(), Color32::from_rgb(120, 120, 220), Chip::VirtualCamera));
+            rest.push(("VIRTUAL CAMERA".into(), Chip::VirtualCamera));
         }
         if self.cfg.display.output != DisplayOutput::Off {
-            chips.push(("SCREEN".into(), Color32::from_rgb(100, 140, 160), Chip::SecondScreen));
+            rest.push(("SCREEN".into(), Chip::SecondScreen));
         }
-        // They all stay on the picture: a second row under the first when
-        // one isn't enough, the scene's name cut to what's left, and then
-        // the no signal warnings said shorter.
         let font = FontId::proportional(TEXT_BODY);
         let wide = |text: &str| painter.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x + 14.0;
         let at = badge.right_center() + vec2(12.0, 0.0);
         let name_w = painter.layout_no_wrap(live.name.clone(), FontId::proportional(TEXT_STATE), Color32::WHITE).size().x;
         // (The name's plate is 8 wider than its text; the rows end 10 before the edge.)
         let (first, second) = (rect.right() - 18.0 - at.x, rect.width() - 20.0);
-        // (AUTO grows as people talk: that mustn't move the others about.)
-        let spare = chips.iter().find(|c| c.0.starts_with("AUTO")).map_or(0.0, |c| (wide("AUTO (paused 10s)") - wide(&c.0)).max(0.0));
-        let place = |chips: &[(String, Color32, Chip)]| chip_places(first, second, name_w, &chips.iter().map(|c| wide(&c.0)).collect::<Vec<_>>(), spare);
-        let mut places = place(&chips);
-        if places.1.contains(&None) {
-            for (chip, (name, _)) in chips.iter_mut().zip(&lost) {
-                chip.0 = format!("⚠ {name}: no signal");
-            }
-            places = place(&chips);
-        }
-        if places.1.contains(&None) {
-            // Even so: the camera's name is cut, so REC fits beside it, and
-            // AUTO doesn't say who's talking.
-            for chip in chips.iter_mut().filter(|c| c.0.starts_with("AUTO")) {
-                chip.0 = "AUTO".into();
-            }
-            let rec = if rec_since.is_some() { wide(&chips[lost.len()].0) + 6.0 } else { 0.0 };
-            let room = (second - rec - wide("⚠ : no signal") - 2.0).max(30.0);
-            for (chip, (name, _)) in chips.iter_mut().zip(&lost) {
-                chip.0 = format!("⚠ {}: no signal", crate::settings::shorten(ui, name, font.clone(), room));
-            }
-            places = place(&chips);
-        }
-        let name_chip = label_chip(&painter, at, &crate::settings::shorten(ui, &live.name, FontId::proportional(TEXT_STATE), places.0));
+        let (name_room, chips) = program_chips(&lost, rest, (first, second, name_w), wide, |name, room| crate::settings::shorten(ui, name, font.clone(), room));
+        // (No room for a letter or two: the scene button has it.)
+        let name_chip = if name_room >= name_w.min(24.0) { label_chip(&painter, at, &crate::settings::shorten(ui, &live.name, FontId::proportional(TEXT_STATE), name_room)) } else { badge };
         // Where the next chip goes, in each row.
         let mut next = [pos2(name_chip.right() + 8.0, badge.top()), pos2(badge.left(), badge.bottom() + 6.0)];
-        for ((text, color, chip), row) in chips.into_iter().zip(places.1) {
+        for (text, chip, row) in chips {
             let Some(row) = row else { continue };
+            let color = match chip {
+                Chip::Lost => ERROR_FILL(),
+                Chip::Rec => REC_LIVE(),
+                Chip::Auto => ACCENT(),
+                Chip::VirtualCamera => Color32::from_rgb(120, 120, 220),
+                Chip::SecondScreen => Color32::from_rgb(100, 140, 160),
+            };
             let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
             let r = Rect::from_min_size(next[row], vec2(galley.size().x + 14.0, 24.0));
             painter.rect_filled(r, 3.0, color);
             painter.galley(r.min + vec2(7.0, 4.0), galley, Color32::WHITE);
-            if chip != Chip::Plain {
+            if chip == Chip::Lost {
+                // (An outline too: REC beside it is a red label as well.)
+                painter.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
+            }
+            // (These two can be clicked: they turn off what they name.)
+            if matches!(chip, Chip::VirtualCamera | Chip::SecondScreen) {
                 let (id, tip) = match chip {
                     Chip::VirtualCamera => ("chip_vcam", "The virtual camera is on: other apps can pick \"Cutaway\" as their camera. Click to turn it off (⋯ beside the transitions turns it on again)."),
                     _ => ("chip_screen", "The second screen is on. Click to turn it off (⋯ beside the transitions turns it on again)."),
@@ -4049,7 +4040,7 @@ impl App {
                     painter.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
                 }
                 if hit.clicked() {
-                    chip_clicked = chip;
+                    chip_clicked = Some(chip);
                 }
             }
             next[row].x = r.right() + 6.0;
@@ -4074,14 +4065,15 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         match chip_clicked {
-            Chip::VirtualCamera => self.toggle_virtual_camera(),
-            Chip::SecondScreen => self.set_second_screen(false),
-            Chip::Plain => {}
+            Some(Chip::VirtualCamera) => self.toggle_virtual_camera(),
+            Some(Chip::SecondScreen) => self.set_second_screen(false),
+            _ => {}
         }
     }
 
     /// Frames over the program monitor that can be dragged and resized.
-    fn edit_overlay(&mut self, ui: &mut egui::Ui, rect: Rect, live: Scene) {
+    /// `badge` is the PREVIEW label, drawn over them: names stop at it.
+    fn edit_overlay(&mut self, ui: &mut egui::Ui, rect: Rect, live: Scene, badge: Option<Rect>) {
         let ctx = ui.ctx().clone();
         let painter = ui.painter_at(rect.expand(4.0));
         let engine = self.engine.as_ref().unwrap();
@@ -4222,9 +4214,10 @@ impl App {
             // front of it: the name is cut with …, and a small frame leaves
             // out FILL (the bar above says it too).
             let name = names.get(l.source).cloned().unwrap_or_else(|| format!("Source {}", l.source + 1));
-            let front: Vec<Rect> = scene.layers[i + 1..].iter().map(to_screen).collect();
+            let front: Vec<Rect> = scene.layers[i + 1..].iter().map(to_screen).chain(badge.map(|b| b.expand(2.0))).collect();
+            // (A frame partly off the picture: on the part that's in it.)
             let seen = r.intersect(rect);
-            let line = Rect::from_min_max(r.min + vec2(3.0, 2.0), pos2(seen.right() - 3.0, r.top() + 24.0));
+            let line = Rect::from_min_max(seen.min + vec2(3.0, 2.0), pos2(seen.right() - 3.0, seen.top() + 24.0));
             let mut name_to = seen.right() - 6.0;
             for f in front.iter().filter(|f| f.intersects(line)) {
                 name_to = name_to.min(f.left() - 6.0);
@@ -4238,14 +4231,14 @@ impl App {
                 };
                 painter.layout_no_wrap(text, tag_font.clone(), Color32::WHITE)
             });
-            let tag = tag.map(|g| (Rect::from_min_size(pos2(r.right() - 6.0 - g.size().x, r.top() + 5.0), g.size()), g)).filter(|(at, _)| name_to >= at.right() && at.left() - 12.0 - (r.left() + 6.0) >= 110.0);
+            let tag = tag.map(|g| (Rect::from_min_size(pos2(seen.right() - 6.0 - g.size().x, seen.top() + 5.0), g.size()), g)).filter(|(at, _)| name_to >= at.right() && at.left() - 12.0 - (seen.left() + 6.0) >= 110.0);
             if let Some((at, _)) = &tag {
                 name_to = at.left() - 12.0;
             }
-            if name_to - (r.left() + 6.0) >= 14.0 {
-                let shown = crate::settings::shorten(ui, &name, FontId::proportional(TEXT_BODY), name_to - (r.left() + 6.0));
+            if name_to - (seen.left() + 6.0) >= 14.0 && seen.height() >= 24.0 {
+                let shown = crate::settings::shorten(ui, &name, FontId::proportional(TEXT_BODY), name_to - (seen.left() + 6.0));
                 let g = painter.layout_no_wrap(shown, FontId::proportional(TEXT_BODY), Color32::WHITE);
-                let at = Rect::from_min_size(r.min + vec2(6.0, 5.0), g.size());
+                let at = Rect::from_min_size(seen.min + vec2(6.0, 5.0), g.size());
                 painter.rect_filled(at.expand(3.0), 2.0, Color32::from_black_alpha(150));
                 painter.galley(at.min, g, Color32::WHITE);
             }
@@ -4384,18 +4377,22 @@ impl App {
         // What's being edited (red ON AIR with Preview off: forensics edit
         // #1), then Undo / Redo / Done. (No Save: scene edits save as you go,
         // like every other page.)
+        // (Narrow: Undo and Redo are only their arrows, then PREVIEW is left to
+        // the label on the picture; TAKE and CUT always show.)
+        let row = ui.available_width();
+        let (arrows, tiny) = (row < 480.0, row < 330.0);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Done").on_hover_text("Back to Switch (Esc). Your changes are saved as you make them.").clicked() {
                     self.edit_mode = false;
                 }
-                if ui.add_enabled(self.history.can_redo().is_some(), egui::Button::new("↷ Redo")).on_hover_text(match self.history.can_redo() {
+                if ui.add_enabled(self.history.can_redo().is_some(), egui::Button::new(if arrows { "↷" } else { "↷ Redo" })).on_hover_text(match self.history.can_redo() {
                     Some(l) => format!("Redo: {l}{redo_key}"),
                     None => format!("Nothing to redo{redo_key}"),
                 }).clicked() {
                     redo_clicked = true;
                 }
-                if ui.add_enabled(self.history.can_undo().is_some(), egui::Button::new("↶ Undo")).on_hover_text(match self.history.can_undo() {
+                if ui.add_enabled(self.history.can_undo().is_some(), egui::Button::new(if arrows { "↶" } else { "↶ Undo" })).on_hover_text(match self.history.can_undo() {
                     Some(l) => format!("Undo: {l}{undo_key}"),
                     None => format!("Nothing to undo{undo_key}"),
                 }).clicked() {
@@ -4404,7 +4401,9 @@ impl App {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if in_preview {
                         let chip = egui::Button::new(RichText::new("PREVIEW").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(GREEN_DIM()).sense(Sense::hover());
-                        ui.add(chip);
+                        if !tiny {
+                            ui.add(chip);
+                        }
                         // (Here while editing, rather than over the frames.)
                         if ui.add(egui::Button::new(RichText::new("TAKE").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(TAKE())).on_hover_text(format!("{} to program{}", self.cfg.transition.mode.label(), take_key)).clicked() {
                             take_clicked = Some(false);
@@ -4413,82 +4412,111 @@ impl App {
                             take_clicked = Some(true);
                         }
                         let what = format!("{}: the program stays as it is until you Take", scene.name);
-                        ui.add(egui::Label::new(RichText::new(what).color(GREEN()).size(TEXT_BODY)).truncate()).on_hover_text("With Preview on you edit the next shot. Take (or Cut) puts it on air.");
+                        if ui.available_width() > 60.0 {
+                            ui.add(egui::Label::new(RichText::new(what).color(GREEN()).size(TEXT_BODY)).truncate()).on_hover_text("With Preview on you edit the next shot. Take (or Cut) puts it on air.");
+                        }
                     } else {
                         let chip = egui::Button::new(RichText::new("● ON AIR").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(ON_AIR()).sense(Sense::hover());
                         ui.add(chip).on_hover_text("You're editing the scene on air: the recording and the stream show each change");
-                        if ui.button("Edit in preview").on_hover_text("Turn on Preview: edit the next shot without it showing, then Take it").clicked() {
+                        if ui.button(if tiny { "Preview" } else { "Edit in preview" }).on_hover_text("Turn on Preview: edit the next shot without it showing, then Take it").clicked() {
                             preview_on = true;
                         }
                         let what = format!("{}: changes show at once", scene.name);
-                        ui.add(egui::Label::new(RichText::new(what.clone()).color(TEXT_STRONG()).size(TEXT_BODY)).truncate()).on_hover_text(format!("{what}, in the recording and the stream"));
+                        if ui.available_width() > 60.0 {
+                            ui.add(egui::Label::new(RichText::new(what.clone()).color(TEXT_STRONG()).size(TEXT_BODY)).truncate()).on_hover_text(format!("{what}, in the recording and the stream"));
+                        }
                     }
                 });
             });
         });
-        // The groups side by side as far as they fit (as measured last
-        // time), the rest on the next row.
-        let widths_id = egui::Id::unique("edit_group_widths");
-        let widths: [f32; 2] = ui.ctx().data(|d| d.get_temp(widths_id)).unwrap_or([f32::INFINITY; 2]);
+        // PICTURE and SCENE side by side where both fit whole, else each on
+        // a line of its own. A line that's too narrow for a group says less,
+        // rather than going on to another line: shorter words and a shorter
+        // slider, then no slider, then no heading; SCENE puts what it's
+        // short of room for under ⋯. The scene's name gets what's left.
         let (avail, gap) = (ui.available_width(), ui.spacing().item_spacing.x);
-        let mut new_row = [false; 2];
-        let mut x = 0.0;
-        for (i, w) in widths.iter().enumerate() {
-            if x > 0.0 && x + gap + w > avail {
-                new_row[i] = true;
-                x = *w;
-            } else {
-                x += if x > 0.0 { gap } else { 0.0 } + w;
-            }
-        }
-        let mut measured = [0.0; 2];
+        let (pad, body) = (ui.spacing().button_padding.x * 2.0, egui::TextStyle::Button.resolve(ui.style()));
+        let wide = |ui: &egui::Ui, words: &[&str]| words.iter().map(|w| ui.painter().layout_no_wrap(w.to_string(), body.clone(), Color32::WHITE).size().x + pad + gap).sum::<f32>();
+        let heading = |ui: &egui::Ui, t: &str| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(TEXT_SMALL), Color32::WHITE).size().x + gap;
+        let picture_words = [["Fit in frame", "Fill frame", "✥ Move picture", "Reset picture"], ["Fit", "Fill", "✥ Move", "Reset"], ["Fit", "Fill", "✥ Move", "Reset"], ["Fit", "Fill", "✥", "Reset"]];
+        let sliders = [90.0, 50.0, 0.0, 0.0];
+        let picture_wide = |ui: &egui::Ui, step: usize| {
+            let slider = if sliders[step] > 0.0 { sliders[step] + gap } else { 0.0 };
+            wide(ui, &picture_words[step]) + slider + ZOOM_BOX + if step < 3 { heading(ui, "PICTURE") } else { 0.0 } + TOOL_GROUP_SIDES
+        };
+        // (Without the name, whose box is NAME_LEAST wide or more.)
+        let has_layout = scene.preset.is_some();
+        let scene_wide = |ui: &egui::Ui, step: usize| {
+            let words: &[&str] = match step {
+                0 if has_layout => &["Audio (9)", "Also run…", "＋ New scene", crate::settings::RESET_TO_LAYOUT, "Duplicate", "Remove"],
+                0 => &["Audio (9)", "Also run…", "＋ New scene", "Duplicate", "Remove"],
+                1 => &["Audio (9)", "Also run…", "＋ New scene", "⋯"],
+                _ => &["Audio (9)", "⋯"],
+            };
+            wide(ui, words) + if step < 2 { heading(ui, "SCENE") } else { 0.0 } + TOOL_GROUP_SIDES
+        };
+        let beside = picture_wide(ui, 0) + gap + scene_wide(ui, 0) + 120.0 <= avail;
+        let picture_step = (0..3).find(|s| beside || picture_wide(ui, *s) <= avail).unwrap_or(3);
+        let scene_step = (0..2).find(|s| beside || scene_wide(ui, *s) + NAME_LEAST <= avail).unwrap_or(2);
+        let name_room = avail - scene_wide(ui, scene_step) - if beside { picture_wide(ui, 0) + gap } else { 0.0 };
         // The selected frame (its own row, FRAME, shows only then: below).
         let sel = self.selected_layer.filter(|&i| i < scene.layers.len());
         ui.horizontal_wrapped(|ui| {
             // Picture: the picture in the selected frame, fitted or filling,
             // its zoom, and moving it (always there, so the bar doesn't
             // change size on a click).
-            measured[0] = tool_group(ui, "PICTURE", |ui| {
-                ui.spacing_mut().slider_width = 90.0;
+            tool_group(ui, (picture_step < 3).then_some("PICTURE"), |ui| {
+                let words = picture_words[picture_step];
+                ui.spacing_mut().slider_width = sliders[picture_step];
                 let on = sel.is_some();
                 let mut none = Layer::at(0, 0.0, 0.0, 1.0, 1.0);
                 let l = match sel {
                     Some(i) => &mut scene.layers[i],
                     None => &mut none,
                 };
-                if ui.add_enabled(on, egui::Button::selectable(!l.fill && on, "Fit in frame")).on_hover_text("Show the whole picture inside its frame (bars where the frame is another shape)").on_disabled_hover_text("Click a frame first").clicked() {
+                if ui.add_enabled(on, egui::Button::selectable(!l.fill && on, words[0])).on_hover_text("Show the whole picture inside its frame (bars where the frame is another shape)").on_disabled_hover_text("Click a frame first").clicked() {
                     l.fill = false;
                     changed = true;
                 }
-                if ui.add_enabled(on, egui::Button::selectable(l.fill, "Fill frame")).on_hover_text("The picture fills its frame, cropped to the frame's shape (or double-click the frame). The frame stays the size it is: Whole screen, under FRAME, makes the frame itself bigger.").on_disabled_hover_text("Click a frame first").clicked() {
+                if ui.add_enabled(on, egui::Button::selectable(l.fill, words[1])).on_hover_text("The picture fills its frame, cropped to the frame's shape (or double-click the frame). The frame stays the size it is: Whole screen, under FRAME, makes the frame itself bigger.").on_disabled_hover_text("Click a frame first").clicked() {
                     l.fill = true;
                     changed = true;
                 }
-                if ui.add_enabled(on, egui::Slider::new(&mut l.zoom, 1.0..=crate::scene::MAX_ZOOM).step_by(0.05).fixed_decimals(1).suffix("×")).on_hover_text("Zoom (or scroll over the frame)").changed() {
+                let tip = "Zoom (or scroll over the frame)";
+                if sliders[picture_step] > 0.0 && ui.add_enabled(on, egui::Slider::new(&mut l.zoom, 1.0..=crate::scene::MAX_ZOOM).step_by(0.05).show_value(false)).on_hover_text(tip).changed() {
+                    changed = true;
+                }
+                // (Its box as tall as the buttons beside it.)
+                ui.spacing_mut().interact_size = vec2(ZOOM_BOX - gap, TOOL_HEIGHT);
+                if ui.add_enabled(on, egui::DragValue::new(&mut l.zoom).range(1.0..=crate::scene::MAX_ZOOM).speed(0.02).fixed_decimals(1).suffix("×")).on_hover_text(tip).changed() {
                     changed = true;
                 }
                 // Moving the picture inside its frame, without holding Alt
                 // (route map #5): on until clicked again.
                 let pan_tip = format!("Drag inside a frame to move the picture in it, once it's zoomed or set to Fill frame (or hold {} while dragging). Click again to move frames.", if cfg!(target_os = "macos") { "Option" } else { "Alt" });
-                if ui.selectable_label(self.pan_tool, "✥ Move picture").on_hover_text(pan_tip).clicked() {
+                if ui.selectable_label(self.pan_tool, words[2]).on_hover_text(pan_tip).clicked() {
                     self.pan_tool = !self.pan_tool;
                 }
-                if ui.add_enabled(on && (l.crops() || l.focus != [0.5, 0.5]), egui::Button::new("Reset picture")).on_hover_text("This frame's picture back to Fit in frame, no zoom, centred. The frame and the rest of the scene stay as they are.").clicked() {
+                if ui.add_enabled(on && (l.crops() || l.focus != [0.5, 0.5]), egui::Button::new(words[3])).on_hover_text("This frame's picture back to Fit in frame, no zoom, centred. The frame and the rest of the scene stay as they are.").clicked() {
                     (l.fill, l.zoom, l.focus) = (false, 1.0, [0.5, 0.5]);
                     changed = true;
                 }
             });
-            if new_row[1] {
+            if !beside {
                 ui.end_row();
             }
             // Scene: its name, sound and what else it runs, and the scene
             // itself. (Its sources are frames: FRAME, below.)
-            measured[1] = tool_group(ui, "SCENE", |ui| {
+            tool_group(ui, (scene_step < 2).then_some("SCENE"), |ui| {
                 let mut name = match &self.scene_name_edit {
                     Some((of, text)) if *of == old_name => text.clone(),
                     _ => scene.name.clone(),
                 };
-                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(if ui.available_width() < 600.0 { 84.0 } else { 120.0 })).on_hover_text("The scene's name");
+                // (As wide as the name, as far as there's room.)
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let whole = ui.painter().layout_no_wrap(name.clone(), font, Color32::WHITE).size().x + 24.0;
+                let name_w = whole.max(120.0).min(name_room - gap).max(44.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(name_w - 8.0)).on_hover_text("The scene's name");
                 if r.changed() {
                     self.scene_name_edit = Some((old_name.clone(), name.clone()));
                 }
@@ -4508,34 +4536,48 @@ impl App {
                 // Scene audio (inputs it turns on or off) and Also run (its
                 // cues): the same menus as Scenes › Scenes.
                 changed |= crate::settings::scene_audio_menu(ui, &mut scene, &inputs);
-                changed |= crate::settings::scene_cues_menu(ui, &mut scene, &cue_suggestions);
-                fresh = crate::settings::new_scene_menu(ui, &self.cfg.sources, &self.scenes, true);
-                // From a layout: put its frames back (Undo brings the edit
-                // back).
-                if let Some(p) = scene.preset {
-                    let back = crate::scene::reset_layers(&scene, &self.cfg.sources);
-                    let differs = back.as_ref().is_some_and(|l| *l != scene.layers);
-                    let tip = crate::settings::reset_to_layout_tip(p, back.is_some(), differs, true);
-                    if ui.add_enabled(differs, egui::Button::new(crate::settings::RESET_TO_LAYOUT)).on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
-                        if let Some(layers) = back {
-                            scene.layers = layers;
-                            self.selected_layer = None;
-                            changed = true;
+                if scene_step < 2 {
+                    changed |= crate::settings::scene_cues_menu(ui, &mut scene, &cue_suggestions);
+                    fresh = crate::settings::new_scene_menu(ui, &self.cfg.sources, &self.scenes, true);
+                }
+                let mut rest = |ui: &mut egui::Ui| {
+                    if scene_step == 2 {
+                        changed |= crate::settings::scene_cues_menu(ui, &mut scene, &cue_suggestions);
+                        fresh = crate::settings::new_scene_menu(ui, &self.cfg.sources, &self.scenes, true);
+                        ui.separator();
+                    }
+                    // From a layout: put its frames back (Undo brings the edit
+                    // back).
+                    if let Some(p) = scene.preset {
+                        let back = crate::scene::reset_layers(&scene, &self.cfg.sources);
+                        let differs = back.as_ref().is_some_and(|l| *l != scene.layers);
+                        let tip = crate::settings::reset_to_layout_tip(p, back.is_some(), differs, true);
+                        if ui.add_enabled(differs, egui::Button::new(crate::settings::RESET_TO_LAYOUT)).on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
+                            if let Some(layers) = back {
+                                scene.layers = layers;
+                                self.selected_layer = None;
+                                changed = true;
+                            }
                         }
                     }
-                }
-                if ui.button("Duplicate").on_hover_text("A copy of this scene, to change").clicked() {
-                    let mut s = scene.clone();
-                    s.name = unique_name(&self.scenes, &format!("{} copy", scene.name));
-                    new_scene = Some(s);
-                }
-                let kept = self.scenes.iter().any(|s| s.name == old_name);
-                if ui.add_enabled(kept && self.scenes.len() > 1, egui::Button::new("Remove")).on_hover_text("Remove this scene: Undo brings it back (it asks first if something uses it or it's on air)").on_disabled_hover_text(if kept { "The last scene can't go" } else { "This isn't one of your scenes: it's a source by itself. Change something and it becomes a scene, at the end." }).clicked() {
-                    delete = true;
+                    if ui.button("Duplicate").on_hover_text("A copy of this scene, to change").clicked() {
+                        let mut s = scene.clone();
+                        s.name = unique_name(&self.scenes, &format!("{} copy", scene.name));
+                        new_scene = Some(s);
+                    }
+                    let kept = self.scenes.iter().any(|s| s.name == old_name);
+                    if ui.add_enabled(kept && self.scenes.len() > 1, egui::Button::new("Remove")).on_hover_text("Remove this scene: Undo brings it back (it asks first if something uses it or it's on air)").on_disabled_hover_text(if kept { "The last scene can't go" } else { "This isn't one of your scenes: it's a source by itself. Change something and it becomes a scene, at the end." }).clicked() {
+                        delete = true;
+                    }
+                };
+                if scene_step == 0 {
+                    rest(ui);
+                } else {
+                    let r = ui.menu_button("⋯", rest).response;
+                    r.on_hover_text("More for this scene: duplicate it, remove it, put its layout back");
                 }
             });
         });
-        ui.ctx().data_mut(|d| d.insert_temp(widths_id, measured));
         // What the mouse does on the picture (scroll and double-click have
         // no button of their own).
         let alt = if cfg!(target_os = "macos") { "Option" } else { "Alt" };
@@ -4545,13 +4587,20 @@ impl App {
         } else {
             format!("Drag a frame to move it, or arrow keys for a pixel (Shift: 10) · corner to resize (Shift keeps shape), or {cmd}arrows · Tab for the next frame · Backspace or Delete to remove it · {cmd}drag doesn't snap · scroll to zoom · double-click to fit or fill · right-click, or drag a source onto it, to swap the source · ✥ or {alt}-drag moves the picture · Esc when done")
         };
+        // (With no room for all of it: as much of the everyday part as fits,
+        // whole words, and all of it on hover.)
+        let short_hints: &[&str] = if self.pan_tool { &["Drag inside a frame to move its picture · scroll to zoom"] } else { &["Drag to move · corner to resize · scroll to zoom · double-click to fit or fill · right-click to swap the source", "Drag to move · corner to resize · scroll to zoom", "Drag to move · scroll to zoom"] };
         // One line, always as tall: FRAME with Add source, and beside it
         // Remove and the rest when a frame is selected, then what the mouse
         // does. (Its height never changes, so the picture doesn't move under
         // the mouse as you pick a frame.)
         ui.horizontal(|ui| {
             ui.set_min_height(26.0);
-            ui.label(RichText::new("FRAME").color(TEXT_DIM()).size(TEXT_SMALL).strong());
+            // (Narrow: To front and Whole screen are under ⋯, then Remove too.)
+            let (few, fewer) = (ui.available_width() < 545.0, ui.available_width() < 370.0);
+            if !fewer {
+                ui.label(RichText::new("FRAME").color(TEXT_DIM()).size(TEXT_SMALL).strong());
+            }
             // A source's frame (each source once per scene: the program
             // has one picture of each).
             egui::ComboBox::from_id_salt("add_layer").selected_text("Add source").show_ui(ui, |ui| {
@@ -4566,22 +4615,18 @@ impl App {
             .response
             .on_hover_text("A new frame in this scene, showing the source you pick");
             if let Some(i) = sel {
-                if ui.button("Remove").on_hover_text("Take this frame (and its source) out of the scene (Backspace or Delete)").clicked() {
-                    scene.layers.remove(i);
-                    self.selected_layer = None;
-                    changed = true;
-                } else {
-                    if ui.button("To front").on_hover_text("In front of the other frames").clicked() {
-                        let l = scene.layers.remove(i);
-                        scene.layers.push(l);
-                        self.selected_layer = Some(scene.layers.len() - 1);
-                        changed = true;
+                // What the three buttons do, here or under ⋯ (1: Remove, 2: To
+                // front, 3: Whole screen).
+                let mut act = 0;
+                let buttons = |ui: &mut egui::Ui, which: std::ops::RangeInclusive<usize>, act: &mut i32| {
+                    for (k, label, tip) in [(1, "Remove", "Take this frame (and its source) out of the scene (Backspace or Delete)"), (2, "To front", "In front of the other frames"), (3, "Whole screen", "Make this frame cover the whole program picture")] {
+                        if which.contains(&k) && ui.button(label).on_hover_text(tip).clicked() {
+                            *act = k as i32;
+                        }
                     }
-                    if ui.button("Whole screen").on_hover_text("Make this frame cover the whole program picture").clicked() {
-                        let l = &mut scene.layers[self.selected_layer.unwrap_or(i)];
-                        (l.x, l.y, l.w, l.h) = (0.0, 0.0, 1.0, 1.0);
-                        changed = true;
-                    }
+                };
+                buttons(ui, if fewer { 0..=0 } else if few { 1..=1 } else { 1..=3 }, &mut act);
+                {
                     // Another source in this frame (trading places with
                     // it if it's in the scene already).
                     let at = self.selected_layer.unwrap_or(i);
@@ -4603,6 +4648,13 @@ impl App {
                     let more = ui.button("⋯");
                     let mut pressed = false;
                     egui::Popup::menu(&more).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                        if few {
+                            buttons(ui, if fewer { 1..=3 } else { 2..=3 }, &mut act);
+                            if act != 0 {
+                                ui.close();
+                            }
+                            ui.separator();
+                        }
                         if !inline {
                             ui.label(RichText::new("Place and size, in pixels").strong());
                             ui.horizontal(|ui| measured_as = measure_boxes(ui, (&old_name, at), &mut scene.layers[at], &name, canvas));
@@ -4614,13 +4666,35 @@ impl App {
                     share = pressed.then(|| scene.layers[at]);
                     changed |= measured_as.is_some();
                 }
+                match act {
+                    1 => {
+                        scene.layers.remove(i);
+                        self.selected_layer = None;
+                        changed = true;
+                    }
+                    2 => {
+                        let l = scene.layers.remove(i);
+                        scene.layers.push(l);
+                        self.selected_layer = Some(scene.layers.len() - 1);
+                        changed = true;
+                    }
+                    3 => {
+                        let l = &mut scene.layers[i];
+                        (l.x, l.y, l.w, l.h) = (0.0, 0.0, 1.0, 1.0);
+                        changed = true;
+                    }
+                    _ => {}
+                }
                 ui.add_space(6.0);
             } else {
                 ui.add_space(6.0);
             }
-            // (With no room for its first words: a "?" to hover.)
-            let short = if ui.available_width() < 40.0 { "?" } else { hint.as_str() };
-            ui.add(egui::Label::new(RichText::new(short).color(TEXT_DIM()).size(TEXT_SMALL)).truncate()).on_hover_text(&hint);
+            let room = ui.available_width();
+            let fits = |t: &&str| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(TEXT_SMALL), Color32::WHITE).size().x <= room;
+            let short = std::iter::once(hint.as_str()).chain(short_hints.iter().copied()).chain(["? Mouse and keys", "?"]).find(fits);
+            if let Some(short) = short {
+                ui.add(egui::Label::new(RichText::new(short).color(TEXT_DIM()).size(TEXT_SMALL)).truncate()).on_hover_text(&hint);
+            }
         });
         if let Some(n) = rename_clash {
             self.toast(format!("There's already a scene called {n}"), true);
@@ -4711,20 +4785,9 @@ impl App {
         let engine = self.engine.as_ref().unwrap();
         let n = engine.sources.len();
         let tally = self.tally();
-        let gap = 10.0;
-        let label_h = 22.0;
-        let mut best = (1usize, 0.0f32);
-        let min_aspect = engine.sources.iter().map(|s| s.size.0 as f32 / s.size.1 as f32).fold(f32::MAX, f32::min);
-        for cols in 1..=n {
-            let rows = n.div_ceil(cols);
-            let by_width = (area.width() - gap * (cols as f32 - 1.0)) / cols as f32;
-            let h_each = (area.height() - gap * (rows as f32 - 1.0)) / rows as f32 - label_h;
-            let w = by_width.min(h_each * min_aspect);
-            if w > best.1 {
-                best = (cols, w);
-            }
-        }
-        let (cols, tile_w) = best;
+        let (gap, label_h) = (TILE_GAP, TILE_LABEL);
+        let min_aspect = tallest_shape(&engine.sources);
+        let (cols, tile_w) = tile_grid(area.size(), n, min_aspect);
         let total_w = cols as f32 * tile_w + gap * (cols as f32 - 1.0);
         let left = area.center().x - total_w / 2.0;
         // Offline as everywhere else says it (numbers audit #29): marked by
@@ -4789,12 +4852,14 @@ impl App {
                 painter.image(tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             let wait = waiting::TileWait::of(slot, *offline, detail.is_some());
+            let selected = !preview_mode && self.mv_selected == Some(i);
             let mut wait_reason = None;
             if wait != waiting::TileWait::Fine {
                 // A camera that isn't allowed says so on its tile, not just NO SIGNAL.
                 let why = if wait == waiting::TileWait::NoSignal { why_offline.get(name.as_str()).cloned() } else { None };
                 wait_reason = waiting::wait_reason(wait, detail.as_deref().or(why.as_deref()));
-                waiting::draw_tile_wait(&painter, pic, wait, wait_reason.as_deref(), ctx.input(|i| i.time) as f32);
+                // (Not under Put on air, on the tile that's picked: its tip has it.)
+                waiting::draw_tile_wait(&painter, pic, wait, wait_reason.as_deref().filter(|_| !selected), ctx.input(|i| i.time) as f32);
                 if wait != waiting::TileWait::NoSignal {
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
@@ -4808,7 +4873,6 @@ impl App {
             let on_air = tally.on_air(i);
             let in_preview = tally.in_preview(i);
             let bar_text = if on_air || in_preview { Color32::WHITE } else { TEXT_STRONG() };
-            let selected = !preview_mode && self.mv_selected == Some(i);
             let bar = Rect::from_min_size(pic.left_bottom(), vec2(tile_w, label_h));
             painter.rect_filled(bar, 0.0, if on_air { ON_AIR() } else if in_preview { GREEN_DIM() } else { RAISED() });
             // ⋯ at the right of the bar: what right-click offers, where it
@@ -4867,8 +4931,26 @@ impl App {
             let person = self.cfg.sources.get(i).map(|c| c.person.trim().to_string()).unwrap_or_default();
             let mut job = egui::text::LayoutJob::default();
             let body = FontId::proportional(TEXT_BODY);
+            // On air or next: a filled or a hollow dot before the name, as the
+            // bar's red or green can't be told apart by everyone. (On the
+            // picture where the bar has hardly room for the name, but never
+            // over NO SIGNAL and the like.)
+            let mut name_left = bar.left() + 8.0;
+            if on_air || in_preview {
+                if right - bar.left() >= 80.0 || wait != waiting::TileWait::Fine {
+                    // (Closer in on a small tile, so "Cam 1" stays whole.)
+                    let (dot, words) = if right - bar.left() >= 80.0 { (12.0, 22.0) } else { (8.0, 15.0) };
+                    tally_dot(&painter, pos2(bar.left() + dot, bar.center().y), on_air, Color32::WHITE);
+                    name_left = bar.left() + words;
+                } else {
+                    // (Under a guest's connection warning.)
+                    let at = pic.right_top() + vec2(-11.0, if links.contains_key(name) { 34.0 } else { 11.0 });
+                    painter.circle_filled(at, 8.0, Color32::from_black_alpha(170));
+                    tally_dot(&painter, at, on_air, Color32::WHITE);
+                }
+            }
             // (No room beside a player's buttons on a small tile: its tip says it.)
-            let room = right - bar.left() - 12.0;
+            let room = right - name_left - 4.0;
             // "Maya" showing Maya Chen: the full name says both.
             let main = if person.to_lowercase().starts_with(&name.to_lowercase()) { &person } else { name };
             let short = crate::settings::shorten(ui, main, body.clone(), room);
@@ -4881,11 +4963,12 @@ impl App {
             if room >= 14.0 {
                 job.wrap = egui::text::TextWrapping::truncate_at_width(room);
                 let galley = ui.fonts_mut(|f| f.layout_job(job));
-                painter.galley(pos2(bar.left() + 8.0, bar.center().y - galley.size().y / 2.0), galley, bar_text);
+                painter.galley(pos2(name_left, bar.center().y - galley.size().y / 2.0), galley, bar_text);
             }
             // A close-up that follows people: who it's following ("AUTO"
             // is the scene bank's auto switching, so not that word here).
-            if let Some(f) = &framers[i] {
+            // (Not over Reconnecting and the like.)
+            if let Some(f) = framers[i].as_ref().filter(|_| wait == waiting::TileWait::Fine) {
                 let cfg = framing_cfg.clone().unwrap_or_default();
                 let people = f.people.load(std::sync::atomic::Ordering::Relaxed);
                 let font = FontId::proportional(TEXT_SMALL);
@@ -4913,8 +4996,10 @@ impl App {
             painter.rect_stroke(full, 3.0, stroke, StrokeKind::Outside);
             // Picked (Preview off): one button puts it on air with the transition.
             if selected {
-                let size = vec2((tile_w - 16.0).min(120.0), 30.0);
-                let br = Rect::from_min_size(pos2(pic.center().x - size.x / 2.0, pic.bottom() - size.y - 8.0), size);
+                // (Shorter on a small tile, clear of what's written on it.)
+                let (h, up) = if pic.height() < 64.0 { (20.0, 3.0) } else if pic.height() < 90.0 { (24.0, 4.0) } else { (30.0, 8.0) };
+                let size = vec2((tile_w - 16.0).min(120.0), h);
+                let br = Rect::from_min_size(pos2(pic.center().x - size.x / 2.0, pic.bottom() - size.y - up), size);
                 let rb = ui.interact(br, ui.scope_id().with(("put_on_air", i)), Sense::click());
                 painter.rect_filled(br, 6.0, if rb.hovered() { TAKE_HOVER() } else { TAKE() });
                 painter.text(br.center(), Align2::CENTER_CENTER, "Put on air", FontId::proportional(TEXT_STATE), Color32::WHITE);
@@ -5112,11 +5197,10 @@ impl App {
                 mesh.add_triangle(0, 2, 3);
                 p.add(mesh);
                 let label = if left { format!("‹ {count}") } else { format!("+{count} ›") };
-                let galley = p.layout_no_wrap(label, FontId::proportional(TEXT_STATE), Color32::WHITE);
+                let galley = p.layout_no_wrap(label, FontId::proportional(TEXT_STATE), TEXT_STRONG());
                 let size = galley.size() + vec2(14.0, 8.0);
                 let chip = if left { Rect::from_min_size(r.left_center() + vec2(2.0, -size.y / 2.0), size) } else { Rect::from_min_size(r.right_center() - vec2(size.x + 2.0, size.y / 2.0), size) };
-                p.rect_filled(chip, size.y / 2.0, if resp.hovered() { ACCENT() } else { Color32::from_rgb(58, 64, 78) });
-                p.galley(chip.min + vec2(7.0, 4.0), galley, Color32::WHITE);
+                column::count_chip(&p, chip, galley, resp.hovered());
                 let more = if count == 1 { "1 more scene".to_string() } else { format!("{count} more scenes") };
                 if resp.on_hover_text(more).clicked() {
                     self.bank_scroll_to = Some(if left { (x - view.width() + step).max(0.0) } else { x + view.width() - step });
@@ -5363,9 +5447,10 @@ impl App {
         let tag_chip = |painter: &egui::Painter, at: egui::Pos2, align: Align2| -> f32 {
             let Some((text, fill, color)) = tag else { return 0.0 };
             let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(TEXT_SMALL), color);
-            let r = align.anchor_size(at, galley.size() + vec2(8.0, 2.0));
+            let r = align.anchor_size(at, galley.size() + vec2(8.0 + TAG_DOT, 2.0));
             painter.rect_filled(r, 3.0, fill);
-            painter.galley(r.min + vec2(4.0, 1.0), galley, color);
+            tally_dot(painter, pos2(r.left() + 8.0, r.center().y), is_live, color);
+            painter.galley(r.min + vec2(4.0 + TAG_DOT, 1.0), galley, color);
             r.width()
         };
         let missing = missing.filter(|m| !m.is_empty());
@@ -5382,9 +5467,11 @@ impl App {
             let th = (tw * canvas.1 as f32 / canvas.0.max(1) as f32).clamp(20.0, 44.0);
             let thumb = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(tw, th));
             self.scene_thumb(&painter, thumb, s, canvas);
-            tag_chip(&painter, thumb.left_bottom() + vec2(2.0, -2.0), Align2::LEFT_BOTTOM);
+            let tag_w = tag_chip(&painter, thumb.left_bottom() + vec2(2.0, -2.0), Align2::LEFT_BOTTOM);
             if sound {
-                let r = Rect::from_min_size(thumb.right_bottom() - vec2(16.0, 16.0), vec2(16.0, 16.0));
+                // (Above the tag where the picture's too narrow for both.)
+                let up = if tag_w + 4.0 + 16.0 > thumb.width() { thumb.height() } else { 16.0 };
+                let r = Rect::from_min_size(thumb.right_bottom() - vec2(16.0, up), vec2(16.0, 16.0));
                 painter.rect_filled(r, 3.0, Color32::from_black_alpha(150));
                 painter.text(r.center(), Align2::CENTER_CENTER, "♪", FontId::proportional(TEXT_SMALL), Color32::WHITE);
             }
@@ -5400,16 +5487,26 @@ impl App {
             painter.text(rect.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, &key, FontId::proportional(TEXT_TITLE), key_color);
             let mut right = rect.right() - 6.0;
             name_left = rect.left() + 9.0 + if key_w > 0.0 { key_w + 4.0 } else { 0.0 };
-            // The tag only where it leaves the name room (the fill says it too).
+            // The tag only where it leaves the name room; else its dot alone,
+            // filled for on air and hollow for next, so it's never only red
+            // or green that says it.
             let marks = if missing.is_some() { 18.0 } else { 0.0 } + if sound { 14.0 } else { 0.0 };
-            if right - 56.0 - marks - name_left >= 64.0 {
+            let tag_fits = right - 56.0 - TAG_DOT - marks - name_left >= 64.0;
+            let corner_dot = on_fill && !tag_fits;
+            if !tag_fits {
+                if corner_dot {
+                    // (In the corner, over the end of the name.)
+                    tally_dot(&painter, rect.right_top() + vec2(-9.0, 9.0), is_live, Color32::WHITE);
+                }
+            } else {
                 let w = tag_chip(&painter, pos2(right, rect.center().y), Align2::RIGHT_CENTER);
                 if w > 0.0 {
                     right -= w + 4.0;
                 }
             }
             if missing.is_some() {
-                painter.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, "⚠", FontId::proportional(TEXT_STATE), warn_color);
+                // (A little lower under a dot in the corner.)
+                painter.text(pos2(right, rect.center().y + if corner_dot { 5.0 } else { 0.0 }), Align2::RIGHT_CENTER, "⚠", FontId::proportional(TEXT_STATE), warn_color);
                 right -= 18.0;
             }
             if sound {
@@ -5503,7 +5600,7 @@ impl App {
         };
         // (The one question here with nothing to lose: its button isn't red.)
         let friendly = matches!(which, Confirm::ReplaceTests(_));
-        let fill = if friendly { theme::legacy(ACCENT().gamma_multiply(0.6), theme::ACCENT_FILL()) } else { ERROR() };
+        let fill = if friendly { theme::legacy(ACCENT().gamma_multiply(0.6), theme::ACCENT_FILL()) } else { ERROR_FILL() };
         let mut replace_tests = false;
         let mut delete_scene = None;
         let mut close = false;
@@ -5829,10 +5926,26 @@ impl App {
                     }),
                     None => (*on, false, shown),
                 };
+                let label = shown.clone();
                 let text = RichText::new(shown).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if over { ERROR() } else { TEXT_STRONG() });
                 let mut b = egui::Button::new(text).fill(if lit { AMBER_BRIGHT() } else { RAISED() }).min_size(vec2(64.0, 28.0));
                 if armed {
                     b = b.stroke(egui::Stroke::new(1.5, AMBER()));
+                }
+                // A title and its ✎ (a timer and its ▶ ⇤, a page and its ⟳) go
+                // to the next line together.
+                let kind = self.cfg.graphics.get(i).map(|g| g.kind);
+                let is_timer = self.cfg.graphics.get(i).is_some_and(|g| g.kind == crate::config::GraphicKind::Clock && g.clock.is_timer());
+                let is_title = matches!(kind, Some(crate::config::GraphicKind::Title | crate::config::GraphicKind::Ticker)) && self.cfg.graphics.get(i).is_some_and(|g| !g.follow);
+                let is_web = kind == Some(crate::config::GraphicKind::Web);
+                let beside: &[&str] = if is_timer { &["⏸", "⇤"] } else if is_title { &["✎"] } else if is_web { &["⟳"] } else { &[] };
+                if !beside.is_empty() {
+                    let (pad, gap) = (ui.spacing().button_padding.x * 2.0, ui.spacing().item_spacing.x);
+                    let wide = |ui: &egui::Ui, t: &str| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(TEXT_BODY), Color32::WHITE).size().x + pad;
+                    let all = wide(ui, &label).max(64.0) + beside.iter().map(|t| wide(ui, t) + gap).sum::<f32>();
+                    if ui.cursor().left() > ui.max_rect().left() + 1.0 && all > ui.available_size_before_wrap().x {
+                        ui.end_row();
+                    }
                 }
                 let mut r = ui.add(b);
                 if let Some((visible, wanted, who)) = &follow {
@@ -5846,7 +5959,6 @@ impl App {
                     };
                     r = r.on_hover_text(state);
                 }
-                let is_timer = self.cfg.graphics.get(i).is_some_and(|g| g.kind == crate::config::GraphicKind::Clock && g.clock.is_timer());
                 let shown = on_air.iter().find(|o| o.name == *name).zip(since).map(|(o, (_, when))| {
                     let n = o.showings.len();
                     format!("\nOn screen {n} time{} ({}) {when}", if n == 1 { "" } else { "s" }, crate::engine::fmt_duration(Duration::from_secs_f64(o.seconds())))
@@ -5874,11 +5986,9 @@ impl App {
                     }
                     ui.spacing_mut().item_spacing.x = gap;
                 }
-                let is_title = self.cfg.graphics.get(i).is_some_and(|g| matches!(g.kind, crate::config::GraphicKind::Title | crate::config::GraphicKind::Ticker) && !g.follow);
                 if is_title && ui.small_button("✎").on_hover_text("Change the text now").clicked() {
                     edit = Some(i);
                 }
-                let is_web = self.cfg.graphics.get(i).is_some_and(|g| g.kind == crate::config::GraphicKind::Web);
                 if is_web && ui.small_button("⟳").on_hover_text("Load the page again (restarts its animations)").clicked() {
                     if let Some(e) = &self.engine {
                         e.graphics.reload(i);
@@ -6091,7 +6201,7 @@ impl App {
     /// beside it, its level, ON and tags, then the two mixes. Returns the
     /// meters' height (so the column knows what the rest takes).
     fn audio_panel(&mut self, ui: &mut egui::Ui) -> Option<f32> {
-        self.audio_heading(ui);
+        let heading = self.audio_heading(ui);
         let engine = self.engine.as_ref()?;
         let (meters, loud) = {
             let st = engine.status.lock_ok();
@@ -6128,7 +6238,7 @@ impl App {
         // has left under the names, levels, ON buttons, tags and the
         // headphone line, which always fit.
         let rest = self.column.audio_rest.unwrap_or(130.0);
-        let meter_h = (ui.available_height() - rest).clamp(column::METER_MIN, 560.0);
+        let meter_h = if self.column.short { column::METER_MIN } else { (ui.available_height() - rest).clamp(column::METER_LEAST, 560.0) };
         // STREAM only once there's somewhere to stream to (as the
         // LIVE pill and the STREAM panel): otherwise it means nothing.
         let streams = live || self.cfg.streaming.destinations.iter().any(|d| d.enabled);
@@ -6138,8 +6248,12 @@ impl App {
         let gap = ui.spacing().item_spacing.x;
         let mixes_w = STRIP_LINE + if streams { 2.0 } else { 1.0 } * (MIX_STRIP + gap);
         let (strip_w, strip_gap) = strip_fit(ui.available_width() - mixes_w - gap, strips.len(), gap);
-        ui.horizontal_top(|ui| {
-          egui::ScrollArea::horizontal().id_salt("strips").max_width((ui.available_width() - mixes_w - gap).max(STRIP_MIN)).auto_shrink([true, true]).show(ui, |ui| {
+        let mut strips_area = egui::ScrollArea::horizontal().id_salt("strips").max_width((ui.available_width() - mixes_w - gap).max(STRIP_MIN)).auto_shrink([true, true]);
+        if let Some(x) = self.column.strips_to.take() {
+            strips_area = strips_area.horizontal_scroll_offset(x);
+        }
+        let strips_at = ui.horizontal_top(|ui| {
+          let shown = strips_area.show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = strip_gap;
                 for (i, (name, desc, on, reduction)) in strips.iter().enumerate() {
@@ -6288,7 +6402,10 @@ impl App {
                         }
                     });
                 }
-        });
+                (shown.inner_rect, shown.state.clamped_offset().x)
+        }).inner;
+        let inputs: Vec<(&str, bool)> = strips.iter().map(|s| (s.0.as_str(), s.2)).collect();
+        self.strips_out_of_sight(ui, heading, strips_at.0, strips_at.1, strip_w + strip_gap, &inputs);
         if set_up_phones {
             self.go("sound/phones/phones");
         }
@@ -6886,8 +7003,12 @@ impl App {
                             }
                         }
                         painter.rect_stroke(rr, 0.0, Stroke::new(3.0, color), StrokeKind::Outside);
-                        let label = if i == 1 && recording { format!("● {name}") } else { name };
-                        painter.text(rr.left_bottom() + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, label, FontId::proportional(TEXT_HEADING), Color32::WHITE);
+                        // (A hollow dot for next and a filled one for on air, as on the desk.)
+                        let label = if i == 1 && recording { format!("{name}  ·  REC") } else { name };
+                        let r = painter.text(rr.left_bottom() + vec2(24.0, -8.0), Align2::LEFT_BOTTOM, label, FontId::proportional(TEXT_HEADING), Color32::WHITE);
+                        if i == 1 || preview_name.is_some() {
+                            tally_dot(&painter, pos2(rr.left() + 14.0, r.center().y), i == 1, Color32::WHITE);
+                        }
                     }
                     let n = tiles.len().max(1);
                     let cols = (n as f32).sqrt().ceil().max(n.min(4) as f32) as usize;
@@ -6904,7 +7025,11 @@ impl App {
                         }
                         let color = if *on_air { ON_AIR() } else if *pv { GREEN_BRIGHT() } else { Color32::from_gray(70) };
                         painter.rect_stroke(rr, 0.0, Stroke::new(if *on_air || *pv { 3.0 } else { 1.0 }, color), StrokeKind::Outside);
-                        painter.text(rr.left_bottom() + vec2(6.0, -6.0), Align2::LEFT_BOTTOM, format!("{} {}", i + 1, name), FontId::proportional(TEXT_STATE), Color32::WHITE);
+                        let lit = *on_air || *pv;
+                        let r = painter.text(rr.left_bottom() + vec2(if lit { 20.0 } else { 6.0 }, -6.0), Align2::LEFT_BOTTOM, format!("{} {}", i + 1, name), FontId::proportional(TEXT_STATE), Color32::WHITE);
+                        if lit {
+                            tally_dot(&painter, pos2(rr.left() + 11.0, r.center().y), *on_air, Color32::WHITE);
+                        }
                     }
                 }
                 if let Some((segment, rec, twelve)) = &clocks {
@@ -7721,7 +7846,7 @@ impl eframe::App for App {
         let bank_height = 104.0 + (self.bank_rows - 1) as f32 * (BANK_BUTTON.y + 6.0);
         egui::Panel::bottom("bank").exact_size(bank_height).frame(egui::Frame::new().fill(PANEL()).inner_margin(egui::Margin::symmetric(14, 6))).show(ui, |ui| self.scene_bank(ui));
         // The column on the right: drag its edge to make it wider (kept with the show).
-        let widest = (ui.available_width() * 0.6).max(COLUMN_WIDTH);
+        let widest = (ui.available_width() * 0.6).max(300.0);
         // Its usual width leaves the program room on a small screen.
         let usual = COLUMN_WIDTH.min((ui.available_width() * 0.38).max(300.0));
         let width = if self.cfg.ui.column_width > 0.0 { self.cfg.ui.column_width } else { usual };
@@ -7881,6 +8006,116 @@ fn quit_text(recording: bool, live: bool, busy: Option<String>) -> (String, Stri
 
 // ---- drawing helpers -------------------------------------------------------------
 
+/// A monitor shorter than this gets a smaller PREVIEW or PROGRAM label, so
+/// TAKE and CUT (or REC) fit under it.
+const SMALL_MONITOR: f32 = 90.0;
+
+/// Where a monitor's PREVIEW or PROGRAM label goes, and its text's size.
+fn monitor_badge(rect: Rect) -> (Rect, f32) {
+    if rect.height() < SMALL_MONITOR {
+        (Rect::from_min_size(rect.min + vec2(5.0, 4.0), vec2(66.0, 17.0)), TEXT_SMALL)
+    } else {
+        (Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(86.0, 24.0)), TEXT_BODY)
+    }
+}
+
+/// Between the program picture and the sources under it, between two
+/// sources, and the height of a source's name bar.
+const MONITOR_GAP: f32 = 12.0;
+const TILE_GAP: f32 = 10.0;
+const TILE_LABEL: f32 = 22.0;
+
+/// The shape of the tallest source (its width over its height).
+fn tallest_shape(sources: &[crate::engine::SourceHandle]) -> f32 {
+    sources.iter().map(|s| s.size.0 as f32 / s.size.1 as f32).fold(f32::MAX, f32::min)
+}
+
+/// How `n` sources go in `area`, as big as they can be: how many across and
+/// how wide each is. `aspect` is the tallest one's shape.
+fn tile_grid(area: egui::Vec2, n: usize, aspect: f32) -> (usize, f32) {
+    let mut best = (1, 0.0f32);
+    for cols in 1..=n {
+        let rows = n.div_ceil(cols);
+        let by_width = (area.x - TILE_GAP * (cols as f32 - 1.0)) / cols as f32;
+        let h_each = (area.y - TILE_GAP * (rows as f32 - 1.0)) / rows as f32 - TILE_LABEL;
+        let w = by_width.min(h_each * aspect);
+        if w > best.1 {
+            best = (cols, w);
+        }
+    }
+    best
+}
+
+/// How tall the program picture is (with the preview or the vertical version
+/// beside it: together `aspect` times as wide as tall, and `gaps` more) over
+/// `n` sources in `area`. At least `share` of the height, and then as much
+/// more as the sources can spare, up to the whole width: they give up at
+/// most a fifth of the size they'd have, and never go under 120 wide for it.
+fn program_height(area: egui::Vec2, aspect: f32, gaps: f32, share: f32, n: usize, tile_aspect: f32) -> f32 {
+    let widest = (area.x - gaps) / aspect;
+    let least = (area.y * share).max(120.0).min(widest);
+    if n == 0 {
+        return (area.y - MONITOR_GAP).clamp(least, widest.max(least));
+    }
+    let (_, tile) = tile_grid(vec2(area.x, area.y - least - MONITOR_GAP), n, tile_aspect);
+    if tile <= 0.0 {
+        return least;
+    }
+    let tile = (tile * 0.8).max(tile.min(120.0));
+    let cols = (((area.x + TILE_GAP) / (tile + TILE_GAP) + 0.001) as usize).clamp(1, n);
+    let rows = n.div_ceil(cols) as f32;
+    let sources = rows * (tile / tile_aspect + TILE_LABEL) + (rows - 1.0) * TILE_GAP;
+    (area.y - MONITOR_GAP - sources).clamp(least, widest.max(least))
+}
+
+/// The program picture takes the room the cameras under it leave, without
+/// making them much smaller, and never less than it always had.
+#[cfg(test)]
+#[test]
+fn the_program_picture_fills_the_desk() {
+    let hd = 16.0 / 9.0;
+    // The desk inside the window at each size (less the rail, the column,
+    // the bars and the margins), with four cameras: about a quarter wider
+    // than the 62% of the height it used to stop at.
+    for (window, desk, grows) in [("1480x920", vec2(1008.0, 734.0), 1.24), ("1280x800", vec2(780.0, 614.0), 1.14), ("1920x1080", vec2(1420.0, 894.0), 1.25), ("1000x640", vec2(560.0, 454.0), 1.1)] {
+        let h = program_height(desk, hd, 0.0, 0.62, 4, hd);
+        let was = desk.y * 0.62;
+        assert!(h >= was * grows, "{window}: {h} was {was}");
+    }
+    assert!((program_height(vec2(1008.0, 734.0), hd, 0.0, 0.62, 4, hd) * hd - 1008.0).abs() < 1.0, "the whole width at the usual size");
+    for desk in [vec2(1008.0, 734.0), vec2(780.0, 614.0), vec2(1420.0, 894.0), vec2(560.0, 454.0), vec2(260.0, 214.0), vec2(1800.0, 500.0)] {
+        for (aspect, gaps, share) in [(hd, 0.0, 0.62), (hd * 2.0, 14.0, 0.5), (hd + 0.5625, 14.0, 0.62)] {
+            for n in 0..=16 {
+                for shape in [hd, 4.0 / 3.0, 0.5625] {
+                    let h = program_height(desk, aspect, gaps, share, n, shape);
+                    let was = (desk.y * share).max(120.0).min((desk.x - gaps) / aspect);
+                    let what = format!("{desk:?} x{aspect} {n} of {shape}: {h}, was {was}");
+                    assert!(h >= was - 0.01, "smaller than it was: {what}");
+                    assert!(h * aspect + gaps <= desk.x + 0.01, "too wide: {what}");
+                    if n > 0 && desk.y - was - MONITOR_GAP > 60.0 {
+                        let before = tile_grid(vec2(desk.x, desk.y - was - MONITOR_GAP), n, shape).1;
+                        let after = tile_grid(vec2(desk.x, desk.y - h - MONITOR_GAP), n, shape).1;
+                        assert!(after >= before * 0.8 - 0.1 && (after >= before - 0.1 || after >= 119.9), "the sources went from {before} to {after}: {what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How much wider the ON AIR and NEXT tags are for their dot.
+const TAG_DOT: f32 = 11.0;
+
+/// On air or next, said by more than red or green (which not everyone can
+/// tell apart): a filled dot for on air, a hollow one for next.
+fn tally_dot(painter: &egui::Painter, center: egui::Pos2, on_air: bool, color: Color32) {
+    if on_air {
+        painter.circle_filled(center, 4.0, color);
+    } else {
+        painter.circle_stroke(center, 3.25, Stroke::new(1.5, color));
+    }
+}
+
 /// Text drawn a second time half a pixel over, for a bold look (the
 /// interface font has no bold of its own).
 fn bold_text(painter: &egui::Painter, at: egui::Pos2, align: Align2, text: &str, size: f32, color: Color32) {
@@ -7888,17 +8123,159 @@ fn bold_text(painter: &egui::Painter, at: egui::Pos2, align: Align2, text: &str,
     painter.text(at + vec2(0.6, 0.0), align, text, FontId::proportional(size), color);
 }
 
+/// The labels after the scene's name on the program picture.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Chip {
+    /// A source on air with no signal.
+    Lost,
+    Rec,
+    Auto,
+    VirtualCamera,
+    SecondScreen,
+}
+
+/// What the program picture's labels say and the row each is in (None: no
+/// room for it), so they all stay on the picture: `lost` is each source on
+/// air with no signal and what's being done about it, `rest` the others (REC
+/// first, while recording), and `room` as in `chip_places`. When they don't
+/// all fit, the warnings are said shorter, and AUTO stops saying who's
+/// talking. REC always has a place, and a warning too on any picture that
+/// has room for both: several sources lost at once, or one on a very small
+/// picture, share one warning.
+fn program_chips(lost: &[(&str, &str)], rest: Vec<(String, Chip)>, room: (f32, f32, f32), wide: impl Fn(&str) -> f32, cut: impl Fn(&str, f32) -> String) -> (f32, Vec<(String, Chip, Option<usize>)>) {
+    let (first, second, name) = room;
+    let recording = rest.first().is_some_and(|c| c.1 == Chip::Rec);
+    let mut chips: Vec<(String, Chip)> = lost.iter().map(|(name, more)| (format!("⚠ {name}: no signal{more}"), Chip::Lost)).chain(rest).collect();
+    // (AUTO grows as people talk: that mustn't move the others about, so
+    // it's given its widest from the start.)
+    let place = |chips: &[(String, Chip)], auto_grows: bool| {
+        let widths: Vec<f32> = chips.iter().map(|(t, c)| if auto_grows && *c == Chip::Auto { wide(t).max(wide("AUTO (paused 10s)")) } else { wide(t) }).collect();
+        chip_places(first, second, name, &widths)
+    };
+    let mut places = place(&chips, true);
+    if places.1.contains(&None) {
+        for (chip, (name, _)) in chips.iter_mut().zip(lost) {
+            chip.0 = format!("⚠ {name}: no signal");
+        }
+        places = place(&chips, true);
+    }
+    if places.1.contains(&None) {
+        // Even so: the source's name is cut, so REC fits beside it.
+        for chip in chips.iter_mut().filter(|c| c.1 == Chip::Auto) {
+            chip.0 = "AUTO".into();
+        }
+        let rec = if recording { wide(&chips[lost.len()].0) + 6.0 } else { 0.0 };
+        let room = (second - rec - wide("⚠ : no signal") - 2.0).max(30.0);
+        for (chip, (name, _)) in chips.iter_mut().zip(lost) {
+            chip.0 = format!("⚠ {}: no signal", cut(name, room));
+        }
+        places = place(&chips, false);
+    }
+    // What has to show: every warning, and REC.
+    let shown = |p: &(f32, Vec<Option<usize>>), n: usize| p.1[..n].iter().all(|r| r.is_some());
+    if !shown(&places, lost.len() + recording as usize) {
+        let mut rest = chips.split_off(lost.len());
+        let several = (lost.len() > 1).then(|| format!("⚠ {} sources: no signal", lost.len()));
+        let words = several.into_iter().chain(["⚠ no signal".to_string(), "⚠".to_string()]).filter(|_| !lost.is_empty());
+        let mut fits = false;
+        for text in words {
+            chips = std::iter::once((text, Chip::Lost)).chain(rest.iter().cloned()).collect();
+            places = place(&chips, false);
+            fits = shown(&places, 1 + recording as usize);
+            if fits {
+                break;
+            }
+        }
+        if !fits {
+            // Smaller than even that: the time alone, and no warning (its
+            // tile and the status light have it).
+            if recording && wide(&rest[0].0) > second {
+                rest[0].0 = rest[0].0.replace("REC ", "");
+            }
+            chips = rest;
+            places = place(&chips, false);
+        }
+    }
+    (places.0, chips.into_iter().zip(places.1).map(|((text, chip), row)| (text, chip, row)).collect())
+}
+
+/// Draws nothing: gives `look` a `Ui` with Cutaway's own fonts, to measure with.
+#[cfg(test)]
+fn with_fonts(look: impl FnMut(&mut egui::Ui)) {
+    let ctx = egui::Context::default();
+    fonts::install(&ctx);
+    ctx.run_ui(Default::default(), look).textures_delta.clear();
+}
+
+/// While recording, REC and a warning always have a place on the program
+/// picture, however many cameras drop out and however small it is.
+#[cfg(test)]
+#[test]
+fn rec_and_a_warning_always_have_a_place() {
+    with_fonts(|ui| {
+        let font = FontId::proportional(TEXT_BODY);
+        let wide = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x + 14.0;
+        let cut = |t: &str, room: f32| crate::settings::shorten(ui, t, font.clone(), room);
+        let long = ["CamStream 4K", "CamStream 4K 2", "CamStream 4K 3", "Panasonic G85 left (Alexandra & Sam)", "MacBook Pro FaceTime HD camera"];
+        for names in [long, ["Sam", "Priya", "Cam 1", "Cam 2", "Wide"]] {
+            // From Edit layout in the smallest window (216) up.
+            for width in [216.0, 224.0, 268.0, 385.0, 487.0, 677.0, 1008.0] {
+                for n in [0, 1, 2, 3, 5] {
+                    for (name, all) in [("Host", false), ("Everyone", true), ("Interview with the whole panel on the couch", true)] {
+                        let lost: Vec<(&str, &str)> = names[..n].iter().map(|n| (*n, ", reconnecting…")).collect();
+                        let mut rest = vec![("● REC 01:12:41".to_string(), Chip::Rec)];
+                        if all {
+                            rest.extend([("AUTO · 2 talking".to_string(), Chip::Auto), ("VIRTUAL CAMERA".to_string(), Chip::VirtualCamera), ("SCREEN".to_string(), Chip::SecondScreen)]);
+                        }
+                        let name_w = ui.painter().layout_no_wrap(name.to_string(), FontId::proportional(TEXT_STATE), Color32::WHITE).size().x;
+                        let (first, second) = (width - 18.0 - 108.0, width - 20.0);
+                        let (_, chips) = program_chips(&lost, rest, (first, second, name_w), wide, cut);
+                        let what = format!("{n} lost of {names:?}, {name}, {width} wide: {chips:?}");
+                        assert!(chips.iter().any(|c| c.1 == Chip::Rec && c.0.contains("REC") && c.2.is_some()), "no REC: {what}");
+                        assert_eq!(chips.iter().any(|c| c.1 == Chip::Lost && c.0.contains("no signal") && c.2.is_some()), n > 0, "the warning: {what}");
+                        // None missing without the one that's there saying how many.
+                        assert!(chips.iter().filter(|c| c.1 == Chip::Lost).all(|c| c.2.is_some()), "a warning left out: {what}");
+                        let row = |r: usize| chips.iter().filter(|c| c.2 == Some(r)).map(|c| wide(&c.0) + 6.0).sum::<f32>();
+                        assert!(row(0) <= first && row(1) - 6.0 <= second, "off the picture: {what}");
+                    }
+                }
+            }
+        }
+        // Tiny (a big interface size in a small window): the time at least.
+        let (_, chips) = program_chips(&[("Cam 1", "")], vec![("● REC 01:12:41".to_string(), Chip::Rec)], (-6.0, 100.0, 40.0), wide, cut);
+        assert_eq!(chips, [("● 01:12:41".to_string(), Chip::Rec, Some(1))]);
+    });
+}
+
+/// SCREEN and VIRTUAL CAMERA (which are clicked) keep their row as people
+/// start and stop talking.
+#[cfg(test)]
+#[test]
+fn a_label_keeps_its_row_as_people_talk() {
+    with_fonts(|ui| {
+        let font = FontId::proportional(TEXT_BODY);
+        let wide = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x + 14.0;
+        for width in (216..1100).step_by(7).map(|w| w as f32) {
+            let rows = ["AUTO", "AUTO · 1 talking", "AUTO (paused 8s)"].map(|auto| {
+                let rest = vec![("● REC 00:12:41".to_string(), Chip::Rec), (auto.to_string(), Chip::Auto), ("VIRTUAL CAMERA".to_string(), Chip::VirtualCamera), ("SCREEN".to_string(), Chip::SecondScreen)];
+                let (_, chips) = program_chips(&[], rest, (width - 126.0, width - 20.0, 60.0), wide, |t, _| t.to_string());
+                chips.into_iter().map(|c| c.2).collect::<Vec<_>>()
+            });
+            assert!(rows[0] == rows[1] && rows[1] == rows[2], "{width}: {rows:?}");
+        }
+    });
+}
+
 /// Where the program picture's chips go: how wide the scene's name may be,
 /// and the row (0 or 1) of each chip of these widths, or None for one that
-/// doesn't fit. `first` is the room after the PROGRAM badge, `second` a
-/// whole row, and `spare` what a chip may still grow by. One row when that
-/// leaves enough of the name to read; else a second row of chips, with what
-/// doesn't fit there beside a shorter name.
-fn chip_places(first: f32, second: f32, name: f32, chips: &[f32], spare: f32) -> (f32, Vec<Option<usize>>) {
+/// doesn't fit. `first` is the room after the PROGRAM badge and `second` a
+/// whole row. One row when that leaves enough of the name to read; else a
+/// second row of chips, with what doesn't fit there beside a shorter name.
+fn chip_places(first: f32, second: f32, name: f32, chips: &[f32]) -> (f32, Vec<Option<usize>>) {
     // (6 between chips, and the name's plate is 10 wider than its text.)
     let all: f32 = chips.iter().map(|w| w + 6.0).sum();
     let left = first - all - if chips.is_empty() { 0.0 } else { 10.0 };
-    if left - spare >= name.min(120.0) {
+    if left >= name.min(120.0) {
         return (name.min(left), vec![Some(0); chips.len()]);
     }
     let (mut left, mut x) = (first, 0.0);
@@ -7925,18 +8302,18 @@ fn chip_places(first: f32, second: f32, name: f32, chips: &[f32], spare: f32) ->
 #[test]
 fn the_program_pictures_labels_stay_on_it() {
     // A big picture: one row, the name whole.
-    assert_eq!(chip_places(700.0, 780.0, 60.0, &[110.0, 260.0], 0.0), (60.0, vec![Some(0), Some(0)]));
+    assert_eq!(chip_places(700.0, 780.0, 60.0, &[110.0, 260.0]), (60.0, vec![Some(0), Some(0)]));
     // A long name gives way a little before a second row is needed.
-    assert_eq!(chip_places(400.0, 480.0, 300.0, &[110.0], 0.0), (274.0, vec![Some(0)]));
+    assert_eq!(chip_places(400.0, 480.0, 300.0, &[110.0]), (274.0, vec![Some(0)]));
     // The smallest window with Preview on: REC and a warning under the name.
-    assert_eq!(chip_places(150.0, 250.0, 60.0, &[130.0, 110.0], 0.0), (60.0, vec![Some(1), Some(1)]));
+    assert_eq!(chip_places(150.0, 250.0, 60.0, &[130.0, 110.0]), (60.0, vec![Some(1), Some(1)]));
     // One more goes beside the name, cut to make room; one too many is left out.
-    assert_eq!(chip_places(150.0, 250.0, 300.0, &[130.0, 110.0, 50.0, 118.0], 0.0), (84.0, vec![Some(1), Some(1), Some(0), None]));
+    assert_eq!(chip_places(150.0, 250.0, 300.0, &[130.0, 110.0, 50.0, 118.0]), (84.0, vec![Some(1), Some(1), Some(0), None]));
     // Whatever there is to show, no row is wider than its room.
     for name in [20.0, 90.0, 400.0] {
         for first in [120.0, 300.0, 700.0] {
             let chips = [180.0, 116.0, 130.0, 118.0, 60.0];
-            let (w, rows) = chip_places(first, first + 80.0, name, &chips, 20.0);
+            let (w, rows) = chip_places(first, first + 80.0, name, &chips);
             let row = |n: usize| chips.iter().zip(&rows).filter(|(_, r)| **r == Some(n)).map(|(w, _)| w + 6.0).sum::<f32>();
             assert!(w <= name && w + if row(0) > 0.0 { 10.0 } else { 0.0 } + row(0) <= first && row(1) - 6.0 <= first + 80.0, "{name} {first}: {w} {rows:?}");
         }
@@ -8000,7 +8377,7 @@ fn draw_meter(ui: &mut egui::Ui, size: egui::Vec2, peak: &[f32], rms: &[f32], ho
         let x = rect.left() + 3.0 + c as f32 * (bar_w + 2.0);
         let p = peak.get(c).copied().unwrap_or(-100.0);
         let r = rms.get(c).copied().unwrap_or(-100.0);
-        let zones = [(-60.0, -18.0, GREEN_BRIGHT()), (-18.0, -6.0, AMBER_BRIGHT()), (-6.0, 0.0, ERROR())];
+        let zones = [(-60.0, -18.0, GREEN_BRIGHT()), (-18.0, -6.0, AMBER_BRIGHT()), (-6.0, 0.0, METER_RED())];
         for (lo, hi, color) in zones {
             if r > lo {
                 let top = to_y(r.min(hi));
@@ -8015,7 +8392,7 @@ fn draw_meter(ui: &mut egui::Ui, size: egui::Vec2, peak: &[f32], rms: &[f32], ho
         if let Some(&h) = hold.get(c) {
             if h > floor {
                 let y = to_y(h);
-                let color = if h > -1.0 { ERROR() } else { Color32::from_white_alpha(120) };
+                let color = if h > -1.0 { METER_RED() } else { Color32::from_white_alpha(120) };
                 painter.line_segment([pos2(x, y), pos2(x + bar_w, y)], Stroke::new(1.0, color));
             }
         }
@@ -8204,17 +8581,25 @@ fn moved_to(from: usize, to: usize, n: usize) -> Option<usize> {
     (to != from).then_some(to)
 }
 
-/// A labelled group of tools on the edit bar ("FRAME", "SCENE").
-/// Wraps inside when the window is too narrow for it; its width.
-fn tool_group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) -> f32 {
-    let r = egui::Frame::new().stroke(Stroke::new(1.0, theme::legacy(Color32::from_rgb(52, 58, 70), LINE()))).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-        ui.set_max_width(ui.available_width() - 18.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(title).color(TEXT_DIM()).size(TEXT_SMALL).strong());
+/// The edit bar's groups: as tall as a button, the zoom's box (with the gap
+/// after it), what a group's outline and margins add, and the least the
+/// scene's name gets.
+const TOOL_HEIGHT: f32 = 26.0;
+const ZOOM_BOX: f32 = 54.0;
+const TOOL_GROUP_SIDES: f32 = 8.0;
+const NAME_LEAST: f32 = 92.0;
+
+/// A group of tools on the edit bar ("PICTURE", "SCENE"), on one line.
+fn tool_group(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new().stroke(Stroke::new(1.0, theme::legacy(Color32::from_rgb(52, 58, 70), LINE()))).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(TOOL_HEIGHT);
+            if let Some(title) = title {
+                ui.label(RichText::new(title).color(TEXT_DIM()).size(TEXT_SMALL).strong());
+            }
             add(ui);
         });
     });
-    r.response.rect.width()
 }
 
 fn unique_name(scenes: &[Scene], base: &str) -> String {

@@ -14,6 +14,11 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Se
 
 /// The meters' height when the column is short (they grow when there's room).
 pub(super) const METER_MIN: f32 = 100.0;
+/// The least they get before the audio strip gives up its place at the
+/// bottom, and the whole column scrolls (a big interface size in a small
+/// window); and what the panels keep above it until then.
+pub(super) const METER_LEAST: f32 = 48.0;
+const PANELS_LEAST: f32 = 64.0;
 /// What the meters get before the panels above take more.
 const METER_COMFY: f32 = 140.0;
 
@@ -28,6 +33,11 @@ pub(super) struct ColumnState {
     pub audio_rest: Option<f32>,
     /// A scroll asked for by "more below".
     pub scroll_to: Option<f32>,
+    /// The column is too short for the audio strip under the panels: it all
+    /// scrolls together.
+    pub short: bool,
+    /// A sideways scroll of the mics asked for by "+3 ›".
+    pub strips_to: Option<f32>,
 }
 
 /// Where the Close-ups & PTZ panel is set up: the tab of the same name.
@@ -46,6 +56,7 @@ fn panel_info(panel: &str) -> (&'static str, Section, &'static str) {
         "guests" => ("Guests", Section::Guests, "while guests are set up"),
         "uploads" => ("Uploads", Section::Upload, "while uploads are waiting"),
         "macros" => ("Macros", Section::Macros, "when you have macros"),
+        "audio" => ("Audio", Section::Audio, "always"),
         "prompter" => ("Teleprompter", Section::Prompter, "when there's a script"),
         _ => ("Panel", Section::General, ""),
     }
@@ -88,8 +99,11 @@ impl App {
         // The audio strip keeps room for its meters, faders and ON buttons;
         // the panels get the rest, and scroll.
         let audio_rest = self.column.audio_rest.unwrap_or(150.0);
-        let max_top = (ui.available_height() - audio_rest - METER_COMFY).max(90.0);
-        let mut area = egui::ScrollArea::vertical().id_salt("right_top").max_height(max_top).auto_shrink([false, true]);
+        let room = ui.available_height();
+        self.column.short = room < PANELS_LEAST + audio_rest + METER_LEAST;
+        let short = self.column.short;
+        let max_top = if short { room } else { (room - audio_rest - METER_COMFY).max(90.0f32.min(room - audio_rest - METER_LEAST)) };
+        let mut area = egui::ScrollArea::vertical().id_salt(("right_top", short)).max_height(max_top).auto_shrink([false, true]);
         if let Some(y) = self.column.scroll_to.take() {
             area = area.vertical_scroll_offset(y);
         }
@@ -126,16 +140,27 @@ impl App {
                     }
                 }
             }
+            if short {
+                starts.push(("audio", ui.cursor().top() - top));
+                self.audio_strip(ui);
+            }
             starts
         });
         self.more_below(ui, &out);
+        if !short {
+            self.audio_strip(ui);
+        }
+        self.arrange_window(ui.ctx());
+    }
+
+    /// The audio strip, measured for the next frame.
+    fn audio_strip(&mut self, ui: &mut egui::Ui) {
         let before = ui.cursor().top();
         let meter_h = self.audio_panel(ui);
         let used = ui.cursor().top() - before;
         if let Some(m) = meter_h {
             self.column.audio_rest = Some((used - m).max(60.0));
         }
-        self.arrange_window(ui.ctx());
     }
 
     /// A line over the bottom of the panels while some are out of sight
@@ -366,14 +391,77 @@ impl App {
 
     /// The AUDIO heading: fixed (it can't fold or move), so it's drawn
     /// unlike the panels' headings: no dots, no arrow, a line across.
-    pub(super) fn audio_heading(&mut self, ui: &mut egui::Ui) {
+    /// Returns where it is (the "+3 ›" for mics out of sight goes on it).
+    pub(super) fn audio_heading(&mut self, ui: &mut egui::Ui) -> Rect {
         ui.add_space(4.0);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
         let p = ui.painter();
         p.hline(rect.x_range(), rect.top(), Stroke::new(1.0, LINE()));
         p.text(pos2(rect.left(), rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), legacy(Color32::from_gray(225), TEXT_STRONG()));
         p.text(pos2(rect.left() + 0.5, rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), legacy(Color32::from_gray(225), TEXT_STRONG()));
+        rect
     }
+
+    /// Mics out of sight past either end of the strips: "‹ 2" and "+3 ›" on
+    /// the AUDIO line, over the edge they're past (so they cover no ON
+    /// button). A click scrolls a page that way. `inputs` is each one's name
+    /// and whether it's on, `x` how far they're scrolled, `view` what shows
+    /// and `step` from one strip to the next.
+    pub(super) fn strips_out_of_sight(&mut self, ui: &mut egui::Ui, heading: Rect, view: Rect, x: f32, step: f32, inputs: &[(&str, bool)]) {
+        let (left, right) = hidden_strips(x, view.width(), step, inputs.len());
+        let page = (view.width() / step).floor().max(1.0) * step;
+        let mut at = view.right().min(heading.right());
+        let named = |some: &[(&str, bool)]| some.iter().map(|(n, on)| if *on { n.to_string() } else { format!("{n} (off)") }).collect::<Vec<_>>().join(", ");
+        for (count, text, tip, to) in [
+            (right, format!("+{right} ›"), format!("{right} more to the right: {}", named(&inputs[inputs.len() - right..])), x + page),
+            (left, format!("‹ {left}"), format!("{left} more to the left: {}", named(&inputs[..left])), (x - page).max(0.0)),
+        ] {
+            if count == 0 {
+                continue;
+            }
+            let g = ui.painter().layout_no_wrap(text, FontId::proportional(TEXT_BODY), TEXT_STRONG());
+            let size = vec2(g.size().x + 14.0, 18.0);
+            let r = Rect::from_min_size(pos2(at - size.x, heading.center().y + 2.0 - size.y / 2.0), size);
+            let resp = ui.interact(r.expand2(vec2(2.0, 3.0)), ui.scope_id().with(("strips_edge", to < x)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            count_chip(ui.painter(), r, g, resp.hovered());
+            if resp.on_hover_text(tip).clicked() {
+                self.column.strips_to = Some(to);
+            }
+            at = r.left() - 6.0;
+        }
+    }
+}
+
+/// How many of `n` strips, one every `step`, aren't wholly in view past the
+/// left and the right end, scrolled `x` along a view `width` wide. (One with
+/// only its edge cut off is in view.)
+fn hidden_strips(x: f32, width: f32, step: f32, n: usize) -> (usize, usize) {
+    let slack = 8.0;
+    let left = ((x - slack) / step).ceil().max(0.0) as usize;
+    let seen_to = ((x + width + slack) / step).floor().max(0.0) as usize;
+    (left.min(n), n.saturating_sub(seen_to))
+}
+
+#[cfg(test)]
+#[test]
+fn mics_out_of_sight_are_counted() {
+    // Eight strips of 52, 4 apart, in the usual column with REC MIX: five fit.
+    assert_eq!(hidden_strips(0.0, 280.0, 56.0, 8), (0, 3));
+    assert_eq!(hidden_strips(280.0, 280.0, 56.0, 8), (5, 0), "scrolled on a page");
+    assert_eq!(hidden_strips(164.0, 280.0, 56.0, 8), (3, 0), "scrolled to the end");
+    // The fourth is cut through the middle: it counts, as its ON may be gone.
+    assert_eq!(hidden_strips(0.0, 196.0, 56.0, 5), (0, 2));
+    // All in view: nothing to say.
+    assert_eq!(hidden_strips(0.0, 220.0, 56.0, 4), (0, 0));
+    assert_eq!(hidden_strips(0.0, 30.0, 56.0, 3), (0, 3));
+}
+
+/// The "+3 ›" that says how many more there are past an edge (mics here,
+/// scenes in the bank).
+pub(super) fn count_chip(p: &egui::Painter, r: Rect, text: std::sync::Arc<egui::Galley>, hovered: bool) {
+    let color = if hovered { Color32::WHITE } else { TEXT_STRONG() };
+    p.rect_filled(r, r.height() / 2.0, if hovered { TAKE_HOVER() } else { legacy(Color32::from_rgb(58, 64, 78), OFF()) });
+    p.galley_with_override_text_color(r.center() - text.size() / 2.0, text, color);
 }
 
 /// Close-ups & PTZ starts folded: there are close-ups, and no camera that

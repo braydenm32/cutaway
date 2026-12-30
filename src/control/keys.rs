@@ -1,5 +1,6 @@
 //! Pictures for Stream Deck keys: a live thumbnail of a scene or source
-//! with its name, outlined red when it's on air and green in preview.
+//! with its name, outlined red with a filled dot when it's on air and green
+//! with a hollow one in preview.
 
 use super::state::ShowState;
 use crate::engine::text::{ascent, draw_text, ellipsize, fill_rect, system_fonts, text_width, Face};
@@ -82,6 +83,27 @@ fn draw_part(img: &mut RgbaImage, f: &Frame, rect: [f32; 4], part: [f32; 4], cli
     }
 }
 
+/// On air or next, said by more than the red or green edge (which not
+/// everyone can tell apart): a filled white dot for on air, a ring for next,
+/// on a dark disc so it shows over any picture.
+fn draw_dot(img: &mut RgbaImage, at: [f32; 2], r: f32, filled: bool) {
+    let back = r + (r * 0.4).max(2.0);
+    let hole = r * 0.55;
+    for y in (at[1] - back).floor().max(0.0) as u32..((at[1] + back).ceil() as u32).min(img.height()) {
+        for x in (at[0] - back).floor().max(0.0) as u32..((at[0] + back).ceil() as u32).min(img.width()) {
+            let d = ((x as f32 + 0.5 - at[0]).powi(2) + (y as f32 + 0.5 - at[1]).powi(2)).sqrt();
+            // How much of the pixel each circle covers (smooth edges).
+            let inside = |r: f32| (r - d + 0.5).clamp(0.0, 1.0);
+            let white = if filled { inside(r) } else { inside(r) - inside(hole) };
+            let px = img.get_pixel_mut(x, y);
+            for k in 0..3 {
+                let dark = px[k] as f32 * (1.0 - 0.75 * inside(back));
+                px[k] = (dark + (255.0 - dark) * white).round() as u8;
+            }
+        }
+    }
+}
+
 /// A key picture, `size` pixels square (144 for Stream Deck at 2x).
 pub fn render(src: &KeySources, state: &ShowState, kind: KeyKind, size: u32, label: bool) -> Option<RgbaImage> {
     let size = size.clamp(32, 512);
@@ -152,6 +174,7 @@ pub fn render(src: &KeySources, state: &ShowState, kind: KeyKind, size: u32, lab
         fill_rect(&mut img, 0, n - b, n, b, c);
         fill_rect(&mut img, 0, 0, b, n, c);
         fill_rect(&mut img, n - b, 0, b, n, c);
+        draw_dot(&mut img, [border + s * 0.1, border + s * 0.1], s * 0.065, tally == "program");
     }
     if label {
         let fill = match tally {
@@ -266,6 +289,14 @@ mod tests {
         assert_eq!(img.dimensions(), (144, 144));
         // Red tally border, blue on the left half of the picture, yellow on the right.
         assert_eq!(img.get_pixel(1, 1).0, ON_AIR);
+        // And a filled dot; a hollow one on what's next.
+        let dot = |img: &RgbaImage| {
+            let s = img.width() as f32;
+            let at = ((s / 22.0).round().max(3.0) + s * 0.1) as u32;
+            (img.get_pixel(at, at)[0], img.get_pixel(at, at - (s * 0.052) as u32)[0])
+        };
+        let (middle, edge) = dot(&img);
+        assert!(middle > 240 && edge > 200, "filled: {middle} {edge}");
         let (pic_y, left_x, right_x) = (52, 40, 104);
         assert!(img.get_pixel(left_x, pic_y)[2] > 200 && img.get_pixel(left_x, pic_y)[0] < 50, "{:?}", img.get_pixel(left_x, pic_y));
         assert!(img.get_pixel(right_x, pic_y)[0] > 200 && img.get_pixel(right_x, pic_y)[1] > 200);
@@ -273,6 +304,8 @@ mod tests {
         assert!(img.pixels().filter(|p| p[0] > 240 && p[1] > 240 && p[2] > 240).count() > 40);
         let wide = render(&src, &state, KeyKind::Source(0), 72, false).unwrap();
         assert_eq!(wide.get_pixel(0, 0).0, GREEN);
+        let (middle, edge) = dot(&wide);
+        assert!(middle < 90 && edge > 150, "hollow: {middle} {edge}");
         assert!(wide.get_pixel(36, 36)[2] > 200);
         let host = render(&src, &state, KeyKind::Source(1), 144, true).unwrap();
         assert!(host.pixels().any(|p| p[0] > 200 && p[1] > 120 && p[2] < 80), "NO SIGNAL in amber");

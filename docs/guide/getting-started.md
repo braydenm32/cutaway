@@ -173,7 +173,7 @@
   same meaning everywhere: the Show screen, the phone remote, OSC and the pre-show
   check), the reason is in the Log, and it's reopened when it comes back.
 - **A source that drops while it's on air** (a camera unplugged, a network
-  feed gone) puts a red chip on the program monitor ("Cam 2: no signal,
+  feed gone) puts an orange red label on the program monitor ("Cam 2: no signal,
   reconnecting…"), one error message at the bottom, and a ⚠ on every scene
   button that uses it, until it's back. To have Cutaway cut away by itself,
   set **Sources › All sources → If it drops while on air** (on each source's page, under its Name, Type and Device) to a scene
