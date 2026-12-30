@@ -15,10 +15,10 @@ come with each system. There is nothing else to install: no GStreamer, no
 FFmpeg, no drivers. (NDI sources and the virtual camera are optional extras;
 see [Installing Cutaway](docs/guide/install.md).)
 
-![Cutaway recording and live on three destinations](docs/screenshot.png)
-*Preview/program mode: picture-in-picture is on air with a logo and a name
-title, the Guest camera waits in preview, and the program is recorded and live
-on three destinations.*
+![Cutaway recording and live on two destinations](docs/screenshot.png)
+*Preview/program mode: the host and a remote guest are on air side by side with
+a logo, their names, a clock and a ticker, the slides wait in preview, and the
+program is recorded and live on two destinations.*
 
 ## Download
 

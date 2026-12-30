@@ -110,7 +110,7 @@ presets keep their numbers too when you remove one.
 ![Background removal and a close-up that follows people](../framing.png)
 
 *The presenter cut out over the slides (no green screen), and a close-up
-that follows the person on the left, from the same camera.*
+that follows the person on the right of the wide camera's picture.*
 
 - **A close-up that follows people:** in **Sources › All sources**, **＋ Add** a
   **Close-up that follows people** (or use its button on the card in Sources ›
