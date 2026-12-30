@@ -16,7 +16,7 @@ use anyhow::Result;
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Adjustable, Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType, WindowFunction};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -298,6 +298,19 @@ pub(crate) fn will_do(name: &str, wanted: &str, had: Option<&str>) -> Option<boo
         None => name.to_lowercase().contains(&wanted.to_lowercase()),
     }
     .then_some(false)
+}
+
+/// Opens the device asked for as `wanted`. `open` is told which one was open
+/// for that name before (see `will_do`), if one was since Cutaway started: a
+/// 🎧 solo, or another choice of what to listen to, opens the output afresh.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+pub(crate) fn open_again(wanted: &str, open: impl FnOnce(Option<&str>) -> Result<Opened>) -> Result<Opened> {
+    static HAD: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    let key = wanted.trim().to_lowercase();
+    let had = HAD.lock_ok().get(&key).cloned();
+    let opened = open(had.as_deref())?;
+    HAD.lock_ok().insert(key, opened.name.clone());
+    Ok(opened)
 }
 
 /// Opens the device, if it's there now.
@@ -830,6 +843,41 @@ mod tests {
         // (Picked by part of its name to begin with: that one again.)
         assert_eq!(will_do("Maya's AirPods Pro", "AirPods", Some("Maya's AirPods Pro")), Some(false));
         assert_eq!(will_do("Sam's AirPods Pro", "AirPods", Some("Maya's AirPods Pro")), None);
+    }
+
+    /// Nor when a 🎧 solo opens the output afresh while yours are away: the
+    /// ones that were open are remembered for as long as Cutaway runs.
+    #[test]
+    fn a_solo_doesnt_move_to_someone_elses_headphones() {
+        let there = Arc::new(Mutex::new(Vec::new()));
+        // What an output opened afresh plays on.
+        let listen = |wanted: &str, now: &[&'static str]| {
+            *there.lock_ok() = now.to_vec();
+            let (there, wanted2) = (there.clone(), wanted.to_string());
+            let (_tx, rx) = crossbeam_channel::bounded(1);
+            let (said, opened) = crossbeam_channel::unbounded();
+            let opener = move || -> Opener {
+                Box::new(move |_, _| {
+                    let o = open_again(&wanted2, |had| {
+                        let there = there.lock_ok();
+                        let pick = |exact| there.iter().find(|n| will_do(n, &wanted2, had) == Some(exact));
+                        let name = pick(true).or_else(|| pick(false)).ok_or_else(|| anyhow::anyhow!("not connected"))?;
+                        Ok(Opened { stream: Box::new(()), name: name.to_string(), rate: 48_000, channels: 2 })
+                    });
+                    let _ = said.send(o.as_ref().ok().map(|o| o.name.clone()));
+                    o
+                })
+            };
+            let _playing = play(wanted, (1, 2), rx, Arc::new(AtomicU32::new(1f32.to_bits())), opener).unwrap();
+            opened.recv_timeout(Duration::from_secs(60)).expect("it was never opened")
+        };
+        let (yours, hers) = ("Solo test AirPods", "Maya's Solo test AirPods");
+        // Asked for by the whole name, and by part of it.
+        for wanted in [yours, "solo test air"] {
+            assert_eq!(listen(wanted, &[yours]).as_deref(), Some(yours), "{wanted}");
+            assert_eq!(listen(wanted, &[hers]), None, "{wanted}: hers were picked up");
+            assert_eq!(listen(wanted, &[hers, yours]).as_deref(), Some(yours), "{wanted}: yours again when they're back");
+        }
     }
 
     /// A made-up device: whether it's plugged in, what it last played on each
