@@ -2623,6 +2623,7 @@ impl App {
         let name = engine.sources.get(source).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {}", source + 1));
         let aspect = engine.sources.get(source).map(|s| s.size.0 as f32 / s.size.1.max(1) as f32).map(|a| self.cfg.sources.get(source).map(|c| c.look.cropped_aspect(a)).unwrap_or(a)).unwrap_or(16.0 / 9.0);
         let mut what = "Move";
+        let before = scene.layers[i];
         for (key, m) in presses {
             let step = if m.shift { 10.0 } else { 1.0 };
             let (dx, dy) = match key {
@@ -2643,6 +2644,10 @@ impl App {
                 what = "Move";
                 l.nudge(part_x, part_y);
             }
+        }
+        if scene.layers[i] == before {
+            // As far as it goes, or a picture with no room to move: nothing to undo.
+            return;
         }
         // (Presses close together are one step to undo.)
         self.remember(undo::Kind::Scenes, format!("{what} {name}"));
@@ -3741,11 +3746,14 @@ impl App {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if resp.hovered() && scroll.abs() > 0.1 {
             if let Some(i) = pointer.and_then(|p| hit_at(&scene.layers, p)) {
-                self.remember(undo::Kind::Scenes, format!("Zoom {}", names.get(scene.layers[i].source).map(String::as_str).unwrap_or("frame")));
-                let l = &mut scene.layers[i];
-                l.zoom = (l.zoom * (scroll * 0.004).exp()).clamp(1.0, crate::scene::MAX_ZOOM);
                 self.selected_layer = Some(i);
-                self.apply_edit(scene.clone());
+                let zoom = (scene.layers[i].zoom * (scroll * 0.004).exp()).clamp(1.0, crate::scene::MAX_ZOOM);
+                // (As far out or in as it goes already: nothing to undo.)
+                if zoom != scene.layers[i].zoom {
+                    self.remember(undo::Kind::Scenes, format!("Zoom {}", names.get(scene.layers[i].source).map(String::as_str).unwrap_or("frame")));
+                    scene.layers[i].zoom = zoom;
+                    self.apply_edit(scene.clone());
+                }
             }
         }
         if resp.double_clicked() {
