@@ -20,7 +20,8 @@
   - With the encoder on **Automatic**, a file or stream whose encoder won't
     start (on Windows a graphics card can only run so many) moves
     to the next encoder on the list instead of failing, and the Log says so.
-  - An encoder that stops during a recording is started again, and that
+  - An encoder that stops during a recording, or goes 10 seconds without
+    giving anything back, is started again, and that
     picture carries on in a new file. The same encoder gets the first tries,
     then the next on the list (see [Recording](features.md#recording)).
 - **Drawing the picture:** the graphics card puts each scene together, and a 4K

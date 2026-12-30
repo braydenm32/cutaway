@@ -29,8 +29,11 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   right there in the timelines and the Resolve project. A camera you change
   while it's on air keeps its last picture on the program until its first new
   one arrives (for up to ten seconds). (Those files have no
-  sound of their own; the mix is in the program and Mix.wav.) Only the
-  program's size and frame rate still need recording and streaming stopped.
+  sound of their own; the mix is in the program and Mix.wav.) A few things
+  still need recording and streaming stopped: the program's size, frame rate
+  and background, and how sharp the monitors in Cutaway's window are. The
+  codec and the encoder wait for the end of the recording: change one while
+  you record and it goes back to what it was, and a message says why.
   A new name (in **Sources › People & names**, between recordings) doesn't
   restart a camera, a screen or a close-up at all: it keeps running, and
   close-ups cut from it stay where they are aimed. A player, a network or
@@ -231,9 +234,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   be repaired yet is kept, and repaired when you next open Cutaway with some
   space there. If the backup drive stopped answering too, Cutaway looks at its
   copy when you next open it with that drive connected, and uses it if it's
-  the longer one. Starting a recording still needs the main drive to be there,
-  and a main drive that hangs without giving an error can't be told from a
-  slow one.
+  the longer one. Starting a recording still needs the main drive to be there.
+  And a main drive that hangs without ever giving an error can't be told from a
+  slow one, so saving, and quitting, can go on waiting for it.
 - **A file that can't be saved on either drive** stops on its own while the
   others carry on. A message says which, and the status light stays amber
   and names it until you stop, or until it's recorded again in a new file (after
@@ -280,9 +283,17 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
 - **No accidental quits:** closing the window (or Cmd+Q, Quit in the Dock,
   Alt+F4) while recording or live, or while a recording is still saving, the
   podcast copy is being made or an upload is running, asks first, even with
-  the window minimised (it comes back up to ask). Quitting anyway finishes
-  and saves the recording before anything else, and ends the broadcast; a podcast copy being made
-  stops and isn't saved (Mix.wav is kept). **Restart to update** waits
+  the window minimised (it comes back up to ask). Quitting anyway ends the
+  broadcast, then finishes and saves the recording (and a clip that's still being
+  saved) before anything else. A podcast copy being made
+  stops and isn't saved (Mix.wav is kept). On a slow drive this takes a while: don't
+  unplug the drive or switch off until Cutaway has gone from the Dock or the
+  taskbar. With a scheduled YouTube event to end, the window stays and says
+  what it's doing: **Saving your recording…** (or **Ending your live stream…**
+  if you weren't recording), then the event (see
+  [Scheduling a stream](running-a-show.md#scheduling-a-stream)). Cameras, sound
+  devices and controllers are closed last, so one that has locked up costs ten
+  seconds at most, never the recording. **Restart to update** waits
   for all of these too. Logging out or shutting down the Mac doesn't wait
   for an answer: Cutaway finishes and saves the recording and ends the
   broadcast, then quits. Shutting down, restarting or signing out of
@@ -323,7 +334,8 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   done (the button says **then records**); press it again to call that off.
   Switching to another show calls it off too, and says so. If a slow drive has
   the only copy (the other one stopped), saving waits for it, and the top bar
-  says how many megabytes are still to go. A drive that does nothing at all
+  says how many megabytes are still to go (hover the Record button for the whole
+  line if the window is narrow). A drive that does nothing at all
   for 5 minutes isn't waited for any longer: connect it and open Cutaway
   again, and it finishes the recording.
 - **Recording saved:** once it's done, a card under the Record button says how
@@ -864,7 +876,9 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   a graphic whose picture is missing, a web page that isn't loading and
   captions that aren't working. (A broken graphic that no scene, macro, key,
   rundown or rotation puts on is listed without a warning. Check it if you put
-  it on from a Stream Deck or another remote.) It says
+  it on from a Stream Deck or another remote.) That one, and anything that hasn't been
+  checked (the cameras' match, if you've never run **Check cameras…**), has a grey
+  dash in place of a tick. It says
   which mic is your talkback mic, as nobody hears that one in the show. It also
   starts every video the show needs at the same time (program, each
   recorded source, the stream), so a graphics card that can't make them all

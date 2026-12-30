@@ -284,7 +284,8 @@ goes by name too. A deleted scene's references are left as they were
 (Scenes › Scenes and Edit layout list them before you delete), and ↶ Undo
 puts the scene back with everything that picked it. In the same way,
 commands kept in Cutaway that name a source or a media player
-(`media:Clips:play`) follow it when it's renamed.
+(`media:Clips:play`) follow it when it's renamed. Commands that name a
+graphic (`graphic:Logo`) don't: change those yourself after giving it a new name.
 
 Scenes and rundown segments can run commands as **cues** when they start
 (Edit layout → Also run…; More › Show tools › Rundown), e.g. a break scene that
