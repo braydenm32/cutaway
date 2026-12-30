@@ -50,8 +50,10 @@ one isn't up. Along the bottom, above the tabs: **Names**, **◆ Marker** and
 once in More › Remote control › Phone remote → **Quick marker names**; Good, Retake
 and Cut here to start with): one tap adds a marker with that name, so you
 don't type mid-show. On a short screen (a phone on its side) the bars and
-the picture get smaller, and the top scrolls away with the page; a long
-status list or pre-show check scrolls inside its box.
+the picture get smaller; a long status list or pre-show check scrolls inside
+its box. With the phone or tablet on its side, the picture, **TAKE** and
+**CUT** stay on the left while the scenes scroll on the right, so TAKE is
+always on screen.
 
 Taps you can't take back need a one-second hold (a fill grows across the
 button, and letting go sooner only says **Hold to…**): stopping the recording,
@@ -141,8 +143,6 @@ to always take, preview or cut; **Preview** and **Back** keys turn Preview
 mode on and off and go back to the last scene; a **Marker** key can carry a
 name (one of your quick marker names).
 
-### OSC
-
 A **Guest** key keeps to its guest: adding, removing or renaming other
 guests, shared screens or phone cameras doesn't move it to someone else. Pick
 the guest by name in the key's settings. If you make that guest a new link, the
@@ -154,6 +154,8 @@ In a **Multi Action** nothing can be held, so a key that needs a hold works
 straight away there: Record stops a recording, Go Live goes live or ends the
 stream, Fade to Black goes to black, and a mic turns off. Talkback turns on, and off the next
 time. A "while held" pad plays to its end.
+
+### OSC
 
 Turn on **OSC** in More › Remote control › OSC and MIDI (UDP port 8791). At first
 only programs on the same computer can send it commands; for QLab,
@@ -167,6 +169,8 @@ Addresses follow the commands (the `/cutaway` prefix is optional):
 | `/cutaway/scene/2` or `/cutaway/scene "Host"` | Take a scene |
 | `/cutaway/preview/2`, `/cutaway/take`, `/cutaway/cut` | Preview / take / cut |
 | `/cutaway/record 1`, `/cutaway/live 0`, `/cutaway/talkback 1` | On / off (no argument = toggle); a button sending 1 then 0 holds talkback |
+| `/cutaway/ftb/on`, `/cutaway/ftb/off` | To black, and back up. Each does the same thing however often it's sent |
+| `/cutaway/ftb` | Fade to black or back, whichever it isn't now. A button's 0 (letting go) does nothing |
 | `/cutaway/graphic/1`, `/cutaway/audio/Mic 0` | Graphics, inputs |
 | `/cutaway/fader/Mic 0.8` | An input's level from a fader (0…1) |
 | `/cutaway/gain/Mic -6` | An input's level in dB |
@@ -177,14 +181,20 @@ Set **Send state to** and Cutaway sends `/cutaway/program`, `/preview`,
 for button feedback. `/live` is on from Go live; `/stream` says how it's
 really going, as the phone does (`connecting`, `live`, `trouble` while some
 destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
+While it's black, `/ftb` and `/ftb/on` are 1 and `/ftb/off` is 0, so each
+button of a pair can light by itself.
+
+### Every command
+
+These work everywhere commands do: your own keys, MIDI pads, macros, cues, a
+Stream Deck **Command** key, web addresses and OSC. When you type one in
+Settings, Cutaway says below the box what it does, or what's wrong with it.
 
 | Command | Does |
 |---|---|
 | `scene:2` or `scene:Host` | Take a scene (by number or name) with the current transition |
 | `cut:2` | Cut straight to a scene |
 | `preview:2` | Put a scene in preview |
-| `/cutaway/ftb/on`, `/cutaway/ftb/off` | To black, and back up. Each does the same thing however often it's sent |
-| `/cutaway/ftb` | Fade to black or back, whichever it isn't now. A button's 0 (letting go) does nothing |
 | `press:2` | As the Show screen's scene button: into preview with Preview on, otherwise taken with the transition |
 | `preview:on`, `preview:off`, `preview:toggle` | Preview mode on or off |
 | `take` / `cut` | Take / cut the preview to program |
@@ -195,14 +205,6 @@ destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
 | `marker`, `marker:Guest arrives` | Add a marker (optionally named) |
 | `auto`, `auto:on`, `auto:off` | Automatic switching |
 | `graphic:1`, `graphic:Logo:off` | Show / hide a graphic |
-While it's black, `/ftb` and `/ftb/on` are 1 and `/ftb/off` is 0, so each
-button of a pair can light by itself.
-
-### Every command
-
-These work everywhere commands do: your own keys, MIDI pads, macros, cues, a
-Stream Deck **Command** key, web addresses and OSC. When you type one in
-Settings, Cutaway says below the box what it does, or what's wrong with it.
 | `mute:Mic`, `unmute:Mic`, `audio:Mic` | An input on / off / toggle |
 | `gain:Mic:-6` | Set an input's level in dB |
 | `media:Clips:play` | Media player: `play`, `pause`, `toggle`, `restart`, `next`, `previous` |
