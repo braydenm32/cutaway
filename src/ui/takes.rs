@@ -357,11 +357,14 @@ impl App {
         }
         self.takes.recent_frame = frame;
         let folder = self.cfg.output.folder.clone();
+        // One being saved isn't in the list yet.
+        let saving = self.engine.as_ref().is_some_and(|e| matches!(e.status.lock_ok().rec, crate::engine::RecState::Finalizing { .. }));
         let mut action = None;
         // One quiet line: where they are.
         ui.horizontal(|ui| {
             let n = self.takes.recent.len();
             let what = match n {
+                0 if saving => "Saving your recording in".to_string(),
                 0 => "No recordings yet in".to_string(),
                 1 => "1 recording · recording to".to_string(),
                 n => format!("The last {n} recordings · recording to"),
@@ -375,7 +378,7 @@ impl App {
         ui.add_space(6.0);
         if self.takes.recent.is_empty() {
             ui.add_space(20.0);
-            ui.label(RichText::new("Press Record and each recording shows here when it stops: how long, how big, its markers, and buttons to open it in Resolve, find it or upload it.").color(TEXT_DIM()));
+            ui.label(RichText::new(if saving { "Your recording is being saved. It shows here as soon as it's done." } else { "Press Record and each recording shows here when it stops: how long, how big, its markers, and buttons to open it in Resolve, find it or upload it." }).color(TEXT_DIM()));
         }
         let upload = self.cfg.upload.ready();
         let sent: Vec<String> = self.uploads.jobs.lock_ok().iter().filter(|j| matches!(j.state, uploads::JobState::Waiting | uploads::JobState::Uploading | uploads::JobState::Done)).map(|j| j.take.clone()).collect();

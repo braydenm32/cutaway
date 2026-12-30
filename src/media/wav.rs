@@ -218,14 +218,25 @@ impl WavWriter {
         Ok(())
     }
 
-    /// Finish the file and return its size.
-    pub fn finish(mut self) -> Result<u64> {
+    #[cfg(test)]
+    pub fn finish(self) -> Result<u64> {
+        self.finish_with_backup().0
+    }
+
+    /// Finish the file: its size, and what went wrong with the backup copy
+    /// as it ended.
+    pub fn finish_with_backup(mut self) -> (Result<u64>, Option<String>) {
+        let size = self.close();
+        (size, self.take_backup_error())
+    }
+
+    fn close(&mut self) -> Result<u64> {
         // Pad to an even length as RIFF requires.
         if self.data_len % 2 == 1 {
             self.out.write_all(&[0])?;
         }
         self.update_header()?;
-        let mut f = self.out.into_inner().map_err(|e| e.into_error())?;
+        let f = self.out.get_mut(); // (nothing is waiting: the header's flush wrote it)
         f.sync_all()?;
         Ok(f.metadata()?.len())
     }

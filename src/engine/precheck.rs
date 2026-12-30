@@ -86,6 +86,9 @@ impl Engine {
                 out.push(item(Level::Ok, what, format!("{} · level {:.0} dB", a.description(), peak.max(-90.0))));
             }
         }
+        if self.audio.is_empty() {
+            out.push(item(Level::Warn, "Sound", "no microphone or other input, so nobody's voice will be recorded"));
+        }
         // NDI, if the show uses it.
         let ndi_sources = cfg.sources.iter().any(|s| s.device.trim().to_lowercase().starts_with("ndi:"));
         if ndi_sources || cfg.ndi_out.program || cfg.ndi_out.sources {

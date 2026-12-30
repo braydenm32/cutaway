@@ -362,6 +362,8 @@ struct RemoveCheck {
     /// Inputs that stay but reopen (a changed device, channels, delay…):
     /// their sound drops out for a moment.
     inputs: Vec<String>,
+    /// Of those, the ones recording to a WAV of their own: it ends there.
+    wavs: Vec<String>,
     recording: bool,
     streaming: bool,
 }
@@ -1071,9 +1073,9 @@ impl SettingsUi {
         if info.recording || info.streaming {
             let (names, on_air) = self.leaving(&info.on_air);
             let restarting = self.restarting();
-            let inputs = self.reopening_inputs();
+            let (inputs, wavs) = self.reopening_inputs();
             if !names.is_empty() || !restarting.is_empty() || !inputs.is_empty() {
-                self.confirm_remove = Some(RemoveCheck { names, on_air, restarting, inputs, recording: info.recording, streaming: info.streaming });
+                self.confirm_remove = Some(RemoveCheck { names, on_air, restarting, inputs, wavs, recording: info.recording, streaming: info.streaming });
                 return SettingsAction::None;
             }
         }
@@ -1107,15 +1109,20 @@ impl SettingsUi {
         names
     }
 
-    /// The inputs that stay but reopen when applied (review D7).
-    fn reopening_inputs(&self) -> Vec<String> {
+    /// The inputs that stay but reopen when applied (review D7), and those of
+    /// them recording to a WAV of their own (it ends there).
+    fn reopening_inputs(&self) -> (Vec<String>, Vec<String>) {
         use crate::config::audio_key;
-        self.draft
-            .audio
-            .iter()
-            .filter(|a| a.uid != 0 && self.original.audio.iter().any(|o| o.uid == a.uid && audio_key(o) != audio_key(a)))
-            .map(|a| a.name.clone())
-            .collect()
+        let (mut inputs, mut wavs) = (Vec::new(), Vec::new());
+        for a in self.draft.audio.iter().filter(|a| a.uid != 0) {
+            if let Some(o) = self.original.audio.iter().find(|o| o.uid == a.uid && audio_key(o) != audio_key(a)) {
+                inputs.push(a.name.clone());
+                if o.record {
+                    wavs.push(a.name.clone());
+                }
+            }
+        }
+        (inputs, wavs)
     }
 
     /// The sources and inputs applying would remove, and which of them are
@@ -1183,6 +1190,9 @@ impl SettingsUi {
                     if one { "its" } else { "their" },
                     if check.recording { "recording" } else { "stream" }
                 ));
+                if let Some(text) = wav_ends(&check.inputs, &check.wavs).filter(|_| check.recording) {
+                    ui.label(text);
+                }
             }
             if !check.on_air.is_empty() {
                 ui.add_space(4.0);
@@ -1600,6 +1610,11 @@ impl SettingsUi {
                 }
             });
             ui.end_row();
+            if let Some(p) = crate::engine::take::folder_problem(&o.folder) {
+                ui.label("");
+                ui.add(egui::Label::new(RichText::new(format!("⚠ Recording won't start: {p}.")).color(AMBER())).wrap());
+                ui.end_row();
+            }
             label(ui, "Recording name");
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut o.take_prefix).desired_width(160.0));
@@ -2848,6 +2863,19 @@ fn list_names(names: &[String]) -> String {
     }
 }
 
+/// What reopening `inputs` does to their own WAVs (`wavs`: those that have
+/// one) in the recording being made.
+fn wav_ends(inputs: &[String], wavs: &[String]) -> Option<String> {
+    let whose = match (wavs.len(), inputs.len()) {
+        (0, _) => return None,
+        (1, 1) => "Its own WAV file ends".to_string(),
+        (w, i) if w == i => "Their own WAV files end".to_string(),
+        (1, _) => format!("{}'s own WAV file ends", list_names(wavs)),
+        _ => format!("The WAV files of {} end", list_names(wavs)),
+    };
+    Some(format!("{whose} there for this recording; the next recording has {} again.", if wavs.len() == 1 { "it" } else { "them" }))
+}
+
 /// Rough, commonly published ranges for live streaming bitrates.
 /// Twitch's advice for most channels (its own help pages).
 const TWITCH_KBPS: u32 = 6000;
@@ -3077,6 +3105,23 @@ mod tests {
         assert_eq!(mode_fps(&[25, 50, 120], 30), 50);
         assert_eq!(mode_fps(&[120, 240], 30), 120);
         assert_eq!(mode_fps(&[], 30), 30);
+    }
+
+    /// Reopening a mic mid-recording: the question says its own WAV ends.
+    #[test]
+    fn reopening_a_mic_says_its_wav_ends() {
+        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(wav_ends(&n(&["Host"]), &n(&["Host"])).unwrap(), "Its own WAV file ends there for this recording; the next recording has it again.");
+        assert_eq!(wav_ends(&n(&["Host"]), &[]), None);
+        assert!(wav_ends(&n(&["Host", "Guest"]), &n(&["Host", "Guest"])).unwrap().starts_with("Their own WAV files end"));
+        assert!(wav_ends(&n(&["Host", "Guest"]), &n(&["Guest"])).unwrap().starts_with("\u{201c}Guest\u{201d}'s own WAV file ends"));
+        let mut cfg = Config::default();
+        cfg.audio = vec![crate::config::AudioConfig { name: "Host".into(), uid: 4, ..Default::default() }, crate::config::AudioConfig { name: "Room".into(), uid: 5, record: false, ..Default::default() }];
+        let mut s = SettingsUi::new(cfg);
+        for a in &mut s.draft.audio {
+            a.delay_ms = 40;
+        }
+        assert_eq!(s.reopening_inputs(), (n(&["Host", "Room"]), n(&["Host"])));
     }
 
     fn ctx(recording: bool) -> SettingsContext {

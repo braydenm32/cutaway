@@ -320,6 +320,12 @@ impl Transform {
                 on(self, o)?;
             } else if kind == METransformDrainComplete.0 {
                 self.drained = true;
+            } else if kind == MEError.0 {
+                // The encoder broke (the graphics driver was reset, say):
+                // no more events would come, so waiting on is for ever.
+                // SAFETY: plain call.
+                let why = unsafe { ev.GetStatus() }.and_then(|hr| hr.ok());
+                return Err(why.err().map(|e| explain(&e, "Media Foundation")).unwrap_or_else(|| anyhow!("Media Foundation: the encoder stopped working")));
             }
         }
     }

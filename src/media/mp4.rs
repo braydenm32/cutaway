@@ -22,6 +22,8 @@ trait Out: Write + Seek {
     fn set_len(&mut self, len: u64) -> io::Result<()>;
     fn sync_data(&mut self) -> io::Result<()>;
     fn sync_all(&mut self) -> io::Result<()>;
+    /// Rename the boxes at these places to `free`.
+    fn free_boxes(&mut self, at: &[u64]) -> io::Result<()>;
 }
 
 impl Out for File {
@@ -34,6 +36,9 @@ impl Out for File {
     fn sync_all(&mut self) -> io::Result<()> {
         File::sync_all(self)
     }
+    fn free_boxes(&mut self, at: &[u64]) -> io::Result<()> {
+        super::mirror::free_boxes(self, at)
+    }
 }
 
 impl Out for MirrorFile {
@@ -45,6 +50,9 @@ impl Out for MirrorFile {
     }
     fn sync_all(&mut self) -> io::Result<()> {
         MirrorFile::sync_all(self)
+    }
+    fn free_boxes(&mut self, at: &[u64]) -> io::Result<()> {
+        MirrorFile::free_boxes(self, at)
     }
 }
 
@@ -826,6 +834,20 @@ impl Mp4Writer {
     /// Finish the file: last samples, final fragment, then convert to a
     /// regular MP4. Returns the file size.
     pub fn finish(mut self) -> Result<u64> {
+        self.close()
+    }
+
+    /// Wait for the backup copy to be written and closed, whether the file
+    /// was finished or its writing failed. True once nothing writes to it any
+    /// more (so it can be mended); see `take_backup_error` for how it went.
+    pub fn end_backup(&mut self) -> bool {
+        self.file.end_backup()
+    }
+
+    /// `finish`, keeping the writer to ask how its backup went. Never after
+    /// a write has failed: what's on the drive is then not what the index
+    /// would say. That file is for `recover` to mend.
+    pub fn close(&mut self) -> Result<u64> {
         if !self.started {
             // Nothing was ever written: leave an empty but valid file.
             self.start()?;
@@ -916,10 +938,7 @@ fn finalize(file: &mut impl Out, brand: Brand, tracks: &[TrackInfo], patch: &[u6
     let mv = moov_with(tracks, brand, false, chapters, tags);
     file.write_all(&mv)?;
     file.sync_data()?;
-    for at in patch {
-        file.seek(SeekFrom::Start(at + 4))?;
-        file.write_all(b"free")?;
-    }
+    file.free_boxes(patch)?;
     file.sync_all()?;
     Ok(end + mv.len() as u64)
 }

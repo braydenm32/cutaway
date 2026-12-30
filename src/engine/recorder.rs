@@ -70,6 +70,9 @@ pub struct FileOpts {
     /// Where this file starts in the take (0, or later for a camera that
     /// joined or came back mid-take): its chapters count from there.
     pub starts_at: Ns,
+    /// Files whose backup copy stopped or didn't finish: said as such at the
+    /// end, whatever size the copy is.
+    pub short_backups: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 /// A file's chapters from the take's markers (clips aren't chapters): the
@@ -262,9 +265,12 @@ pub fn spawn_mp4(
         .name(format!("write {label}"))
         .spawn(move || {
             let backup = opts.backup_for(&path);
+            // (True once its backup has stopped: the copy is short.)
+            let backup_short = std::cell::Cell::new(false);
             let report_backup = |w: &mut Mp4Writer| {
                 if let Some(e) = w.take_backup_error() {
                     status.lock_ok().push(LogLevel::Warning, format!("{label}: {e}. The main recording continues."));
+                    backup_short.set(true);
                 }
             };
             let mut writer: Option<(Mp4Writer, usize, Option<usize>)> = None;
@@ -362,50 +368,64 @@ pub fn spawn_mp4(
                     failed = Some(e);
                 }
             }
-            if let Some(e) = failed {
-                let Some((w, ..)) = writer else { return Err(e) };
-                // Close the file properly if the drive lets us; else mend it
-                // the way the rescue would, so it isn't left half-written.
-                let backup = opts.backup_for(&path);
-                let finished = crate::util::guard("closing the file", || w.finish()).is_ok() || mend(&path);
-                if let Some(b) = backup.filter(|b| b.exists()) {
-                    mend(&b);
+            let Some((mut w, _, a)) = writer else {
+                return Err(failed.unwrap_or_else(|| anyhow!("{label}: no video arrived, so no file was written")));
+            };
+            let chapters = file_chapters(&opts.markers.lock_ok(), opts.starts_at);
+            // The backup copy, once its writing has ended: one that isn't
+            // finished like the main file is mended as far as it goes, and
+            // noted if it stopped. True when it plays.
+            let end_backup = |mut w: Mp4Writer, unfinished: bool| -> bool {
+                let ended = w.end_backup();
+                if let Some(e) = w.take_backup_error() {
+                    status.lock_ok().push(LogLevel::Warning, format!("{label}: {e}. The backup copy of this file is incomplete."));
+                    backup_short.set(true);
                 }
-                if !finished {
-                    return Err(anyhow!("{label}: {e:#}. The file couldn't be repaired, so it may not open in every editor"));
+                drop(w);
+                let Some(b) = &backup else { return false };
+                // (Still being written, by a drive that hangs: left alone.)
+                let plays = ended && (!(unfinished || backup_short.get()) || (b.exists() && mend(b, &chapters)));
+                if !plays || backup_short.get() {
+                    opts.short_backups.lock_ok().push(path.clone());
+                }
+                plays
+            };
+            if let Some(e) = failed {
+                // A write failed, so what's on the drive isn't what the writer
+                // has in its index: never finish it with that. It's mended from
+                // what did arrive, the way the rescue would.
+                let copy = end_backup(w, true);
+                if !mend(&path, &chapters) {
+                    return Err(anyhow!("{label}: {e:#}. The file couldn't be repaired, so it may not open{}", copy_note(copy)));
                 }
                 let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                 return Ok(Written { path, size, problem: Some(format!("{label}: {e:#}. The file was repaired and plays up to there")) });
             }
-            match writer {
-                Some((mut w, _, a)) => {
-                    let audio_end = match (audio_end, video_end) {
-                        (Some(a), Some(v)) => Some(a.min(v)),
-                        (a, v) => a.or(v),
-                    };
-                    if let (Some(a), Some(ns)) = (a, audio_end) {
-                        w.set_duration(a, ns);
-                    }
-                    for (k, ns) in track_ends {
-                        if let Some(&id) = track_ids.get(k) {
-                            w.set_duration(id, ns);
-                        }
-                    }
-                    let chapters = file_chapters(&opts.markers.lock_ok(), opts.starts_at);
-                    w.set_chapters(chapters);
-                    report_backup(&mut w);
-                    let slow = (lag.worst >= LAG_WARN).then(|| format!("{label}: the drive couldn't keep up and the file fell up to {:.0} s behind while recording (nothing was lost)", lag.worst));
-                    match w.finish() {
-                        Ok(size) => Ok(Written { path, size, problem: slow }),
-                        // The very end failed (the disk filled?): mend it.
-                        Err(e) if mend(&path) => {
-                            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                            Ok(Written { path, size, problem: Some(format!("{label}: couldn't finish the file ({e:#}); it was repaired instead")) })
-                        }
-                        Err(e) => Err(anyhow!("{label}: couldn't finish the file ({e:#}), and it couldn't be repaired, so it may not open in every editor")),
-                    }
+            let audio_end = match (audio_end, video_end) {
+                (Some(a), Some(v)) => Some(a.min(v)),
+                (a, v) => a.or(v),
+            };
+            if let (Some(a), Some(ns)) = (a, audio_end) {
+                w.set_duration(a, ns);
+            }
+            for (k, ns) in track_ends {
+                if let Some(&id) = track_ids.get(k) {
+                    w.set_duration(id, ns);
                 }
-                None => Err(anyhow!("{label}: no video arrived, so no file was written")),
+            }
+            w.set_chapters(chapters.clone());
+            report_backup(&mut w);
+            let slow = (lag.worst >= LAG_WARN).then(|| format!("{label}: the drive couldn't keep up and the file fell up to {:.0} s behind while recording (nothing was lost)", lag.worst));
+            let closed = w.close();
+            let copy = end_backup(w, closed.is_err());
+            match closed {
+                Ok(size) => Ok(Written { path, size, problem: slow }),
+                // The very end failed (the disk filled?): mend it.
+                Err(e) if mend(&path, &chapters) => {
+                    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    Ok(Written { path, size, problem: Some(format!("{label}: couldn't finish the file ({e:#}); it was repaired instead")) })
+                }
+                Err(e) => Err(anyhow!("{label}: couldn't finish the file ({e:#}), and it couldn't be repaired, so it may not open{}", copy_note(copy))),
             }
         })
         .expect("thread")
@@ -421,9 +441,20 @@ pub struct Written {
 }
 
 /// Turns a file left in its "while recording" form into an ordinary one
-/// (as the rescue does). True when it now plays.
-fn mend(path: &std::path::Path) -> bool {
-    matches!(crate::media::mp4::recover(path), Ok(crate::media::mp4::Recovery::Recovered { .. } | crate::media::mp4::Recovery::AlreadyComplete))
+/// (as the rescue does), with its chapters. True when it now plays: there's
+/// something in it, and its index is found again from the drive.
+fn mend(path: &std::path::Path, chapters: &[(Ns, String)]) -> bool {
+    use crate::media::mp4::{duration_secs, recover_with, Recovery};
+    match crate::util::guard("mending the file", || recover_with(path, chapters)) {
+        Ok(Recovery::Recovered { seconds }) => seconds > 0.0 && duration_secs(path).is_some(),
+        Ok(Recovery::AlreadyComplete) => duration_secs(path).is_some(),
+        Ok(Recovery::NotRecoverable) | Err(_) => false,
+    }
+}
+
+/// For a file that couldn't be repaired: whether its backup copy can stand in.
+fn copy_note(plays: bool) -> &'static str {
+    if plays { ". Its backup copy plays: use that one" } else { " in every editor" }
 }
 
 /// The longest an encoder or WAV writer sleeps with nothing due.
@@ -815,6 +846,7 @@ pub fn spawn_wav(
         .name("write wav".into())
         .spawn(move || {
             let label = base.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let short_backups = opts.short_backups.clone();
             let mut w = WavJob { base, format: SampleFormat::from_bits(bits), split, t0, writers: Vec::new(), scratch: Vec::new(), written: 0, fmt: None, opts, easing: false };
             // Blocks are written once their time has come (a delayed input
             // runs ahead of the clock), so nothing past the end gets in.
@@ -838,8 +870,9 @@ pub fn spawn_wav(
                     let b = held.pop_front().unwrap();
                     if result.is_ok() {
                         result = crate::util::guard("writing the file", || w.write(&b, t1.load(Ordering::Relaxed)));
-                        for (_, wr) in w.writers.iter_mut() {
+                        for (p, wr) in w.writers.iter_mut() {
                             if let Some(e) = wr.take_backup_error() {
+                                short_backups.lock_ok().push(p.clone());
                                 status.lock_ok().push(LogLevel::Warning, format!("{label}: {e}. The main recording continues."));
                             }
                         }
@@ -856,7 +889,12 @@ pub fn spawn_wav(
             let mut out = Vec::new();
             let mut failed = None;
             for (p, w) in w.writers {
-                match w.finish() {
+                let (size, backup_error) = w.finish_with_backup();
+                if let Some(e) = backup_error {
+                    status.lock_ok().push(LogLevel::Warning, format!("{label}: {e}. The backup copy of this file is incomplete."));
+                    short_backups.lock_ok().push(p.clone());
+                }
+                match size {
                     Ok(size) => out.push((p, size)),
                     Err(e) => failed = failed.or(Some(e)),
                 }
@@ -1197,6 +1235,7 @@ pub fn video_settings(codec: crate::media::VideoCodec, fps: u32, bitrate_kbps: u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::mirror::bad_drive::{self, Bad};
 
     /// A file that started mid-take gets chapters from its own start; the
     /// markers before it aren't in it, and clips never are.
@@ -1234,10 +1273,143 @@ mod tests {
             w.write(v, i * NS_PER_SEC / 30, &[0, 0, 0, 1, 0x65], i % 30 == 0).unwrap();
         }
         drop(w);
-        assert!(mend(&p));
+        assert!(mend(&p, &[]));
         assert!(crate::media::mp4::duration_secs(&p).is_some_and(|d| d > 1.9));
-        assert!(mend(&p), "mending a mended file is harmless");
+        assert!(mend(&p, &[]), "mending a mended file is harmless");
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// The real writer, on drives that misbehave: `secs` pictures a second
+    /// apart (so a block is written for each), all of byte 9.
+    fn write_through(name: &str, secs: i64, bytes: usize, main: Option<Bad>, copy: Option<Bad>) -> (PathBuf, PathBuf, Result<Written>, FileOpts, String) {
+        use crate::media::mp4::tests::fake_video_config;
+        let dir = std::env::temp_dir().join(format!("cutaway-drives-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (take, backup) = (dir.join("take"), dir.join("backup"));
+        for d in [&take, &backup] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let (p, b) = (take.join("Program.mp4"), backup.join("Program.mp4"));
+        for (f, bad) in [(&p, main), (&b, copy)] {
+            if let Some(bad) = bad {
+                bad_drive::set(f, bad);
+            }
+        }
+        let opts = FileOpts { take_folder: take, backup_folder: Some(backup), tc_seconds: Some(3600.0), tc_date: Default::default(), markers: Default::default(), starts_at: 0, short_backups: Default::default() };
+        opts.markers.lock_ok().push(Marker { at: 2 * NS_PER_SEC, name: "News".into(), scene: "Wide".into(), clip: false });
+        let status = Arc::new(Mutex::new(Status::default()));
+        let (tx, rx) = crossbeam_channel::bounded(200);
+        let h = spawn_mp4(p.clone(), Brand::Mp4, 25, None, Vec::new(), rx, status.clone(), "Program".into(), opts.clone(), None);
+        let config = Arc::new(fake_video_config());
+        for i in 0..secs {
+            let dts = i * NS_PER_SEC;
+            tx.send(MuxMsg::Video(VideoPacket { pts: dts, dts, keyframe: true, data: Arc::new(vec![9; bytes]), config: config.clone() })).unwrap();
+        }
+        drop(tx);
+        let w = h.join().unwrap();
+        let log = status.lock_ok().log.iter().map(|l| format!("{l:?}")).collect::<Vec<_>>().join("\n");
+        (p, b, w, opts, log)
+    }
+
+    /// How many pictures `p` has, once Cutaway's own reader opens it, every
+    /// one has the bytes it was given, and ffprobe (if installed) counts the same.
+    fn plays(p: &std::path::Path) -> usize {
+        let r = crate::media::demux::Mp4Reader::open(p).unwrap_or_else(|e| panic!("{} won't open: {e:#}", p.display()));
+        let bytes = std::fs::read(p).unwrap();
+        let s = &r.tracks[0].samples;
+        for (i, s) in s.iter().enumerate() {
+            let at = s.offset as usize;
+            assert!(bytes.get(at..at + s.size as usize).is_some_and(|b| b.iter().all(|x| *x == 9)), "{}: picture {i} has the wrong bytes", p.display());
+        }
+        if let Ok(o) = std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"]).arg(p).output() {
+            let n = String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(',').to_string();
+            assert_eq!(n, s.len().to_string(), "{}: {}", p.display(), String::from_utf8_lossy(&o.stderr));
+        }
+        s.len()
+    }
+
+    /// The drive fails part way (full, or a hiccup that then clears): the
+    /// file keeps everything before that second, opens everywhere, and so
+    /// does its backup. Whether the failed write left part of its block
+    /// behind (Linux) or none of it (it can, on a Mac or a PC).
+    #[test]
+    fn a_full_drive_never_reports_a_broken_file_as_repaired() {
+        for part in [true, false] {
+            let bad = Bad::Fails { at: 1_005_000, part, times: 1 };
+            let (p, b, w, opts, _) = write_through(&format!("full-{part}"), 20, 100_000, Some(bad), None);
+            let w = w.unwrap();
+            assert!(w.problem.as_ref().is_some_and(|p| p.contains("the drive is full") && p.contains("repaired and plays up to there")), "{:?}", w.problem);
+            assert_eq!(plays(&p), 10, "part {part}");
+            assert_eq!(plays(&b), 10, "part {part}: the backup");
+            assert_eq!(std::fs::read(&p).unwrap(), std::fs::read(&b).unwrap());
+            assert_eq!(w.size, std::fs::metadata(&p).unwrap().len());
+            assert!(opts.short_backups.lock_ok().is_empty(), "the copy goes as far as the file does");
+            let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
+        }
+    }
+
+    /// The drive fills at the very end, as the index is written: nothing is
+    /// lost, in the file or its backup.
+    #[test]
+    fn a_drive_that_fills_as_the_file_ends_loses_nothing() {
+        let (p, _, w, ..) = write_through("whole", 20, 100_000, None, None);
+        let whole = std::fs::read(&p).unwrap();
+        assert_eq!(w.unwrap().problem, None);
+        let (q, b, w, opts, _) = write_through("end", 20, 100_000, Some(Bad::Fails { at: whole.len() as u64 - 100, part: true, times: 1 }), None);
+        let w = w.unwrap();
+        assert!(w.problem.as_ref().is_some_and(|p| p.contains("repaired instead")), "{:?}", w.problem);
+        assert_eq!((plays(&q), plays(&b)), (20, 20));
+        assert_eq!(std::fs::read(&q).unwrap(), std::fs::read(&b).unwrap());
+        assert!(opts.short_backups.lock_ok().is_empty());
+        for p in [p, q] {
+            let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
+        }
+    }
+
+    /// A long recording's backup is finished like the main file, though its
+    /// drive is slow to answer just then (an hour was once left damaged at
+    /// the right size, with nothing said).
+    #[test]
+    fn a_long_recordings_backup_is_finished_too() {
+        let (p, b, w, opts, log) = write_through("long", 3000, 50, None, Some(Bad::SlowSync(Duration::from_millis(1500))));
+        assert_eq!(w.unwrap().problem, None);
+        assert_eq!(plays(&p), 3000);
+        assert_eq!(plays(&b), 3000);
+        assert!(std::fs::read(&p).unwrap() == std::fs::read(&b).unwrap(), "the same, byte for byte");
+        assert!(!log.contains("backup") && opts.short_backups.lock_ok().is_empty(), "{log}");
+        let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
+    }
+
+    /// A file with nothing on the drive to mend isn't called repaired. Its
+    /// backup is what's left, when that plays.
+    #[test]
+    fn a_file_that_cant_be_repaired_says_so() {
+        // (The header, a few hundred bytes, never arrives.)
+        let (p, _, w, ..) = write_through("lost", 5, 1000, Some(Bad::Fails { at: 100, part: true, times: 9 }), None);
+        let e = format!("{:#}", w.unwrap_err());
+        assert!(e.contains("couldn't be repaired") && !e.contains("backup copy"), "{e}");
+        let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
+        // (The header arrives, no picture does.)
+        let (p, _, w, ..) = write_through("empty", 5, 100_000, Some(Bad::Fails { at: 50_000, part: true, times: 9 }), None);
+        assert!(w.is_err(), "nothing to play: {w:?}");
+        let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
+        assert!(copy_note(true).contains("backup copy"));
+    }
+
+    /// A backup drive that fills part way: the main file is whole, and the
+    /// copy is an ordinary file as far as it got, but is never called done.
+    #[test]
+    fn a_backup_that_stops_part_way_still_plays_and_is_said() {
+        for part in [true, false] {
+            let bad = Bad::Fails { at: 1_005_000, part, times: 1 };
+            let (p, b, w, opts, log) = write_through(&format!("short-{part}"), 20, 100_000, None, Some(bad));
+            assert_eq!(w.unwrap().problem, None);
+            assert_eq!(plays(&p), 20);
+            assert_eq!(plays(&b), 10, "part {part}");
+            assert!(log.contains("backup") && log.contains("the drive is full"), "{log}");
+            assert_eq!(*opts.short_backups.lock_ok(), vec![p.clone()]);
+            let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
+        }
     }
 
     /// A camera that comes 3.5 s into the take still gets all the sound
@@ -1252,7 +1424,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("ISO_01_Cam.mp4");
             let tmp = dir.join(format!("ISO_01_Cam.mp4{EARLY_SUFFIX}"));
-            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0 };
+            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0, short_backups: Default::default() };
             let (tx, rx) = crossbeam_channel::unbounded();
             let h = spawn_mp4(path.clone(), Brand::Mp4, 30, Some(audio_config()), Vec::new(), rx, Arc::new(Mutex::new(Status::default())), "ISO 1".into(), opts, None);
             let frame = AAC_FRAME as i64 * NS_PER_SEC / 48_000;
@@ -1482,7 +1654,7 @@ mod tests {
         for step in [9_900_000i64, 10_100_000] {
             let dir = std::env::temp_dir().join(format!("cutaway-wav-clock-{}-{step}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
-            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0 };
+            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0, short_backups: Default::default() };
             let t0 = 1_000_000_000;
             let mut job = WavJob { base: dir.join("Audio_01_Mic"), format: SampleFormat::from_bits(16), split: false, t0, writers: Vec::new(), scratch: Vec::new(), written: 0, fmt: None, opts, easing: false };
             let blocks = 6000; // about a minute
@@ -1504,7 +1676,7 @@ mod tests {
         for step in [9_999_000i64, 10_001_000, 9_990_000, 10_010_000] {
             let dir = std::env::temp_dir().join(format!("cutaway-wav-ease-{}-{step}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
-            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0 };
+            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0, short_backups: Default::default() };
             let t0 = 1_000_000_000;
             let mut job = WavJob { base: dir.join("Audio_01_Mic"), format: SampleFormat::from_bits(16), split: false, t0, writers: Vec::new(), scratch: Vec::new(), written: 0, fmt: None, opts, easing: false };
             let mut worst = 0i64;

@@ -216,9 +216,13 @@ pub fn repair(take: &Unfinished, mut on_file: impl FnMut(usize, &str)) -> bool {
     let secs = seconds.iter().find(|(p, _)| is_program(p)).map(|s| s.1).unwrap_or_else(|| seconds.iter().map(|s| s.1).fold(0.0, f64::max));
     let length = std::time::Duration::from_secs_f64(secs.max(0.0));
     if let Some(j) = &journal {
-        crate::engine::take::rebuild_from_journal(&take.dir, j, good, length, lines);
-        let _ = fs::remove_file(take.dir.join(crate::engine::journal::FILE));
-        return take.dir.join("Take.txt").exists();
+        // (A note that couldn't be written, on a full drive: the journal stays
+        // and there's no Take.txt, so the next start tries again.)
+        let noted = crate::engine::take::rebuild_from_journal(&take.dir, j, good, length, lines);
+        if noted {
+            let _ = fs::remove_file(take.dir.join(crate::engine::journal::FILE));
+        }
+        return noted;
     }
     // No journal (a take from an older Cutaway): what the files say.
     let name = take.dir.file_name().unwrap_or_default().to_string_lossy().to_string();
@@ -235,7 +239,12 @@ pub fn repair(take: &Unfinished, mut on_file: impl FnMut(usize, &str)) -> bool {
         note += &format!("  {rel}  ({})\n", crate::util::human_size(*size));
     }
     note += &format!("\nRepair:\n{}\n", lines.join("\n"));
-    fs::write(take.dir.join("Take.txt"), note).is_ok()
+    let path = take.dir.join("Take.txt");
+    let noted = fs::write(&path, note).is_ok();
+    if !noted {
+        let _ = fs::remove_file(&path); // (an empty one would say it's done)
+    }
+    noted
 }
 
 /// Finds unfinished takes in `output` and repairs them. Returns their folders.
