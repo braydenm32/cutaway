@@ -125,6 +125,19 @@ pub enum PadCmd {
     Stop,
 }
 
+impl PadCmd {
+    /// The word after a pad's name or number (None: it isn't a command).
+    fn parse(word: &str) -> Option<PadCmd> {
+        Some(match word.trim().to_lowercase().as_str() {
+            "play" | "start" => PadCmd::Play,
+            "stop" => PadCmd::Stop,
+            "release" | "up" => PadCmd::Release,
+            "press" | "toggle" | "down" => PadCmd::Press,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TimerCmd {
     Start,
@@ -371,16 +384,7 @@ impl Action {
             "captions" | "cc" | "subtitles" => Action::Captions(toggle(rest)?),
             "pad" | "sound" => {
                 let r = need(rest, &verb)?;
-                let (target, cmd) = match r.rsplit_once(':') {
-                    Some((a, b)) => match b.trim().to_lowercase().as_str() {
-                        "play" | "start" => (a, PadCmd::Play),
-                        "stop" => (a, PadCmd::Stop),
-                        "release" | "up" => (a, PadCmd::Release),
-                        "press" | "toggle" | "down" => (a, PadCmd::Press),
-                        _ => (r, PadCmd::Press),
-                    },
-                    None => (r, PadCmd::Press),
-                };
+                let (target, cmd) = r.rsplit_once(':').and_then(|(a, b)| Some((a, PadCmd::parse(b)?))).unwrap_or((r, PadCmd::Press));
                 if target.trim().eq_ignore_ascii_case("all") && cmd == PadCmd::Stop {
                     Action::PadsStop
                 } else {

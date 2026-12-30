@@ -16,10 +16,11 @@
 //! ```
 //!
 //! A button that sends 1 when pressed and 0 when released works for
-//! everything: momentary commands (scene, take, marker...) ignore the 0.
+//! everything: momentary commands (scene, take, marker...) ignore the 0, and
+//! a sound pad set to "while held" stops on it.
 
 use super::state::{clock, ShowState};
-use super::{fader_db, Action, Request};
+use super::{fader_db, Action, PadCmd, Request};
 use crate::config::TransitionMode;
 use crate::engine::Waker;
 use anyhow::{Context, Result};
@@ -197,6 +198,11 @@ pub fn command_for(m: &Message) -> Option<Result<Action, String>> {
                 parts.push(if n >= 0.5 { "on".into() } else { "off".into() });
             }
             parts.join(":")
+        }
+        // A sound pad is pressed and let go, as from MIDI (so one that plays
+        // while held stops), unless the address says what to do with it.
+        "pad" | "sound" if !target.is_empty() && number.is_some() && !target.join(":").rsplit_once(':').is_some_and(|(_, word)| PadCmd::parse(word).is_some()) => {
+            format!("pad:{}:{}", target.join(":"), if number.unwrap_or(0.0) >= 0.5 { "press" } else { "release" })
         }
         v => {
             // Momentary: a press (or no value) runs it, a release doesn't.
@@ -415,6 +421,27 @@ mod tests {
         assert_eq!(cmd("/cutaway/transition/wipe", vec![]), Some(Action::Transition(crate::config::TransitionMode::Wipe)));
         assert_eq!(cmd("/scene/2", vec![]), Some(Action::Scene(Target::Index(1))));
         assert!(command_for(&m("/cutaway/explode", vec![])).unwrap().is_err());
+    }
+
+    #[test]
+    fn a_pad_held_over_osc_is_let_go() {
+        let pad = |t: Target, c: PadCmd| Some(Action::Pad(t, c));
+        let (on, off) = (|| vec![Arg::Float(1.0)], || vec![Arg::Float(0.0)]);
+        assert_eq!(cmd("/cutaway/pad/3", on()), pad(Target::Index(2), PadCmd::Press));
+        assert_eq!(cmd("/cutaway/pad/3", off()), pad(Target::Index(2), PadCmd::Release));
+        assert_eq!(cmd("/cutaway/sound/Air horn", off()), pad(Target::Name("Air horn".into()), PadCmd::Release));
+        assert_eq!(cmd("/cutaway/pad", vec![Arg::Str("Air horn".into()), Arg::Int(0)]), pad(Target::Name("Air horn".into()), PadCmd::Release));
+        // No value: a press, as before.
+        assert_eq!(cmd("/cutaway/pad/3", vec![]), pad(Target::Index(2), PadCmd::Press));
+        // Addresses that say what to do go on doing just that, on the press.
+        assert_eq!(cmd("/cutaway/pad/3/stop", on()), pad(Target::Index(2), PadCmd::Stop));
+        assert_eq!(cmd("/cutaway/pad/3/stop", off()), None);
+        assert_eq!(cmd("/cutaway/pad/3/play", on()), pad(Target::Index(2), PadCmd::Play));
+        assert_eq!(cmd("/cutaway/pad/3/release", on()), pad(Target::Index(2), PadCmd::Release));
+        assert_eq!(cmd("/cutaway/pad/all/stop", on()), Some(Action::PadsStop));
+        assert_eq!(cmd("/cutaway/pad/all/stop", off()), None);
+        // A pad called "Stop" is a pad.
+        assert_eq!(cmd("/cutaway/pad/Stop", on()), pad(Target::Name("Stop".into()), PadCmd::Press));
     }
 
     #[test]
