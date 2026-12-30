@@ -104,7 +104,7 @@ impl SettingsUi {
             ui.end_row();
             label(ui, "Look");
             ui.horizontal(|ui| {
-                ui.add(egui::Slider::new(&mut c.size, 0.025..=0.08).custom_formatter(|v, _| format!("{:.0}% of the height", v * 100.0)));
+                ui.add(percent(&mut c.size, 0.025..=0.08, " of the height"));
                 ui.label("lines");
                 ui.add(egui::DragValue::new(&mut c.lines).range(1..=3));
                 ui.selectable_value(&mut c.place, CaptionPlace::Bottom, "bottom");

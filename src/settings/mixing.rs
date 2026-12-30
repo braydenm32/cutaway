@@ -160,9 +160,9 @@ impl SettingsUi {
                 ui.checkbox(&mut self.draft.mix.automix, "share the level between the mics below");
                 ui.end_row();
                 label(ui, "Mics");
-                ui.horizontal_wrapped(|ui| {
+                tick_names(ui, |ui, room| {
                     for a in self.draft.audio.iter_mut().filter(|a| !a.is_pads()) {
-                        ui.checkbox(&mut a.automix, &a.name);
+                        tick_name(ui, &mut a.automix, &a.name, room);
                     }
                     if self.draft.audio.is_empty() {
                         hint(ui, "No audio inputs yet.");
@@ -197,9 +197,9 @@ impl SettingsUi {
                     ui.add(egui::DragValue::new(&mut m.duck_release_ms).range(100..=5000).speed(10).suffix(" ms of quiet"));
                     ui.end_row();
                     label(ui, "These go down");
-                    ui.horizontal_wrapped(|ui| {
+                    tick_names(ui, |ui, room| {
                         for a in self.draft.audio.iter_mut() {
-                            ui.checkbox(&mut a.duck, &a.name);
+                            tick_name(ui, &mut a.duck, &a.name, room);
                         }
                         if self.draft.audio.is_empty() {
                             hint(ui, "No audio inputs yet.");
@@ -250,7 +250,7 @@ impl SettingsUi {
                 if ui.add(b).on_hover_text(if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" }).clicked() {
                     a.in_program = !on;
                 }
-                if ui.small_button("Set up ›").on_hover_text("Its device, channels, lip sync and voice processing, in Sound › Inputs").clicked() {
+                if ui.button("Set up ›").on_hover_text("Its device, channels, lip sync and voice processing, in Sound › Inputs").clicked() {
                     edit = Some(i);
                 }
                 ui.end_row();
@@ -348,11 +348,12 @@ impl SettingsUi {
             for i in 0..n_out {
                 let o = &mut self.draft.mix.outputs[i];
                 egui::Frame::new().fill(RAISED()).corner_radius(4.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                    on_card(ui);
                     egui::Grid::new(("out", i)).num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                         label(ui, "Name");
                         ui.horizontal(|ui| {
                             ui.add(egui::TextEdit::singleline(&mut o.name).desired_width(200.0));
-                            if ui.small_button("Remove").clicked() {
+                            if ui.button("Remove").clicked() {
                                 remove = Some(i);
                             }
                         });
@@ -388,10 +389,10 @@ impl SettingsUi {
                         });
                         ui.end_row();
                         label(ui, "Leave out");
-                        ui.horizontal_wrapped(|ui| {
+                        tick_names(ui, |ui, room| {
                             for n in &inputs {
                                 let mut out = o.minus.iter().any(|m| m.eq_ignore_ascii_case(n));
-                                if ui.checkbox(&mut out, n).changed() {
+                                if tick_name(ui, &mut out, n, room).changed() {
                                     o.minus.retain(|m| !m.eq_ignore_ascii_case(n));
                                     if out {
                                         o.minus.push(n.clone());

@@ -210,6 +210,7 @@ impl App {
                         let title = match (saved, takes) {
                             (0, _) => "Your last recording couldn't be rescued".to_string(),
                             (1, 1) => "Your last recording is safe".to_string(),
+                            (2, 2) => "Both recordings are safe".to_string(),
                             (n, m) if n == m => format!("All {n} recordings are safe"),
                             (n, m) => format!("{n} of {m} recordings are safe"),
                         };
@@ -217,8 +218,10 @@ impl App {
                         ui.add_space(2.0);
                         let body = if saved == 0 {
                             "Cutaway couldn't write to its folder. The files are still there as they were left."
-                        } else {
+                        } else if saved == 1 {
                             "It plays up to about the last second before Cutaway stopped, with its switches, markers and timelines. A note in the folder (Take.txt) says what was saved from each file."
+                        } else {
+                            "They play up to about the last second before Cutaway stopped, with their switches, markers and timelines. A note in each folder (Take.txt) says what was saved from each file."
                         };
                         ui.label(RichText::new(body).color(TEXT_DIM()));
                         if let Some(dir) = st.rescued.first().or(st.takes.first()) {

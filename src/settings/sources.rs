@@ -429,6 +429,9 @@ impl SettingsUi {
             }
         }
         let can_split = self.draft.sources.get(self.sel_source).is_some_and(|s| s.framed_from().is_none() && s.virtual_ptz_of().is_none());
+        // (On a line of its own: after the arrows it would stretch the list, and
+        // take that much from the settings beside it.)
+        ui.end_row();
         ui.add_enabled_ui(can_split, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             let sel = self.draft.sources.get(self.sel_source).map(|s| s.name.clone()).unwrap_or_default();
@@ -618,8 +621,7 @@ impl SettingsUi {
                 });
             });
             ui.add_space(2.0);
-            // (Buttons that show as buttons on the card's own grey.)
-            ui.visuals_mut().widgets.inactive.weak_bg_fill = LINE();
+            on_card(ui);
             egui::Grid::new("which_closeup").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
                 ui.add_enabled_ui(has_wide, |ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -685,6 +687,7 @@ impl SettingsUi {
         let help_hidden = self.original.ui.hide_closeup_help;
         let mut show_help = false;
         egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+            on_card(ui);
             ui.set_width(ui.available_width().min(760.0));
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Two or three people in one camera? Give each a close-up of their own").strong());
@@ -702,7 +705,7 @@ impl SettingsUi {
             ui.horizontal_wrapped(|ui| {
                 ui.label("From");
                 let shown = wides.iter().find(|w| w.0 == from).map(|w| w.1.clone()).unwrap_or_default();
-                egui::ComboBox::from_id_salt("closeup_from_combo").selected_text(shown).width(180.0).show_ui(ui, |ui| {
+                dropdown(ui, "closeup_from_combo", &shown, 180.0, 300.0, |ui| {
                     for (i, name, cuts, _) in &wides {
                         let text = if *cuts > 0 { format!("{name} ({cuts} close-ups)") } else { name.clone() };
                         ui.selectable_value(&mut from, *i, text);
@@ -785,26 +788,38 @@ impl SettingsUi {
         egui::Grid::new("source_detail").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Name");
             if running {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&src.name).color(TEXT_STRONG()));
+                {
                     let who = match (src.person.trim(), src.role.trim()) {
                         ("", _) if src.guest_id().is_some() => "the name the guest types".to_string(),
                         ("", _) => "nobody named".to_string(),
                         (p, "") => p.to_string(),
                         (p, r) => format!("{p}, {r}"),
                     };
-                    ui.label(RichText::new(format!("· {who}")).color(TEXT_DIM()));
-                    if ui.add(egui::Button::new(RichText::new("Rename or name people ›").size(TEXT_SMALL).color(ACCENT())).frame(false)).on_hover_text("Names are changed in one place: Sources › People & names").clicked() {
-                        go_people = true;
+                    let link = "Rename or name people ›";
+                    // On one line when they fit, else one under another.
+                    let wide = |ui: &egui::Ui, t: &str, font: egui::FontId| ui.painter().layout_no_wrap(t.to_string(), font, Color32::WHITE).size().x;
+                    let body = egui::TextStyle::Body.resolve(ui.style());
+                    let one_line = wide(ui, &format!("{}· {who}", src.name), body) + wide(ui, link, egui::FontId::proportional(TEXT_SMALL)) + ui.spacing().item_spacing.x * 2.0 + ui.spacing().button_padding.x * 2.0 < ui.available_width();
+                    let rows = |ui: &mut egui::Ui| {
+                        ui.add(egui::Label::new(RichText::new(&src.name).color(Color32::WHITE)).truncate());
+                        ui.add(egui::Label::new(RichText::new(if one_line { format!("· {who}") } else { who }).color(TEXT_DIM())).truncate());
+                        if ui.add(egui::Button::new(RichText::new(link).size(TEXT_SMALL).color(ACCENT())).frame(false)).on_hover_text("Names are changed in one place: Sources › People & names").clicked() {
+                            go_people = true;
+                        }
+                    };
+                    if one_line {
+                        ui.horizontal(|ui| rows(ui));
+                    } else {
+                        ui.vertical(|ui| rows(ui));
                     }
-                });
+                }
             } else {
                 name_focused = ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut src.name)).has_focus();
             }
             ui.end_row();
             if let Some(note) = &rename_note {
                 ui.label("");
-                ui.label(RichText::new(format!("⚠ {note}")).color(AMBER()));
+                ui.add(egui::Label::new(RichText::new(format!("⚠ {note}")).color(AMBER())).wrap());
                 ui.end_row();
             }
 
@@ -908,7 +923,7 @@ impl SettingsUi {
                     let b = ui
                         .horizontal(|ui| {
                             let c = ui.add(egui::TextEdit::singleline(&mut pass).desired_width(200.0).hint_text("none (anyone can send)")).changed();
-                            let d = ui.small_button("New").on_hover_text("A random passphrase").clicked();
+                            let d = ui.button("New").on_hover_text("A random passphrase").clicked();
                             if d {
                                 pass = format!("{}{}", crate::engine::guests::new_id(), crate::engine::guests::new_id());
                             }
@@ -923,7 +938,7 @@ impl SettingsUi {
                     if let Some(NetSpec::SrtListen { passphrase: Some(p), .. }) = netsrc::parse_spec(&src.device) {
                         if let Err(e) = crate::net::srt::check_passphrase(&p) {
                             ui.label("");
-                            ui.label(RichText::new(format!("⚠ {e}")).color(AMBER()));
+                            ui.add(egui::Label::new(RichText::new(format!("⚠ {e}")).color(AMBER())).wrap());
                             ui.end_row();
                         }
                     }
@@ -945,7 +960,7 @@ impl SettingsUi {
                     let b = ui
                         .horizontal(|ui| {
                             let c = ui.add(egui::TextEdit::singleline(&mut key).desired_width(160.0).hint_text("any")).changed();
-                            let d = ui.small_button("New key").clicked();
+                            let d = ui.button("New key").clicked();
                             if d {
                                 key = random_key();
                             }
@@ -990,7 +1005,7 @@ impl SettingsUi {
                 SourceKind::Framed => {
                     let from = src.framed_from().unwrap_or("").to_string();
                     label(ui, "Close-up of");
-                    egui::ComboBox::from_id_salt("frame_from").selected_text(if from.is_empty() { "choose…" } else { &from }).width(240.0).show_ui(ui, |ui| {
+                    dropdown(ui, "frame_from", if from.is_empty() { "choose…" } else { &from }, 240.0, 420.0, |ui| {
                         if wides.is_empty() {
                             ui.label(RichText::new("Add the wide camera first").color(TEXT_DIM()));
                         }
@@ -1009,7 +1024,7 @@ impl SettingsUi {
                 SourceKind::VirtualPtz => {
                     let from = src.virtual_ptz_of().unwrap_or("").to_string();
                     label(ui, "Close-up of");
-                    egui::ComboBox::from_id_salt("vptz_from").selected_text(if from.is_empty() { "choose…" } else { &from }).width(240.0).show_ui(ui, |ui| {
+                    dropdown(ui, "vptz_from", if from.is_empty() { "choose…" } else { &from }, 240.0, 420.0, |ui| {
                         if wides.is_empty() {
                             ui.label(RichText::new("Add the wide camera first").color(TEXT_DIM()));
                         }
@@ -1045,7 +1060,7 @@ impl SettingsUi {
                 } else {
                     format!("Cut to {} (no such scene now)", src.on_drop_scene)
                 };
-                egui::ComboBox::from_id_salt("src_on_drop").selected_text(shown).width(240.0).show_ui(ui, |ui| {
+                dropdown(ui, "src_on_drop", &shown, 240.0, 420.0, |ui| {
                     ui.selectable_value(&mut src.on_drop_scene, String::new(), "Don't switch");
                     for n in &scene_names {
                         ui.selectable_value(&mut src.on_drop_scene, n.clone(), format!("Cut to {n}"));
@@ -1412,7 +1427,7 @@ fn ptz_editor(ui: &mut egui::Ui, p: &mut crate::config::PtzConfig, is_virtual: b
         }
         if is_virtual || p.control != PtzControl::None {
             label(ui, "Speed");
-            ui.add(egui::Slider::new(&mut p.speed, 0.1..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+            ui.add(percent(&mut p.speed, 0.1..=1.0, ""));
             ui.end_row();
             label(ui, "Mounted upside down");
             ui.horizontal(|ui| {
@@ -1500,15 +1515,20 @@ fn media_editor(ui: &mut egui::Ui, m: &mut MediaConfig, uid: u64) {
                 ui.label(RichText::new(format!("{}.", i + 1)).color(TEXT_DIM()));
                 let name = f.file_name().unwrap_or_default().to_string_lossy().to_string();
                 let missing = !crate::util::exists_recent(f);
-                ui.label(RichText::new(&name).color(if missing { AMBER() } else { TEXT_STRONG() })).on_hover_text(f.display().to_string());
-                if missing {
-                    ui.label(RichText::new("missing").color(AMBER()).size(TEXT_BODY));
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match row_buttons(ui, i, n, true) {
-                    Some(RowEdit::Up) => swap = Some((i, i - 1)),
-                    Some(RowEdit::Down) => swap = Some((i, i + 1)),
-                    Some(RowEdit::Remove) => remove = Some(i),
-                    None => {}
+                // From the right: the buttons, "missing", then the name in what's left.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    match row_buttons(ui, i, n, true) {
+                        Some(RowEdit::Up) => swap = Some((i, i - 1)),
+                        Some(RowEdit::Down) => swap = Some((i, i + 1)),
+                        Some(RowEdit::Remove) => remove = Some(i),
+                        None => {}
+                    }
+                    if missing {
+                        ui.label(RichText::new("missing").color(AMBER()).size(TEXT_BODY));
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(&name).color(if missing { AMBER() } else { TEXT_STRONG() })).truncate().show_tooltip_when_elided(false)).on_hover_text(f.display().to_string());
+                    });
                 });
             });
         }
@@ -1670,34 +1690,34 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
         ui.checkbox(&mut l.mirror, "flip left to right");
         ui.end_row();
         label(ui, "Brightness");
-        ui.add(egui::Slider::new(&mut l.brightness, -0.5..=0.5).custom_formatter(|v, _| format!("{:+.0}", v * 100.0)));
+        ui.add(plus_minus(&mut l.brightness, -0.5..=0.5));
         ui.end_row();
         label(ui, "Contrast");
-        ui.add(egui::Slider::new(&mut l.contrast, 0.5..=1.5).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+        ui.add(percent(&mut l.contrast, 0.5..=1.5, ""));
         ui.end_row();
         label(ui, "Saturation");
-        ui.add(egui::Slider::new(&mut l.saturation, 0.0..=2.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+        ui.add(percent(&mut l.saturation, 0.0..=2.0, ""));
         ui.end_row();
         label(ui, "Warmth");
-        ui.add(egui::Slider::new(&mut l.warmth, -1.0..=1.0).custom_formatter(|v, _| format!("{:+.0}", v * 100.0)))
+        ui.add(plus_minus(&mut l.warmth, -1.0..=1.0))
             .on_hover_text("Left is cooler (bluer), right is warmer (more orange). Check cameras says how much, to match another camera.");
         ui.end_row();
         label(ui, "Tint");
-        ui.add(egui::Slider::new(&mut l.tint, -1.0..=1.0).custom_formatter(|v, _| format!("{:+.0}", v * 100.0)))
+        ui.add(plus_minus(&mut l.tint, -1.0..=1.0))
             .on_hover_text("Left is greener, right is pinker.");
         ui.end_row();
         label(ui, "Colour look file");
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 let shown = l.lut.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "none".into());
-                ui.label(shown);
+                file_text(ui, shown);
                 if ui.button("Choose…").on_hover_text("A .cube file, e.g. your camera's log-to-Rec.709 LUT").clicked() {
                     if let Some(f) = rfd::FileDialog::new().add_filter("Colour look file", &["cube", "CUBE"]).pick_file() {
                         l.lut = Some(f);
                         l.lut_strength = 1.0;
                     }
                 }
-                if l.lut.is_some() && ui.small_button("Clear").clicked() {
+                if l.lut.is_some() && ui.button("Clear").clicked() {
                     l.lut = None;
                 }
             });
@@ -1708,7 +1728,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
                 }
                 match &lut_check.as_ref().unwrap().1 {
                     Ok(what) => {
-                        ui.add(egui::Slider::new(&mut l.lut_strength, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).text("strength"));
+                        ui.add(percent(&mut l.lut_strength, 0.0..=1.0, "").text("strength"));
                         hint(ui, what);
                     }
                     Err(e) => {
@@ -1740,12 +1760,12 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
                 });
                 match l.background {
                     crate::config::BackgroundMode::Blur => {
-                        ui.add(egui::Slider::new(&mut l.background_blur, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).text("blur"));
+                        ui.add(percent(&mut l.background_blur, 0.0..=1.0, "").text("blur"));
                     }
                     crate::config::BackgroundMode::Replace => {
                         ui.horizontal(|ui| {
                             let shown = l.background_image.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "no picture yet (blurred meanwhile)".into());
-                            ui.label(shown);
+                            file_text(ui, shown);
                             if let Some(f) = super::picks::take_one(&format!("source-background-{uid}")) {
                                 l.background_image = Some(f);
                             }
@@ -1770,7 +1790,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
             ui.label("");
             match crate::platform::vision::problem() {
                 Some(p) => {
-                    ui.label(RichText::new(format!("⚠ Not available here: {p}.")).color(AMBER()));
+                    ui.add(egui::Label::new(RichText::new(format!("⚠ Not available here: {p}.")).color(AMBER())).wrap());
                 }
                 None => {
                     if !cfg!(target_os = "macos") {
@@ -1801,13 +1821,13 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
             });
             ui.end_row();
             label(ui, "Amount");
-            ui.add(egui::Slider::new(&mut l.key_similarity, 0.05..=0.9));
+            ui.add(fine_percent(&mut l.key_similarity, 0.05..=0.9));
             ui.end_row();
             label(ui, "Edge softness");
-            ui.add(egui::Slider::new(&mut l.key_smoothness, 0.0..=0.5));
+            ui.add(fine_percent(&mut l.key_smoothness, 0.0..=0.5));
             ui.end_row();
             label(ui, "Spill removal");
-            ui.add(egui::Slider::new(&mut l.key_spill, 0.0..=1.0));
+            ui.add(fine_percent(&mut l.key_spill, 0.0..=1.0));
             ui.end_row();
         }
     });

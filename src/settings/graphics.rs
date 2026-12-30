@@ -189,26 +189,24 @@ impl SettingsUi {
                 if wide(ui, "＋ Logo").clicked() {
                     self.add_logo(ui.ctx());
                 }
-                ui.horizontal(|ui| {
-                    ui.menu_button("＋ More kinds…", |ui| {
-                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                        // Every kind the Other▾ tabs add, so nothing is only there.
-                        for (text, kind, base, label) in CLOCK_KINDS {
-                            if ui.button(text.trim_start_matches("＋ ")).clicked() {
-                                self.add_graphic(Graphic::clock(&unique(names.clone(), base), kind, label));
-                                ui.close();
-                            }
-                        }
-                        ui.separator();
-                        if ui.button("Scrolling ticker").clicked() {
-                            self.add_graphic(Graphic::ticker(&unique(names.clone(), "Ticker"), "Your first headline\nAnd another", ""));
+                egui::containers::menu::MenuButton::from_button(egui::Button::new("＋ More kinds…").min_size(vec2(220.0, 0.0))).ui(ui, |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    // Every kind the Other▾ tabs add, so nothing is only there.
+                    for (text, kind, base, label) in CLOCK_KINDS {
+                        if ui.button(text.trim_start_matches("＋ ")).clicked() {
+                            self.add_graphic(Graphic::clock(&unique(names.clone(), base), kind, label));
                             ui.close();
                         }
-                        if ui.button("Web page").on_hover_text("A web page or HTML file over the picture, see-through where it's empty: alerts, chat boxes, scoreboards.").clicked() {
-                            self.add_web_page(names.clone());
-                            ui.close();
-                        }
-                    });
+                    }
+                    ui.separator();
+                    if ui.button("Scrolling ticker").clicked() {
+                        self.add_graphic(Graphic::ticker(&unique(names.clone(), "Ticker"), "Your first headline\nAnd another", ""));
+                        ui.close();
+                    }
+                    if ui.button("Web page").on_hover_text("A web page or HTML file over the picture, see-through where it's empty: alerts, chat boxes, scoreboards.").clicked() {
+                        self.add_web_page(names.clone());
+                        ui.close();
+                    }
                 });
             }
             GraphicsView::Timers => {
@@ -535,8 +533,8 @@ impl SettingsUi {
             }
             label(ui, "Position");
             ui.horizontal(|ui| {
-                ui.add(egui::Slider::new(&mut g.x, 0.0..=1.0).text("across"));
-                ui.add(egui::Slider::new(&mut g.y, 0.0..=1.0).text("down"));
+                ui.add(fine_percent(&mut g.x, 0.0..=1.0).text("across"));
+                ui.add(fine_percent(&mut g.y, 0.0..=1.0).text("down"));
             });
             ui.end_row();
             label(ui, "Corner");
@@ -554,10 +552,10 @@ impl SettingsUi {
             label(ui, "Width");
             // (A bold banner is the picture's width.)
             let banner = g.kind == GraphicKind::Title && g.look == TitleLook::BoldBanner;
-            ui.add_enabled(!banner, egui::Slider::new(&mut g.width, 0.02..=1.0).custom_formatter(|v, _| format!("{:.0}% of the picture", v * 100.0))).on_disabled_hover_text("A bold banner goes right across the picture");
+            ui.add_enabled(!banner, percent(&mut g.width, 0.02..=1.0, " of the picture")).on_disabled_hover_text("A bold banner goes right across the picture");
             ui.end_row();
             label(ui, "Opacity");
-            ui.add(egui::Slider::new(&mut g.opacity, 0.05..=1.0));
+            ui.add(fine_percent(&mut g.opacity, 0.05..=1.0));
             ui.end_row();
             label(ui, "Comes on");
             ui.horizontal(|ui| {
@@ -834,19 +832,19 @@ fn text_style(ui: &mut egui::Ui, g: &mut Graphic, show: &ShowColors, here: bool)
                 }
             });
         }
-        ui.add(egui::Slider::new(&mut g.box_opacity, 0.0..=1.0).text("box opacity"));
+        ui.add(fine_percent(&mut g.box_opacity, 0.0..=1.0).text("box opacity"));
     });
     ui.end_row();
     label(ui, "Font");
     ui.horizontal(|ui| {
         let shown = if g.font.as_os_str().is_empty() { "built in".to_string() } else { g.font.file_name().unwrap_or_default().to_string_lossy().to_string() };
-        ui.label(shown);
+        file_text(ui, shown);
         if ui.button("Choose…").clicked() {
             if let Some(f) = rfd::FileDialog::new().add_filter("Fonts", &["ttf", "otf", "ttc"]).pick_file() {
                 g.font = f;
             }
         }
-        if !g.font.as_os_str().is_empty() && ui.small_button("Built in").clicked() {
+        if !g.font.as_os_str().is_empty() && ui.button("Built in").clicked() {
             g.font = PathBuf::new();
         }
     });

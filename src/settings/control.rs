@@ -319,7 +319,7 @@ impl SettingsUi {
                         self.learning = if learning { None } else { Some(i) };
                     }
                     let shown = commands.iter().find(|c| c.0 == map.action).map(|c| c.1.clone()).unwrap_or_else(|| if map.action.is_empty() { "choose…".into() } else { map.action.clone() });
-                    egui::ComboBox::from_id_salt(("map_action", i)).selected_text(shown).width(240.0).show_ui(ui, |ui| {
+                    dropdown(ui, ("map_action", i), &shown, 240.0, 360.0, |ui| {
                         for (code, text) in &commands {
                             ui.selectable_value(&mut map.action, code.clone(), text);
                         }
@@ -364,6 +364,7 @@ impl SettingsUi {
                 hint(ui, "No saved shows yet.");
             }
             for name in &list {
+                let asking = self.deleting.as_deref() == Some(name.as_str());
                 ui.horizontal(|ui| {
                     let is_current = *name == current;
                     // Renaming this one: its name becomes a box.
@@ -388,36 +389,44 @@ impl SettingsUi {
                         }
                         return;
                     }
-                    ui.label(RichText::new(name).strong().color(if is_current { GREEN() } else { TEXT_STRONG() }));
-                    if is_current {
-                        ui.label(RichText::new("(these settings)").size(TEXT_BODY).color(TEXT_DIM()));
-                    }
+                    // The buttons first, then the name in what they leave it.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.deleting.as_deref() == Some(name.as_str()) {
-                            if ui.small_button("Keep it").clicked() {
-                                self.deleting = None;
+                        // (While it asks, the answers are on the line below.)
+                        if !asking {
+                            if ui.small_button("Delete").clicked() {
+                                self.deleting = Some(name.clone());
                             }
-                            if ui.add(egui::Button::new(RichText::new("Delete for good").color(Color32::WHITE)).fill(ERROR()).small()).clicked() {
-                                self.message = Some(match profiles::delete(&dir, name) {
-                                    Ok(()) => (format!("Deleted \"{name}\""), false),
-                                    Err(e) => (format!("{e:#}"), true),
-                                });
-                                self.deleting = None;
+                            if ui.small_button("Rename").clicked() {
+                                self.renaming = Some((name.clone(), name.clone()));
                             }
-                            ui.label(RichText::new("Delete this show?").color(AMBER()));
-                            return;
+                            if !is_current && ui.small_button("Switch to it").on_hover_text("Asks first; this show's settings are kept as they are").clicked() {
+                                self.pending = Some(SettingsAction::SwitchShow(name.clone()));
+                            }
                         }
-                        if ui.small_button("Delete").clicked() {
-                            self.deleting = Some(name.clone());
-                        }
-                        if ui.small_button("Rename").clicked() {
-                            self.renaming = Some((name.clone(), name.clone()));
-                        }
-                        if !is_current && ui.small_button("Switch to it").on_hover_text("Asks first; this show's settings are kept as they are").clicked() {
-                            self.pending = Some(SettingsAction::SwitchShow(name.clone()));
-                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let room = ui.available_width() - if is_current { 120.0 } else { 0.0 };
+                            short_label(ui, RichText::new(name).strong().color(if is_current { GREEN() } else { Color32::WHITE }), room);
+                            if is_current {
+                                ui.label(RichText::new("(these settings)").size(TEXT_BODY).color(TEXT_DIM()));
+                            }
+                        });
                     });
                 });
+                if asking {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Delete this show?").color(AMBER()));
+                        if ui.add(egui::Button::new(RichText::new("Delete for good").color(Color32::WHITE)).fill(ERROR()).small()).clicked() {
+                            self.message = Some(match profiles::delete(&dir, name) {
+                                Ok(()) => (format!("Deleted \"{name}\""), false),
+                                Err(e) => (format!("{e:#}"), true),
+                            });
+                            self.deleting = None;
+                        }
+                        if ui.small_button("Keep it").clicked() {
+                            self.deleting = None;
+                        }
+                    });
+                }
             }
         });
         ui.horizontal(|ui| {

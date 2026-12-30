@@ -17,18 +17,16 @@ pub(super) fn commands_editor(ui: &mut egui::Ui, id: &str, cues: &mut Vec<String
     for (i, c) in cues.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(c).desired_width(200.0).font(egui::TextStyle::Monospace));
-            let parsed = crate::control::Action::parse(c);
-            match parsed {
-                Ok(_) => {
-                    ui.label(RichText::new(label_of(c)).color(TEXT_DIM()).size(TEXT_BODY));
-                }
-                Err(e) => {
-                    ui.label(RichText::new(format!("⚠ {e}")).color(AMBER()).size(TEXT_BODY));
-                }
-            }
+            // (The buttons before what it does, so a long description can't
+            // push them out of the window.)
             if let Some(e) = row_buttons(ui, i, n, scenes) {
                 row_edit = Some((i, e));
             }
+            let what = match crate::control::Action::parse(c) {
+                Ok(_) => RichText::new(label_of(c)).color(TEXT_DIM()),
+                Err(e) => RichText::new(format!("⚠ {e}")).color(AMBER()),
+            };
+            ui.add(egui::Label::new(what.size(TEXT_BODY)).truncate());
         });
     }
     if let Some((i, e)) = row_edit {
@@ -124,7 +122,7 @@ impl SettingsUi {
                     ui.end_row();
                     label(ui, "Scene");
                     let shown = if s.scene.is_empty() { "stay on the current scene".to_string() } else { s.scene.clone() };
-                    egui::ComboBox::from_id_salt("seg_scene").selected_text(shown).width(260.0).show_ui(ui, |ui| {
+                    dropdown(ui, "seg_scene", &shown, 260.0, 420.0, |ui| {
                         ui.selectable_value(&mut s.scene, String::new(), "stay on the current scene");
                         for name in &scenes {
                             ui.selectable_value(&mut s.scene, name.clone(), name);

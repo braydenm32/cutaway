@@ -304,6 +304,7 @@ impl SettingsUi {
 
     fn camcheck_setup(&mut self, ui: &mut egui::Ui, c: &mut CamCheck) -> bool {
         egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+            on_card(ui);
             ui.set_width(ui.available_width().min(760.0));
             ui.label(RichText::new("Check cameras").size(TEXT_HEADING).strong());
             ui.add_space(4.0);
@@ -516,6 +517,7 @@ impl SettingsUi {
             let worst = camcheck::overall(found);
             let changed_light = Self::slot_of(info, *u).and_then(|s| s.latest()).zip(c.readings.get(u)).is_some_and(|((_, f), r)| r.level > 0.02 && (level_of(&f) - r.level).abs() / r.level > 0.25);
             egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+                on_card(ui);
                 ui.set_width(ui.available_width().min(760.0));
                 ui.horizontal(|ui| {
                     dot(ui, worst);

@@ -880,7 +880,10 @@ impl SettingsUi {
         self.forget_derived();
         let top = ui.cursor().top();
         ui.separator();
-        if let Some(a) = self.live_bar(ui, info) {
+        // (As wide as the window, not the page: a page that's too wide for the
+        // window can't take Apply out of it.)
+        let bar = egui::Rect::from_min_size(ui.cursor().min, vec2(size.x, ui.available_height().max(1.0)));
+        if let Some(a) = ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| self.live_bar(ui, info)).inner {
             action = a;
         }
         if matches!(action, SettingsAction::None) {
@@ -1246,7 +1249,7 @@ impl SettingsUi {
         title(ui, "General", "Times of day, the size and appearance of the window, how sharp its monitors are, and updates.");
         egui::Grid::new("general").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Interface size");
-            ui.add(egui::Slider::new(&mut self.draft.ui.scale, 0.75..=2.0).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+            ui.add(percent(&mut self.draft.ui.scale, 0.75..=2.0, "").step_by(0.05));
             ui.end_row();
             label(ui, "Appearance");
             ui.horizontal(|ui| {
@@ -1322,7 +1325,11 @@ impl SettingsUi {
             if ui.button("Rescan devices").clicked() {
                 devices::refresh_catalog();
             }
-            hint(ui, &format!("{} audio input(s) found", self.audio.len()));
+            hint(ui, &match self.audio.len() {
+                0 => "No sound inputs found".to_string(),
+                1 => "1 sound input found".to_string(),
+                n => format!("{n} sound inputs found"),
+            });
             ui.separator();
             // (Changes waiting for Apply first: it measures what's running.)
             let unsaved = self.unapplied();
@@ -1342,11 +1349,11 @@ impl SettingsUi {
                 for i in 0..n {
                     let a = &self.draft.audio[i];
                     let level = input_level(&self.original, &info.input_meters, a.uid);
-                    let b = egui::Button::selectable(
-                        self.sel_audio == i,
-                        RichText::new(format!("{}\n{} · {} ch", a.name, short_audio_device(&a.device), a.channels)).size(TEXT_STATE),
-                    )
-                    .min_size(vec2(220.0, 52.0));
+                    // (A long name takes more lines: the row grows with it, so
+                    // the level under it stays clear of the words.)
+                    let text = row_text(ui, RichText::new(format!("{}\n{} · {} ch", a.name, short_audio_device(&a.device), a.channels)).size(TEXT_STATE), 220.0);
+                    let h = (text.size().y + 19.0).max(52.0);
+                    let b = egui::Button::selectable(self.sel_audio == i, text).min_size(vec2(220.0, h));
                     let r = ui.add(b);
                     // A live level along the bottom of the row.
                     let strip = egui::Rect::from_min_max(egui::pos2(r.rect.left() + 8.0, r.rect.bottom() - 9.0), egui::pos2(r.rect.right() - 8.0, r.rect.bottom() - 5.0));
@@ -1586,7 +1593,7 @@ impl SettingsUi {
             });
             ui.end_row();
             label(ui, "Drop shadow");
-            ui.add(egui::Slider::new(&mut st.shadow, 0.0..=1.0));
+            ui.add(fine_percent(&mut st.shadow, 0.0..=1.0));
             ui.end_row();
         });
     }
@@ -1898,17 +1905,18 @@ impl SettingsUi {
                 ui.set_width(220.0);
                 for i in 0..n {
                     let d = &mut self.draft.streaming.destinations[i];
-                    ui.horizontal(|ui| {
+                    let warn = if d.problem().is_some() { "  ⚠" } else { "" };
+                    let text = row_text(ui, RichText::new(format!("{}{warn}\n{}", d.name, d.service.label())).size(TEXT_STATE), 186.0);
+                    let h = (text.size().y + ui.spacing().button_padding.y * 2.0).max(40.0);
+                    ui.allocate_ui_with_layout(vec2(220.0, h), Layout::left_to_right(Align::Center), |ui| {
                         ui.checkbox(&mut d.enabled, "").on_hover_text("Go live here: include this destination when you go live. Untick it to keep it set up but skip it.");
-                        let warn = if d.problem().is_some() { "  ⚠" } else { "" };
-                        let b = egui::Button::selectable(
-                            self.sel_dest == i,
-                            RichText::new(format!("{}{warn}\n{}", d.name, d.service.label())).size(TEXT_STATE),
-                        )
-                        .min_size(vec2(186.0, 40.0));
-                        if ui.add(b).clicked() {
-                            self.sel_dest = i;
-                        }
+                        // (In a column, so the words start at the left as in every list.)
+                        ui.vertical(|ui| {
+                            ui.set_width(186.0);
+                            if ui.add(egui::Button::selectable(self.sel_dest == i, text).min_size(vec2(186.0, h))).clicked() {
+                                self.sel_dest = i;
+                            }
+                        });
                     });
                 }
                 ui.add_space(6.0);
@@ -2173,7 +2181,7 @@ impl SettingsUi {
             label(ui, "Settings file");
             ui.horizontal(|ui| match &info.config_path {
                 Some(p) => {
-                    ui.label(RichText::new(p.display().to_string()).monospace().color(TEXT_DIM()));
+                    path_text(ui, p);
                     if ui.small_button("Show").clicked() {
                         crate::logging::reveal_file(p);
                     }
@@ -2183,7 +2191,7 @@ impl SettingsUi {
             ui.end_row();
             label(ui, "Log file");
             ui.horizontal(|ui| {
-                ui.label(RichText::new(crate::logging::path().display().to_string()).monospace().color(TEXT_DIM()));
+                path_text(ui, &crate::logging::path());
                 if ui.small_button("Show").clicked() {
                     crate::logging::reveal();
                 }
@@ -2221,8 +2229,10 @@ impl SettingsUi {
             });
             ui.end_row();
             for (k, v) in &info.engine_facts {
-                label(ui, k);
-                ui.label(v);
+                // (Some are named after a source.)
+                let name = shorten(ui, k, egui::TextStyle::Body.resolve(ui.style()), 300.0);
+                ui.scope(|ui| label(ui, &name)).response.on_hover_text(k);
+                ui.add(egui::Label::new(v).wrap());
                 ui.end_row();
             }
         });
@@ -2335,6 +2345,122 @@ pub(super) fn input_advanced_changed(a: &AudioConfig, max: u32) -> Vec<&'static 
     out
 }
 
+/// A file's place on Diagnostics, on more lines when it's long, with room
+/// for the button after it.
+fn path_text(ui: &mut egui::Ui, path: &std::path::Path) {
+    let text = RichText::new(path.display().to_string()).monospace().color(TEXT_DIM());
+    ui.scope(|ui| {
+        ui.set_max_width((ui.available_width() - 70.0).max(100.0));
+        ui.add(egui::Label::new(text).wrap());
+    });
+}
+
+/// `text` cut with … where it's wider than `width`, for a name that would
+/// otherwise push what's beside it out of the window.
+pub(crate) fn shorten(ui: &egui::Ui, text: &str, font: egui::FontId, width: f32) -> String {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, Color32::WHITE);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    let g = ui.painter().layout_job(job);
+    if g.elided { g.rows.first().map(|r| r.text()).unwrap_or_default() } else { text.to_string() }
+}
+
+/// A name at most `width` wide: a longer one ends in …, with all of it on
+/// hover, so what comes after it keeps its place.
+pub(super) fn short_label(ui: &mut egui::Ui, text: RichText, width: f32) -> egui::Response {
+    let text = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Truncate), width.max(40.0), egui::TextStyle::Body);
+    ui.add(egui::Label::new(text))
+}
+
+/// A dropdown of names, `width` wide or a little more (`most`) for a long
+/// one, which then ends in … with all of it on hover. (On its own a
+/// dropdown grows with the name, and pushes what's after it away.)
+pub(super) fn dropdown<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, picked: &str, width: f32, most: f32, list: impl FnOnce(&mut egui::Ui) -> R) -> egui::Response {
+    let s = ui.spacing();
+    let room = most - s.button_padding.x * 2.0 - s.icon_width - s.icon_spacing * 2.0;
+    let shown = shorten(ui, picked, egui::TextStyle::Button.resolve(ui.style()), room);
+    let cut = shown != picked;
+    let r = egui::ComboBox::from_id_salt(id).selected_text(shown).width(width).show_ui(ui, list).response;
+    if cut { r.on_hover_text(picked) } else { r }
+}
+
+/// The file picked in a row, before its Choose… and Clear buttons: a long
+/// name is cut to leave them room.
+pub(super) fn file_text(ui: &mut egui::Ui, name: String) {
+    let room = ui.available_width() - 170.0;
+    short_label(ui, RichText::new(name), room);
+}
+
+/// Names to tick in a table's cell, side by side, on as many lines as they
+/// need. (Straight in the cell, only the first line counts towards the
+/// row's height and the rest is drawn over the next row.) `body` is given
+/// the most a name can take, for `tick_name`.
+pub(super) fn tick_names(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui, f32)) {
+    ui.vertical(|ui| {
+        let room = ui.available_width() - ui.spacing().icon_width - ui.spacing().icon_spacing * 2.0;
+        ui.horizontal_wrapped(|ui| body(ui, room));
+    });
+}
+
+pub(super) fn tick_name(ui: &mut egui::Ui, on: &mut bool, name: &str, room: f32) -> egui::Response {
+    let shown = shorten(ui, name, egui::TextStyle::Button.resolve(ui.style()), room);
+    let cut = shown != name;
+    let r = ui.checkbox(on, shown);
+    if cut { r.on_hover_text(name) } else { r }
+}
+
+/// For a grey card (a frame filled with RAISED): the fill of buttons,
+/// dropdowns, tick boxes and sliders is that same grey, so on the card they
+/// get a lighter one. Call it first thing inside the frame.
+pub(super) fn on_card(ui: &mut egui::Ui) {
+    let v = &mut ui.visuals_mut().widgets.inactive;
+    v.weak_bg_fill = LINE();
+    v.bg_fill = LINE();
+}
+
+/// What a list's row says, laid out `width` wide (with a button's
+/// margins), so the row can be made to fit it.
+pub(super) fn row_text(ui: &egui::Ui, text: RichText, width: f32) -> Arc<egui::Galley> {
+    egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), width - ui.spacing().button_padding.x * 2.0, egui::TextStyle::Button)
+}
+
+/// A slider for a share (0.4) shown as a percentage by `show` (given 40).
+/// Its box reads what's typed the same way, so typing 40 means 40%.
+fn shown_as_percent<'a, N: egui::emath::Numeric>(value: &'a mut N, range: std::ops::RangeInclusive<N>, show: impl Fn(f64) -> String + 'a) -> egui::Slider<'a> {
+    let now = value.to_f64();
+    // (Clicking in the box and out again reads its text too: untouched, it
+    // means the value as it is, not the rounded one it shows.)
+    let untouched = show(now * 100.0);
+    egui::Slider::new(value, range)
+        .custom_formatter(move |v, _| show(v * 100.0))
+        .custom_parser(move |text| if text == untouched { Some(now) } else { typed_percent(text) })
+}
+
+/// What's typed in a percentage's box, as a share: "40", "40%" and "40% of
+/// the picture" are all 0.4.
+fn typed_percent(text: &str) -> Option<f64> {
+    let number: String = text.chars().filter(|c| !c.is_whitespace()).map(|c| if c == '\u{2212}' { '-' } else { c }).take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')).collect();
+    number.parse::<f64>().ok().map(|v| v / 100.0)
+}
+
+/// A share as a whole percentage, with `after` following it: "40%", or "40%
+/// of the picture".
+pub(super) fn percent<'a, N: egui::emath::Numeric>(value: &'a mut N, range: std::ops::RangeInclusive<N>, after: &'a str) -> egui::Slider<'a> {
+    shown_as_percent(value, range, move |v| format!("{v:.0}%{after}"))
+}
+
+/// The same for places and amounts set finely: "40%", or "12.5%".
+pub(super) fn fine_percent<'a, N: egui::emath::Numeric>(value: &'a mut N, range: std::ops::RangeInclusive<N>) -> egui::Slider<'a> {
+    shown_as_percent(value, range, |v| {
+        let v = (v * 10.0).round() / 10.0;
+        format!("{v}%")
+    })
+}
+
+/// A share either side of none: "+20", "-20".
+pub(super) fn plus_minus<'a, N: egui::emath::Numeric>(value: &'a mut N, range: std::ops::RangeInclusive<N>) -> egui::Slider<'a> {
+    shown_as_percent(value, range, |v| format!("{v:+.0}"))
+}
+
 /// A part of a page that folds away, with how it's set when folded.
 pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, name: &str, state: &str, open: bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
     let mut job = egui::text::LayoutJob::default();
@@ -2342,7 +2468,11 @@ pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::De
     if !state.is_empty() {
         job.append(&format!("   {state}"), 0.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT_BODY), TEXT_DIM()));
     }
-    let mut header = egui::CollapsingHeader::new(job).default_open(open);
+    // (Kept to the page's width: how it's set can be a long list of names.)
+    job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - ui.spacing().indent - ui.spacing().button_padding.x).max(100.0));
+    let heading = ui.painter().layout_job(job);
+    let cut = heading.elided;
+    let mut header = egui::CollapsingHeader::new(heading).default_open(open);
     if help::take_open_part(&format!("{id:?}")) {
         header = header.open(Some(true));
     }
@@ -2352,6 +2482,9 @@ pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::De
         ui.add_space(6.0);
         r
     });
+    if cut {
+        r.header_response.on_hover_text(state);
+    }
     ui.add_space(4.0);
     r.body_returned
 }
@@ -2497,21 +2630,20 @@ pub(super) enum RowEdit {
 }
 
 /// The same small buttons at the end of every row that can move or go
-/// (row `i` of `n`): ↑, ↓ (when `movable`) and ✕.
+/// (row `i` of `n`): ↑, ↓ (when `movable`) and ✕, in that order in a row
+/// filled from the right too.
 pub(super) fn row_buttons(ui: &mut egui::Ui, i: usize, n: usize, movable: bool) -> Option<RowEdit> {
     let mut edit = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if movable {
-            if ui.add_enabled(i > 0, egui::Button::new("↑").small()).on_hover_text("Move up").clicked() {
-                edit = Some(RowEdit::Up);
-            }
-            if ui.add_enabled(i + 1 < n, egui::Button::new("↓").small()).on_hover_text("Move down").clicked() {
-                edit = Some(RowEdit::Down);
-            }
+        let mut buttons = [(RowEdit::Up, "↑", "Move up", i > 0), (RowEdit::Down, "↓", "Move down", i + 1 < n), (RowEdit::Remove, "✕", "Remove", true)];
+        if ui.layout().prefer_right_to_left() {
+            buttons.reverse();
         }
-        if ui.add(egui::Button::new("✕").small()).on_hover_text("Remove").clicked() {
-            edit = Some(RowEdit::Remove);
+        for (what, text, tip, can) in buttons {
+            if (movable || what == RowEdit::Remove) && ui.add_enabled(can, egui::Button::new(text).small()).on_hover_text(tip).clicked() {
+                edit = Some(what);
+            }
         }
     });
     edit
@@ -2554,6 +2686,11 @@ pub(super) fn list_buttons(ui: &mut egui::Ui, n: usize, sel: usize, add: Option<
     }
     if ui.add_enabled(n > 0, egui::Button::new("Remove")).on_hover_text("Undo puts it back").clicked() {
         edit = Some(ListEdit::Remove);
+    }
+    // (↑ and ↓ stay together: both go to the next line when there's only room for one.)
+    let arrow = |t: &str| ui.painter().layout_no_wrap(t.to_string(), egui::TextStyle::Button.resolve(ui.style()), Color32::WHITE).size().x + ui.spacing().button_padding.x * 2.0;
+    if ui.layout().main_wrap() && ui.available_size_before_wrap().x < arrow("↑") + arrow("↓") + ui.spacing().item_spacing.x {
+        ui.end_row();
     }
     if ui.add_enabled(n > 0 && sel > 0, egui::Button::new("↑")).on_hover_text("Move up").clicked() {
         edit = Some(ListEdit::Up);
@@ -3164,6 +3301,147 @@ mod tests {
             graphics_now: Vec::new(),
             rotations_now: Vec::new(),
         }
+    }
+
+    /// Runs `body` in a page `width` wide until its tables have settled;
+    /// gives what the last pass gave.
+    fn drawn<R>(ctx: &egui::Context, width: f32, events: Vec<egui::Event>, mut body: impl FnMut(&mut egui::Ui) -> R) -> R {
+        let mut out = None;
+        let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 4000.0))), events, ..Default::default() };
+        for _ in 0..4 {
+            let mut o = ctx.run_ui(std::mem::take(&mut input), |ui| out = Some(body(ui)));
+            o.textures_delta.clear();
+            input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 4000.0)));
+        }
+        out.unwrap()
+    }
+
+    /// Clicks `at`, types `text` over what's there and presses Enter.
+    fn type_over(ctx: &egui::Context, at: egui::Pos2, text: &str, mut body: impl FnMut(&mut egui::Ui)) {
+        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let enter = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        drawn(ctx, 900.0, vec![egui::Event::PointerMoved(at)], &mut body);
+        drawn(ctx, 900.0, vec![click(true)], &mut body);
+        drawn(ctx, 900.0, vec![click(false)], &mut body);
+        if !text.is_empty() {
+            drawn(ctx, 900.0, vec![egui::Event::Text(text.into())], &mut body);
+        }
+        drawn(ctx, 900.0, vec![enter(true), enter(false)], &mut body);
+    }
+
+    /// A percentage's box takes a percentage: 40 is 40%, not the most there
+    /// is (it used to be read as 40 times the whole picture, on air).
+    #[test]
+    fn typing_40_in_a_percentage_box_means_40_percent() {
+        for (text, want) in [("40", 0.4), ("40%", 0.4), ("12.5", 0.125), ("40% of the picture", 0.4), ("7 %", 0.07), ("400", 1.0), ("0.4", 0.02), ("nothing", 0.11), ("", 0.11)] {
+            let ctx = egui::Context::default();
+            let mut v = 0.11_f32;
+            let r = drawn(&ctx, 900.0, vec![], |ui| ui.add(percent(&mut v, 0.02..=1.0, " of the picture")).rect);
+            type_over(&ctx, r.right_center() - vec2(12.0, 0.0), text, |ui| {
+                ui.add(percent(&mut v, 0.02..=1.0, " of the picture"));
+            });
+            assert!((v - want).abs() < 1e-6, "typed {text:?}: {v}, not {want}");
+        }
+        for (text, want) in [("20", 0.2), ("+20", 0.2), ("-20", -0.2), ("\u{2212}20", -0.2)] {
+            assert_eq!(typed_percent(text), Some(want), "{text}");
+        }
+        assert_eq!(typed_percent("never"), None);
+    }
+
+    /// Clicking in the box and out again leaves the value alone, though the
+    /// box shows it rounded (captions at 3.5% show as 4%).
+    #[test]
+    fn looking_at_a_percentage_doesnt_round_it() {
+        let ctx = egui::Context::default();
+        let mut v = 0.035_f32;
+        let r = drawn(&ctx, 900.0, vec![], |ui| ui.add(percent(&mut v, 0.025..=0.08, " of the height")).rect);
+        type_over(&ctx, r.right_center() - vec2(12.0, 0.0), "", |ui| {
+            ui.add(percent(&mut v, 0.025..=0.08, " of the height"));
+        });
+        assert_eq!(v, 0.035);
+        // The finer ones say so.
+        let shown = |v: f32| format!("{}%", (v as f64 * 1000.0).round() / 10.0);
+        assert_eq!((shown(0.85), shown(0.125), shown(1.0)), ("85%".into(), "12.5%".into(), "100%".into()));
+    }
+
+    /// A show with everything named at length.
+    fn long_names() -> Config {
+        const NAME: &str = "The whole of the panel from the left of the stage, by the door";
+        let source = |n: &str, device: String| SourceConfig { name: format!("{n}: {NAME}"), device, person: "Bartholomew Featherstonehaugh-Cholmondeley".into(), role: "Senior presenter and executive producer of the show".into(), ..Default::default() };
+        let mut cfg = Config::default();
+        cfg.sources = vec![source("1", "test".into()), source("2", format!("vptz:1: {NAME}")), source("3", format!("frame:1: {NAME}")), source("4", "media".into()), source("5", "srt-in:9000".into()), source("6", "phone:abc".into())];
+        for (i, s) in cfg.sources.iter_mut().enumerate() {
+            s.uid = i as u64 + 1;
+            s.look.lut = Some(format!("/looks/{NAME}.cube").into());
+            s.media.files = vec![format!("/films/{NAME}.mp4").into(), "/films/a.mp4".into()];
+        }
+        cfg.audio = (1..=3).map(|i| AudioConfig { name: format!("{i}: {NAME}"), device: "test".into(), uid: i, automix: true, duck: true, ..Default::default() }).collect();
+        cfg.scenes = (1..=3).map(|i| crate::scene::Scene { name: format!("Scene {i}: {NAME}"), layers: vec![crate::scene::Layer::at(0, 0.0, 0.0, 1.0, 1.0), crate::scene::Layer::at(1, 0.6, 0.6, 0.3, 0.3)], ..Default::default() }).collect();
+        cfg.mix.automix = true;
+        cfg.mix.ducking = true;
+        cfg.mix.outputs = vec![crate::config::AudioOutput { name: format!("Headphones: {NAME}"), ..Default::default() }];
+        cfg.auto_switch.rules = (1..=3).map(|i| crate::config::AutoRule { input: format!("{i}: {NAME}"), channel: 0, scene: format!("Scene {i}: {NAME}") }).collect();
+        cfg.graphics = vec![crate::config::Graphic::title(NAME, NAME, NAME), crate::config::Graphic::ticker(&format!("Ticker: {NAME}"), NAME, NAME)];
+        cfg.rotations = vec![crate::config::Rotation { name: NAME.into(), graphics: vec![NAME.into(), format!("Ticker: {NAME}"), format!("Gone: {NAME}")], ..Default::default() }];
+        cfg.macros = vec![crate::config::Macro { name: NAME.into(), commands: vec![format!("scene:Scene 1: {NAME}"), format!("graphic:{NAME}:on"), format!("not a command: {NAME}")], ..Default::default() }];
+        cfg.rundown.segments = vec![crate::config::Segment { name: NAME.into(), scene: format!("Scene 1: {NAME}"), cues: vec![format!("graphic:{NAME}:on")], ..Default::default() }];
+        cfg.keys.custom = vec![crate::config::CustomKey { key: "G".into(), command: format!("graphic:{NAME}:toggle") }];
+        cfg.midi.enabled = true;
+        cfg.midi.mappings = vec![crate::config::MidiMapping { message: "note 36".into(), action: format!("scene:Scene 1: {NAME}") }];
+        cfg.streaming.destinations = [Service::Youtube, Service::Twitch].map(|service| StreamDestination { name: NAME.into(), service, ..Default::default() }).to_vec();
+        cfg.vertical.enabled = true;
+        cfg.vertical.layouts = vec![crate::config::VerticalLayout { scene: format!("Scene 1: {NAME}"), mode: crate::config::VerticalMode::One, source: format!("1: {NAME}") }];
+        cfg
+    }
+
+    /// No page is wider than the smallest window, whatever things are
+    /// called: a page can't be scrolled sideways, so what's past the edge
+    /// can't be read or pressed.
+    #[test]
+    fn long_names_fit_every_page_in_the_smallest_window() {
+        let cfg = long_names();
+        let info = SettingsContext {
+            engine_facts: vec![("Wide angle of the whole panel, stage left, by the door".into(), "whole picture of Wide angle of the whole panel, stage left (couldn't load the library that finds people from its usual place)".into())],
+            config_path: Some("/Users/somebody/Library/Application Support/Cutaway/shows for the whole of the season/settings.toml".into()),
+            ..ctx(false)
+        };
+        // What the page gets in a window as small as it goes: less the rail and the margins.
+        const ROOM: f32 = 908.0;
+        let mut bad = Vec::new();
+        for s in Section::ALL {
+            let egui = egui::Context::default();
+            egui.global_style_mut(|st| st.text_styles.values_mut().for_each(|f| f.size *= TEXT_SCALE));
+            // (Every fold open.)
+            egui.memory_mut(|m| m.set_everything_is_visible(true));
+            let mut win = SettingsUi::new(cfg.clone()).open_at(s);
+            let mut views: Vec<(String, Box<dyn Fn(&mut SettingsUi)>)> = vec![(String::new(), Box::new(|_| {}))];
+            if s == Section::Sources {
+                views = (0..cfg.sources.len()).map(|i| (cfg.sources[i].name.clone(), Box::new(move |w: &mut SettingsUi| w.sel_source = i) as Box<dyn Fn(&mut SettingsUi)>)).collect();
+            }
+            if s == Section::Mixing {
+                views = vec![("mixer".into(), Box::new(|w| w.set_mix_view(MixView::Mixer))), ("phones".into(), Box::new(|w| w.set_mix_view(MixView::Phones)))];
+            }
+            if s == Section::Graphics {
+                views = (0..cfg.graphics.len()).map(|i| (cfg.graphics[i].name.clone(), Box::new(move |w: &mut SettingsUi| w.sel_graphic = i) as Box<dyn Fn(&mut SettingsUi)>)).collect();
+                views.push(("turns".into(), Box::new(|w| w.set_graphics_view(GraphicsView::Turns))));
+            }
+            for (name, set) in views {
+                set(&mut win);
+                let w = drawn(&egui, ROOM, vec![], |ui| {
+                    ui.scope(|ui| {
+                        ui.set_max_width(ROOM);
+                        win.page(ui, &info)
+                    })
+                    .response
+                    .rect
+                    .width()
+                });
+                if w > ROOM + 0.5 {
+                    bad.push(format!("{s:?} {name}: {w}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "wider than the window:\n{}", bad.join("\n"));
     }
 
     /// Apply hands over the settings it was opened on with the edit, so the

@@ -22,7 +22,7 @@ impl SettingsUi {
                     None => ("apply to open it".to_string(), TEXT_DIM()),
                 };
                 ui.label(RichText::new(text).color(color));
-                if ui.small_button("Remove").clicked() {
+                if ui.button("Remove").clicked() {
                     remove = Some(i);
                 }
             });
@@ -147,7 +147,7 @@ impl SettingsUi {
                         let link = format!("{base}/g/{id}");
                         ui.horizontal(|ui| {
                             ui.add(egui::Label::new(RichText::new(&link).monospace().size(TEXT_BODY)).truncate());
-                            if ui.small_button("Copy").clicked() {
+                            if ui.button("Copy").clicked() {
                                 ui.ctx().copy_text(link.clone());
                                 self.message = Some((format!("Copied {}'s link", s.name), false));
                             }
@@ -161,7 +161,7 @@ impl SettingsUi {
                 if ui.checkbox(&mut on, "Screen share").on_hover_text("Adds a source for their screen: they can share it (or one window) from their page, as well as their camera.").changed() {
                     screen = Some((id.clone(), s.name.clone(), on));
                 }
-                if ui.small_button("Remove").clicked() {
+                if ui.button("Remove").clicked() {
                     remove = Some(i);
                 }
                 ui.end_row();
