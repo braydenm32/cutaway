@@ -420,7 +420,7 @@ impl SettingsUi {
                 let (r, _) = draw_picture(ui, pic, 560.0, Sense::hover());
                 if let Some(p) = seen.filter(|_| page_stage) {
                     let b = Rect::from_min_max(r.lerp_inside(vec2(p.rect[0], p.rect[1])), r.lerp_inside(vec2(p.rect[2], p.rect[3])));
-                    ui.painter().rect_stroke(b, CORNER_SMALL, Stroke::new(2.5, GREEN()), StrokeKind::Outside);
+                    ui.painter().rect_stroke(b, CORNER_SMALL, Stroke::new(2.5, GREEN_BRIGHT()), StrokeKind::Outside);
                 }
             }
             None => placeholder(ui, "No picture from it right now."),

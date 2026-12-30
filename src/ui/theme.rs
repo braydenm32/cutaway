@@ -610,7 +610,10 @@ mod tests {
         }
         let plain: Vec<String> = files.iter().filter(|f| !f.ends_with("theme.rs")).flat_map(|f| {
             let text = std::fs::read_to_string(f).unwrap();
-            text.lines().enumerate().filter(|(_, l)| ["ui.checkbox(", "ui.radio(", "ui.radio_value("].iter().any(|c| l.contains(c))).map(|(i, _)| format!("{}:{}", f.display(), i + 1)).collect::<Vec<_>>()
+            text.lines().enumerate().filter(|(_, l)| {
+                // (Without `ui` in front: the call may be on a line of its own.)
+                [".checkbox(", ".radio(", ".radio_value("].iter().any(|c| l.contains(c)) || (["Checkbox::", "RadioButton::"].iter().any(|c| l.contains(c)) && !l.contains("outlined("))
+            }).map(|(i, _)| format!("{}:{}", f.display(), i + 1)).collect::<Vec<_>>()
         }).collect();
         assert!(plain.is_empty(), "use ui.tick_box, ui.round or ui.round_value, whose outline can be seen:\n{}", plain.join("\n"));
         assert!(found.is_empty(), "colours typed in by hand (use one from ui/theme.rs):\n{}", found.join("\n"));

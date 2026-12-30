@@ -97,9 +97,9 @@ impl SettingsUi {
             let boxes: Vec<Rect> = src.ptz.presets.iter().map(|p| to_screen(preset_rect(p, pic.size, out))).collect();
             for (i, b) in boxes.iter().enumerate() {
                 let on = sel == Some(i);
-                let colour = if on { ACCENT() } else { Color32::from_white_alpha(200) };
+                let colour = if on { DARK.accent } else { Color32::from_white_alpha(200) };
                 if on {
-                    painter.rect_filled(*b, 0.0, ACCENT().gamma_multiply(0.12));
+                    painter.rect_filled(*b, 0.0, DARK.accent.gamma_multiply(0.12));
                 }
                 dashed_rect(&painter, *b, Stroke::new(if on { 2.0 } else { 1.2 }, colour));
                 painter.text(b.left_top() + vec2(4.0, 2.0), egui::Align2::LEFT_TOP, src.ptz.preset_number(i).to_string(), egui::FontId::proportional(TEXT_BODY), colour);
@@ -187,7 +187,7 @@ fn look_picture(ui: &mut egui::Ui, pic: &Picture, look: &SourceLook) {
         ] {
             painter.rect_filled(part, 0.0, shade);
         }
-        painter.rect_stroke(keep, 0.0, Stroke::new(1.5, ACCENT()), StrokeKind::Inside);
+        painter.rect_stroke(keep, 0.0, Stroke::new(1.5, DARK.accent), StrokeKind::Inside);
         ui.vertical(|ui| {
             let mut uv = Rect::from_min_max(pos2(c[0], c[1]), pos2(c[2], c[3]));
             if look.mirror {

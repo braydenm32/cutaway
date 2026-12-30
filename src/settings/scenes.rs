@@ -113,7 +113,7 @@ pub(crate) fn scene_cues_menu(ui: &mut egui::Ui, scene: &mut Scene, suggestions:
         ui.set_min_width(300.0);
         ui.label(RichText::new("While this scene is on air:").strong());
         if ui
-            .checkbox(&mut scene.no_graphics, "Hide graphics")
+            .tick_box(&mut scene.no_graphics, "Hide graphics")
             .on_hover_text("For a full-screen video or a shared screen: titles, logos, tickers, clocks, web pages and comments fade out as this scene comes in, and come back by themselves when you leave it. They stay switched on all along, and captions stay.")
             .changed()
         {
@@ -202,7 +202,7 @@ fn sketch(ui: &mut egui::Ui, scene: &Scene, sources: &[String], size: egui::Vec2
         let r = egui::Rect::from_min_size(rect.min + vec2(l.x * rect.width(), l.y * rect.height()), vec2(l.w * rect.width(), l.h * rect.height())).intersect(rect);
         // (Stands for the picture in it.)
         p.rect_filled(r, CORNER_SMALL, Color32::from_rgb(44, 52, 66));
-        p.rect_stroke(r, CORNER_SMALL, egui::Stroke::new(1.0, ACCENT()), egui::StrokeKind::Inside);
+        p.rect_stroke(r, CORNER_SMALL, egui::Stroke::new(1.0, DARK.accent), egui::StrokeKind::Inside);
         let name = sources.get(l.source).cloned().unwrap_or_else(|| format!("Source {}", l.source + 1));
         p.text(r.min + vec2(5.0, 4.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(TEXT_SMALL), Color32::WHITE);
     }

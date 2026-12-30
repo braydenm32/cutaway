@@ -4354,7 +4354,8 @@ impl App {
         for (i, l) in scene.layers.iter().enumerate() {
             let r = to_screen(l);
             let selected = self.selected_layer == Some(i);
-            let color = if selected { AMBER() } else { ACCENT() };
+            // (On the picture: the same in every look.)
+            let color = if selected { AMBER_BRIGHT() } else { DARK.accent };
             painter.rect_stroke(r, 0.0, Stroke::new(if selected { 2.5 } else { 1.5 }, color), StrokeKind::Inside);
             // What's written on a frame stays on it, and off the frames in
             // front of it: the name is cut with …, and a small frame leaves
@@ -5605,7 +5606,7 @@ impl App {
         };
         painter.rect_filled(rect, CORNER, fill);
         if is_preview {
-            painter.rect_stroke(rect, CORNER, Stroke::new(2.0, GREEN()), StrokeKind::Inside);
+            painter.rect_stroke(rect, CORNER, Stroke::new(2.0, GREEN_BRIGHT()), StrokeKind::Inside);
         }
         let on_fill = is_live || is_preview;
         let name_color = if on_fill { Color32::WHITE } else { TEXT_STRONG() };
@@ -9135,6 +9136,9 @@ fn style(ctx: &egui::Context) {
     style.spacing.button_padding = vec2(10.0, 5.0);
     // (Settings' own lists go by the window's height: settings/mod.rs, page_style.)
     style.spacing.combo_height = 320.0;
+    // A slider's track is thinner than its knob is round: they're the same
+    // grey, so it's the shape that shows where the knob is.
+    style.spacing.slider_rail_height = 4.0;
     // Cutaway wears the look that's chosen whatever the computer's own
     // appearance (Match my computer picks between two of them): left to
     // egui, windows and pop-ups would turn white under light text.

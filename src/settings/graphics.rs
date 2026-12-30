@@ -687,8 +687,8 @@ impl SettingsUi {
                 } else if g.kind == GraphicKind::Web {
                     let w = g.width * rect.width();
                     let r = egui::Rect::from_min_size(rect.min + vec2(g.x * rect.width(), g.y * rect.height()), vec2(w, w * g.page_size[1] as f32 / g.page_size[0].max(1) as f32));
-                    ui.painter().with_clip_rect(rect).rect_stroke(r, CORNER_SMALL, egui::Stroke::new(1.5, ACCENT()), egui::StrokeKind::Inside);
-                    ui.painter().with_clip_rect(rect).text(r.center(), egui::Align2::CENTER_CENTER, "web page", egui::FontId::proportional(TEXT_BODY), ACCENT());
+                    ui.painter().with_clip_rect(rect).rect_stroke(r, CORNER_SMALL, egui::Stroke::new(1.5, DARK.accent), egui::StrokeKind::Inside);
+                    ui.painter().with_clip_rect(rect).text(r.center(), egui::Align2::CENTER_CENTER, "web page", egui::FontId::proportional(TEXT_BODY), DARK.accent);
                 }
             });
             ui.add_space(12.0);
