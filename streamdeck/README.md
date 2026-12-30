@@ -53,8 +53,8 @@ in any key's settings).
 
 Colours mean what they mean on the Show screen: red is on air, green is
 preview, pink is a live stream, amber means "have a look". Red is also
-Record's dot, Instant Replay while one plays, an input that's off, and a
-timer or segment that has run over. Keys
+Record's dot, Instant Replay while one plays, an input that's off, the top of
+an input's level meter, and a timer or segment that has run over. Keys
 send numbers as places (`scene:#2`), so a scene named "2" can't be mistaken
 for the second one.
 
