@@ -11,8 +11,9 @@ pub enum Awake {
     /// The computer, not its screens: files still being saved, a podcast
     /// being made, uploads going (an external drive mustn't be cut off).
     System,
-    /// The computer and its screens: recording or live, or the program
-    /// showing on a second screen or through the virtual camera.
+    /// The computer and its screens: recording or live, or something
+    /// showing on a second screen (the teleprompter too) or through the
+    /// virtual camera.
     Display,
 }
 

@@ -1795,8 +1795,8 @@ impl App {
         let on_air = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
         let saving = self.saving();
         let uploading = self.uploads.jobs.lock_ok().iter().any(|j| matches!(j.state, uploads::JobState::Waiting | uploads::JobState::Uploading));
-        // (The prompter on the second screen isn't the program.)
-        let screen = matches!(self.cfg.display.output, DisplayOutput::Program | DisplayOutput::Multiview);
+        // (The prompter too: whoever reads it touches nothing for minutes.)
+        let screen = self.cfg.display.output != DisplayOutput::Off;
         let showing = self.engine.as_ref().is_some_and(|e| screen || e.virtual_camera_on());
         crate::platform::awake::awake_for(on_air, showing, saving, uploading)
     }
