@@ -344,17 +344,26 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   list in Scenes › Scenes, and at the end of **＋ New scene** in Edit layout)
   adds a scene for each layout your show has none for, at the
   end, and leaves your other scenes as they are.
-- **Fine moves and swapping sources.** In Edit layout, the arrow keys move
-  the picked frame a pixel at a time (Shift: ten), or its picture inside it
-  with **✥ Move picture** on or Option/Alt held. Right-click a frame (or
-  **Swap for ▾**) to show another source in the same place and size, such as
+- **Lining frames up.** In Edit layout, a frame snaps to the edges and centres
+  of the picture and of the other frames as you move or resize it, with a line
+  showing what it's lined up with (only on your monitor; hold ⌘, or Ctrl on
+  Windows, to not snap). Or type its exact place and size in pixels: **X**,
+  **Y**, **W** and **H**.
+- **Fine moves and swapping sources.** In Edit layout, Tab picks the next
+  frame, the arrow keys move the picked one a pixel at a time (Shift: ten),
+  ⌘ + arrows (Ctrl on Windows) make it bigger or smaller, and with **✥ Move
+  picture** on or Option/Alt held the arrows move its picture inside it. Drag
+  a source from the multiview onto a frame, right-click it, or use **Swap for
+  ▾**, to show another source in the same place and size, such as
   Cam 3 left where Cam 2 left was; one already in the scene trades places.
 - **Fill, crop and zoom per scene.** Each frame in a scene can show the whole
   picture (fit) or fill the frame, cropped to its shape, so a camera in a tall
   half-screen box has no black bars. Zoom in (scroll over the frame, up to
   4×) and move the picture inside its frame (**✥ Move picture**, or
   Option/Alt-drag, or the arrow keys), so the same
-  camera can be a close-up in one scene and wide in another. Mixes glide the
+  camera can be a close-up in one scene and wide in another. Or have it framed
+  the same everywhere: **Use this framing in every scene** (right-click the
+  frame) copies its zoom and framing to the other scenes that show it. Mixes glide the
   crop along with the frame.
 - **Transitions:** Cut, Mix (shared frames glide to their new places while
   others fade), Wipe, Push and Dip to a colour, with a direction and length.

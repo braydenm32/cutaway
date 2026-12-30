@@ -450,6 +450,7 @@ pub fn cheat_sheet(cfg: &crate::config::Config) -> String {
         };
         rows.push((combo.label(), what));
     }
+    rows.extend(editor_keys().map(|(k, what)| (k, what.to_string())));
     let body: String = rows.iter().map(|(k, w)| format!("<tr><td><kbd>{}</kbd></td><td>{}</td></tr>\n", esc(k), esc(w))).collect();
     let show = if cfg.ui.profile.is_empty() { String::new() } else { format!(" · {}", esc(&cfg.ui.profile)) };
     let fn_note = if cfg!(target_os = "macos") { format!(" {}", esc(MAC_FN_KEYS)) } else { String::new() };
@@ -463,6 +464,18 @@ pub fn cheat_sheet(cfg: &crate::config::Config) -> String {
          <h1>Cutaway shortcuts{show}</h1><p>Going live has no key unless you give it one, so a stray key can't start or end a broadcast.{fn_note}</p>\
          <table>{body}</table><script>window.print&&setTimeout(()=>window.print(),300)</script></body></html>"
     )
+}
+
+/// The keys Edit layout has for the frame that's picked, with what each
+/// does: fixed ones, listed wherever the keys are.
+pub fn editor_keys() -> [(String, &'static str); 4] {
+    let (command, alt) = if cfg!(target_os = "macos") { ("⌘ + ", "Option + ") } else { ("Ctrl + ", "Alt + ") };
+    [
+        ("Tab / Shift + Tab".into(), "In Edit layout: pick the next frame, or the one before"),
+        ("← ↑ ↓ →".into(), "In Edit layout: move the picked frame a pixel (with Shift, ten)"),
+        (format!("{command}← ↑ ↓ →"), "In Edit layout: make the picked frame bigger or smaller by a pixel (with Shift, ten)"),
+        (format!("{alt}← ↑ ↓ →"), "In Edit layout: move the picture inside the picked frame (with Shift, ten pixels at a time)"),
+    ]
 }
 
 /// On a Mac laptop F1–F12 change brightness, volume and so on unless Fn is
