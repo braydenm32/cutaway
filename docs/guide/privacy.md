@@ -91,7 +91,7 @@ export them first (**More › Shows → Export settings…**).
 
 To remove Cutaway itself afterwards, delete the app (or the Windows folder).
 On Windows, remove the virtual camera first if you installed it (**Record &
-stream › Screens & virtual camera → Remove**).
+stream › Other ▾ › Screens & virtual camera → Remove**).
 
 ## Questions
 

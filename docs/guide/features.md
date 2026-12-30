@@ -145,7 +145,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   one not in use yet), **Screen, window or app**, **Phone camera**, a single
   **Close-up you aim** or **Close-up that follows people**, **Network feed
   (SRT or RTMP)**, **NDI**, **Media player** and **Test picture** (and
-  **Remote guest ›**, which takes you to Sources › Guests, where guests are
+  **Remote guest ›**, which takes you to Sources › Other ▾ › Guests, where guests are
   added with their sound). The other tabs' add buttons add just their own
   kind, and have **Duplicate** and **Remove** too; **↑** and **↓** are on
   All sources, where the order of the number keys shows.
@@ -339,7 +339,7 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   close-ups from is left out, because its close-ups take its place. Screen
   captures go in the screen's place. Pictures are cropped to fill their
   frames, with a 20-pixel gap between them and gently rounded corners (a new
-  show starts at 16 px: **Scenes › Program picture › Rounded corners**).
+  show starts at 16 px: **Scenes › Other ▾ › Program picture › Rounded corners**).
   Change any frame in Edit layout.
   A scene made from a layout remembers it: **Reset scene to layout** (in
   Show › Edit layout, or under the scene in Scenes › Scenes) puts its frames
@@ -597,7 +597,7 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   and Cutaway can go live by itself at the start time. See
   [Scheduling a stream](running-a-show.md#scheduling-a-stream).
 - **One YouTube and Google sign-in:** uploads, scheduled streams and YouTube
-  chat are all set up in one card, at the top of **Record & stream ›
+  chat are all set up in one card, at the top of **Record & stream › Other ▾ ›
   Upload**; the pages that use it say whether it's ready and link there. See
   [YouTube and Google sign-in](after-the-show.md#youtube-and-google-sign-in).
 - **Vertical streams:** send the 9:16 version to YouTube Shorts, TikTok or
@@ -609,7 +609,7 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   picture of your displays (or leave it on Automatic: any screen but
   Cutaway's). It never fills the screen Cutaway is on by itself, and Esc
   always gets you out: once to leave full screen, twice to close it.
-  **Record & stream › Screens & virtual camera** says what it's showing, with **Full screen**
+  **Record & stream › Other ▾ › Screens & virtual camera** says what it's showing, with **Full screen**
   and **Close** buttons (and **Show the program there** while it's off).
 - **Live captions:** speech recognised on the Mac (nothing leaves it),
   shown on the stream (and optionally burned into the recording), from the

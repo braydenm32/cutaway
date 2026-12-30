@@ -4,7 +4,7 @@
 
 ## Remote guests
 
-1. **Sources › Guests:** tick **let guests join by link** and press
+1. **Sources › Other ▾ › Guests:** tick **let guests join by link** and press
    **＋ Guest spot** for each guest. A spot is a video source and an audio
    input of the same name, so it can go in scenes, be recorded and be mixed
    like any camera and mic. Press **Apply** on the bar at the bottom.

@@ -1729,6 +1729,31 @@ mod tests {
         assert!(crate::net::update::manual_url("").ends_with("/docs/guide/README.md"));
     }
 
+    /// The manual and the front page say "Other ▾" on the way to a tab that's
+    /// under it, so nobody looks for it in the row. (Messages in the app
+    /// don't have to: most are links there.)
+    #[test]
+    fn the_manual_says_when_a_tab_is_under_other() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut pages: Vec<std::path::PathBuf> = std::fs::read_dir(root.join("docs/guide")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md")).collect();
+        pages.push(root.join("README.md"));
+        assert!(pages.len() > 10);
+        let mut bad = Vec::new();
+        for page in &pages {
+            // One long line: an address can run over the end of one.
+            let text = std::fs::read_to_string(page).unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+            for area in AREAS {
+                for tab in area.tabs.iter().filter(|t| t.more) {
+                    let short = format!("{} › {}", area.label, tab.label);
+                    if text.contains(&short) {
+                        bad.push(format!("{}: {short}", page.strip_prefix(root).unwrap().display()));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "these are under Other ▾:\n{}", bad.join("\n"));
+    }
+
     /// Every "Area › Tab" that text names is a real tab of that area.
     #[test]
     fn text_names_real_places() {

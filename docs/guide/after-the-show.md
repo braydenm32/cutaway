@@ -4,7 +4,7 @@
 
 ## Upload after the show
 
-**Record & stream › Upload** sends each recording to **YouTube** and/or **Google Drive**
+**Record & stream › Other ▾ › Upload** sends each recording to **YouTube** and/or **Google Drive**
 once it's saved. It signs in with your own Google account, set up once in
 the card at the top of that page (see
 [YouTube and Google sign-in](#youtube-and-google-sign-in) below). Then:
@@ -41,7 +41,7 @@ Cutaway only sees the Drive files it made.
 ### YouTube and Google sign-in
 
 Everything about your YouTube and Google account is in one card, at the top
-of **Record & stream › Upload**. Uploads, [scheduled
+of **Record & stream › Other ▾ › Upload**. Uploads, [scheduled
 streams](running-a-show.md#scheduling-a-stream) and
 [viewer comments](show-tools.md) each show a line saying whether it's
 ready, with a link to the card.
