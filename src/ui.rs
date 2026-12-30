@@ -2499,9 +2499,9 @@ impl App {
             stream,
             disk_left,
             precheck: self.precheck.as_ref().map(|pc| {
-                let worst = pc.items.iter().map(|i| i.level).max().unwrap_or(Level::Ok);
+                let worst = precheck::worst(&pc.items);
                 let word = |l: Level| match l {
-                    Level::Ok => "ok",
+                    Level::Note | Level::Ok => "ok",
                     Level::Warn => "warn",
                     Level::Fail => "fail",
                 };
@@ -2515,7 +2515,7 @@ impl App {
                     verdict: precheck_verdict(&pc.items, pc.waiting == 0, pc.then.is_some()).0,
                     level: word(worst).into(),
                     waiting: pc.waiting,
-                    items: pc.items.iter().filter(|i| i.level != Level::Ok).map(|i| show::CheckLine { level: word(i.level).into(), what: i.what.clone(), detail: i.detail.clone() }).collect(),
+                    items: pc.items.iter().filter(|i| i.level > Level::Ok).map(|i| show::CheckLine { level: word(i.level).into(), what: i.what.clone(), detail: i.detail.clone() }).collect(),
                 }
             }),
             recording: e.is_recording(),
@@ -6800,7 +6800,7 @@ impl App {
             }
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        let worst = pc.items.iter().map(|i| i.level).max().unwrap_or(Level::Ok);
+        let worst = precheck::worst(&pc.items);
         let done = pc.waiting == 0;
         let then = pc.then;
         // Nothing to worry about: carry on straight away.
@@ -6833,13 +6833,14 @@ impl App {
                 egui::Grid::new("checks").num_columns(3).spacing([10.0, 6.0]).show(ui, |ui| {
                     for it in &items {
                         let (sym, color) = match it.level {
+                            Level::Note => ("–", TEXT_DIM()),
                             Level::Ok => ("✔", GREEN()),
                             Level::Warn => ("⚠", AMBER()),
                             Level::Fail => ("✖", ERROR()),
                         };
                         ui.label(RichText::new(sym).color(color).strong());
                         ui.label(RichText::new(&it.what).strong());
-                        ui.add(egui::Label::new(RichText::new(&it.detail).color(if it.level == Level::Ok { TEXT_DIM() } else { color })).wrap());
+                        ui.add(egui::Label::new(RichText::new(&it.detail).color(if it.level <= Level::Ok { TEXT_DIM() } else { color })).wrap());
                         ui.end_row();
                     }
                     for (what, how) in still_checking(&items, waiting) {
@@ -9194,12 +9195,18 @@ mod small_tests {
         assert_eq!(super::precheck_verdict(&[it(Level::Ok), it(Level::Warn)], true, true).0, "1 warning: you can still start");
         assert_eq!(super::precheck_verdict(&[it(Level::Warn), it(Level::Warn), it(Level::Ok)], true, true).0, "2 warnings: you can still start");
         assert_eq!(super::precheck_verdict(&[it(Level::Warn), it(Level::Fail)], true, true).0, "Fix before going live");
+        // Something not checked yet doesn't hold a show up, nor pass for an OK.
+        assert_eq!(super::precheck_verdict(&[it(Level::Note)], true, true).0, "Ready to record");
+        assert_eq!(super::precheck_verdict(&[it(Level::Note), it(Level::Warn)], true, true).0, "1 warning: you can still start");
         // Run by hand there's no Start button, so it doesn't say you can.
         assert_eq!(super::precheck_verdict(&[it(Level::Ok), it(Level::Warn)], true, false).0, "1 warning: worth a look");
     }
 
     /// What people read says what happened in their words, not the code's
     /// (audit L18): no "engine" or "compositor" in a message, and an
+        // Something not checked yet doesn't hold a show up, nor pass for an OK.
+        assert_eq!(super::precheck_verdict(&[it(Level::Unchecked)], true, true).0, "Ready to record");
+        assert_eq!(super::precheck_verdict(&[it(Level::Unchecked), it(Level::Warn)], true, true).0, "1 warning: you can still start");
     /// encoder that fails is told as what it was making.
     #[test]
     fn messages_dont_use_names_from_inside_the_code() {
@@ -9297,13 +9304,13 @@ fn still_checking(items: &[CheckItem], waiting: usize) -> Vec<(&'static str, Str
 /// The one-line verdict under the pre-show check's heading, from its worst result so far.
 /// `starts`: it opened on the way to recording or going live, so it has a Start button.
 fn precheck_verdict(items: &[CheckItem], done: bool, starts: bool) -> (String, Color32) {
-    let worst = items.iter().map(|i| i.level).max().unwrap_or(Level::Ok);
+    let worst = precheck::worst(items);
     let warnings = items.iter().filter(|i| i.level == Level::Warn).count();
     match worst {
         Level::Fail => ("Fix before going live".into(), ERROR()),
         Level::Warn => (format!("{warnings} {}: {}", if warnings == 1 { "warning" } else { "warnings" }, if starts { "you can still start" } else { "worth a look" }), AMBER()),
-        Level::Ok if done => ("Ready to record".into(), GREEN()),
-        Level::Ok => ("Checking…".into(), TEXT_DIM()),
+        _ if done => ("Ready to record".into(), GREEN()),
+        _ => ("Checking…".into(), TEXT_DIM()),
     }
 }
 

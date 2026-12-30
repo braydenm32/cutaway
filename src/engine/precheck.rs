@@ -8,6 +8,8 @@ use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
+    /// Neither good nor bad: not looked at yet, or it may not matter.
+    Note,
     Ok,
     Warn,
     Fail,
@@ -18,6 +20,11 @@ pub struct CheckItem {
     pub level: Level,
     pub what: String,
     pub detail: String,
+}
+
+/// The worst of these, or OK.
+pub fn worst(items: &[CheckItem]) -> Level {
+    items.iter().map(|i| i.level).fold(Level::Ok, Level::max)
 }
 
 /// A camera or capture card (not a screen, test picture, network feed,
@@ -90,10 +97,7 @@ impl Engine {
         let cameras: Vec<&crate::config::SourceConfig> = cfg.sources.iter().filter(|s| is_camera(&s.device)).collect();
         if !cameras.is_empty() {
             let last = cameras.iter().filter_map(|s| s.camera.last_check.as_ref().map(|l| l.when.clone())).max();
-            out.push(match last {
-                Some(when) => item(Level::Ok, "Camera check", format!("last checked {when} (Sources › All sources › Check cameras)")),
-                None => item(Level::Ok, "Camera check", "not checked yet: Sources › All sources › Check cameras matches their colour and brightness"),
-            });
+            out.push(camera_check_item(last));
         }
         // Sound, at the level its meter shows.
         let levels = self.input_levels();
@@ -183,11 +187,19 @@ impl Engine {
     }
 }
 
+/// The line for when the cameras were last checked against each other.
+fn camera_check_item(last: Option<String>) -> CheckItem {
+    match last {
+        Some(when) => item(Level::Ok, "Camera check", format!("last checked {when} (Sources › All sources › Check cameras)")),
+        None => item(Level::Note, "Camera check", "not checked yet: Sources › All sources › Check cameras matches their colour and brightness"),
+    }
+}
+
 /// The line for a graphic that isn't working: only worth a warning if the
 /// show uses it.
 fn graphic_item(name: &str, problem: String, used: bool) -> CheckItem {
     let what = format!("Graphic: {name}");
-    if used { item(Level::Warn, what, problem) } else { item(Level::Ok, what, format!("not in use (only its own button would put it on): {problem}")) }
+    if used { item(Level::Warn, what, problem) } else { item(Level::Note, what, format!("nothing in this show puts it on by itself, but a Stream Deck key, a remote or its own button still would: {problem}")) }
 }
 
 /// What's wrong with a graphic, if anything: what it says itself, or that
@@ -482,8 +494,16 @@ mod tests {
         assert_eq!(graphic_problem(&Graphic::clock("C", ClockKind::Time, ""), None), None);
     }
 
-    /// Only a graphic the show uses is worth a warning; one just lying about
-    /// is said to be out of use, and doesn't stop Record.
+    /// What hasn't been checked isn't given a tick, and doesn't stop Record.
+    #[test]
+    fn a_camera_check_never_done_isnt_an_ok() {
+        assert_eq!(camera_check_item(None).level, Level::Note);
+        assert_eq!(camera_check_item(Some("today".into())).level, Level::Ok);
+        assert_eq!((worst(&[camera_check_item(None)]), worst(&[])), (Level::Ok, Level::Ok));
+    }
+
+    /// Only a graphic the show uses is worth a warning; one that only a button
+    /// or a remote could put on is said to be, and doesn't stop Record.
     #[test]
     fn a_broken_graphic_nobody_uses_isnt_a_warning() {
         use crate::config::{Config, CustomKey, Graphic, Macro, MidiMapping, Rotation, Segment};
@@ -504,7 +524,7 @@ mod tests {
         assert_eq!(used(&|c| c.rotations = vec![Rotation { graphics: vec!["sponsor".into()], ..Default::default() }]), [false, true]);
         assert_eq!(used(&|c| c.scenes = vec![crate::scene::Scene { cues: vec!["graphic:Sponsor:off".into()], ..Default::default() }]), [false, false], "only ever taken off");
         let line = |used: bool| graphic_item("Sponsor", "can't find its picture file".into(), used);
-        assert_eq!((line(true).level, line(false).level), (Level::Warn, Level::Ok));
-        assert!(line(false).detail.starts_with("not in use") && line(false).detail.ends_with("can't find its picture file"));
+        assert_eq!((line(true).level, line(false).level), (Level::Warn, Level::Note));
+        assert!(line(false).detail.starts_with("nothing in this show puts it on by itself, but a Stream Deck key, a remote or its own button still would") && line(false).detail.ends_with("can't find its picture file"));
     }
 }
