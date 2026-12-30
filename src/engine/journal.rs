@@ -178,9 +178,15 @@ impl Journal {
 
     /// The take ended normally and its side files are written: the journal
     /// isn't needed any more.
+    #[cfg(test)]
     pub fn remove(&self) {
+        self.remove_but(None);
+    }
+
+    /// The same, but for the one in `keep`, where a file is still to be mended.
+    pub fn remove_but(&self, keep: Option<&Path>) {
         self.close();
-        for c in self.copies.lock_ok().iter().filter(|c| !c.silent) {
+        for c in self.copies.lock_ok().iter().filter(|c| !c.silent && (keep.is_none() || c.path.parent() != keep)) {
             let _ = std::fs::remove_file(&c.path);
         }
     }

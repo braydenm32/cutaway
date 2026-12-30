@@ -147,7 +147,9 @@ fn stamp_of(name: &str) -> Option<chrono::NaiveDateTime> {
 /// the backup drive: where that whole copy is, when `dir` is the part that
 /// was left behind. (`folders`: where takes are looked for.)
 fn full_copy_of(dir: &Path, folders: &[PathBuf]) -> Option<PathBuf> {
-    let is_full = |d: &Path| d.join(FULL_COPY_NOTE).exists() || crate::engine::journal::read(d).and_then(|j| j.main_stopped).is_some_and(|m| m.main != d);
+    // (A finished backup without that note is only a copy, whatever its
+    // journal says: the main drive filled at the very end, and has it all.)
+    let is_full = |d: &Path| d.join(FULL_COPY_NOTE).exists() || (!d.join("Take.txt").exists() && crate::engine::journal::read(d).and_then(|j| j.main_stopped).is_some_and(|m| m.main != d));
     let name = dir.file_name()?;
     if is_full(dir) {
         return None;

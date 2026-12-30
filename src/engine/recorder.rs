@@ -401,6 +401,9 @@ pub fn spawn_mp4(
                     Ok(())
                 });
                 if let Err(e) = r {
+                    if let Some((w, ..)) = &writer {
+                        w.stopped_for_good();
+                    }
                     writing_failed(&status, &opts, &label, &e);
                     failed = Some(e);
                 }
@@ -414,7 +417,7 @@ pub fn spawn_mp4(
             // finished like the main file is mended as far as it goes, and
             // noted if it stopped. `whole`: how long it plays when it is.
             let end_backup = |mut w: Mp4Writer, whole: Option<f64>| -> Copy {
-                let ended = w.end_backup();
+                let (ended, alone) = (w.end_backup(), w.main_stopped());
                 if let Some(e) = w.take_backup_error() {
                     status.lock_ok().push(LogLevel::Warning, format!("{label}: {e}. The backup copy of this file is incomplete."));
                 }
@@ -427,7 +430,9 @@ pub fn spawn_mp4(
                     // (Still being written, by a drive that hangs: left alone.)
                     None => None,
                 };
-                if plays.is_none() {
+                // (One that carried on alone and waits to be mended isn't short:
+                // it goes further than the main file.)
+                if plays.is_none() && !(alone && opts.drives.unmended().contains(b)) {
                     opts.drives.backup_short(&path);
                 }
                 Copy { plays, short }
@@ -492,6 +497,7 @@ fn writing_failed(status: &Mutex<Status>, opts: &FileOpts, label: &str, e: &anyh
     let msg = format!("{label}: {e:#}");
     let mut st = status.lock_ok();
     st.push(LogLevel::Error, format!("Recording {msg}"));
+    opts.drives.file_stopped(label);
     if opts.drives.others_go_on() {
         st.alerts.push(format!("{label} has stopped recording ({e:#}). The other files carry on."));
     } else {
@@ -1099,12 +1105,15 @@ pub fn spawn_wav(
                     let b = held.pop_front().unwrap();
                     if result.is_ok() {
                         result = crate::util::guard("writing the file", || w.write(&b, t1.load(Ordering::Relaxed)));
-                        for (_, wr) in w.writers.iter_mut() {
+                        // (With the main file stopped too, that's said at the end.)
+                        for (_, wr) in w.writers.iter_mut().filter(|_| result.is_ok()) {
                             if let Some(e) = wr.take_backup_error() {
                                 status.lock_ok().push(LogLevel::Warning, format!("{label}: {e}. The main recording continues."));
                             }
                         }
                         if let Err(e) = &result {
+                            // (Every channel's file, not just the one that failed.)
+                            w.writers.iter().for_each(|(_, wr)| wr.stopped_for_good());
                             writing_failed(&status, &opts2, &label, e);
                         }
                     }
@@ -1637,6 +1646,27 @@ mod tests {
         tidy(&p);
     }
 
+    /// The backup carried on alone and then filled to the last byte, so it
+    /// can't be mended yet: it isn't called short, as it has the most.
+    #[test]
+    fn a_backup_that_carried_on_and_waits_to_be_mended_isnt_short() {
+        let full = |name: &str| bad_drive::no_room(&std::env::temp_dir().join(format!("cutaway-drives-{}-{name}", std::process::id())).join("backup").join("Program.mp4"), true);
+        let bad = |at| Some(Bad::Fails { at, part: true, times: 99 });
+        full("ahead");
+        let (p, b, _, opts, _) = write_through("ahead", 20, 100_000, bad(1_005_000), bad(1_505_000));
+        assert_eq!((opts.drives.unmended(), opts.drives.short_backups()), (vec![b.clone()], vec![]));
+        assert_eq!(lengths(&opts), (Some(10), None));
+        bad_drive::no_room(&b, false);
+        assert!(mend(&b, &[], &AtomicU64::new(0)).unwrap().is_some_and(|s| s > 13.0));
+        tidy(&p);
+        // One that stopped first is.
+        full("behind");
+        let (p, b, _, opts, _) = write_through("behind", 20, 100_000, None, bad(1_005_000));
+        assert_eq!((opts.drives.unmended(), opts.drives.short_backups()), (vec![b.clone()], vec![p.clone()]));
+        bad_drive::no_room(&b, false);
+        tidy(&p);
+    }
+
     /// One file with no copy left doesn't stop the others, which have a
     /// backup to carry on in; with nothing left for any, it all stops.
     #[test]
@@ -1652,6 +1682,87 @@ mod tests {
         drop(other);
         writing_failed(&status, &opts, "ISO 1", &anyhow!("full"));
         assert_eq!(status.lock_ok().rec_failed.as_deref(), Some("ISO 1: full"));
+        assert_eq!(opts.drives.stopped_files(), ["ISO 2", "ISO 1"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The drives of a dock that was unplugged: every file stops, its backup
+    /// first (just before, so nobody asked yet) or its main one, and with the
+    /// last of them the recording.
+    /// Never "the others carry on" for good.
+    #[test]
+    fn a_recording_stops_once_every_file_has() {
+        use crate::media::mp4::tests::fake_video_config;
+        let dir = std::env::temp_dir().join(format!("cutaway-dock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (take, backup) = (dir.join("take"), dir.join("backup"));
+        for d in [&take, &backup] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let opts = FileOpts { take_folder: take.clone(), backup_folder: Some(backup.clone()), tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0, drives: Default::default() };
+        let status = Arc::new(Mutex::new(Status::default()));
+        let config = Arc::new(fake_video_config());
+        let mut writers = Vec::new();
+        for (k, (main, copy)) in [(1_105_000, 1_005_000), (1_305_000, 1_505_000), (2_105_000, 2_005_000)].into_iter().enumerate() {
+            let name = format!("ISO {k}.mp4");
+            bad_drive::set(&take.join(&name), Bad::Fails { at: main, part: true, times: 99 });
+            bad_drive::set(&backup.join(&name), Bad::Fails { at: copy, part: true, times: 99 });
+            let (tx, rx) = crossbeam_channel::bounded(200);
+            let h = spawn_mp4(take.join(&name), Brand::Mp4, 25, None, Vec::new(), rx, status.clone(), format!("ISO {k}"), opts.clone());
+            // (Kept open, as while recording: the writers stay until Stop.)
+            writers.push((tx, h));
+        }
+        let t0 = std::time::Instant::now();
+        // (The pictures keep coming: a drive says it failed only afterwards.)
+        for i in 0.. {
+            if opts.drives.stopped_files().len() == writers.len() {
+                break;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(60), "{:?}", opts.drives.stopped_files());
+            let dts = i * NS_PER_SEC;
+            for (tx, _) in &writers {
+                tx.send(MuxMsg::Video(VideoPacket { pts: dts, dts, keyframe: true, data: Arc::new(vec![9; 100_000]), config: config.clone() })).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        while status.lock_ok().rec_failed.is_none() {
+            assert!(t0.elapsed() < Duration::from_secs(60), "still recording, with nothing being saved: {:?}", status.lock_ok().alerts);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for (tx, h) in writers {
+            drop(tx);
+            assert!(h.join().unwrap().unwrap().problem.is_some());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One channel's file can't be written: none of that input's are any
+    /// more, so they don't count as others that carry on.
+    #[test]
+    fn an_input_split_into_files_stops_as_one() {
+        let dir = std::env::temp_dir().join(format!("cutaway-split-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (take, backup) = (dir.join("take"), dir.join("backup"));
+        for d in [&take, &backup] {
+            std::fs::create_dir_all(d).unwrap();
+            bad_drive::set(&d.join("Desk_ch2.wav"), Bad::Fails { at: 200_000, part: true, times: 99 });
+        }
+        let opts = FileOpts { take_folder: take.clone(), backup_folder: Some(backup), tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0, drives: Default::default() };
+        let status = Arc::new(Mutex::new(Status::default()));
+        let (tx, rx) = crossbeam_channel::bounded(400);
+        let t0 = crate::media::clock::now() - 20 * NS_PER_SEC;
+        let h = spawn_wav(rx, take.join("Desk"), 24, true, t0, Arc::new(AtomicI64::new(i64::MAX)), status.clone(), opts.clone());
+        for k in 0..100i64 {
+            tx.send(AudioBlock { pts: t0 + k * NS_PER_SEC / 10, rate: 48_000, channels: 2, samples: vec![0.25; 9600] }).unwrap();
+        }
+        let begun = std::time::Instant::now();
+        while opts.drives.stopped_files().is_empty() {
+            assert!(begun.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(tx);
+        assert!(h.join().unwrap().is_err());
+        assert!(status.lock_ok().rec_failed.is_some(), "{:?}", status.lock_ok().alerts);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

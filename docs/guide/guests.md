@@ -137,4 +137,6 @@
   recording's `Guests` folder (`Guest_1_backup.webm` or `.mp4`, with a note of
   when it starts). If their connection is slow, it finishes after you stop;
   their page asks them to keep it open until it's done, and the guests panel
-  shows how much has arrived. Their page tells them it's happening.
+  shows how much has arrived. Their page tells them it's happening. If the main
+  recording drive stops, their recording ends there and carries on in a new
+  file on the backup drive.

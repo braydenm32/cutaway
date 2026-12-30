@@ -377,6 +377,9 @@ pub struct App {
     starting: Option<starting::Starting>,
     /// Settings changed again while it was starting: start once more.
     restart_again: bool,
+    /// Record waits for the last one to be saved, and for the cameras that
+    /// are being opened meanwhile (see `starting`).
+    rec_waits: bool,
     /// Turn the virtual camera on once the engine is up.
     vcam_wanted: bool,
     /// Takes started this session, and whether one was recording last
@@ -715,6 +718,7 @@ impl App {
             engine_error: None,
             starting: None,
             restart_again: false,
+            rec_waits: false,
             vcam_wanted: false,
             takes_made: 0,
             was_recording: false,
@@ -1665,18 +1669,36 @@ impl App {
     /// or Stop, calls it off. None when nothing is waiting; else whether it
     /// still is.
     fn change_waiting_record(&mut self, t: &Toggle) -> Option<bool> {
-        let e = self.engine.as_ref()?;
-        let mut st = e.status.lock_ok();
-        if !st.rec_next {
+        if !self.record_waits() {
             return None;
         }
-        st.rec_next = matches!(t, Toggle::On);
-        let waiting = st.rec_next;
-        drop(st);
+        let waiting = matches!(t, Toggle::On);
         if !waiting {
-            self.toast("The next recording won't start by itself now".into(), false);
+            self.call_off_record();
         }
         Some(waiting)
+    }
+
+    /// Whether a recording starts as soon as the last one is saved (and the
+    /// cameras are open).
+    fn record_waits(&self) -> bool {
+        self.rec_waits || self.engine.as_ref().is_some_and(|e| e.status.lock_ok().rec_next)
+    }
+
+    /// Calls that off, if it was to, and says so.
+    fn call_off_record(&mut self) {
+        if !self.record_waits() {
+            return;
+        }
+        self.rec_waits = false;
+        if let Some(e) = &self.engine {
+            e.status.lock_ok().rec_next = false;
+        }
+        // (Kept: "Switched to…" would take its place at once.)
+        let text = "The next recording won't start by itself now".to_string();
+        self.say_saved = false;
+        self.toasts.retain(|t| t.stays_for(&text));
+        self.toasts.push(Toast { text, until: Some(Instant::now() + Duration::from_secs(6)), error: false, kept: true, offer: None });
     }
 
     /// Work that quitting would cut short, after recording and streaming
@@ -7498,6 +7520,11 @@ impl App {
             self.textures.clear();
             self.peak_hold.clear();
         }
+        // Another show (switched to, imported, undone): a Record waiting for
+        // the last one to be saved was for this one.
+        if own_scenes && new.ui.profile != self.cfg.ui.profile {
+            self.call_off_record();
+        }
         let vcam_was = self.engine.as_ref().is_some_and(|e| e.virtual_camera_on()) || self.starting.as_ref().is_some_and(|s| s.vcam);
         let old_names = self.scene_names();
         // Preview turned off (Scenes › Switching): as the bank's Preview
@@ -7742,6 +7769,8 @@ impl eframe::App for App {
             ctx.request_repaint_after(d);
         }
         self.scheduled_go_live(ctx);
+        // (After everything that can go live: uploads wait from that moment.)
+        self.tick_uploads();
         // Minimised, this only runs when something asks: so it's asked
         // while any of that is still to come.
         if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) || self.busy().is_some() {
@@ -7793,9 +7822,9 @@ impl eframe::App for App {
         } else if self.say_saved {
             self.toast("Settings saved".into(), false);
         }
-        // Controllers' commands, the engine's status, the published state
-        // and queued commands are handled in `logic`, which runs just before this.
-        self.tick_uploads();
+        // Controllers' commands, the engine's status, the published state,
+        // uploads and queued commands are handled in `logic`, which runs just
+        // before this.
         self.tick_ndi(&ctx);
         // Edit layout just opened (E, the tab, a link): mid-show it edits
         // in preview, never the scene on air.

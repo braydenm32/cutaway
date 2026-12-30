@@ -725,6 +725,10 @@ impl App {
     /// A line about something under way: saving, a podcast being made,
     /// connecting, a destination down, a scheduled stream coming up.
     fn note(&self) -> Option<(String, Color32)> {
+        // (While the cameras open: the Record button calls it off.)
+        if self.engine.is_none() && self.record_waits() {
+            return Some((super::NEXT_RECORDS.into(), ACCENT()));
+        }
         let e = self.engine.as_ref()?;
         let (rec, stream, background) = {
             let st = e.status.lock_ok();

@@ -146,7 +146,7 @@ pub struct Uploads {
     file: Option<PathBuf>,
     running: Arc<AtomicBool>,
     /// Set while live: an upload waits, so the stream has the connection.
-    paused: Arc<AtomicBool>,
+    pub(super) paused: Arc<AtomicBool>,
     /// Takes saved by an engine that's been replaced (its settings changed).
     pub saved: Arc<Mutex<Vec<TakeReport>>>,
     /// A saved take waiting for its Upload button.

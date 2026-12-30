@@ -402,6 +402,9 @@ pub struct Health {
     /// The main recording drive stopped: this recording is only being saved
     /// to the backup drive.
     pub on_backup: bool,
+    /// Files of this recording that aren't being written any more, on
+    /// either drive, though the others are.
+    pub stopped: Vec<String>,
     /// Headphones, presenters' feeds and returns that aren't being heard,
     /// and why.
     pub outputs: Vec<(String, String)>,
@@ -507,6 +510,9 @@ impl Health {
         let mut out = Vec::new();
         if self.on_backup {
             out.push("Recording to the backup drive only: the main drive stopped".into());
+        }
+        for label in &self.stopped {
+            out.push(format!("{label} isn't being recorded any more: it couldn't be saved on either drive"));
         }
         for s in &self.sources {
             if !s.alive {
@@ -714,10 +720,15 @@ impl HealthMonitor {
         let mut take = self.take.lock_ok();
         let mut stop_reason = None;
         let mut leave_main = None;
+        let mut nothing_saved = false;
         let mut warnings = Vec::new();
         if let Some(t) = take.as_mut() {
             t.follow_the_drive();
             health.on_backup = t.on_backup;
+            health.stopped = t.drives.stopped_files();
+            // (The files that stop say so themselves, and the last one
+            // stops the recording: unless what's left has nothing to write.)
+            nothing_saved = t.drives.nothing_goes_on();
         }
         let (main_rate, measured) = match take.as_mut() {
             Some(t) => {
@@ -813,6 +824,9 @@ impl HealthMonitor {
             st.push(LogLevel::Warning, w.clone());
             st.alerts.push(w);
         }
+        if nothing_saved && matches!(st.rec, super::RecState::Recording { .. }) {
+            stop_reason.get_or_insert_with(|| "nothing more was reaching either drive".to_string());
+        }
         if let Some(r) = stop_reason {
             if st.rec_failed.is_none() {
                 st.push(LogLevel::Error, format!("Recording stopped: {r}. The files are kept intact."));
@@ -884,6 +898,58 @@ mod tests {
         let drives = Arc::new(Drives::default());
         drives.backup_short(Path::new("/main/Take/Cam.mp4"));
         assert!(!take(Some(backup), &drives).backup_can_carry_on(Some(&roomy)), "a file there is cut short");
+    }
+
+    /// A file that stopped for good, while the others carry on, keeps the
+    /// status light from saying all is well until the recording stops. When
+    /// none of the others has anything to write either, the recording stops.
+    #[test]
+    fn a_file_that_stopped_stays_a_problem() {
+        use super::super::RecState;
+        use crate::media::mirror::MirrorFile;
+        let dir = std::env::temp_dir().join(format!("cutaway-health-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = Config::default();
+        cfg.output.folder = dir.clone();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let drives = Arc::new(Drives::default());
+        let take = Arc::new(Mutex::new(Some(TakeMonitor::new(dir.clone(), None, Vec::new(), drives.clone()))));
+        let mut monitor = HealthMonitor {
+            cfg: Arc::new(Mutex::new(cfg)),
+            status: status.clone(),
+            take: take.clone(),
+            lineup: Default::default(),
+            compositor_skips: Default::default(),
+            last_frames: Vec::new(),
+            seen: 0,
+            silence: Default::default(),
+            backup_space: Default::default(),
+            outputs: Default::default(),
+            outputs_down: Default::default(),
+        };
+        let mut tick = || {
+            monitor.tick();
+            let mut st = status.lock_ok();
+            // (This machine's own drive may be filling up: not what's tested.)
+            let failed = st.rec_failed.take().filter(|f| f.contains("either drive"));
+            (st.health.problems(), failed)
+        };
+        status.lock_ok().rec = RecState::Recording { since: Instant::now(), folder: dir.clone() };
+        let other = MirrorFile::create_on(&dir.join("a"), Some(&dir.join("b")), Some(drives.clone())).unwrap();
+        assert_eq!(tick(), (vec![], None));
+        drives.file_stopped("Program");
+        let said = vec!["Program isn't being recorded any more: it couldn't be saved on either drive".to_string()];
+        assert_eq!(tick(), (said.clone(), None));
+        assert_eq!(tick(), (said.clone(), None), "still there");
+        drives.all_idle();
+        assert!(tick().1.is_some_and(|f| f.contains("nothing more was reaching either drive")));
+        // Not once Stop was pressed: the files close one after another.
+        status.lock_ok().rec = RecState::Finalizing { folder: dir.clone(), step: String::new(), done: 0.0 };
+        assert_eq!(tick().1, None);
+        *take.lock_ok() = None;
+        assert_eq!(tick(), (vec![], None));
+        drop(other);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Files still open for writing count at their size so far, in

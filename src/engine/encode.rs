@@ -259,12 +259,19 @@ pub mod bad_encoder {
         pub takes_with_it: usize,
         /// How many have started.
         pub started: u32,
+        /// The one running fails at its next picture.
+        pub now: bool,
     }
 
     static BAD: Mutex<Option<HashMap<u32, Bad>>> = Mutex::new(None);
 
     pub fn set(kbps: u32, bad: Bad) {
         BAD.lock_ok().get_or_insert_default().insert(kbps, bad);
+    }
+
+    /// (For one whose moment depends on something else.)
+    pub fn fail_now(kbps: u32) {
+        with(kbps, |b| b.now = true);
     }
 
     pub fn started(kbps: u32) -> u32 {
@@ -333,6 +340,7 @@ pub mod bad_encoder {
 
     impl VideoEncoder for Video {
         fn encode(&mut self, frame: &VideoFrame, pts: Ns, force_keyframe: bool) -> Result<()> {
+            anyhow::ensure!(with(self.2, |b| std::mem::take(&mut b.now)) != Some(true), "the driver was reset");
             count(&mut self.1)?;
             self.0.encode(frame, pts, force_keyframe)
         }
