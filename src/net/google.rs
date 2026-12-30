@@ -304,6 +304,23 @@ fn read_head(conn: &mut impl Read) -> String {
     String::from_utf8_lossy(&head).to_string()
 }
 
+/// The sign-in server couldn't be reached (a connection that dropped, not a
+/// refusal): worth another try.
+#[derive(Debug)]
+struct Unreachable(String);
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "couldn't reach Google ({})", self.0)
+    }
+}
+
+impl std::error::Error for Unreachable {}
+
+/// Refusals (401) in a row, each with a new access token, before an upload
+/// stops and says why: more tries wouldn't help.
+const REFUSALS: u32 = 3;
+
 /// Access with a refresh token: a fresh access token, refreshed as needed.
 pub struct Auth {
     pub client: Client,
@@ -332,7 +349,7 @@ impl Auth {
             .post(&self.client.ep.token)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .send(body.as_bytes())
-            .map_err(|e| anyhow!("couldn't reach Google ({e})"))?;
+            .map_err(|e| Unreachable(e.to_string()))?;
         let ok = resp.status().is_success();
         let v = read_json(&mut resp)?;
         if !ok {
@@ -422,11 +439,18 @@ pub fn resumable_from(
         }
     }
     // Start the session.
+    let mut refused = 0u32;
     for attempt in 0..4 {
         if session.is_some() {
             break;
         }
-        let token = auth.token()?;
+        let token = match auth.token() {
+            Err(e) if attempt < 3 && e.is::<Unreachable>() => {
+                std::thread::sleep(Duration::from_secs(1 << attempt));
+                continue;
+            }
+            t => t?,
+        };
         let mut resp = http
             .post(init_url)
             .header("Authorization", &format!("Bearer {token}"))
@@ -440,7 +464,10 @@ pub fn resumable_from(
                 session = r.headers().get("location").and_then(|l| l.to_str().ok()).map(str::to_string);
                 break;
             }
-            Ok(r) if r.status().as_u16() == 401 => auth.expired(),
+            Ok(r) if r.status().as_u16() == 401 && refused + 1 < REFUSALS => {
+                refused += 1;
+                auth.expired();
+            }
             Ok(r) if r.status().is_server_error() || r.status().as_u16() == 429 => {}
             Ok(r) => {
                 let code = r.status().as_u16();
@@ -459,6 +486,7 @@ pub fn resumable_from(
 
     let mut buf = vec![0u8; chunk.max(256 * 1024)];
     let mut failures = 0u32;
+    let mut refused = 0u32;
     loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = http.delete(&session).call();
@@ -474,14 +502,19 @@ pub fn resumable_from(
             want
         };
         let range = if n == 0 { format!("bytes */{total}") } else { format!("bytes {}-{}/{total}", sent, sent + n as u64 - 1) };
-        let token = auth.token()?;
-        let resp = http.put(&session).header("Authorization", &format!("Bearer {token}")).header("Content-Range", &range).send(&buf[..n]);
+        // (A connection that drops just as the sign-in needs renewing is a
+        // dropped piece like any other; a refused sign-in stops the upload.)
+        let token = match auth.token() {
+            Err(e) if e.is::<Unreachable>() => None,
+            t => Some(t?),
+        };
+        let resp = token.map(|token| http.put(&session).header("Authorization", &format!("Bearer {token}")).header("Content-Range", &range).send(&buf[..n]));
         // Where Google has got to (after a 308, or after asking).
         let received = |r: &ureq::http::Response<ureq::Body>| -> u64 {
             r.headers().get("range").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit('-').next()).and_then(|e| e.trim().parse::<u64>().ok()).map(|e| e + 1).unwrap_or(0)
         };
         match resp {
-            Ok(mut r) => match r.status().as_u16() {
+            Some(Ok(mut r)) => match r.status().as_u16() {
                 200 | 201 => {
                     progress(total, total);
                     return read_json(&mut r);
@@ -489,8 +522,13 @@ pub fn resumable_from(
                 308 => {
                     sent = received(&r);
                     failures = 0;
+                    refused = 0;
                 }
-                401 => auth.expired(),
+                401 if refused + 1 < REFUSALS => {
+                    refused += 1;
+                    failures += 1;
+                    auth.expired();
+                }
                 404 | 410 => bail!("the upload session expired; start the upload again"),
                 c if c >= 500 || c == 429 || c == 408 => {
                     failures += 1;
@@ -501,7 +539,7 @@ pub fn resumable_from(
                     bail!("Google stopped the upload ({c}): {}", reason(&v));
                 }
             },
-            Err(_) => {
+            Some(Err(_)) | None => {
                 failures += 1;
                 sent = ask(&http, &session, auth, total).unwrap_or(sent);
             }
@@ -647,6 +685,7 @@ pub mod tests {
         std::thread::spawn(move || {
             let mut puts = 0usize;
             let mut tokens = 0usize;
+            let mut blips = 0usize;
             for conn in listener.incoming() {
                 let Ok(mut c) = conn else { continue };
                 let mut data = Vec::new();
@@ -687,6 +726,17 @@ pub mod tests {
                         if b.contains("grant_type=authorization_code") {
                             assert!(b.contains("code_verifier=") && b.contains("code=thecode"), "{b}");
                             send(&mut c, "200 OK", "Content-Type: application/json\r\n", r#"{"access_token":"a1","refresh_token":"r1","expires_in":3600,"scope":"openid email"}"#);
+                        } else if b.contains("refresh_token=blip") {
+                            // Each token lasts a moment, and the second time
+                            // the connection drops with no answer.
+                            blips += 1;
+                            if blips != 2 {
+                                send(&mut c, "200 OK", "", &format!(r#"{{"access_token":"a{tokens}","expires_in":1}}"#));
+                            }
+                        } else if let Some(who) = b.split("refresh_token=no-").nth(1) {
+                            // Signed in, but refused: at the start, or part way.
+                            let who = who.split('&').next().unwrap_or("");
+                            send(&mut c, "200 OK", "", &format!(r#"{{"access_token":"a-{who}","expires_in":3600}}"#));
                         } else if b.contains("refresh_token=bad") {
                             send(&mut c, "400 Bad Request", "", r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#);
                         } else {
@@ -702,6 +752,8 @@ pub mod tests {
                         m2.lock_ok().insert(format!("folder{folders}"), v.to_string());
                         send(&mut c, "200 OK", "", &format!(r#"{{"id":"folder{folders}"}}"#));
                     }
+                    ("POST", "/upload") if auth.contains("channel") => send(&mut c, "401 Unauthorized", "", r#"{"error":{"message":"No YouTube channel"}}"#),
+                    ("PUT", _) if auth.contains("more") => send(&mut c, "401 Unauthorized", "", r#"{"error":{"message":"Access was taken away"}}"#),
                     ("POST", "/upload") => {
                         let id = format!("s{}", f2.lock_ok().len() + 1);
                         f2.lock_ok().insert(id.clone(), Vec::new());
@@ -855,6 +907,29 @@ pub mod tests {
         // Cancelled: stops.
         let cancel = AtomicBool::new(true);
         assert!(resumable(&mut auth, &c.ep.youtube_upload, &meta, &path, "video/mp4", 256 * 1024, &mut |_, _| {}, &cancel).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Refused again and again, an upload stops and gives Google's reason
+    /// (it once said only that it didn't start, or sent the same piece for
+    /// ever). A connection that drops as the sign-in is renewed is retried.
+    #[test]
+    fn uploads_say_why_google_refuses() {
+        let g = fake_google(0);
+        let c = client(g.port);
+        let path = std::env::temp_dir().join(format!("cutaway-upload-refused-{}.bin", std::process::id()));
+        let data = vec![7u8; 600_000];
+        std::fs::write(&path, &data).unwrap();
+        let meta = youtube_metadata("Show", "", "private");
+        let send = |who: &str| resumable(&mut Auth::new(c.clone(), who.into()), &c.ep.youtube_upload, &meta, &path, "video/mp4", 256 * 1024, &mut |_, _| {}, &AtomicBool::new(false));
+        let e = format!("{:#}", send("no-channel").unwrap_err());
+        assert!(e.contains("No YouTube channel"), "{e}");
+        let e = format!("{:#}", send("no-more").unwrap_err());
+        assert!(e.contains("Access was taken away"), "{e}");
+        let e = format!("{:#}", send("bad").unwrap_err());
+        assert!(e.contains("signed Cutaway out"), "{e}");
+        send("blip").unwrap();
+        assert!(g.files.lock_ok().values().any(|f| *f == data), "all of it arrived");
         let _ = std::fs::remove_file(&path);
     }
 }
