@@ -8248,6 +8248,8 @@ fn style(ctx: &egui::Context) {
     }
     style.spacing.item_spacing = vec2(8.0, 6.0);
     style.spacing.button_padding = vec2(10.0, 5.0);
+    // (Settings' own lists go by the window's height: settings/mod.rs, page_style.)
+    style.spacing.combo_height = 320.0;
     // Cutaway wears the look that's chosen whatever the computer's own
     // appearance (Match my computer picks between two of them): left to
     // egui, windows and pop-ups would turn white under light text.

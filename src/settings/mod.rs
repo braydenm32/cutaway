@@ -931,9 +931,11 @@ impl SettingsUi {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         let normal = ctx.global_style();
-        let larger = page_style(&ctx, &normal);
-        ctx.set_global_style(larger.clone());
-        ui.set_style(larger);
+        let mut larger = page_style(&ctx, &normal);
+        ui.set_style(larger.clone());
+        // (Lists that drop down take the window's style, not the page's.)
+        larger.spacing.scroll = always_shown_bar();
+        ctx.set_global_style(larger);
         let typing = ctx.memory(|m| m.focused().is_some());
         let esc = self.key_capture.is_none() && !typing && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut action = SettingsAction::None;
@@ -2657,6 +2659,8 @@ fn page_style(ctx: &egui::Context, normal: &egui::Style) -> egui::Style {
     // A slider's knob grows with its row: narrower for its height, it's as
     // wide as everywhere else.
     s.visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.55 };
+    // Long lists show as much as fits above or below any place in the window.
+    s.spacing.combo_height = (ctx.content_rect().height() * 0.5 - 40.0).clamp(200.0, 420.0);
     s
 }
 
@@ -2664,6 +2668,12 @@ fn page_style(ctx: &egui::Context, normal: &egui::Style) -> egui::Style {
 pub(crate) fn button_height(ctx: &egui::Context, s: &egui::Style) -> f32 {
     let font = egui::TextStyle::Button.resolve(s);
     (ctx.fonts_mut(|f| f.row_height(&font)) + s.spacing.button_padding.y * 2.0).ceil()
+}
+
+/// A scroll bar that's there whenever there's more to see, not only under
+/// the mouse.
+pub(super) fn always_shown_bar() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle { floating_width: 5.0, floating_allocated_width: 9.0, dormant_background_opacity: 0.4, dormant_handle_opacity: 0.6, ..egui::style::ScrollStyle::floating() }
 }
 
 /// The size of a box to type in, `width` wide and as tall as its row.
@@ -3688,6 +3698,16 @@ mod tests {
             }
         });
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// Long lists show as much as the window has room for, and say there's more.
+    #[test]
+    fn long_lists_are_as_tall_as_the_window_allows() {
+        let ctx = egui::Context::default();
+        for (h, most) in [(640.0, 280.0), (920.0, 420.0), (1080.0, 420.0)] {
+            words(&ctx, vec2(1280.0, h), |ui| assert_eq!(ui.spacing().combo_height, most, "{h}"));
+        }
+        assert!(always_shown_bar().dormant_handle_opacity > 0.5);
     }
 
     /// Clicking in the box and out again leaves the value alone, though the
