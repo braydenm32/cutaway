@@ -56,7 +56,7 @@
     own file, so the camera needs **Record to its own file** on (and files
     that aren't ProRes, which are too big to keep in memory).
 - **Macros:** **More › Show tools › Macros:** a name, a colour and a list of commands
-  (any from the [command list](control.md#osc), with `wait:` between). They're buttons on the
+  (any from the [command list](control.md#every-command), with `wait:` between). They're buttons on the
   Show screen, Stream Deck keys and remote buttons, and can be cues.
 - **Scrolling ticker:** **Graphics › Other ▾ › Tickers & web overlays → ＋ Scrolling ticker:** the text, a label
   and the speed. ✎ on its button changes the text live.

@@ -30,7 +30,9 @@ someone else's export, nobody can connect to it until you type it in again.
 Senders can use H.264 or HEVC video with AAC sound. Network sources show
 "Standing by" until a sender connects, and pick up again if it reconnects. The
 source's **Buffer** of 300 ms (the default) suits a wired local network;
-raise it for Wi-Fi or the internet.
+raise it for Wi-Fi or the internet. After a few slow seconds the picture may
+arrive a little later than usual; it eases back by itself over the next few
+minutes.
 
 ## Phone cameras
 

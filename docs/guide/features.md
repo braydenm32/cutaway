@@ -10,7 +10,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
 
 - **Any source, many at once.** Webcams, USB/Thunderbolt capture cards and
   cameras over HDMI capture (if QuickTime Player can see it, Cutaway can), the
-  screen, or test patterns. There is no fixed limit; 4K sources are supported.
+  screen, or test pictures. There is no fixed limit; 4K sources are supported.
 - **Screen capture: a screen, a window or an app.** In **Sources › All sources**,
   **＋ Add → Screen, window or app**, then pick it like sharing your screen
   in a video call: your displays drawn as they're arranged, or cards
@@ -47,7 +47,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   - Each network source has a fixed latency buffer so its picture and sound
     stay in step with your cameras.
 - **Remote guests by link.** Send a guest a link; they open it in their
-  browser (computer, tablet or phone), allow the camera and mic, and join —
+  browser (computer, tablet or phone), allow the camera and mic, and join:
   no app, no account. Each guest spot is a source and an audio input. They
   hear the show without their own voice (mix-minus). They can hear your
   talkback and watch the program too, once you turn each of those on.
@@ -90,9 +90,10 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   grain. It only gives advice and nothing leaves your computer. See
   [Checking your cameras match](sources.md#checking-your-cameras-match).
 - **Close-ups that follow people:** a close-up of part of one wide (ideally
-  4K) camera that follows the people in it — everyone, the closest person, or
-  whoever is on the left, in the middle or on the right — and glides to a
-  new shot like a camera operator. Once it has been on air it stays with its
+  4K) camera that follows the people in it (everyone, the closest person, or
+  whoever is on the left, in the middle or on the right) and glides to a
+  new shot like a camera operator. Once it has been on air while you record
+  or stream it stays with its
   person, even when two people cross, and leaves their name off if it isn't
   sure who's in it. It's a source like any other: switch
   it, record it, key it. Its tile says **FOLLOWING** and who (on a small
@@ -103,7 +104,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   warmth and tint,
   a **colour LUT** (`.cube`, e.g. a camera's log to Rec.709, with a strength),
   and a **green-screen key** with spill suppression.
-- **Phone cameras:** scan a QR code with a phone and it becomes a camera —
+- **Phone cameras:** scan a QR code with a phone and it becomes a camera:
   up to 1080p, straight over your Wi-Fi, screen kept on, reconnecting by
   itself (Safari on iPhone, Chrome on Android). See
   [Phone cameras](sources.md#phone-cameras).
@@ -267,7 +268,7 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   Alt+F4) while recording or live, or while a recording is still saving, the
   podcast copy is being made or an upload is running, asks first, even with
   the window minimised (it comes back up to ask). Quitting anyway finishes
-  and saves the recording and ends the broadcast; a podcast copy being made
+  and saves the recording before anything else, and ends the broadcast; a podcast copy being made
   stops and isn't saved (Mix.wav is kept). **Restart to update** waits
   for all of these too. Logging out or shutting down the Mac doesn't wait
   for an answer: Cutaway finishes and saves the recording and ends the
@@ -281,10 +282,12 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   carry on while the window is minimised.
 - **Desk changes are kept:** fader levels, inputs on or off, the
   transition, the right-hand column and your scene edits are saved a few
-  seconds after you make them, so a crash doesn't lose them.
+  seconds after you make them, so a crash doesn't lose them. If a saved show
+  can't be written (another program has its file open, say), Cutaway says which
+  one, and tries again when you quit.
 - **Instant clips:** press **✂ Clip** (or `K`, a Stream Deck key, the
   remote) to save the last 30 seconds (your choice) of the program as its
-  own file in the recording's `Clips` folder, while the recording carries on —
+  own file in the recording's `Clips` folder, while the recording carries on,
   for social media, a highlight or a blooper reel.
 - **Audio sessions:** every recording also comes with a **REAPER** session and a
   **DAWproject** (opens in **Fender Studio Pro**/Studio One, Bitwig and
@@ -445,7 +448,7 @@ Recordings start with the **Recording name** from Record & stream › Quality an
 - **Stinger transitions:** a short video (a logo sweep, a burst of colour)
   plays over the program and the scenes change underneath at its cut point,
   with its sound. Use a stinger with a track matte (most stinger packs
-  include one — it works with any H.264 file), one where black is
+  include one; it works with any H.264 file), one where black is
   see-through, or a solid one.
 - **Preview/program:** optionally pick the next scene in a preview monitor
   first, then **Take** (Space) or **Cut** (Enter), like a hardware switcher.
@@ -555,9 +558,9 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   overlays**. Changes save as you make
   them, with Undo, and the graphic you picked is still picked when you come
   back.
-- **Rundown:** the show's running order — each segment with a planned
-  length, a scene and cues (graphics, pads, Syrinscape moods, timers) — that
-  you step through with **Next** (`N`), the Stream Deck or the remote. It
+- **Rundown:** the show's running order: each segment with a planned
+  length, a scene and cues (graphics, pads, Syrinscape moods, timers). You
+  step through it with **Next** (`N`), the Stream Deck or the remote. It
   shows the time left in each segment, what's next, and how far over or
   under the show is running, and marks each segment in the recording as a
   chapter.
@@ -729,7 +732,7 @@ Recordings start with the **Recording name** from Record & stream › Quality an
 - **Virtual camera:** the program as a "Cutaway" camera in Zoom, Teams, Meet
   and others. Turn it on and off with **⋯** beside CUT / MIX › **Virtual
   camera**, a key of your own, a Stream Deck key, the phone remote or the
-  `vcam` command. On Windows 11, and on the Mac from 0.9.12 (see
+  `vcam` command. On Windows 11, and on a Mac (see
   [Virtual camera](install.md#virtual-camera)).
 
 ### Control
@@ -785,7 +788,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   replacing one asks first. Recordings are named after the show you're on (unless
   you've given them a Recording name of your own). Deleting the show you
   have open really deletes it: you carry on with the same settings, as
-  "No show".
+  "No show". Stream keys and passwords that only a deleted show used are
+  removed from the Keychain or Credential Manager too.
 - **This computer's own settings** stay as they are when you switch shows,
   import settings or start over: the interface size, the appearance, the
   update choices, the phone remote (on or off, its port and PIN), the MIDI
@@ -802,7 +806,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   ones where they were off. Turn them off (or pick others) in **Sound ›
   Other ▾ › Headphones & talkback**, and that holds for every show as well.
 - **Import settings** (More › Shows) opens a settings file as a new show,
-  named after the file. The show you have open isn't changed. It lists what
+  named after the file (with a number after it if you have a show called that).
+  The show you have open isn't changed, and ↶ Undo goes back to it. It lists what
   the file would do before you say yes: where it streams, the web pages it
   shows, where it records, and whether it turns on guests or OSC from
   other devices. Stream destinations come in switched off, and no keys or

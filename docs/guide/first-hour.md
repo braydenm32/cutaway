@@ -36,8 +36,8 @@ Download it from the
   signed and checked by Apple, so macOS only asks whether you're sure you want
   to open an app downloaded from the internet: click **Open**.
 - **Windows:** the Windows app isn't signed yet, so Windows warns you once.
-  Unzip the whole folder anywhere (running it from inside the
-  zip doesn't work) and run **Cutaway.exe**. When **Windows protected your
+  Unzip the whole folder somewhere of your own, such as Documents (running it
+  from inside the zip doesn't work) and run **Cutaway.exe**. When **Windows protected your
   PC** appears, click **More info**, then **Run anyway**.
   - **No "Run anyway" button:** Smart App Control is on (**Windows Security
     → App & browser control → Smart App Control**). It blocks every unsigned

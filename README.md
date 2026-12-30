@@ -38,7 +38,8 @@ it hasn't been used on a Windows PC with real cameras yet.
   signed and checked by Apple, so macOS only asks whether you're sure you want
   to open an app downloaded from the internet: click **Open**.
 - **Windows:** the Windows app isn't signed yet, so the first launch takes one
-  extra step. Unzip the whole folder anywhere and run **Cutaway.exe**. When
+  extra step. Unzip the whole folder somewhere of your own, such as
+  Documents, and run **Cutaway.exe**. When
   **Windows protected your PC** appears, click **More info**, then **Run
   anyway**.
 
@@ -84,7 +85,7 @@ Programmers can also [build Cutaway themselves](docs/guide/install.md#building-i
 ## New to Cutaway?
 
 Start with **[Your first hour](docs/guide/first-hour.md)**. It covers what
-your computer needs, getting past the first-launch warning, the permissions
+your computer needs, opening it the first time, the permissions
 to allow, where your files go, what Cutaway sends over the internet, and
 the ten things most likely to go wrong in a first show, with their fixes.
 Then the first-show guide inside the app walks you through cameras, people,
