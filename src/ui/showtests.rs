@@ -418,6 +418,27 @@ fn undo_never_writes_over_a_new_show_with_an_old_ones_name() {
     d.end();
 }
 
+/// The same for the name Cutaway gives a setup that isn't a show yet.
+#[test]
+fn undo_never_writes_over_a_new_my_setup_with_an_old_one() {
+    let _turn = guests::test_turn();
+    let mut next = 100_000;
+    let mut d = Desk::new("my-setups", &["Friday", "Quiz"], &mut next);
+    let friday = d.here();
+    d.delete("Friday");
+    d.switch("Quiz");
+    let file = profiles::files(&d.dir.join("profiles")).into_iter().find(|p| Config::load(p).unwrap().ui.profile == "My setup");
+    std::fs::remove_file(file.unwrap()).unwrap();
+    d.reset();
+    d.fade(1_000_000);
+    d.switch("Quiz");
+    assert_eq!(d.names(), ["My setup", "Quiz"]);
+    (0..3).for_each(|_| d.undo());
+    assert_eq!((d.here(), d.open_name()), (friday, ""));
+    assert_eq!(d.file("My setup"), [1_000_000].into());
+    d.end();
+}
+
 /// The open show is deleted, then ⌘Z: its settings would only be in Redo,
 /// which the next change empties. They're kept as "My setup", as switching
 /// keeps them.
