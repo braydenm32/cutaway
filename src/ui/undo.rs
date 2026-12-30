@@ -47,11 +47,18 @@ impl Snapshot {
     /// The settings to put back onto `now`: with `after` known, only what
     /// this step changed (a three-way merge); otherwise the whole lot.
     pub fn settings_onto(&self, now: &Config) -> Config {
-        let Some(after) = &self.after else { return self.cfg.clone() };
+        let Some(after) = &self.after else {
+            let mut out = self.cfg.clone();
+            out.ui.profile = now.ui.profile.clone();
+            return out;
+        };
         let same_scenes = |c: &Config| Config { scenes: now.scenes.clone(), ..c.clone() };
         let mut out = now.with_edits(&same_scenes(after), &same_scenes(&self.cfg));
         out.scenes = now.scenes.clone();
         crate::control::follow_since(&mut out, now, after);
+        // (Which show is open is never one of these steps: only `Kind::Show`
+        // changes that, or its new content would be saved in another's file.)
+        out.ui.profile = now.ui.profile.clone();
         out
     }
 
@@ -72,6 +79,20 @@ impl Snapshot {
     }
 }
 
+/// Whether two setups are the same but for the show's name and what's this
+/// computer's: then one of them needn't be saved as a show to keep it.
+pub fn same_setup(a: &Config, b: &Config) -> bool {
+    let plain = |c: &Config| {
+        let mut c = Config { scenes: c.effective_scenes(), ..c.clone() };
+        c.ui.profile.clear();
+        c.ui.keep_this_computers(&Default::default());
+        c.sync_clock_format();
+        crate::computer::leave_out(&mut c);
+        toml::to_string(&c).ok()
+    };
+    plain(a).is_some_and(|t| plain(b) == Some(t))
+}
+
 #[derive(Default)]
 pub struct History {
     undo: Vec<Snapshot>,
@@ -89,7 +110,8 @@ impl History {
     /// could be redone.
     pub fn record(&mut self, before: Snapshot) {
         if let Some(top) = self.undo.last_mut() {
-            if top.label == before.label && before.at.duration_since(top.at) < COALESCE {
+            // (Another show isn't a gesture: each is a step.)
+            if top.label == before.label && before.kind != Kind::Show && before.at.duration_since(top.at) < COALESCE {
                 // Same gesture going on: keep the state from its start, but
                 // count from now.
                 top.at = before.at;
@@ -148,6 +170,39 @@ impl History {
     pub fn put_back_redo(&mut self, s: Snapshot) {
         self.undo.pop();
         self.redo.push(s);
+    }
+
+    /// A saved show has another name now, or ("") it was deleted: the steps
+    /// that go back to it follow. One that's gone comes back as settings that
+    /// aren't a show, and no step ever goes by a name for a show that has it
+    /// since. (So a show made as `name` first takes the name from the steps
+    /// of any before it: `show_renamed(name, "")`.)
+    pub fn show_renamed(&mut self, from: &str, to: &str) {
+        let is = |c: &Config, name: &str| c.ui.profile.trim().eq_ignore_ascii_case(name.trim());
+        let same = from.trim().eq_ignore_ascii_case(to.trim());
+        for s in self.undo.iter_mut().chain(&mut self.redo) {
+            for c in std::iter::once(&mut s.cfg).chain(&mut s.after) {
+                if c.ui.profile.trim().is_empty() {
+                    continue;
+                }
+                if is(c, from) {
+                    c.ui.profile = to.trim().to_string();
+                } else if !same && is(c, to) {
+                    c.ui.profile.clear();
+                }
+            }
+        }
+    }
+
+    /// Every step there is, to look through.
+    #[cfg(test)]
+    pub fn steps(&self) -> impl Iterator<Item = &Snapshot> {
+        self.undo.iter().chain(&self.redo)
+    }
+
+    /// The step Undo or (`redo`) Redo takes next.
+    pub fn next(&self, redo: bool) -> Option<&Snapshot> {
+        if redo { self.redo.last() } else { self.undo.last() }
     }
 
     pub fn can_undo(&self) -> Option<&str> {
@@ -430,6 +485,85 @@ mod tests {
         assert_eq!(redone.scenes, there);
         assert!(Config { scenes: Vec::new(), ..redone.clone() } == now, "as it was left");
         assert_eq!(h.undo(Snapshot::new(Kind::Scenes, "", &redone, &there, "Round 1")).unwrap().show_onto(&redone).scenes, [scene("Wide")]);
+    }
+
+    /// A show deleted, and another given its name: the step goes back to the
+    /// first one's settings, but not by the name that's another's now.
+    #[test]
+    fn a_step_never_goes_by_a_deleted_shows_name() {
+        let called = |name: &str, fps: u32| {
+            let mut c = Config::default();
+            (c.ui.profile, c.program.fps) = (name.into(), fps);
+            c
+        };
+        let (friday, mut quiz) = (called("Friday", 24), called("Quiz", 50));
+        let mut h = History::default();
+        h.record(Snapshot::new(Kind::Show, "Switch to \"Quiz\"", &friday, &[], ""));
+        h.show_renamed("Friday", "");
+        h.show_renamed("Quiz", "Friday");
+        quiz.ui.profile = "Friday".into();
+        let back = h.undo(Snapshot::new(Kind::Scenes, "", &quiz, &[], "")).unwrap().show_onto(&quiz);
+        assert_eq!((back.ui.profile.as_str(), back.program.fps), ("", 24));
+        // The other is deleted too, or made again under that name: the same.
+        h.show_renamed("friday ", "");
+        let again = h.redo(Snapshot::new(Kind::Scenes, "", &back, &[], "")).unwrap().show_onto(&back);
+        assert_eq!((again.ui.profile.as_str(), again.program.fps), ("", 50));
+    }
+
+    /// Every step follows a show's new name, whatever the capitals, and
+    /// takes no other's.
+    #[test]
+    fn steps_follow_a_show_that_was_renamed() {
+        let mut c = Config::default();
+        let mut h = History::default();
+        for name in ["Friday", "Quiz", "", "friday"] {
+            c.ui.profile = name.into();
+            let mut s = Snapshot::new(Kind::Show, format!("from {name}"), &c, &[], "");
+            s.after = Some(c.clone());
+            h.record(s);
+        }
+        h.undo(Snapshot::new(Kind::Scenes, "", &c, &[], ""));
+        h.show_renamed("FRIDAY", "Friday old");
+        let names = |h: &History| h.steps().map(|s| (s.cfg.ui.profile.clone(), s.after.as_ref().unwrap().ui.profile.clone())).collect::<Vec<_>>();
+        let twice = |l: [&str; 4]| l.map(|n| (n.to_string(), n.to_string())).to_vec();
+        assert_eq!(names(&h), twice(["Friday old", "Quiz", "", "Friday old"]));
+        // Only the capitals, then the name of one that's gone.
+        h.show_renamed("Friday old", "FRIDAY OLD");
+        assert_eq!(names(&h), twice(["FRIDAY OLD", "Quiz", "", "FRIDAY OLD"]));
+        h.show_renamed("Friday old", "quiz");
+        assert_eq!(names(&h), twice(["quiz", "", "", "quiz"]));
+    }
+
+    /// Two imports in a hurry are two steps: the first one's isn't skipped.
+    #[test]
+    fn opening_another_show_is_always_a_step_of_its_own() {
+        let mut h = History::default();
+        for fps in [24, 25] {
+            let mut c = Config::default();
+            c.program.fps = fps;
+            h.record(Snapshot::new(Kind::Show, "Import settings", &c, &[], ""));
+        }
+        assert_eq!(h.steps().map(|s| s.cfg.program.fps).collect::<Vec<_>>(), [24, 25]);
+    }
+
+    /// A change on a page, undone, never says which show is open.
+    #[test]
+    fn undoing_a_setting_leaves_the_open_show_open() {
+        let mut before = Config::default();
+        before.ui.profile = "Friday".into();
+        let mut after = before.clone();
+        after.program.fps = 50;
+        for settled in [true, false] {
+            let mut h = History::default();
+            h.record(Snapshot::new(Kind::Settings, "Frame rate", &before, &[], ""));
+            if settled {
+                h.settle(&after);
+            }
+            let mut now = after.clone();
+            now.ui.profile = "Saturday".into();
+            let back = h.undo(Snapshot::new(Kind::Scenes, "", &now, &[], "")).unwrap().settings_onto(&now);
+            assert_eq!((back.ui.profile.as_str(), back.program.fps), ("Saturday", before.program.fps));
+        }
     }
 
     #[test]

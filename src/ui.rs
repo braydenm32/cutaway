@@ -30,6 +30,8 @@ mod people;
 mod production;
 mod leaving;
 mod starting;
+#[cfg(test)]
+mod showtests;
 mod undo;
 mod takes;
 mod uploads;
@@ -1476,7 +1478,74 @@ impl App {
         self.history.record(s);
     }
 
+    /// Undo or Redo is about to put another show in this one's place (if
+    /// that's what its next step does): the same care as switching shows, and
+    /// this one kept. Then the name this setup was saved under, when it
+    /// wasn't a show yet: a step only keeps it till the next change.
+    fn leave_by_step(&mut self, redo: bool, ctx: &egui::Context) -> Result<Option<String>, String> {
+        let another = |a: &App| a.history.next(redo).filter(|s| s.kind == undo::Kind::Show).cloned();
+        if another(self).is_none() {
+            return Ok(None);
+        }
+        // What's still in a box on a page, or left for the next frame, is a
+        // change to this show: the latest step, so the one that's undone.
+        for a in std::mem::take(&mut self.deferred_settings) {
+            self.settings_action(a, ctx);
+        }
+        if let Some(a) = self.settings.as_mut().and_then(|w| w.take_live()) {
+            self.settings_action(a, ctx);
+        }
+        self.commit_scene_name();
+        let Some(to) = another(self) else { return Ok(None) };
+        if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
+            return Err("stop recording and streaming before switching shows".into());
+        }
+        // (YouTube's answer about this show's event would go in the other.)
+        if self.google_jobs.borrow().scheduling() {
+            return Err("Cutaway is still talking to YouTube about this show's scheduled stream. Try again in a moment".into());
+        }
+        if let Some(w) = self.settings.as_ref().and_then(|w| w.waiting_for_apply()) {
+            return Err(format!("some changes are still waiting for Apply ({w}). Press Apply or Undo these on the bar at the bottom first"));
+        }
+        self.end_temp_preview();
+        // The one it leaves keeps its latest changes in its own file. What
+        // isn't a show becomes one, unless there's nothing in it to lose.
+        let here = self.live_settings();
+        let mut fresh = Config::new_show();
+        fresh.output.folder = here.output.folder.clone();
+        let unnamed = here.ui.profile.trim().is_empty();
+        let name_it = unnamed && !undo::same_setup(&here, &fresh) && !undo::same_setup(&here, &to.show_onto(&here));
+        if self.keep_open_show(name_it, None).is_none() {
+            return Err("this show has to be saved first".into());
+        }
+        Ok(Some(self.cfg.ui.profile.clone()).filter(|n| unnamed && !n.is_empty()))
+    }
+
+    /// What's said once a step is undone or redone: also what became of a
+    /// setup that wasn't a show (`saved_as`), and that one that was deleted
+    /// is back without being a show.
+    fn step_said(&self, done: String, kind: undo::Kind, saved_as: Option<String>) -> String {
+        let mut said = done;
+        if kind == undo::Kind::Show {
+            if let Some(n) = saved_as {
+                said.push_str(&format!(". The setup you had is saved as the show \"{n}\""));
+            }
+            if self.cfg.ui.profile.trim().is_empty() {
+                said.push_str(". These settings are \"No show\"");
+            }
+        }
+        said
+    }
+
     fn undo(&mut self, ctx: &egui::Context) {
+        let saved_as = match self.leave_by_step(false, ctx) {
+            Ok(n) => n,
+            Err(e) => {
+                let what = self.history.can_undo().unwrap_or_default().to_lowercase();
+                self.toast(format!("Can't undo {what} now: {e}"), true);
+                return;
+            }
+        };
         let mut now = self.snapshot(undo::Kind::Scenes, "");
         // (To redo a show with its own Preview, not Edit layout's.)
         now.cfg = self.cfg_for_disk();
@@ -1485,7 +1554,7 @@ impl App {
             return;
         };
         match self.restore(&back, ctx) {
-            Ok(()) => self.toast(format!("Undone: {}", back.label), false),
+            Ok(()) => self.toast(self.step_said(format!("Undone: {}", back.label), back.kind, saved_as), false),
             Err(e) => {
                 self.toast(format!("Can't undo {} now: {e}", back.label.to_lowercase()), true);
                 self.history.put_back_undo(back);
@@ -1494,6 +1563,14 @@ impl App {
     }
 
     fn redo(&mut self, ctx: &egui::Context) {
+        let saved_as = match self.leave_by_step(true, ctx) {
+            Ok(n) => n,
+            Err(e) => {
+                let what = self.history.can_redo().unwrap_or_default().to_lowercase();
+                self.toast(format!("Can't redo {what} now: {e}"), true);
+                return;
+            }
+        };
         let mut now = self.snapshot(undo::Kind::Scenes, "");
         now.cfg = self.cfg_for_disk();
         let Some(fwd) = self.history.redo(now) else {
@@ -1501,7 +1578,7 @@ impl App {
             return;
         };
         match self.restore(&fwd, ctx) {
-            Ok(()) => self.toast(format!("Redone: {}", fwd.label), false),
+            Ok(()) => self.toast(self.step_said(format!("Redone: {}", fwd.label), fwd.kind, saved_as), false),
             Err(e) => {
                 self.toast(format!("Can't redo {} now: {e}", fwd.label.to_lowercase()), true);
                 self.history.put_back_redo(fwd);
@@ -1509,7 +1586,8 @@ impl App {
         }
     }
 
-    /// Put back settings and scenes as they were. The scene on air keeps
+    /// Put back settings and scenes as they were (another show's: only once
+    /// `leave_by_step` has kept this one). The scene on air keeps
     /// going; only its layout changes (or, if it was renamed, the old one
     /// takes its place).
     fn restore(&mut self, s: &undo::Snapshot, ctx: &egui::Context) -> Result<(), String> {
@@ -1517,18 +1595,6 @@ impl App {
         let mut before = self.scene_names();
         match s.kind {
             undo::Kind::Show => {
-                if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
-                    return Err("stop recording and streaming before switching shows".into());
-                }
-                // (YouTube's answer about this show's event would go in the other.)
-                if self.google_jobs.borrow().scheduling() {
-                    return Err("Cutaway is still talking to YouTube about this show's scheduled stream. Try again in a moment".into());
-                }
-                self.end_temp_preview();
-                // The one it leaves keeps its latest changes in its own file.
-                if self.keep_open_show(false, None).is_none() {
-                    return Err("this show has to be saved first".into());
-                }
                 let target = s.show_onto(&self.cfg);
                 // The scenes change with everything else, so what's saved
                 // under a show's name never has the other's.
@@ -1553,12 +1619,9 @@ impl App {
                 for &(i, left, right) in &sides {
                     (now.audio[i].program_left, now.audio[i].program_right) = (left, right);
                 }
-                // While recording or live, the same care as Settings and the
-                // show list: no sources taken out or restarted, no other show.
+                // While recording or live, the same care as Settings: no
+                // sources taken out or restarted.
                 if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
-                    if target.ui.profile != self.cfg.ui.profile {
-                        return Err("stop recording and streaming before switching shows".into());
-                    }
                     if target.lineup_changed(&now) {
                         return Err("it changes the sources or inputs: stop recording and streaming first, then Undo again".into());
                     }
@@ -3784,8 +3847,16 @@ impl App {
         self.cfg.scenes = self.scenes.clone();
         // (An autosave still being written goes to the same file.)
         self.saver.wait();
+        let unnamed = self.cfg.ui.profile.trim().is_empty();
         match profiles::make_way(&dir, &mut self.cfg, name_it, show) {
-            Ok(name) => Some(name),
+            Ok(name) => {
+                if unnamed && !self.cfg.ui.profile.is_empty() {
+                    // (If it stays open after all, the settings file says its name.)
+                    self.cfg_dirty = true;
+                    self.history.show_renamed(&self.cfg.ui.profile, "");
+                }
+                Some(name)
+            }
             Err(e) => {
                 self.toast(format!("Couldn't save this setup before switching: {e:#}"), true);
                 None
@@ -3807,32 +3878,55 @@ impl App {
         let open = self.cfg.ui.profile.trim().to_string();
         let result = match &what {
             ShowsEdit::Rename(from, to) => profiles::rename(&dir, from, to).map(|()| {
-                if from.trim() == open {
+                if from.trim().eq_ignore_ascii_case(&open) {
                     self.cfg.ui.profile = to.clone();
                 }
+                self.history.show_renamed(from, to);
                 format!("Renamed to \"{to}\"")
             }),
             ShowsEdit::Delete(name) => profiles::delete_show(&path, name, &mut self.cfg).map(|was_open| {
+                self.history.show_renamed(name, "");
                 if !was_open {
                     return format!("Deleted \"{name}\"");
                 }
                 format!("Deleted \"{name}\". You carry on with the same settings as \"No show\"")
             }),
+            // Another show from here on: this one keeps its latest changes in
+            // its own file, and Undo goes back to it as to any other show.
+            ShowsEdit::Save(name) if !name.trim().eq_ignore_ascii_case(&open) => {
+                if self.google_jobs.borrow().scheduling() {
+                    Err(anyhow::anyhow!("Cutaway is still talking to YouTube about this show's scheduled stream. Try again in a moment"))
+                } else if self.keep_open_show(false, None).is_none() {
+                    Err(anyhow::anyhow!("The show you have open has to be saved first"))
+                } else {
+                    let mut before = self.snapshot(undo::Kind::Show, format!("Save as \"{name}\""));
+                    before.cfg = self.cfg_for_disk();
+                    before.cfg.scenes = self.scenes.clone();
+                    profiles::save(&dir, name, &before.cfg).map(|()| {
+                        // (One of that name was replaced: gone, as if deleted.)
+                        self.history.show_renamed(name, "");
+                        self.history.record(before);
+                        self.cfg.ui.profile = name.clone();
+                        format!("Saved \"{name}\"")
+                    })
+                }
+            }
+            // (Its own name, perhaps in other capitals.)
             ShowsEdit::Save(name) => {
                 let mut cfg = self.cfg_for_disk();
                 cfg.scenes = self.scenes.clone();
                 profiles::save(&dir, name, &cfg).map(|()| {
-                    if *name != open {
-                        self.remember(undo::Kind::Settings, format!("Save as \"{name}\""));
-                        self.cfg.ui.profile = name.clone();
-                    }
+                    self.history.show_renamed(&open, name);
+                    self.cfg.ui.profile = name.clone();
                     format!("Saved \"{name}\"")
                 })
             }
         };
         if self.cfg.ui.profile.trim() != open {
-            // (The settings file says which show is open.)
+            // The settings file says which show is open. (Now: after a crash
+            // it would open the one that was deleted, or had another name.)
             self.write_settings(true);
+            self.saver.wait();
         }
         let now = self.live_settings();
         if let Some(win) = self.settings.as_mut() {
@@ -7517,6 +7611,8 @@ impl App {
         // (The import's name is picked after: this setup may just have had it.)
         let Some(name) = self.keep_open_show(show.is_some(), show.as_deref()) else { return };
         let label = if show.is_some() { "Import settings" } else { "Reset to defaults" };
+        // (A name that's free may still be in the steps of one long gone.)
+        self.history.show_renamed(&name, "");
         let before = self.snapshot(undo::Kind::Show, label);
         // Its own scenes (settings without any make them from its sources).
         if cfg.scenes.is_empty() {
