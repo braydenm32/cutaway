@@ -3700,6 +3700,21 @@ mod tests {
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
+    /// A long teleprompter script scrolls in its box: the settings under it
+    /// stay in the window, the smallest one too.
+    #[test]
+    fn a_long_script_leaves_its_settings_in_view() {
+        for h in [640.0, 800.0, 920.0] {
+            let ctx = egui::Context::default();
+            let mut win = SettingsUi::new(Config::default()).open_at(Section::Prompter);
+            win.draft.prompter.script = "A line for the presenters to read out.\n".repeat(400);
+            let found = words(&ctx, vec2(908.0, h), |ui| win.prompter(ui));
+            let colours = found.iter().find(|(t, _)| t == "Colours").expect("the last setting").1;
+            // (Above it: the top bar and the tabs. Under it: the bar with Undo.)
+            assert!(colours.bottom() < h - 160.0, "{h}: {colours:?}");
+        }
+    }
+
     /// Long lists show as much as the window has room for, and say there's more.
     #[test]
     fn long_lists_are_as_tall_as_the_window_allows() {

@@ -427,7 +427,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Macros, "Steps") => "Commands run in order; a wait pauses before the next. A macro can run another macro.",
 
         // ---- Teleprompter
-        (Prompter, "Script") => "What the presenters read. A blank line starts a new paragraph (◀ and ▶▶ jump between them). Paste it, type it or load a text file.",
+        (Prompter, "Script") => "What the presenters read. A blank line starts a new paragraph (◀ and ▶▶ jump between them). Paste it, type it or load a text file; a long one scrolls in its box.",
         (Prompter, "Rundown") => "Starts each part of the script with the rundown segment's name and notes, and jumps there as the rundown moves on.",
         (Prompter, "Speed") => "How fast it scrolls, in words a minute. 140–160 suits most presenters; it can be changed live.",
         (Prompter, "Text size") => "The text's height, as a share of the screen it's on.",

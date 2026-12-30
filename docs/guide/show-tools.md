@@ -75,7 +75,8 @@
   The Comments panel
   appears on **Show** once you've set a Twitch channel or a YouTube stream
   here. The page itself is always there, so you can set it up before going live.
-- **Teleprompter:** **More › Show tools › Teleprompter:** type or paste the script, or
+- **Teleprompter:** **More › Show tools › Teleprompter:** type or paste the script
+  (a long one scrolls in its box, so the settings under it stay in view), or
   use the rundown's segment notes (it then jumps to each segment as the
   rundown moves on). Show it on the second screen (**Record & stream › Other ▾ › Screens &
   virtual camera › The teleprompter**), or open `http://<address>:8790/prompter` on
