@@ -60,7 +60,7 @@ impl SettingsUi {
                     });
                     if l.mode == VerticalMode::One {
                         let current = if l.source.is_empty() { "choose…".to_string() } else { l.source.clone() };
-                        dropdown(ui, ("vsrc", &scene.name), &current, 130.0, 180.0, |ui| {
+                        dropdown(ui, ("vsrc", &scene.name), &current, 130.0, 240.0, |ui| {
                             for n in &names {
                                 ui.selectable_value(&mut l.source, n.clone(), n);
                             }
