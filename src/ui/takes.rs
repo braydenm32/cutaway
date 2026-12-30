@@ -758,6 +758,7 @@ mod tests {
         assert_eq!(markers_text(1), "◆ 1 marker");
         assert_eq!(markers_text(3), "◆ 3 markers");
         assert_eq!(listed_file("  Program.mp4  (1.2 GB)"), Some("Program.mp4"));
+        assert_eq!(listed_file("  Program (from 00-12-03).mp4  (1.2 GB)"), Some("Program (from 00-12-03).mp4"));
         assert_eq!(listed_file("  Switches.csv  (every scene change, timed from the start of the files)"), None);
         assert_eq!(listed_file("  Program: track 1 is the mix; then each input on its own track (before the fader)"), None);
     }

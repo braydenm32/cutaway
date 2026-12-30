@@ -12,6 +12,8 @@ the card at the top of that page (see
 - **YouTube** gets the program, private, unlisted or public, titled with the
   show's name and the day it was recorded (or your own title), with the
   markers (not the clips) as chapters in the description.
+  If the program is in more than one file (its encoder was started again
+  part way), each is a video of its own: "(part 1 of 2)" and so on.
 - **Google Drive** gets the program, the program with the vertical version
   and the mix (and the podcast, when one's made), or the whole recording, in a
   folder per recording (inside a "Cutaway" folder).
