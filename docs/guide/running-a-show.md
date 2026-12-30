@@ -187,8 +187,10 @@ takes you to it.
   have carried on with the show. Cutaway then leaves the event open and says
   so: end it on that computer, or in YouTube Studio.
 - **Quitting:** if the event is still to be ended, Cutaway saves your
-  recording and settings first, then stays a moment and says **Ending the
-  YouTube event…**. **Quit now** doesn't wait. An event that couldn't be
+  recording and settings first, then stays until YouTube has ended the event,
+  for about three minutes at most, and says **Ending the YouTube event…**. If
+  it couldn't be ended, Cutaway says so before it closes. **Quit now** doesn't
+  wait. An event that couldn't be
   ended is remembered. The next time Cutaway starts, it makes sure for a
   couple of minutes that no picture is arriving, then ends it, or tells you
   it's still open. An event on another Google account waits until Cutaway

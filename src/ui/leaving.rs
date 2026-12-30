@@ -1,14 +1,15 @@
 //! Quitting while YouTube still has to be told something: the scheduled
 //! event is to be ended, or one is just being made. The recording and the
-//! settings are saved first; then the window stays a moment, saying so,
-//! rather than hanging. What can't be done in time is kept for the next
-//! start (`net::open_events`).
+//! settings are saved first; then the window stays, saying so, rather than
+//! hanging. What can't be done in time is said before it closes, and kept for
+//! the next start (`net::open_events`).
 
 use super::*;
 use crate::platform::quit::SESSION;
 
-/// How long the window stays for YouTube, once everything's saved.
-const PATIENCE: Duration = Duration::from_secs(20);
+/// How long the window stays for YouTube, once everything's saved. (Longer
+/// than YouTube may take to notice the picture has stopped: `Patience::lag`.)
+const PATIENCE: Duration = Duration::from_secs(200);
 /// The same with no window to say it in (a Mac logging out).
 const AT_EXIT: Duration = Duration::from_secs(8);
 /// How long cameras, sound devices and controllers get to close, last of all.
@@ -20,6 +21,8 @@ pub(super) struct Leaving {
     safe: Option<Instant>,
     /// Nothing more to wait for: Cutaway is closing.
     done: bool,
+    /// It couldn't be ended: what may still be open. The window stays to say so.
+    still_open: Option<String>,
 }
 
 /// What it's doing, for the card.
@@ -37,7 +40,7 @@ impl Step {
         match self {
             Step::Saving => ("Saving your recording…", "Then the YouTube event is ended, and Cutaway closes."),
             Step::Stopping => ("Ending your live stream…", "Then the YouTube event is ended, and Cutaway closes."),
-            Step::Ending => ("Ending the YouTube event…", "Everything's saved. Cutaway closes by itself when this is done."),
+            Step::Ending => ("Ending the YouTube event…", "Everything's saved. YouTube can take a few minutes to notice that your show has stopped. Quit now leaves the event open until Cutaway next starts."),
             Step::Making => ("Finishing with YouTube…", "Everything's saved. Cutaway closes by itself when your scheduled stream is done."),
         }
     }
@@ -111,7 +114,7 @@ impl App {
     }
 
     /// Every pass while it's closing: stop, save, then close once YouTube
-    /// knows (or has had long enough).
+    /// knows. If it couldn't be told, the card says so first.
     pub(super) fn tick_leaving(&mut self, ctx: &egui::Context) {
         let Some(mut l) = self.leaving.take() else { return };
         if !l.done {
@@ -135,9 +138,19 @@ impl App {
             }
             if l.look(saving, self.youtube_waits(), Instant::now()) || SESSION.is_ending() {
                 l.done = true;
-                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+                l.still_open = self.youtube.left_on_air();
+                if l.still_open.is_none() || SESSION.is_ending() {
+                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+                } else {
+                    // (Quit from the Dock, minimised: it has to be seen.)
+                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+                }
             }
             ctx.request_repaint_after(Duration::from_millis(100));
+        } else if l.still_open.is_some() && SESSION.is_ending() {
+            // (Windows shutting down never waits for the card.)
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
         }
         self.leaving = Some(l);
     }
@@ -159,6 +172,20 @@ impl App {
     /// What it's waiting for, over the window.
     pub(super) fn leaving_card(&mut self, ctx: &egui::Context) {
         let Some(l) = &self.leaving else { return };
+        if let Some(names) = l.still_open.clone() {
+            let mut quit = false;
+            egui::Modal::new(egui::Id::unique("leaving")).show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.heading("Check YouTube Studio");
+                ui.label(format!("Cutaway couldn't make sure that {names} has ended, so viewers may still see it as live. End it in YouTube Studio. Cutaway looks again the next time it starts. Your recording and settings are saved."));
+                ui.add_space(10.0);
+                quit = ui.button("Quit").clicked();
+            });
+            if quit {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+            }
+            return;
+        }
         let step = self.leaving_step(l);
         // (Not at once: it comes up where Quit was, for a second click.)
         let can_quit = l.safe.is_some_and(|t| t.elapsed() > Duration::from_secs(1));
@@ -230,12 +257,20 @@ impl App {
 
     /// What became of the scheduled YouTube event (engine/youtube_event.rs).
     pub(super) fn youtube_news(&mut self) {
+        let on = self.youtube.on_show();
+        if std::mem::replace(&mut self.event_on, on) && !on && self.leaving.is_none() && self.youtube.busy() {
+            self.toast("Keep Cutaway open until the YouTube event has ended. YouTube can take a few minutes to notice that you've stopped.".into(), false);
+        }
         for n in self.youtube.take_news() {
-            if n.over && self.cfg.schedule.youtube_id == n.id && !self.cfg.schedule.youtube_done {
+            let mine = n.over && self.cfg.schedule.youtube_id == n.id && !self.cfg.schedule.youtube_done;
+            if mine {
                 self.cfg.schedule.youtube_done = true;
                 self.cfg_dirty = true;
             }
             if let Some(text) = n.log {
+                if mine && n.say.is_none() && self.leaving.is_none() {
+                    self.toast(text.clone(), false);
+                }
                 match &self.engine {
                     Some(e) => e.status.lock_ok().push(LogLevel::Info, text),
                     None => eprintln!("{text}"),
@@ -260,8 +295,10 @@ mod tests {
         let s = |n| t + Duration::from_secs(n);
         let mut l = Leaving::default();
         assert!(!l.look(true, true, s(0)) && !l.look(true, false, s(500)), "however long the recording takes");
-        assert!(!l.look(false, true, s(501)) && !l.look(false, true, s(515)));
-        assert!(l.look(false, true, s(522)), "YouTube has had long enough");
+        // (YouTube may take its three minutes to notice the picture has gone.)
+        let lag = crate::net::youtube_live::Patience::default().lag.as_secs();
+        assert!(!l.look(false, true, s(501)) && !l.look(false, true, s(501 + lag + 10)));
+        assert!(l.look(false, true, s(702)), "YouTube has had long enough");
         let mut l = Leaving::default();
         assert!(!l.look(false, true, s(0)));
         assert!(l.look(false, false, s(1)), "done: closes at once");

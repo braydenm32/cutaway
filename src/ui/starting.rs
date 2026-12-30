@@ -604,6 +604,115 @@ mod tests {
         d.app.engine.take().unwrap().shutdown();
     }
 
+    /// One pass of closing, drawn: what it says, and whether the window closes.
+    #[cfg(not(windows))]
+    fn closing_pass(d: &mut Desk) -> (String, bool) {
+        fn words(s: &egui::Shape, all: &mut String) {
+            match s {
+                egui::Shape::Text(t) => *all += &format!("{} ", t.galley.text()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| words(s, all)),
+                _ => {}
+            }
+        }
+        let (ctx, app) = (d.ctx.clone(), &mut d.app);
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.tick_leaving(ui.ctx());
+            app.leaving_card(ui.ctx());
+        });
+        let mut all = String::new();
+        out.shapes.iter().for_each(|s| words(&s.shape, &mut all));
+        (all, out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::Close))
+    }
+
+    /// Quitting straight after a show with an event: once it has ended, the
+    /// window closes by itself. Offline, it stays to say that the event may
+    /// still be on air, until Quit is pressed or Windows shuts down. (Not on
+    /// Windows: its own test of a shutdown shares `SESSION` with this one.)
+    #[cfg(not(windows))]
+    #[test]
+    fn quitting_never_leaves_an_event_on_air_without_saying_so() {
+        use crate::engine::youtube_event::tests::{event, nobody, show};
+        use crate::net::youtube_live::tests::{ends, fake_event, quick};
+        use crate::platform::quit::SESSION;
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let Some(mut d) = Desk::new(a_show()) else { return };
+        SESSION.begin_again();
+        assert!(!d.app.stays_for_youtube(), "no event: closes at once");
+        let (port, log, _) = fake_event(serde_json::json!({"items": []}), &["live"]);
+        let cfg = show(crate::config::Service::Youtube);
+        for online in [true, false] {
+            d.app.youtube = event(if online { port } else { nobody() }, Default::default(), quick());
+            d.app.youtube.going_live(&cfg, &d.app.waker);
+            d.app.youtube.stopped(&cfg, &d.app.waker);
+            (d.app.leaving, d.app.quit_ok) = (None, false);
+            assert!(d.app.stays_for_youtube());
+            let t0 = Instant::now();
+            let closes = loop {
+                let (_, closes) = closing_pass(&mut d);
+                if !d.app.wants_the_window() {
+                    break closes;
+                }
+                assert!(t0.elapsed() < Duration::from_secs(60), "never done");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(closes, online);
+        }
+        assert_eq!(ends(&log), 1);
+        // (Twice: a window's first pass only measures.)
+        closing_pass(&mut d);
+        let (says, closes) = closing_pass(&mut d);
+        assert!(says.contains("Check YouTube Studio") && says.contains("the YouTube event \"Show 12\" has ended"), "{says}");
+        assert!(!closes && !d.app.stays_for_youtube(), "it stays, and the window's own button still closes it");
+        // Windows shuts down with the card up: it isn't held.
+        let windows = std::thread::spawn(|| SESSION.end(Duration::from_secs(60)));
+        let t0 = Instant::now();
+        while !closing_pass(&mut d).1 {
+            assert!(t0.elapsed() < Duration::from_secs(60), "Windows waits for the card");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        SESSION.saved();
+        assert!(windows.join().unwrap());
+        SESSION.begin_again();
+        d.app.engine.take().unwrap().shutdown();
+    }
+
+    /// After Stop, the desk says that the event isn't over yet, and then that
+    /// it is. A show without an event says neither.
+    #[test]
+    fn after_stop_its_said_that_the_event_isnt_over_yet() {
+        use crate::engine::youtube_event::tests::{event, show};
+        use crate::net::youtube_live::tests::{channel, fake_channel, quick};
+        const KEEP: &str = "Keep Cutaway open until the YouTube event has ended";
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let Some(mut d) = Desk::new(a_show()) else { return };
+        let on = channel(&["active"], &[]);
+        let (port, _, _) = fake_channel(serde_json::json!({"items": []}), &["live"], on.clone());
+        d.app.youtube = event(port, Default::default(), quick());
+        for with_event in [false, true] {
+            d.app.toasts.clear();
+            let mut cfg = show(crate::config::Service::Youtube);
+            if !with_event {
+                cfg.schedule = Default::default();
+            }
+            d.app.cfg.schedule = cfg.schedule.clone();
+            d.app.youtube.going_live(&cfg, &d.app.waker);
+            d.app.youtube_news();
+            assert!(!d.said("YouTube"));
+            d.app.youtube.stopped(&cfg, &d.app.waker);
+            d.app.youtube_news();
+            assert_eq!(d.said(KEEP), with_event);
+        }
+        d.app.toasts.clear();
+        d.app.youtube_news();
+        assert!(!d.said("YouTube"), "once");
+        *on.picture.lock_ok() = vec!["inactive".into()];
+        d.until("it's said to be over", |a| a.toasts.iter().any(|t| t.text == "The YouTube event \"Show 12\" has ended" && !t.error));
+        assert!(d.app.cfg.schedule.youtube_done);
+        d.app.engine.take().unwrap().shutdown();
+    }
+
     /// Undoing "Switch to…" while YouTube is still being asked about this
     /// show's event waits too, as switching does: the answer would go in the
     /// other show.
