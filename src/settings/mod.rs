@@ -1278,7 +1278,7 @@ impl SettingsUi {
                 let one = check.restarting.len() == 1;
                 ui.heading(format!("Restart {} while {what}?", if one { "this source" } else { "these sources" }));
                 ui.add_space(4.0);
-                ui.label(format!("{} {} for a moment as soon as you apply, to take the new settings. On air, {} last picture stays up until {} back.", list_names(&check.restarting), if one { "restarts" } else { "restart" }, if one { "its" } else { "their" }, if one { "it's" } else { "they're" }));
+                ui.label(format!("{} {} for a moment as soon as you apply, to take the new settings. On air, {} last picture stays up until {} back, for up to ten seconds.", list_names(&check.restarting), if one { "restarts" } else { "restart" }, if one { "its" } else { "their" }, if one { "it's" } else { "they're" }));
                 if check.recording {
                     ui.label(if one {
                         "Its own file ends there and a new one starts straight away; the program keeps recording."
