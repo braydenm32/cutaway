@@ -6,7 +6,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
@@ -46,19 +46,30 @@ fn older_than_a_month(t: std::time::SystemTime) -> bool {
     t.elapsed().is_ok_and(|age| age > KEEP_LOGS)
 }
 
+/// Keep one previous log; don't grow forever, or keep anything (guests'
+/// names, file paths) for longer than a month.
+fn set_aside_when_due(path: &Path, previous: &Path) {
+    let started = fs::metadata(path).ok().and_then(|m| m.created().or_else(|_| m.modified()).ok());
+    let due = fs::metadata(path).map(|m| m.len() > 5_000_000).unwrap_or(false) || started.is_some_and(older_than_a_month);
+    if due && fs::rename(path, previous).is_ok() {
+        // Windows gives a file made again under the same name the old one's
+        // creation date, so a new log would be a month old at once.
+        #[cfg(windows)]
+        if let Ok(f) = OpenOptions::new().create(true).append(true).open(path) {
+            use std::os::windows::fs::FileTimesExt;
+            let _ = f.set_times(fs::FileTimes::new().set_created(std::time::SystemTime::now()));
+        }
+    }
+}
+
 /// Set up the log file and the crash handler. Call first thing.
 pub fn init() {
     let path = default_path();
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    // Keep one previous log; don't grow forever, or keep anything (guests'
-    // names, file paths) for longer than a month.
     let previous = path.with_extension("previous.log");
-    let started = fs::metadata(&path).ok().and_then(|m| m.created().or_else(|_| m.modified()).ok());
-    if fs::metadata(&path).map(|m| m.len() > 5_000_000).unwrap_or(false) || started.is_some_and(|t| older_than_a_month(t)) {
-        let _ = fs::rename(&path, &previous);
-    }
+    set_aside_when_due(&path, &previous);
     if fs::metadata(&previous).and_then(|m| m.modified()).is_ok_and(older_than_a_month) {
         let _ = fs::remove_file(&previous);
     }
@@ -149,5 +160,29 @@ pub fn reveal_file(p: &std::path::Path) {
     #[cfg(not(any(target_os = "macos", windows)))]
     if let Some(dir) = p.parent() {
         let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::FileTimesExt;
+
+    #[test]
+    fn a_new_log_starts_its_own_month() {
+        let dir = std::env::temp_dir().join(format!("cutaway-log-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (log, previous) = (dir.join("Cutaway.log"), dir.join("Cutaway.previous.log"));
+        fs::write(&log, "a month of shows").unwrap();
+        let old = std::time::SystemTime::now() - KEEP_LOGS - std::time::Duration::from_secs(3600);
+        OpenOptions::new().write(true).open(&log).unwrap().set_times(fs::FileTimes::new().set_created(old)).unwrap();
+        set_aside_when_due(&log, &previous);
+        assert_eq!(fs::read_to_string(&previous).unwrap(), "a month of shows");
+        fs::write(&log, "the next show").unwrap();
+        // The next start leaves both alone.
+        set_aside_when_due(&log, &previous);
+        assert_eq!(fs::read_to_string(&log).unwrap(), "the next show");
+        assert_eq!(fs::read_to_string(&previous).unwrap(), "a month of shows");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

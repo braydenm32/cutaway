@@ -10,6 +10,7 @@ use crate::media::{clock, AudioBlock, NS_PER_SEC};
 use crate::platform::AudioSink;
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{BTreeMap, HashSet};
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
@@ -112,7 +113,9 @@ fn loopback_client(pid: u32) -> Result<IAudioClient> {
             ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: pid, ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE },
         },
     };
-    let mut pv = PROPVARIANT::default();
+    // Never cleaned up: a PROPVARIANT frees what its blob points to when it's
+    // dropped, and this one points at `params`, which isn't Windows' to free.
+    let mut pv = ManuallyDrop::new(PROPVARIANT::default());
     // SAFETY: a VT_BLOB pointing at `params`, which outlives the call.
     unsafe {
         let inner = &mut *pv.Anonymous.Anonymous;
@@ -122,7 +125,7 @@ fn loopback_client(pid: u32) -> Result<IAudioClient> {
     let (tx, rx) = mpsc::channel();
     let handler: IActivateAudioInterfaceCompletionHandler = Completion { done: Mutex::new(Some(tx)) }.into();
     // SAFETY: plain call; the handler is agile and the params live until it completes.
-    let op = unsafe { ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&pv), &handler) }
+    let op = unsafe { ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*pv), &handler) }
         .map_err(|e| anyhow!("Windows didn't allow listening to one app ({e}); it needs Windows 11 or Windows 10 version 2004"))?;
     rx.recv_timeout(Duration::from_secs(10)).map_err(|_| anyhow!("Windows didn't answer"))?;
     let mut hr = HRESULT(0);
