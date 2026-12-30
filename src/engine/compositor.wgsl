@@ -11,7 +11,7 @@ struct U {
     params: vec4<f32>, // x: alpha, y: taps per axis, z/w: footprint of one output pixel in uv units (fs_layer: how much of it to average over)
     px: vec4<f32>,     // layer picture rect in target pixels: x0, y0, x1, y1
     style: vec4<f32>,  // corner radius, border width, shadow strength, style amount (0..1)
-    style2: vec4<f32>, // shadow offset x, y, shadow blur, unused
+    style2: vec4<f32>, // shadow offset x, y, shadow blur, which smaller copy of the picture to read (0: itself)
     border: vec4<f32>, // border rgb, unused
     color: vec4<f32>,  // brightness, contrast, saturation, warmth (-1..1)
     key: vec4<f32>,    // key colour cb, cr, similarity, smoothness
@@ -60,31 +60,26 @@ fn yuv_to_rgb(y: f32, cb: f32, cr: f32) -> vec3<f32> {
 
 // A source picture's Y, Cb and Cr at `uv`. Shrunk (u.params.y above 1), it's
 // averaged over `foot`, the part of it one output pixel covers, so no detail
-// is skipped: skipped detail turns jagged, and crawls as things move.
+// is skipped: skipped detail turns jagged, and crawls as things move. Four
+// taps do, however small it's drawn, as they read one of its smaller copies
+// (u.style2.w). The colour is half the size, so one covers it.
 fn sample_picture(uv: vec2<f32>, foot: vec2<f32>) -> vec3<f32> {
-    let taps = i32(u.params.y);
-    if (taps <= 1) {
+    if (u.params.y <= 1.0) {
         return vec3<f32>(textureSampleLevel(tex_a, samp, uv, 0.0).r, textureSampleLevel(tex_b, samp, uv, 0.0).rg);
     }
-    var y = 0.0;
-    let step = foot / f32(taps);
-    let origin = uv - foot * 0.5 + step * 0.5;
-    for (var j = 0; j < taps; j = j + 1) {
-        for (var i = 0; i < taps; i = i + 1) {
-            y = y + textureSampleLevel(tex_a, samp, origin + step * vec2<f32>(f32(i), f32(j)), 0.0).r;
-        }
-    }
-    // (The colour is half the size, so half as many cover it.)
-    var c = vec2<f32>(0.0);
-    let ctaps = (taps + 1) / 2;
-    let cstep = foot / f32(ctaps);
-    let corigin = uv - foot * 0.5 + cstep * 0.5;
-    for (var j = 0; j < ctaps; j = j + 1) {
-        for (var i = 0; i < ctaps; i = i + 1) {
-            c = c + textureSampleLevel(tex_b, samp, corigin + cstep * vec2<f32>(f32(i), f32(j)), 0.0).rg;
-        }
-    }
-    return vec3<f32>(y / f32(taps * taps), c / f32(ctaps * ctaps));
+    let copy = u.style2.w;
+    let a = foot * 0.25;
+    let b = vec2<f32>(a.x, -a.y);
+    let y = textureSampleLevel(tex_a, samp, uv - a, copy).r + textureSampleLevel(tex_a, samp, uv - b, copy).r
+        + textureSampleLevel(tex_a, samp, uv + b, copy).r + textureSampleLevel(tex_a, samp, uv + a, copy).r;
+    return vec3<f32>(y * 0.25, textureSampleLevel(tex_b, samp, uv, copy).rg);
+}
+
+// Half-size copy of one plane of a source (tex_a): each tap is where four
+// pixels meet, so it's their average.
+@fragment
+fn fs_copy(in: VsOut) -> @location(0) vec4<f32> {
+    return textureSampleLevel(tex_a, samp, in.uv, 0.0);
 }
 
 // A plain source picture: tex_a = Y plane (R8), tex_b = CbCr plane (RG8).
