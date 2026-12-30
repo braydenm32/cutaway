@@ -247,6 +247,12 @@ function check(ok, what) {
       key("keyUp", "k-talk", "talkback", { settings: { mode: "hold" } });
       await until("talkback off", async () => !(await state()).talkback);
       check(true, "talkback key talks while held");
+      // The page changes while it's held (Stream Deck may never say "up").
+      key("keyDown", "k-talk", "talkback", { settings: { mode: "hold" } });
+      await until("talkback on again", async () => (await state()).talkback);
+      key("willDisappear", "k-talk", "talkback", { settings: { mode: "hold" } });
+      await sleep(1500);
+      check(!(await state()).talkback, "changing the page lets go of a held talkback key");
     }
     if (sx.rundown) {
       appear("k-rundown", "rundown", { button: "next" });
