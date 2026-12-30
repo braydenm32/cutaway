@@ -172,6 +172,10 @@ pub fn repair(take: &Unfinished, on_file: impl FnMut(usize, &str)) -> bool {
 
 /// `repair`, for what a main drive that stopped has of a take, when
 /// `full_copy` has all of it.
+/// Files stop a few seconds apart in a crash (each has written as much as it
+/// had): any further ahead of the program than this, and it had stopped before.
+const AHEAD: f64 = 5.0;
+
 fn repair_copy(take: &Unfinished, full_copy: Option<&Path>, mut on_file: impl FnMut(usize, &str)) -> bool {
     // Sound kept on disk for a picture that never came: not needed now.
     for d in [take.dir.clone(), take.dir.join("Proxies")] {
@@ -251,12 +255,14 @@ fn repair_copy(take: &Unfinished, full_copy: Option<&Path>, mut on_file: impl Fn
             seconds.push((p.clone(), secs));
         }
     }
-    // The take's length: where the program ends, else the file that goes
-    // furthest. (One that starts part way counts from there.)
+    // The take's length: where the program ends. Or, without one, or when it
+    // was given up on and the others went on, the file that goes furthest.
+    // (One that starts part way counts from there.)
     let is_program = |p: &Path| p.parent() == Some(take.dir.as_path()) && p.file_name().map(|n| n.to_string_lossy()).is_some_and(|n| n.starts_with("Program.") || n.starts_with("Program (from "));
     let ends: Vec<(bool, f64)> = seconds.iter().map(|(p, s)| (is_program(p), starts_at(p) as f64 / 1e9 + s)).collect();
     let furthest = |program: bool| ends.iter().filter(|e| e.0 || !program).map(|e| e.1).reduce(f64::max);
-    let secs = furthest(true).or_else(|| furthest(false)).unwrap_or(0.0);
+    let all = furthest(false).unwrap_or(0.0);
+    let secs = furthest(true).filter(|p| all - p <= AHEAD).unwrap_or(all);
     let length = std::time::Duration::from_secs_f64(secs.max(0.0));
     if let Some(j) = &journal {
         // (A note that couldn't be written, on a full drive: the journal stays
@@ -497,6 +503,33 @@ mod tests {
         let x = fs::read_to_string(take.join(format!("{name} (Premiere).xml"))).unwrap();
         assert!(x.contains("<start>0</start><end>500</end><in>0</in><out>500</out>") && x.contains("<start>500</start><end>8"), "{x}");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The Program was given up on after 20 s and a camera went on for 100:
+    /// the recording is as long as the camera's file. One that's just a
+    /// little ahead when it all stopped doesn't count.
+    #[test]
+    fn a_rescue_goes_as_far_as_the_cameras_do() {
+        use crate::media::mp4::tests::fake_video_config;
+        const S: i64 = 1_000_000_000;
+        for (camera, want) in [(100, "Length: 00:01:40"), (22, "Length: 00:00:20")] {
+            let root = std::env::temp_dir().join(format!("cutaway-recovery-far-{camera}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let take = root.join("Show_2026-01-01_00-00-00");
+            fs::create_dir_all(&take).unwrap();
+            for (file, secs) in [("Program.mp4", 20), ("ISO_01_Wide.mp4", camera)] {
+                let mut w = mp4::Mp4Writer::create(&take.join(file), mp4::Brand::Mp4).unwrap();
+                let v = w.add_video(&fake_video_config(), 25);
+                for i in 0..secs * 25 {
+                    w.write(v, i * S / 25, &[0, 0, 0, 1, 0x65], i % 25 == 0).unwrap();
+                }
+                w.finish().unwrap();
+            }
+            assert_eq!(recover_unfinished(&root, Care::Holding), vec![take.clone()]);
+            let note = fs::read_to_string(take.join("Take.txt")).unwrap();
+            assert!(note.contains(want), "{note}");
+            fs::remove_dir_all(&root).unwrap();
+        }
     }
 
     #[test]

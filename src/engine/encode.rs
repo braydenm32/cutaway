@@ -167,7 +167,20 @@ pub fn start_video(s: &VideoSettings, sink: VideoSink) -> Result<Started> {
         let b = resolve_backend(s.codec, &s.backend)?;
         return Ok((create_backend(s, b, sink)?, b, None));
     }
-    let list = video_backends(s.codec);
+    start_video_on(s, &auto_backends(s), sink)
+}
+
+/// What "auto" chooses from, best first.
+pub fn auto_backends(s: &VideoSettings) -> Vec<&'static str> {
+    #[cfg(test)]
+    if let Some(kinds) = bad_encoder::kinds(s.bitrate_kbps) {
+        return kinds;
+    }
+    video_backends(s.codec)
+}
+
+/// [`start_video`] on the first of `list` that will.
+pub fn start_video_on(s: &VideoSettings, list: &[&'static str], sink: VideoSink) -> Result<Started> {
     let Some(first) = list.first().copied() else {
         anyhow::bail!("this version of Cutaway can't record or stream {}", codec_name(s.codec));
     };
@@ -189,10 +202,10 @@ pub fn start_video(s: &VideoSettings, sink: VideoSink) -> Result<Started> {
 
 fn create_backend(s: &VideoSettings, backend: &'static str, sink: VideoSink) -> Result<Box<dyn VideoEncoder>> {
     #[cfg(test)]
-    let sink = bad_encoder::starting(s.bitrate_kbps, sink)?;
+    let (known_as, (backend, sink)) = (backend, bad_encoder::starting(s, backend, sink)?);
     let enc = create_real(s, backend, sink)?;
     #[cfg(test)]
-    let enc = bad_encoder::wrap(s.bitrate_kbps, enc);
+    let enc = bad_encoder::wrap(s.bitrate_kbps, known_as, enc);
     Ok(enc)
 }
 
@@ -239,7 +252,8 @@ fn create_real_aac(rate: u32, channels: u16, bitrate_kbps: u32) -> Result<Box<dy
 pub mod bad_encoder {
     use super::*;
     use crate::util::LockExt;
-    use std::collections::HashMap;
+    use crossbeam_channel::{unbounded, Sender};
+    use std::collections::{HashMap, VecDeque};
     use std::sync::Mutex;
 
     /// What goes wrong with encoders of one bitrate.
@@ -252,15 +266,32 @@ pub mod bad_encoder {
         pub always: Option<u32>,
         /// It crashes instead of saying so.
         pub panics: bool,
-        /// So many starts are refused, after the first.
+        /// So many starts are refused before the first, and after it.
+        pub refuses_first: u32,
         pub refuses: u32,
-        /// It takes this many pictures with it (as one that works on several
-        /// at once does).
+        /// It works on this many pictures at once: they come out that much
+        /// later, and are lost if it fails. (Windows' own encoder does this.)
         pub takes_with_it: usize,
+        /// Its pictures come out on a thread of its own, as a graphics
+        /// card's do.
+        pub on_a_thread: bool,
+        /// What "auto" finds, best first (all of them really this
+        /// computer's own). Only the first is bad.
+        pub kinds: Vec<&'static str>,
+        /// The ones that started, in order.
+        pub ran: Vec<&'static str>,
+        /// Called as one is let go of.
+        pub dropped: Option<Arc<dyn Fn() + Send + Sync>>,
         /// How many have started.
         pub started: u32,
         /// The one running fails at its next picture.
         pub now: bool,
+    }
+
+    impl Bad {
+        fn is(&self, backend: &str) -> bool {
+            self.kinds.first().is_none_or(|k| *k == backend)
+        }
     }
 
     static BAD: Mutex<Option<HashMap<u32, Bad>>> = Mutex::new(None);
@@ -278,14 +309,23 @@ pub mod bad_encoder {
         with(kbps, |b| b.started).unwrap_or(0)
     }
 
+    pub fn ran(kbps: u32) -> Vec<&'static str> {
+        with(kbps, |b| b.ran.clone()).unwrap_or_default()
+    }
+
     fn with<T>(kbps: u32, f: impl FnOnce(&mut Bad) -> T) -> Option<T> {
         BAD.lock_ok().as_mut()?.get_mut(&kbps).map(f)
     }
 
+    pub(super) fn kinds(kbps: u32) -> Option<Vec<&'static str>> {
+        with(kbps, |b| b.kinds.clone()).filter(|k| !k.is_empty())
+    }
+
     pub(super) fn may_start(kbps: u32) -> Result<()> {
         let refused = with(kbps, |b| {
-            let no = b.started > 0 && b.refuses > 0;
-            b.refuses -= no as u32;
+            let left = if b.started > 0 { &mut b.refuses } else { &mut b.refuses_first };
+            let no = *left > 0;
+            *left -= no as u32;
             b.started += !no as u32;
             no
         });
@@ -293,25 +333,71 @@ pub mod bad_encoder {
         Ok(())
     }
 
-    /// Packets go through here, so the last few can be lost with it.
-    type Late = Arc<Mutex<std::collections::VecDeque<VideoPacket>>>;
-    static LATE: Mutex<Option<HashMap<u32, (Late, VideoSink)>>> = Mutex::new(None);
+    /// Where an encoder's packets go on their way out: the last few are kept
+    /// back, and the rest go through its thread, if it has one.
+    #[derive(Clone)]
+    struct Way {
+        late: Arc<Mutex<VecDeque<VideoPacket>>>,
+        out: VideoSink,
+        thread: Option<Sender<Out>>,
+    }
 
-    pub(super) fn starting(kbps: u32, sink: VideoSink) -> Result<VideoSink> {
-        may_start(kbps)?;
-        let hold = with(kbps, |b| b.takes_with_it).unwrap_or(0);
-        if hold == 0 {
-            return Ok(sink);
+    enum Out {
+        Packet(VideoPacket),
+        /// Everything before this is out.
+        All(Sender<()>),
+    }
+
+    impl Way {
+        fn wait(&self) {
+            if let Some(t) = &self.thread {
+                let (tx, rx) = unbounded();
+                let _ = t.send(Out::All(tx));
+                let _ = rx.recv();
+            }
         }
-        let late = Late::default();
-        LATE.lock_ok().get_or_insert_default().insert(kbps, (late.clone(), sink.clone()));
-        Ok(Arc::new(move |p| {
-            let mut l = late.lock_ok();
+    }
+
+    static WAYS: Mutex<Option<HashMap<u32, Way>>> = Mutex::new(None);
+
+    /// Which backend really to use, and where its packets go.
+    pub(super) fn starting(s: &VideoSettings, backend: &'static str, sink: VideoSink) -> Result<(&'static str, VideoSink)> {
+        let kbps = s.bitrate_kbps;
+        let real = if kinds(kbps).is_some() { video_backends(s.codec)[0] } else { backend };
+        if with(kbps, |b| b.is(backend)) != Some(true) {
+            with(kbps, |b| b.ran.push(backend));
+            return Ok((real, sink));
+        }
+        may_start(kbps)?;
+        let (hold, on_a_thread) = with(kbps, |b| {
+            b.ran.push(backend);
+            (b.takes_with_it, b.on_a_thread)
+        })
+        .unwrap();
+        let mut way = Way { late: Default::default(), out: sink.clone(), thread: None };
+        if on_a_thread {
+            let (tx, rx) = unbounded();
+            std::thread::spawn(move || {
+                for o in rx {
+                    match o {
+                        Out::Packet(p) => sink(p),
+                        Out::All(done) => drop(done.send(())),
+                    }
+                }
+            });
+            let t = tx.clone();
+            way.out = Arc::new(move |p| drop(t.send(Out::Packet(p))));
+            way.thread = Some(tx);
+        }
+        WAYS.lock_ok().get_or_insert_default().insert(kbps, way.clone());
+        let sink = Arc::new(move |p| {
+            let mut l = way.late.lock_ok();
             l.push_back(p);
             if l.len() > hold {
-                sink(l.pop_front().unwrap());
+                (way.out)(l.pop_front().unwrap());
             }
-        }))
+        });
+        Ok((real, sink))
     }
 
     fn next_limit(kbps: u32) -> Option<(u32, bool)> {
@@ -331,11 +417,17 @@ pub mod bad_encoder {
 
     struct Video(Box<dyn VideoEncoder>, Option<(u32, bool)>, u32);
 
-    pub(super) fn wrap(kbps: u32, enc: Box<dyn VideoEncoder>) -> Box<dyn VideoEncoder> {
-        if with(kbps, |_| ()).is_none() {
+    pub(super) fn wrap(kbps: u32, backend: &str, enc: Box<dyn VideoEncoder>) -> Box<dyn VideoEncoder> {
+        if with(kbps, |b| b.is(backend)) != Some(true) {
             return enc;
         }
         Box::new(Video(enc, next_limit(kbps), kbps))
+    }
+
+    impl Video {
+        fn way(&self) -> Option<Way> {
+            WAYS.lock_ok().as_ref().and_then(|w| w.get(&self.2).cloned())
+        }
     }
 
     impl VideoEncoder for Video {
@@ -346,10 +438,22 @@ pub mod bad_encoder {
         }
         fn finish(&mut self) -> Result<()> {
             self.0.finish()?;
-            if let Some((late, sink)) = LATE.lock_ok().as_mut().and_then(|l| l.remove(&self.2)) {
-                late.lock_ok().drain(..).for_each(|p| sink(p));
+            if let Some(w) = self.way() {
+                w.late.lock_ok().drain(..).for_each(|p| (w.out)(p));
+                w.wait();
             }
             Ok(())
+        }
+    }
+
+    impl Drop for Video {
+        fn drop(&mut self) {
+            if let Some(f) = with(self.2, |b| b.dropped.clone()).flatten() {
+                f();
+            }
+            if let Some(w) = self.way() {
+                w.wait();
+            }
         }
     }
 

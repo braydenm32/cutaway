@@ -184,18 +184,26 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   instant. A camera that has nothing to show yet when you press Record (it's
   off, or unplugged) gets its file when its first picture comes, named for
   when that is (`ISO_02_Host (from 00-04-10).mp4`) and placed right there in
-  the timelines.
-- **If an encoder stops mid-recording** (the graphics driver restarts, say),
-  recording carries on by itself: that file ends there and plays up to that
+  the timelines. One you restart while recording carries on at once in a new
+  file, which shows its last picture until it's back.
+- **If an encoder stops mid-recording** (the graphics card's encoder reports
+  an error, say), recording carries on by itself: that file ends there and plays up to that
   moment, and the rest goes into a new one named for when it starts
   (`Program (from 00-12-03).mp4`). Usually nothing is missing between them. A
   message says so once, `Take.txt` lists the files and any gap, and the
   timelines, the Resolve and REAPER projects, the backup copy and uploads all
-  use every part. If it won't start again, a message says that picture isn't
-  being recorded while Cutaway keeps trying. One that starts and fails over
-  and over is given up after 8 short files in a row (or 20 files in all), and
-  a message says so: stop, and record again. The sound's encoder starts again
-  the same way, in the same files.
+  use every part. On **Automatic**, the encoder that stopped is tried again
+  first, for about three seconds, and only then the next one on the list. If
+  that's the processor's, a message says so, as it's slower. If nothing will
+  start, a message says that picture isn't being recorded while Cutaway keeps
+  trying. One that starts and fails over and over is given up after 8 short
+  files in a row (or 100 files in all), and a message says so: stop, and
+  record again. The sound's encoder starts again the same way, in the same
+  files, and the status light says while there's no sound in them.
+- **If the whole graphics driver restarts** (the screen goes black for a
+  moment, on Windows), Cutaway can't draw the program any more until you quit
+  and open it again: a message says so. What's recorded so far is safe: stop
+  the recording first, then restart Cutaway.
 - **Codecs:** H.264 or H.265 in MP4/MOV, or **Apple ProRes** 422 Proxy, LT,
   422 or HQ (in MOV) on Macs whose media engine encodes it.
 - **Proxies:** optional small H.264 copies of every video file in a `Proxies`

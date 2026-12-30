@@ -405,6 +405,8 @@ pub struct Health {
     /// Files of this recording that aren't being written any more, on
     /// either drive, though the others are.
     pub stopped: Vec<String>,
+    /// The sound's encoder stopped: the video files are getting none.
+    pub no_sound: bool,
     /// Headphones, presenters' feeds and returns that aren't being heard,
     /// and why.
     pub outputs: Vec<(String, String)>,
@@ -514,6 +516,9 @@ impl Health {
         for label in &self.stopped {
             out.push(format!("{label} isn't being recorded any more: it couldn't be saved on either drive"));
         }
+        if self.no_sound {
+            out.push("The video files are getting no sound".into());
+        }
         for s in &self.sources {
             if !s.alive {
                 out.push(format!("{}: no signal", s.name));
@@ -550,6 +555,8 @@ pub struct TakeMonitor {
     pub stats: Vec<(String, Arc<VideoStats>)>,
     /// How the take's two drives are doing.
     drives: Arc<Drives>,
+    /// The sound in its video files.
+    sound: Option<Arc<super::parts::SoundFan>>,
     /// Recording to the backup alone (`folder` is there now).
     on_backup: bool,
     sizes: VecDeque<(Instant, u64)>,
@@ -569,7 +576,12 @@ impl TakeMonitor {
 
     pub fn new(folder: PathBuf, backup: Option<PathBuf>, stats: Vec<(String, Arc<VideoStats>)>, drives: Arc<Drives>) -> Self {
         let recent = vec![Default::default(); stats.len()];
-        TakeMonitor { folder, backup, stats, drives, on_backup: false, sizes: VecDeque::new(), warned: 0, backup_warned: false, started: Instant::now(), recent }
+        TakeMonitor { folder, backup, stats, drives, sound: None, on_backup: false, sizes: VecDeque::new(), warned: 0, backup_warned: false, started: Instant::now(), recent }
+    }
+
+    /// Its video files get this sound.
+    pub fn hearing(self, sound: Arc<super::parts::SoundFan>) -> Self {
+        TakeMonitor { sound: Some(sound), ..self }
     }
 
     /// The main drive stopped: the backup's folder is the one to watch now.
@@ -760,6 +772,7 @@ impl HealthMonitor {
             t.follow_the_drive();
             health.on_backup = t.on_backup;
             health.stopped = t.drives.stopped_files();
+            health.no_sound = t.sound.as_ref().is_some_and(|s| s.silent.load(Ordering::Relaxed));
             // (The files that stop say so themselves, and the last one
             // stops the recording: unless what's left has nothing to write.)
             nothing_saved = t.drives.nothing_goes_on();
@@ -981,6 +994,14 @@ mod tests {
         // Not once Stop was pressed: the files close one after another.
         status.lock_ok().rec = RecState::Finalizing { folder: dir.clone(), step: String::new(), done: 0.0 };
         assert_eq!(tick().1, None);
+        // The sound's encoder stopped, until it's started again.
+        let sound = Arc::new(super::super::parts::SoundFan::default());
+        *take.lock_ok() = Some(TakeMonitor::new(dir.clone(), None, Vec::new(), Default::default()).hearing(sound.clone()));
+        assert_eq!(tick().0, Vec::<String>::new());
+        sound.silent.store(true, Ordering::Relaxed);
+        assert_eq!(tick().0, vec!["The video files are getting no sound".to_string()]);
+        sound.silent.store(false, Ordering::Relaxed);
+        assert_eq!(tick().0, Vec::<String>::new());
         *take.lock_ok() = None;
         assert_eq!(tick(), (vec![], None));
         drop(other);

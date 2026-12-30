@@ -228,8 +228,9 @@ impl Session {
             if let Some(f) = sound {
                 let _ = writeln!(s, "  sound = {},", path(&f));
             }
-            // The program's own, when it's in more than one file.
-            if edit.sounds.len() > 1 {
+            // The program's own, when it's in more than one file (or in one
+            // that starts late).
+            if edit.sounds.len() > 1 || edit.sounds.first().is_some_and(|s| s.1 > 0) {
                 s.push_str("  sounds = {\n");
                 for (f, at, frames) in &edit.sounds {
                     let _ = writeln!(s, "    {{ file = {}, at = {at}, frames = {frames} }},", path(f));
@@ -402,6 +403,10 @@ pub fn premiere_take(xml: &str) -> Option<PremiereTake> {
             Some(ResolveAngle { file: file_of(item)?, name: xml_unescape(tag(item, "name")?), frames: num(item, "out")?.checked_sub(from)?, at: num(item, "start").unwrap_or(0), framing: None, from })
         })
         .collect();
+    // The sound under it all: the first audio track (the second is its other
+    // side), one clip for each of its files.
+    let sounds = xml.find("</video>\n      <audio>").and_then(|i| tag(&xml[i..], "track")).unwrap_or("").split("<clipitem ").skip(1);
+    let sounds: Vec<(String, i64, i64)> = sounds.filter_map(|item| Some((file_of(item)?, num(item, "start")?.max(0), num(item, "end")?.checked_sub(num(item, "start")?.max(0)).filter(|n| *n > 0)?))).collect();
     let mut cuts = Vec::new();
     for item in v1.split("<clipitem ").skip(1) {
         let (Some(start), Some(end), Some(from), Some(to)) = (num(item, "start"), num(item, "end"), num(item, "in"), num(item, "out")) else { continue };
@@ -419,7 +424,7 @@ pub fn premiere_take(xml: &str) -> Option<PremiereTake> {
             markers.push((at, xml_unescape(n)));
         }
     }
-    Some(PremiereTake { fps, width, height, edit: ResolveEdit { cuts, angles, sound: None, sounds: Vec::new(), frames }, markers })
+    Some(PremiereTake { fps, width, height, edit: ResolveEdit { cuts, angles, sound: sounds.first().map(|s| s.0.clone()), sounds, frames }, markers })
 }
 
 
@@ -632,7 +637,10 @@ pub fn prepare_resolve_take(folder: &Path) -> Result<PathBuf> {
     let marks: Vec<(f64, String)> = premiere.markers.iter().map(|(f, n)| (*f as f64 / fps.max(1) as f64, n.clone())).collect();
     let session = Session::from_folder(folder, &marks, None, fps)?;
     let mut edit = premiere.edit;
-    if !session.tracks.iter().any(|t| t.file == "Mix.wav") {
+    if session.tracks.iter().any(|t| t.file == "Mix.wav") {
+        // (The mix, whole: not the program's own.)
+        (edit.sound, edit.sounds) = (None, Vec::new());
+    } else if edit.sounds.is_empty() {
         edit.sound = cameras.iter().find(|n| n.starts_with("Program.")).cloned();
     }
     let timeline = take_timeline(folder).and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
@@ -1082,6 +1090,52 @@ mod tests {
         prepare_resolve_take(&folder).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "x\n  edit = {");
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    /// Open in Resolve on default settings (no Resolve file saved with the
+    /// recording, no Mix.wav): the sound of every one of the program's files
+    /// is laid down, each where it starts. Mix.wav is used when it's there.
+    #[test]
+    fn open_in_resolve_lays_down_the_sound_of_every_part() {
+        // (The program's files: what each is called, where it starts and ends.)
+        let second = "Program (from 00-00-05).mp4";
+        let late = "Program (from 00-00-03).mp4";
+        type Part<'a> = (&'a str, i64, Option<i64>);
+        let cases: [(&str, bool, &[Part], &[&str]); 4] = [
+            ("parts", false, &[("Program.mp4", 0, Some(5000)), (second, 5500, None)], &["Program.mp4\tfrom=0\tend=149\trecord=108000", "Program (from 00-00-05).mp4\tfrom=0\tend=134\trecord=108165"]),
+            ("late", false, &[(late, 3000, None)], &["Program (from 00-00-03).mp4\tfrom=0\tend=209\trecord=108090"]),
+            ("whole", false, &[("Program.mp4", 0, None)], &["Program.mp4\tfrom=0\tend=299\trecord=108000"]),
+            ("mix", true, &[("Program.mp4", 0, Some(5000)), (second, 5500, None)], &["Mix.wav\tfrom=0\tend=299\trecord=108000"]),
+        ];
+        for (tag, mix, parts, want) in cases {
+            let (folder, s) = take(&format!("open-{tag}"));
+            let ms = |t: i64| t * 1_000_000;
+            let mut te = export_of(&folder);
+            let program = te.files.remove(0);
+            for (name, start, end) in parts {
+                te.files.push(crate::engine::export::ExportFile { path: folder.join(name), start: ms(*start), length: end.map(ms), ..program.clone() });
+            }
+            std::fs::remove_file(folder.join("Program.mp4")).unwrap();
+            for f in &te.files {
+                std::fs::write(&f.path, b"x").unwrap();
+            }
+            if !mix {
+                std::fs::remove_file(folder.join("Mix.wav")).unwrap();
+            }
+            std::fs::write(folder.join(format!("{} (Premiere).xml", s.name)), crate::engine::export::premiere_xml(&te)).unwrap();
+            let text = std::fs::read_to_string(prepare_resolve_take(&folder).unwrap()).unwrap();
+            // The same as Stop writes, when it does.
+            let sound = |t: &str| t.split("  frames = ").nth(1).unwrap().split("  edit = {").next().unwrap().to_string();
+            let saved = s.resolve_lua(&folder, &[], None, (1920, 1080), &ResolveEdit::from_export(&te, mix));
+            assert_eq!(sound(&text), sound(&saved), "{tag}");
+            let config = folder.parent().unwrap().join("config");
+            write_build_note(&config, &folder).unwrap();
+            if let Some(calls) = run_script(&config, "-", "inclusive") {
+                let laid: Vec<&str> = appends(&calls).into_iter().filter(|c| c.ends_with("media=2")).collect();
+                assert_eq!(laid, want.iter().map(|w| format!("APPEND\t{w}\ttrack=1\tmedia=2")).collect::<Vec<_>>(), "{tag}");
+            }
+            let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+        }
     }
 
     /// A real take: CUTAWAY_RESOLVE_TAKE=<folder> cargo test -- --ignored resolve_on_a_real_take --nocapture

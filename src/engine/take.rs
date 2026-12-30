@@ -453,10 +453,11 @@ impl Engine {
                 tc_seconds: out.timecode.then_some(tc_secs),
             },
             iso_numbers,
+            last_pictures: Default::default(),
             crops,
             program_stats,
         };
-        *self.take_monitor.lock_ok() = Some(TakeMonitor::new(folder.clone(), backup_folder.clone(), stats, take.opts.drives.clone()));
+        *self.take_monitor.lock_ok() = Some(TakeMonitor::new(folder.clone(), backup_folder.clone(), stats, take.opts.drives.clone()).hearing(take.files.sound.clone()));
         {
             let mut st = self.status.lock_ok();
             st.rec = RecState::Recording { since: take.started, folder: folder.clone() };
@@ -507,8 +508,10 @@ impl Engine {
     /// Source `i` joined the show, or restarted, during the take: it gets
     /// a file of its own straight away, from the next program frame,
     /// named for when it starts ("ISO_03_Cam_2 (from 00-20-14).mp4") and
-    /// placed there in the timelines. (No sound in it: the mix is in the
-    /// program and Mix.wav.) Returns the file's name.
+    /// placed there in the timelines. One that restarted shows its last
+    /// picture there until it's back, as the program does; one that hasn't
+    /// had a picture in this take starts its file with its first. (No sound
+    /// in it: the mix is in the program and Mix.wav.) Returns what to say.
     pub(crate) fn start_late_iso(&self, i: usize) -> Option<String> {
         let s = self.sources.get(i)?;
         if s.crop_of.is_some() {
@@ -551,8 +554,13 @@ impl Engine {
         });
         let (vtx, vrx) = bounded(8);
         let st = Arc::new(VideoStats::default());
-        let retimer = Some(recorder::Retimer::new(from, s.fps, s.slot.delay).from_first_picture());
-        take.video_jobs.push((label.clone(), recorder::spawn_video(picture, take.files.clone(), vrx, recorder::video_settings(late.codec, s.fps, rate, &late.backend), retimer, from, take.t1.clone(), st.clone(), proxy)));
+        let mut retimer = recorder::Retimer::new(from, s.fps, s.slot.delay).from_first_picture();
+        let last = take.last_pictures.get(&s.uid).filter(|_| take.files.has_pictures(s.uid as usize));
+        let carries_on = last.is_some();
+        if let Some(f) = last {
+            retimer = retimer.holding(f.scaled(s.size.0, s.size.1), clock::now());
+        }
+        take.video_jobs.push((label.clone(), recorder::spawn_video(picture, take.files.clone(), vrx, recorder::video_settings(late.codec, s.fps, rate, &late.backend), Some(retimer), from, take.t1.clone(), st.clone(), proxy)));
         let ef = ExportFile {
             path,
             name: s.name.clone(),
@@ -577,7 +585,7 @@ impl Engine {
         for c in self.sources.iter().filter(|c| c.crop_of == Some(s.uid)) {
             self.add_late_crop(take, c, offset);
         }
-        Some(file)
+        Some(if carries_on { format!("recorded to its own file from now ({file})") } else { "its own file starts with its first picture".into() })
     }
 
     /// Close-up `s`, saved as a crop, from `from` (from the start of the
@@ -1152,9 +1160,10 @@ impl SideFiles {
         let session = if cfg.output.daw_sessions || cfg.output.resolve_project {
             let marks: Vec<(f64, String)> = self.markers.iter().map(|m| (m.at as f64 / 1e9, m.name.clone())).collect();
             let mut session = super::sessions::Session::from_folder(&self.folder, &marks, cfg.output.timecode.then_some(self.tc_seconds), fps).ok();
-            // (The program in more than one file: each where it starts.)
+            // (The program in more than one file, or in one that started
+            // late: each where it starts.)
             let program: Vec<&ExportFile> = self.export_files.iter().filter(|f| f.source.is_none() && !f.clean && written.contains(&f.path)).collect();
-            if let Some(s) = session.as_mut().filter(|_| program.len() > 1) {
+            if let Some(s) = session.as_mut().filter(|_| program.len() > 1 || program.first().is_some_and(|f| f.start > 0)) {
                 let secs = |t: Ns| t as f64 / NS_PER_SEC as f64;
                 s.video = program.iter().map(|f| (f.path.file_name().unwrap_or_default().to_string_lossy().to_string(), secs(f.start), secs(f.length.unwrap_or(t1 - t0) - f.start))).collect();
             }
@@ -1413,13 +1422,15 @@ impl SideFiles {
 }
 
 /// The entry for close-up `s`, saved as a crop, in the timelines: the
-/// wide camera's file (the newest, still going) from `start` (from the
-/// start of the take), with the shot it has now. None when it isn't a
-/// crop, or there's no such file.
+/// wide camera's file (the newest, still going, or about to go on in
+/// another: see `parts::waits`) from `start` (from the start of the take),
+/// with the shot it has now. None when it isn't a crop, or there's no such
+/// file.
 fn crop_file(s: &super::SourceHandle, files: &[ExportFile], start: Ns) -> Option<(ExportFile, Arc<super::ptz::VirtualPtz>)> {
     let wide = s.crop_of?;
     let virt = s.input.ptz().and_then(|p| p.virt.clone())?;
-    let file = files.iter().rev().find(|f| f.source == Some(wide as usize) && f.crop.is_none() && f.length.is_none())?;
+    let of_wide = |f: &&ExportFile| f.source == Some(wide as usize) && f.crop.is_none();
+    let file = files.iter().rev().filter(of_wide).find(|f| f.length.is_none()).or_else(|| files.iter().rev().find(of_wide))?;
     let first = super::ptz::shot_fraction(virt.position(), (file.width, file.height), s.size);
     let crop = export::Crop { of: wide as usize, size: s.size, keys: vec![(start, first)] };
     Some((ExportFile { name: s.name.clone(), has_audio: false, source: Some(s.uid as usize), length: None, clean: false, start: start.max(file.start), crop: Some(crop), ..file.clone() }, virt))
@@ -1444,7 +1455,7 @@ fn shot_log(uid: u64, t0: Ns, since: Ns, first: [f32; 4], keys: Arc<Mutex<Vec<(N
 
 /// The take's entries with every crop's shots filled in.
 fn with_shots(files: &[ExportFile], crops: &[recorder::CropLog]) -> Vec<ExportFile> {
-    let mut files = files.to_vec();
+    let mut files: Vec<ExportFile> = files.iter().filter(|f| !super::parts::waits(f, files)).cloned().collect();
     for f in &mut files {
         let Some(c) = f.crop.as_mut() else { continue };
         if let Some((_, _, keys)) = crops.iter().find(|k| Some(k.0 as usize) == f.source) {
@@ -1973,6 +1984,37 @@ mod tests {
     impl Drop for Kit {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// The program in two files, and in one that starts late: Stop puts each
+    /// where it starts in the REAPER project and the Resolve file.
+    #[test]
+    fn a_program_in_parts_reaches_every_project() {
+        let second = "Program (from 00-00-50).mp4";
+        for (what, parts) in [("two", vec![("Program.mp4", 0, Some(50)), (second, 50, None)]), ("late", vec![(second, 50, None)])] {
+            let mut k = Kit::new(&format!("parts-{what}"));
+            k.cfg.output.daw_sessions = true;
+            let program = k.side.export_files.remove(0);
+            // (As they finished: the camera first.)
+            std::fs::remove_file(k.main.join("Program.mp4")).unwrap();
+            k.report.files.remove(0);
+            for (f, start, end) in &parts {
+                std::fs::write(k.main.join(f), "x").unwrap();
+                k.report.files.push((k.main.join(f), 5));
+                k.side.export_files.push(ExportFile { path: k.main.join(f), start: start * NS_PER_SEC, length: end.map(|e: i64| e * NS_PER_SEC), ..program.clone() });
+            }
+            k.save(None);
+            let name = k.main.file_name().unwrap().to_string_lossy().to_string();
+            let rpp = k.read(&k.main, &format!("{name}.rpp"));
+            let lua = k.read(&k.main, &format!("{name} (Resolve).lua"));
+            for (f, start, end) in &parts {
+                let long = end.unwrap_or(120) - start;
+                let at = if *start == 0 { "0".to_string() } else { format!("{start}.000000") };
+                assert!(rpp.contains(&format!("      POSITION {at}\n      LENGTH {long}.000000\n      NAME \"{f}\"")), "{what}: {rpp}");
+                let line = lua.split("  sounds = {").nth(1).unwrap_or_else(|| panic!("{what}: {lua}")).lines().find(|l| l.contains(f)).unwrap();
+                assert!(line.contains(&format!("at = {}, frames = {}", start * 30, long * 30)), "{what}: {line}");
+            }
         }
     }
 
