@@ -754,6 +754,7 @@ async function followShow() {
 let bk = null, sending = false, sent = 0, left = false;
 // The show didn't take a piece, so some of the recording is missing there.
 let notTaken = false;
+const SOME_MISSING = 'The show didn\'t get all of your backup recording: some of it is missing. Let the host know.';
 const queue = [];
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -884,13 +885,13 @@ function showBackup(problem) {
   let t = problem || '';
   if (!t && bk) t = '● Recording a backup of you for the show' + (sent ? ' (' + mb(sent) + ' sent)' : '') + '.';
   else if (!t && waiting > 0) t = 'Sending your backup recording: ' + mb(waiting) + ' to go. Keep this page open until it\'s done.';
-  else if (!t && notTaken) t = 'The show didn\'t get all of your backup recording: some of it is missing. Let the host know.';
+  else if (!t && notTaken) t = SOME_MISSING;
   else if (!t && sent > 0) t = '✓ Your backup recording is with the show.';
   el.textContent = t;
   el.hidden = !t;
   el.className = 'note' + ((waiting > 2e7 || notTaken) && !bk ? ' warn' : '');
   if (left) {
-    $('subtitle').textContent = waiting > 0 || bk ? (lostTouch ? goodbye + ' ' : '') + 'Sending your backup recording (' + mb(waiting) + ' to go): keep this page open until it\'s done.' : goodbye;
+    $('subtitle').textContent = waiting > 0 || bk ? (lostTouch ? goodbye + ' ' : '') + 'Sending your backup recording (' + mb(waiting) + ' to go): keep this page open until it\'s done.' : (notTaken ? SOME_MISSING + ' ' : '') + goodbye;
   }
 }
 window.addEventListener('beforeunload', (e) => { if (queue.length || bk) { e.preventDefault(); e.returnValue = ''; } });

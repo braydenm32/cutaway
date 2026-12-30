@@ -332,6 +332,14 @@ const tests = {
     b.posts = [];
     await b.run(60000);
     is("and has stopped asking", b.count("backup"), 0);
+    // Once they've left, only the words under the heading are there to say so.
+    await b.press("leave");
+    await b.run(1000);
+    is("after leaving", b.els.subtitle.textContent, "The show didn't get all of your backup recording: some of it is missing. Let the host know. You can close this page.");
+    const c = await onTheShow(aShow());
+    await c.press("leave");
+    await c.run(5000);
+    is("all of it there", c.els.subtitle.textContent, "You can close this page.");
   },
 
   async "with the camera off nothing's said about a slow upload"() {
