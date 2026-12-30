@@ -178,8 +178,11 @@ impl App {
         self.youtube_news();
         if self.cfg_dirty && !crate::forget::wanted() {
             self.save_config();
-            // (On disk before Cutaway closes.)
-            self.saver.wait();
+            // (On disk before Cutaway closes; a save that failed is tried again.)
+            self.saver.finish();
+            if let Some((e, _)) = self.saver.take_failure() {
+                eprintln!("Couldn't save settings: {e}");
+            }
         }
     }
 
