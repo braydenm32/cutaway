@@ -135,8 +135,9 @@ impl Scene {
     }
 
     /// The sources that fill most of the picture, left to right: the
-    /// full-frame one, or else the biggest frame, or every frame that's as
-    /// big as the biggest (two people side by side from one split camera).
+    /// full-frame one, or else the biggest frame, or every frame that's
+    /// about as big as the biggest (two people side by side from one split
+    /// camera, or in frames sized by hand, which are never quite equal).
     /// Name titles that follow the program name them all.
     pub fn main_sources(&self) -> Vec<usize> {
         if let Some(s) = self.full_frame_source() {
@@ -144,7 +145,7 @@ impl Scene {
         }
         let area = |l: &Layer| l.w.clamp(0.0, 1.0) * l.h.clamp(0.0, 1.0);
         let biggest = self.layers.iter().map(area).fold(f32::MIN, f32::max);
-        let mut tied: Vec<&Layer> = self.layers.iter().filter(|l| area(l) >= biggest - 1e-4).collect();
+        let mut tied: Vec<&Layer> = self.layers.iter().filter(|l| area(l) >= biggest * 0.9).collect();
         tied.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
         let mut out: Vec<usize> = Vec::new();
         for l in tied {
@@ -1211,5 +1212,17 @@ mod tests {
         let mid = compose(Some(&p[0]), sbs, 0.5, CANVAS, &aspects)[0];
         assert!(mid.w < start.w && mid.w > end.w);
         assert_eq!(mid.alpha, 1.0);
+    }
+
+    /// Two people side by side in frames dragged to about the same size are
+    /// both named (audit B11); a big picture and an inset aren't equals.
+    #[test]
+    fn frames_sized_by_hand_name_everyone() {
+        let frame = |source: usize, x: f32, w: f32, h: f32| Layer::at(source, x, 0.2, w, h);
+        let scene = |layers: Vec<Layer>| Scene { layers, ..Default::default() };
+        assert_eq!(scene(vec![frame(3, 0.02, 0.47, 0.6), frame(5, 0.51, 0.4695, 0.599)]).main_sources(), vec![3, 5], "a pixel apart");
+        assert_eq!(scene(vec![frame(3, 0.52, 0.45, 0.6), frame(5, 0.02, 0.47, 0.61)]).main_sources(), vec![5, 3]);
+        assert_eq!(scene(vec![frame(1, 0.0, 0.33, 0.5), frame(2, 0.33, 0.33, 0.51), frame(4, 0.66, 0.34, 0.5)]).main_sources(), vec![1, 2, 4]);
+        assert_eq!(scene(vec![frame(3, 0.0, 0.6, 0.6), frame(5, 0.6, 0.4, 0.4)]).main_sources(), vec![3]);
     }
 }

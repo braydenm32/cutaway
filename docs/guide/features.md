@@ -436,7 +436,7 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   nobody with a name is on air. For two people on one camera,
   make a close-up of each (a close-up that follows the person on
   the left or right, or one you aim) and name each close-up. When two or
-  three frames on air are the same size (the two close-ups side by side),
+  three frames on air are about the same size (the two close-ups side by side),
   the title names them all, left to right: **Maya Chen & Sam Lee**, with
   their roles the same way (or the one role they share). With more people
   than that it names nobody rather than guess.
