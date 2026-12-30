@@ -6799,6 +6799,8 @@ impl App {
     }
 
     fn precheck_dialog(&mut self, ctx: &egui::Context) {
+        /// What the check has round its list: its heading, verdict, buttons and margins.
+        const PRECHECK_REST: f32 = 170.0;
         let Some(pc) = self.precheck.as_mut() else { return };
         if let Some(rx) = &pc.rx {
             loop {
@@ -6854,7 +6856,14 @@ impl App {
             let (verdict, vcolor) = precheck_verdict(&items, done, then.is_some());
             ui.label(RichText::new(verdict).strong().color(vcolor));
             ui.add_space(4.0);
-            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+            // (Shorter in a low window, so the buttons under it stay in reach.)
+            let most = (ui.ctx().content_rect().height() - PRECHECK_REST).clamp(80.0, 420.0);
+            // (Its bar is there whenever there's more: the last lines matter as much.)
+            ui.spacing_mut().scroll = crate::settings::always_shown_bar();
+            // A long name goes on to another line, and leaves what was found
+            // room to be read.
+            let name = |ui: &egui::Ui, text: RichText| egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), 230.0, egui::TextStyle::Body);
+            egui::ScrollArea::vertical().max_height(most).show(ui, |ui| {
                 egui::Grid::new("checks").num_columns(3).spacing([10.0, 6.0]).show(ui, |ui| {
                     for it in &items {
                         let (sym, color) = match it.level {
@@ -6863,12 +6872,14 @@ impl App {
                             Level::Fail => ("✖", ERROR()),
                         };
                         ui.label(RichText::new(sym).color(color).strong());
-                        ui.label(RichText::new(&it.what).strong());
+                        let what = name(ui, RichText::new(&it.what).strong());
+                        ui.label(what);
                         ui.add(egui::Label::new(RichText::new(&it.detail).color(if it.level == Level::Ok { TEXT_DIM() } else { color })).wrap());
                         ui.end_row();
                     }
                     for (what, how) in still_checking(&items, waiting) {
                         ui.spinner();
+                        let what = name(ui, RichText::new(what));
                         ui.label(what);
                         ui.label(RichText::new(how).color(TEXT_DIM()));
                         ui.end_row();
