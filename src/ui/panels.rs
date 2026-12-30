@@ -325,10 +325,13 @@ impl App {
                     }
                     // Who it is gets what's left beside the buttons.
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        // (The bars keep their place after a long name.)
-                        let bars = if g.link.is_some() { 16.0 + ui.spacing().item_spacing.x } else { 0.0 };
+                        // (The bars keep their place after a long name, and
+                        // how they're doing keeps up to half the row.)
+                        let gap = ui.spacing().item_spacing.x;
+                        let bars = if g.link.is_some() { 16.0 + gap } else { 0.0 };
+                        let state = ui.painter().layout_no_wrap(detail.clone(), FontId::proportional(TEXT_BODY), TEXT_DIM()).size().x + gap;
                         ui.scope(|ui| {
-                            ui.set_max_width((ui.available_width() - bars).max(24.0));
+                            ui.set_max_width((ui.available_width() - bars - state.min(ui.available_width() * 0.5)).max(24.0));
                             ui.add(egui::Label::new(RichText::new(&g.source).strong()).truncate());
                         });
                         if let Some((q, note)) = &g.link {
