@@ -16,6 +16,16 @@ pub mod whisper;
 #[cfg(windows)]
 pub mod win;
 
+/// What a camera says about its colours, for the log. Cutaway reads every
+/// picture as HD colour (BT.709); one that says it's BT.601 would show its
+/// reds and greens a little off. `camera`: the mode it's in; `pictures`: what
+/// arrives (the system may convert it on the way).
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn colour_note(name: &str, camera: Option<String>, pictures: Option<String>) -> String {
+    let said = |s: Option<String>| s.unwrap_or_else(|| "nothing".into());
+    format!("{name}: colour matrix: the camera's format says {}, its pictures say {}; read as BT.709", said(camera), said(pictures))
+}
+
 pub type FrameSink = Arc<dyn Fn(VideoFrame) + Send + Sync>;
 pub type AudioSink = Arc<dyn Fn(AudioBlock) + Send + Sync>;
 
