@@ -3608,42 +3608,36 @@ impl App {
             return None;
         }
         let dir = crate::config::profiles_dir(self.save_path.as_ref()?);
-        Some(profiles::free_name(&dir, UNNAMED_SHOW))
+        Some(profiles::free_name(&dir, profiles::UNNAMED))
     }
 
     /// Before another setup takes its place: the open show's file gets its
     /// latest changes. A setup that isn't a show yet is saved as one
-    /// (`name_it`), so nothing is lost. False (said on screen): it couldn't
-    /// be saved, so it must stay.
-    fn keep_open_show(&mut self, name_it: bool) -> bool {
-        let Some(path) = &self.save_path else { return true };
+    /// (`name_it`), so nothing is lost. Then the name the new one may have:
+    /// `show`, or "show 2" and so on if that's taken by then ("" for none, or
+    /// with nowhere to save, as in the demo). None (said on screen): it
+    /// couldn't be saved, so it must stay.
+    fn keep_open_show(&mut self, name_it: bool, show: Option<&str>) -> Option<String> {
+        let Some(path) = &self.save_path else { return Some(String::new()) };
         let dir = crate::config::profiles_dir(path);
-        let unnamed = if name_it { self.unnamed_setup_name() } else { None };
-        if let Some(n) = &unnamed {
-            self.cfg.ui.profile = n.clone();
-        }
-        if self.cfg.ui.profile.trim().is_empty() {
-            return true;
-        }
         self.cfg.scenes = self.scenes.clone();
         // (An autosave still being written goes to the same file.)
         self.saver.wait();
-        if let Err(e) = profiles::save(&dir, &self.cfg.ui.profile, &self.cfg) {
-            if unnamed.is_some() {
-                self.cfg.ui.profile.clear();
+        match profiles::make_way(&dir, &mut self.cfg, name_it, show) {
+            Ok(name) => Some(name),
+            Err(e) => {
+                self.toast(format!("Couldn't save this setup before switching: {e:#}"), true);
+                None
             }
-            self.toast(format!("Couldn't save this setup before switching: {e:#}"), true);
-            return false;
         }
-        true
     }
 
     /// Rename or delete a saved show, or save this setup as one (More ›
     /// Shows). Done here rather than on the page, so a save of the open show
     /// can't land in between and bring the old one back.
     fn edit_shows(&mut self, what: ShowsEdit, ctx: &egui::Context) {
-        let Some(path) = &self.save_path else { return };
-        let dir = crate::config::profiles_dir(path);
+        let Some(path) = self.save_path.clone() else { return };
+        let dir = crate::config::profiles_dir(&path);
         // What's still in a box on the page belongs to the show too.
         if let Some(a) = self.settings.as_mut().and_then(|w| w.take_live()) {
             self.settings_action(a, ctx);
@@ -3657,12 +3651,10 @@ impl App {
                 }
                 format!("Renamed to \"{to}\"")
             }),
-            ShowsEdit::Delete(name) => profiles::delete(&dir, name).map(|()| {
-                if name.trim() != open {
+            ShowsEdit::Delete(name) => profiles::delete_show(&path, name, &mut self.cfg).map(|was_open| {
+                if !was_open {
                     return format!("Deleted \"{name}\"");
                 }
-                // (With its name kept, the next change would write it again.)
-                self.cfg.ui.profile.clear();
                 format!("Deleted \"{name}\". You carry on with the same settings as \"No show\"")
             }),
             ShowsEdit::Save(name) => {
@@ -3700,7 +3692,7 @@ impl App {
         self.end_temp_preview();
         // Keep the current show's latest changes first; a setup that isn't
         // a show yet is saved as one, so switching never loses it.
-        if !self.keep_open_show(true) {
+        if self.keep_open_show(true, None).is_none() {
             return;
         }
         match profiles::load(&dir, name) {
@@ -7365,22 +7357,19 @@ impl App {
         }
         self.end_temp_preview();
         // The show that's open is kept as it is now, never written over.
-        if !self.keep_open_show(show.is_some()) {
-            return;
-        }
+        // (The import's name is picked after: this setup may just have had it.)
+        let Some(name) = self.keep_open_show(show.is_some(), show.as_deref()) else { return };
         let label = if show.is_some() { "Import settings" } else { "Reset to defaults" };
         let before = self.snapshot(undo::Kind::Settings, label);
         // Its own scenes (settings without any make them from its sources).
         if cfg.scenes.is_empty() {
             cfg.scenes = cfg.effective_scenes();
         }
-        // (With nowhere to save, as in the demo, there are no shows.)
-        cfg.ui.profile = show.filter(|_| self.save_path.is_some()).unwrap_or_default();
+        cfg.ui.profile = name.clone();
         // This computer's own settings (interface size, updates, the remote
         // and its PIN, MIDI device and headphones) stay as they are.
         cfg.ui.keep_this_computers(&self.cfg.ui);
         crate::computer::carry(&self.cfg, &mut cfg);
-        let name = cfg.ui.profile.clone();
         match self.apply_settings_as(cfg, ctx, true) {
             Ok(()) => {
                 self.history.record(before);
@@ -7972,9 +7961,6 @@ impl Toast {
 /// What the top bar and the remotes say while Record waits for the last
 /// recording to be saved.
 const NEXT_RECORDS: &str = "Recording starts when the last one is saved";
-
-/// What a setup that isn't a show yet is saved as before another takes its place.
-pub(crate) const UNNAMED_SHOW: &str = "My setup";
 
 /// What the switch-show question says becomes of this show: one that isn't
 /// saved yet is first saved as `unnamed`; what's `waiting` for Apply is lost.

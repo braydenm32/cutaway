@@ -1172,9 +1172,9 @@ impl SettingsUi {
             Ok((cfg, notes)) => {
                 let part = |p: Option<&std::ffi::OsStr>| p.map(|n| n.to_string_lossy().trim().to_string()).unwrap_or_default();
                 let base = Some(part(path.file_stem())).filter(|n| !n.is_empty()).unwrap_or_else(|| "Imported show".into());
-                let free = |base: &str| shows.map_or(base.to_string(), |d| crate::control::profiles::free_name(d, base));
-                self.unnamed = shows.map(|_| free(crate::ui::UNNAMED_SHOW));
-                self.confirm_replace = Some(ReplaceCheck { cfg: Box::new(cfg), import: Some((part(path.file_name()), free(&base))), notes });
+                let (unnamed, show) = shows.map_or((None, base.clone()), |d| crate::control::profiles::import_names(d, &base, &self.original.ui.profile));
+                self.unnamed = unnamed;
+                self.confirm_replace = Some(ReplaceCheck { cfg: Box::new(cfg), import: Some((part(path.file_name()), show)), notes });
             }
             Err(e) => self.message = Some((format!("Couldn't import: {e:#}"), true)),
         }
@@ -3480,6 +3480,13 @@ mod tests {
         let asked = win.confirm_replace.clone().unwrap();
         assert_eq!(asked.import, Some(("friday.toml".into(), "friday 2".into())));
         assert_eq!(win.unnamed.as_deref(), Some("My setup"));
+        // A file with the name this setup is about to be saved under.
+        let mine = dir.join("My setup.toml");
+        std::fs::copy(&file, &mine).unwrap();
+        win.ask_import(&mine, Some(&shows));
+        let asked = win.confirm_replace.clone().unwrap();
+        let said = replace_words(asked.import.as_ref(), "", win.unnamed.as_deref(), None).1.join(" ");
+        assert!(said.contains("a new show called \"My setup 2\"") && said.contains("first saves it as \"My setup\""), "{said}");
         // Once the open show is deleted, nothing on the page has its name.
         win.draft.ui.profile = "Friday".into();
         win.original.ui.profile = "Friday".into();
