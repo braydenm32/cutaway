@@ -91,12 +91,8 @@ fn remove_all(settings_dir: Option<&Path>, config_path: Option<&Path>, logs_dir:
         remove(&here, keep, &mut problems);
         // (And the copies of it kept when it couldn't be opened: they can
         // have passwords in them.)
-        let kept = format!("{} (couldn't open ", c.file_stem().unwrap_or_default().to_string_lossy());
-        for e in c.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with(&kept) && name.ends_with(").toml") {
-                remove(&e.path(), keep, &mut problems);
-            }
+        for copy in crate::config::Config::kept_copies(c) {
+            remove(&copy, keep, &mut problems);
         }
         if let Some(d) = c.parent() {
             remove(&d.join("uploads.json"), keep, &mut problems);

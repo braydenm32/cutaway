@@ -1712,6 +1712,66 @@ impl StreamDestination {
         if self.service.is_srt() {
             if key.is_empty() {
                 server.to_string()
+/// The passwords in a settings file's text that can't be read as settings (a
+/// quote or a bracket is missing, say), and where: whatever follows `key =`
+/// and the like, and the ones inside addresses. In order.
+fn passwords_in_text(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    const NAMES: &[&str] = &["key", "client_secret", "refresh_token", "token", "turn_password", "youtube_api_key", "device", "server"];
+    let mut found = Vec::new();
+    let mut part = "";
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with('[') {
+            part = line.trim();
+        }
+        // Each setting on the line (a list written by hand can have several).
+        let mut from = 0;
+        while let Some(rest) = line.get(from..) {
+            let name_at = from + rest.len() - rest.trim_start_matches(|c: char| c.is_whitespace() || "[{,".contains(c)).len();
+            let name_len = line[name_at..].find(|c: char| !(c.is_ascii_alphanumeric() || "_-.\"'".contains(c))).unwrap_or(line.len() - name_at);
+            let name = line[name_at..name_at + name_len].rsplit('.').next().unwrap_or("").trim_matches(['"', '\'']);
+            // The value: between its quotes, or as far as it goes.
+            let after = &line[name_at + name_len..];
+            let mut at = name_at + name_len + after.len() - after.trim_start_matches(|c: char| c == '=' || c.is_whitespace()).len();
+            let quote = line[at..].chars().next().filter(|c| "\"'".contains(*c));
+            at += line[at..].len() - line[at..].trim_start_matches(|c| Some(c) == quote).len();
+            let mut end = at;
+            let mut escaped = false;
+            for c in line[at..].chars() {
+                let ends = if quote.is_some() { Some(c) == quote && !escaped } else { ",}#".contains(c) };
+                if ends || c == '\n' || c == '\r' {
+                    break;
+                }
+                escaped = c == '\\' && !escaped && quote == Some('"');
+                end += c.len_utf8();
+            }
+            if quote.is_none() {
+                end = at + line[at..end].trim_end().len();
+            }
+            // (A shortcut's key isn't a password.)
+            if NAMES.contains(&name) && !(name == "key" && part.contains("keys")) && end > at {
+                let value = &line[at..end];
+                let inside = matches!(name, "device" | "server").then(|| secret_in_address(value));
+                match inside {
+                    Some(None) => {}
+                    Some(Some(s)) => found.push((start + at + s.at.start..start + at + s.at.end, s.value)),
+                    None => {
+                        let plain = toml::from_str::<std::collections::BTreeMap<String, String>>(&format!("v = \"{value}\"")).ok().filter(|_| quote == Some('"')).and_then(|mut m| m.remove("v"));
+                        found.push((start + at..start + end, plain.unwrap_or_else(|| value.to_string())));
+                    }
+                }
+            }
+            // On to the next one, after a comma.
+            match line[end..].find(',') {
+                Some(i) => from = end + i + 1,
+                None => break,
+            }
+        }
+        start += line.len();
+    }
+    found
+}
+
             } else {
                 let sep = if server.contains('?') { '&' } else { '?' };
                 format!("{server}{sep}streamid={}", crate::net::google::encode(key))
@@ -3107,6 +3167,46 @@ impl Config {
         cfg.held_secrets.clear();
         cfg.adopt_srt_ids();
         cfg.adopt_frame_sizes();
+    /// The same for the copy kept of a settings file that couldn't be opened:
+    /// its text can't be read as settings, so what's written after each
+    /// password's name is moved, and the rest is left letter for letter.
+    pub fn secure_unreadable(path: &Path) -> Result<bool> {
+        if !crate::secrets::in_use() {
+            return Ok(false);
+        }
+        let bytes = std::fs::read(path)?;
+        // (Notepad can save as UTF-16.)
+        let wide = |from: fn([u8; 2]) -> u16| String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|b| from([b[0], b[1]])).collect::<Vec<_>>());
+        let mut text = match bytes.get(..2) {
+            Some([0xff, 0xfe]) => wide(u16::from_le_bytes),
+            Some([0xfe, 0xff]) => wide(u16::from_be_bytes),
+            _ => String::from_utf8_lossy(&bytes).into_owned(),
+        };
+        let mut found = passwords_in_text(&text);
+        let was: Vec<String> = found.iter().map(|(_, v)| v.clone()).collect();
+        // (In a list: a value that can't be kept stays where it is.)
+        crate::secrets::hide(found.iter_mut().enumerate().map(|(i, (_, v))| (format!("sources.{i}"), v)).collect(), &[]);
+        let mut changed = false;
+        for ((at, new), old) in found.into_iter().zip(was).rev() {
+            if new != old {
+                text.replace_range(at, &new);
+                changed = true;
+            }
+        }
+        if changed {
+            write_settings_text(path, &text)?;
+        }
+        Ok(changed)
+    }
+
+    /// The copies kept of settings files that couldn't be opened, beside the
+    /// settings file `config`.
+    pub fn kept_copies(config: &Path) -> Vec<PathBuf> {
+        let start = format!("{} (couldn't open ", config.file_stem().unwrap_or_default().to_string_lossy());
+        let files = config.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
+        files.filter(|e| Some(e.file_name().to_string_lossy()).is_some_and(|n| n.starts_with(&start) && n.ends_with(").toml"))).map(|e| e.path()).collect()
+    }
+
         let mut notes = Vec::new();
         for s in &cfg.sources {
             if secret_in_address(&s.device).is_some_and(|x| crate::secrets::missing(&x.value)) {
@@ -4180,6 +4280,52 @@ mod tests {
     }
 
     /// The Keychain is refused when it already holds the passwords: the
+    /// The copy kept of a settings file that can't be opened has no passwords
+    /// in it either, whatever is wrong with it, and is otherwise as it was.
+    #[test]
+    fn a_kept_copy_that_cant_be_opened_has_no_passwords() {
+        use crate::secrets::tests::{pretend, Mem};
+        let dir = temp_dir("kept-copy");
+        let path = dir.join("config (couldn't open 2026-12-30 19-30-00).toml");
+        let mut cfg = show_with_passwords();
+        cfg.keys.custom.push(CustomKey { key: "G".into(), command: "Take".into() });
+        cfg.save(&path).unwrap();
+        let good = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(open_words(&good).len(), PASSWORDS.len());
+        let utf16 = |t: &str| [vec![0xff, 0xfe], t.encode_utf16().flat_map(u16::to_le_bytes).collect()].concat();
+        let by_hand = format!("[streaming]\ndestinations = [{{ name = \"A\", key = \"{}\", enabled = true }}, {{ key = '{}' }}\n", PASSWORDS[0], PASSWORDS[1]);
+        for (what, bytes) in [
+            ("a bracket missing", good.replacen("[streaming]", "[streaming", 1).into_bytes()),
+            ("closing quotes missing", good.lines().map(|l| l.strip_suffix('"').unwrap_or(l)).collect::<Vec<_>>().join("\r\n").into_bytes()),
+            ("no quotes at all", good.replace('"', "").into_bytes()),
+            ("no equals signs", good.replace(" = ", " ").into_bytes()),
+            ("not quite text", [good.as_bytes(), b"\xff\xfe ["].concat()),
+            ("saved by Notepad", utf16(&good.replacen("[streaming]", "[streaming", 1))),
+            ("a list by hand", by_hand.into_bytes()),
+        ] {
+            std::fs::write(&path, &bytes).unwrap();
+            pretend(None);
+            assert!(!Config::secure_unreadable(&path).unwrap(), "nowhere to put them");
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            let mem = Mem::default();
+            pretend(Some(mem.clone()));
+            assert!(Config::secure_unreadable(&path).unwrap(), "{what}");
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(open_words(&text), [""; 0], "{what}:\n{text}");
+            assert!(what == "a list by hand" || text.contains("Take"), "{what}");
+            assert!(!Config::secure_unreadable(&path).unwrap(), "{what}: only once");
+            // Mended by hand, it opens with everything there.
+            if what == "a bracket missing" {
+                assert!(text.contains("key = \"G\""), "a shortcut isn't a password: {text}");
+                std::fs::write(&path, text.replacen("[streaming", "[streaming]", 1)).unwrap();
+                assert_eq!(Config::load(&path).unwrap(), cfg);
+            }
+        }
+        assert_eq!(Config::kept_copies(&dir.join("config.toml")), [path]);
+        assert!(Config::kept_copies(&dir.join("other.toml")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// inputs stay closed rather than open to anyone, saving keeps what stands
     /// for each password, and they're all back once it's allowed (E6). And a
     /// destination taken out or moved meanwhile takes nobody else's key (E15).
