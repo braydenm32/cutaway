@@ -54,6 +54,19 @@ mod tests {
         String::from_utf8_lossy(&o.stdout).to_string()
     }
 
+    /// Connect to a receiver that's still starting (on a busy machine that
+    /// can take seconds).
+    fn once_its_there<T>(connect: impl Fn() -> anyhow::Result<T>) -> T {
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            match connect() {
+                Ok(c) => return c,
+                Err(e) => assert!(std::time::Instant::now() < until, "{e:#}"),
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
     #[test]
     fn publishes_rtmp_and_srt() {
         if !have_ffmpeg() {
@@ -73,8 +86,7 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        std::thread::sleep(Duration::from_millis(700));
-        let mut p = super::rtmp::RtmpPublisher::connect(&rtmp_url, Duration::from_secs(5)).unwrap();
+        let mut p = once_its_there(|| super::rtmp::RtmpPublisher::connect(&rtmp_url, Duration::from_secs(5)));
         p.send_metadata(&flv::metadata(&video[0].config, 30, 600, &acfg, 128)).unwrap();
         p.send_video(0, &flv::video_sequence_header(&video[0].config)).unwrap();
         p.send_audio(0, &flv::audio_sequence_header(&acfg)).unwrap();
@@ -105,8 +117,7 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        std::thread::sleep(Duration::from_millis(700));
-        let mut s = super::srt::SrtSender::connect(&format!("srt://127.0.0.1:{srt_port}"), Duration::from_secs(5)).unwrap();
+        let mut s = once_its_there(|| super::srt::SrtSender::connect(&format!("srt://127.0.0.1:{srt_port}"), Duration::from_secs(5)));
         let mut m = TsMuxer::new((*video[0].config).clone(), acfg.clone());
         let mut ai = 0;
         for v in &video {
@@ -120,10 +131,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         s.close();
-        std::thread::sleep(Duration::from_millis(1500));
+        // (Saved once ffmpeg has it all, which is when it ends, or soon after.)
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        let mut out = String::new();
+        while !(out.contains("h264") && out.contains("aac")) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(500));
+            out = probe(&ts_path);
+        }
         let _ = server.kill();
         let _ = server.wait();
-        let out = probe(&ts_path);
         assert!(out.contains("h264") && out.contains("aac"), "srt: {out}");
     }
 }
