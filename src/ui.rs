@@ -1423,6 +1423,11 @@ impl App {
                 }
             }
         }
+        if self.preview_mode() {
+            // The scene in preview went with the step (a new one, undone):
+            // the first goes there, or edits to it would be saved nowhere.
+            self.follow_deleted_scenes(&before);
+        }
         if let Some(e) = &self.engine {
             e.set_scenes(&self.scenes);
         }
