@@ -221,6 +221,10 @@ function putOff(why) {
   clearTimeout(retry);
   if (pc) { pc.close(); pc = null; }
   connNo = null;
+  // (The button opens the camera again.)
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; $('view').srcObject = null; }
+  notYet();
+  orientation();
   showAir();
   pill(why === 'taken' ? 'Not in use' : 'Disconnected', 'warn');
   say(why === 'taken' ? 'Another phone is using this code now, so this one has stopped.' : 'Cutaway disconnected this phone.');

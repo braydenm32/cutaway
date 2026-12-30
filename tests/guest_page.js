@@ -369,6 +369,7 @@ const tests = {
       is("sending", [a.count("offer"), a.els.state.textContent], [1, "● Sending"]);
       show.you = why;
       await a.run(3000);
+      is("put off, camera and all", [a.live(), a.els.go.className, a.els.go.hidden, a.els.flip.hidden], [0, "primary", false, true]);
       const b = await open("phone.html", show, { kept });
       await b.run(20000);
       is(why + ", then reloaded", [b.count("offer"), b.live(), b.els.go.className], [0, 0, "primary"]);
