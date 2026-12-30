@@ -7917,8 +7917,13 @@ impl eframe::App for App {
         if (self.cfg_dirty || self.scenes_dirty) && !crate::forget::wanted() {
             self.save_config();
         }
-        // (Nothing asked for is lost: this returns once it's on disk.)
-        self.saver.wait();
+        // (Nothing asked for is lost: this returns once it's on disk. What
+        // couldn't be saved before is tried again.)
+        if crate::forget::wanted() {
+            self.saver.wait();
+        } else {
+            self.saver.finish();
+        }
         if let Some((e, _)) = self.saver.take_failure() {
             eprintln!("Couldn't save settings: {e}");
         }
@@ -7941,7 +7946,7 @@ impl eframe::App for App {
             if self.cfg_dirty && !crate::forget::wanted() {
                 self.save_config();
                 // (On disk before Cutaway closes.)
-                self.saver.wait();
+                self.saver.finish();
             }
         }
         if let Some(h) = crate::engine::guests::started_hub() {

@@ -3565,8 +3565,26 @@ struct SaverState {
     /// The app is going: the thread ends once everything's written.
     ending: bool,
     failed: Option<(String, bool)>,
+    /// The newest save, when it isn't all on disk: tried again when quitting.
+    unsaved: Option<SaveJob>,
     /// How many saves reached the disk.
     written: usize,
+}
+
+impl SaverState {
+    /// How writing `job` went.
+    fn done(&mut self, job: SaveJob, r: Result<()>) {
+        match r {
+            Ok(()) => {
+                self.written += 1;
+                self.unsaved = None;
+            }
+            Err(e) => {
+                self.failed = Some((format!("{e:#}"), job.tell));
+                self.unsaved = Some(job);
+            }
+        }
+    }
 }
 
 /// Writes the settings on one background thread, so a slow drive never
@@ -3615,13 +3633,9 @@ impl Saver {
                 let jobs = std::mem::take(&mut s.waiting);
                 (s.since, s.writing) = (None, true);
                 drop(s);
-                for job in &jobs {
+                for job in jobs {
                     let r = crate::util::guard("Saving the settings", || job.write(&mut last));
-                    let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
-                    match r {
-                        Ok(()) => s.written += 1,
-                        Err(e) => s.failed = Some((format!("{e:#}"), job.tell)),
-                    }
+                    state.lock().unwrap_or_else(|p| p.into_inner()).done(job, r);
                 }
                 s = state.lock().unwrap_or_else(|p| p.into_inner());
                 s.writing = false;
@@ -3644,11 +3658,8 @@ impl Saver {
         let mut job = SaveJob { path: path.to_path_buf(), cfg, computer: computer.clone(), tell };
         let mut s = self.lock();
         if s.ending {
-            if let Err(e) = job.write(&mut None) {
-                s.failed = Some((format!("{e:#}"), tell));
-            } else {
-                s.written += 1;
-            }
+            let r = job.write(&mut None);
+            s.done(job, r);
             return;
         }
         // Newer settings of the same show: the ones waiting needn't be written.
@@ -3679,6 +3690,20 @@ impl Saver {
             s = self.shared.1.wait(s).unwrap_or_else(|p| p.into_inner());
         }
         s.hurry = false;
+    }
+
+    /// `wait` when quitting: a save that failed is tried again, or the next
+    /// start would have the older settings (the remote's old PIN, say).
+    /// Whatever had the file open for a moment has often let go by now.
+    pub fn finish(&self) {
+        self.wait();
+        for pause in [0, 250, 250] {
+            let Some(job) = self.lock().unsaved.take() else { return };
+            std::thread::sleep(std::time::Duration::from_millis(pause));
+            self.lock().failed = None;
+            self.queue(&job.path, job.cfg, &job.computer, job.tell);
+            self.wait();
+        }
     }
 
     /// Something isn't on disk yet.
@@ -3718,7 +3743,7 @@ impl SaveJob {
         }
         write_settings_text(&self.path, &text)?;
         let show = &self.cfg.ui.profile;
-        let kept = show.trim().is_empty() || crate::control::profiles::save(&profiles_dir(&self.path), show, &self.cfg).is_ok();
+        let kept = if show.trim().is_empty() { Ok(()) } else { crate::control::profiles::save(&profiles_dir(&self.path), show, &self.cfg) };
         // Keys no longer in any settings file are forgotten (looked for only
         // when the ones in this file changed).
         let ids = |t: &str| crate::secrets::ids_in(t).collect::<HashSet<String>>();
@@ -3726,8 +3751,8 @@ impl SaveJob {
             crate::secrets::tidy(&self.path);
         }
         // (Counted as written only once the show's own copy is too.)
-        *last = kept.then(|| (self.path.clone(), text));
-        Ok(())
+        *last = kept.is_ok().then(|| (self.path.clone(), text));
+        kept.with_context(|| format!("your saved show \"{}\" doesn't have the latest changes", show.trim()))
     }
 }
 
@@ -3832,6 +3857,56 @@ mod tests {
         assert!(saver.take_failure().is_some_and(|(e, tell)| tell && !e.is_empty()));
         assert!(saver.take_failure().is_none(), "once");
         let _ = std::fs::remove_file(&dir);
+    }
+
+    /// The show's own copy can't be written, nor this computer's settings:
+    /// it's said, and once they can be, quitting writes them.
+    #[test]
+    fn what_couldnt_be_saved_is_said_and_saved_when_quitting() {
+        let (path, dir) = saver_folder("retry");
+        let here = crate::computer::file(&path);
+        let mut cfg = Config::default();
+        cfg.remote.enabled = true;
+        cfg.remote.pin = "111111".into();
+        cfg.ui.profile = "Friday".into();
+        let mut computer = crate::computer::Computer::default();
+        let saver = Saver::new();
+        let save = |cfg: &Config, computer: &mut crate::computer::Computer| {
+            computer.follow(cfg);
+            saver.queue(&path, cfg.clone(), computer, true);
+            saver.wait();
+            saver.take_failure()
+        };
+        assert_eq!(save(&cfg, &mut computer), None);
+        // The show's own copy.
+        std::fs::remove_dir_all(dir.join("profiles")).unwrap();
+        std::fs::write(dir.join("profiles"), "").unwrap();
+        cfg.program.fps = 50;
+        let (e, tell) = save(&cfg, &mut computer).unwrap();
+        assert!(tell && e.contains("\"Friday\""), "{e}");
+        assert_eq!(Config::load(&path).unwrap().program.fps, 50, "the settings file has it");
+        std::fs::remove_file(dir.join("profiles")).unwrap();
+        saver.finish();
+        assert_eq!(crate::control::profiles::load(&profiles_dir(&path), "Friday").unwrap().program.fps, 50);
+        // The PIN was changed because someone knew it. (A folder in the
+        // file's place: it can't be written, on any system.)
+        std::fs::remove_file(&here).unwrap();
+        std::fs::create_dir_all(here.join("x")).unwrap();
+        cfg.remote.pin = "222222".into();
+        assert!(save(&cfg, &mut computer).is_some());
+        saver.finish();
+        assert!(saver.take_failure().is_some(), "still in the way");
+        std::fs::remove_dir_all(&here).unwrap();
+        saver.finish();
+        assert!(saver.take_failure().is_none());
+        let mut next = Config::load(&path).unwrap();
+        crate::computer::Computer::start(&mut next, &path);
+        assert_eq!(next.remote.pin, "222222");
+        // Saved since: nothing is tried again.
+        let written = saver.lock().written;
+        saver.finish();
+        assert_eq!(saver.lock().written, written);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Interface size and update choices belong to the computer, not the
