@@ -892,6 +892,7 @@ impl Engine {
                 last_frames: Vec::new(),
                 seen: 0,
                 silence: Default::default(),
+                space: Default::default(),
                 backup_space: Default::default(),
                 outputs: playing.clone(),
                 outputs_down: Default::default(),
