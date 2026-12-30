@@ -223,7 +223,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   be written to. If a file's backup had stopped earlier, the message and the
   note say **most of the recording** instead of all of it, and name the files
   that go further on the main drive. Clips and guests' own recordings from
-  before the main drive stopped are only there: they have no backup copy. A
+  before the main drive stopped are only there: they have no backup copy.
+  Whatever a guest on a slow connection hadn't yet sent when the main drive
+  stopped is missing from that guest's own recording. A
   file that has left the main drive doesn't go back to it during that
   recording, even if you plug it in again. A file on a full drive that can't
   be repaired yet is kept, and repaired when you next open Cutaway with some
