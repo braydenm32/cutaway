@@ -995,6 +995,10 @@ impl SettingsUi {
 
     /// Go to another page, keeping every change made so far.
     pub fn go_to(&mut self, section: Section) {
+        // (A file window still open was for the page it was opened on.)
+        if section != self.section {
+            picks::reset();
+        }
         self.section = section;
     }
 
@@ -3917,6 +3921,98 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "wider than the window:\n{}", bad.join("\n"));
+    }
+
+    /// What the app does with what a page asked to save, over and over until
+    /// it asks for nothing more (at most `most` times): how many times it asked.
+    fn save_as_you_go(win: &mut SettingsUi, applied: &mut Config, most: usize) -> usize {
+        let ctx = egui::Context::default();
+        for n in 0..most {
+            win.begin_pass(n as u64);
+            win.forget_derived();
+            let Some(SettingsAction::Live { cfg, base, .. }) = win.live_step(&ctx) else { return n };
+            let mut now = applied.with_edits(&base, &cfg);
+            now.assign_uids();
+            now.sync_clock_format();
+            *applied = now;
+            win.applied_live(Ok(()), &cfg, applied);
+        }
+        most
+    }
+
+    /// One press of a page's "＋ …" or Duplicate, or of a choice in the menu
+    /// that opens, is saved once and that's that. (One press of ＋ Segment used
+    /// to add segments for as long as the page was open: review keys 1.)
+    #[test]
+    fn one_press_of_an_add_button_adds_once() {
+        const SIZE: egui::Vec2 = vec2(908.0, 4000.0);
+        let mut cfg = long_names();
+        cfg.assign_uids();
+        cfg.sync_clock_format();
+        let info = self::ctx(false);
+        let mut pages: Vec<(Section, fn(&mut SettingsUi))> = Section::ALL.into_iter().map(|s| (s, (|_| {}) as fn(&mut SettingsUi))).collect();
+        pages.push((Section::Switching, |w| w.set_switch_view(SwitchView::Auto)));
+        pages.push((Section::Mixing, |w| w.set_mix_view(MixView::Phones)));
+        pages.push((Section::Graphics, |w| w.set_graphics_view(GraphicsView::Turns)));
+        // The page opened afresh with these pressed one after another: what it
+        // says then, and the page.
+        let press = |(s, view): (Section, fn(&mut SettingsUi)), at: &[egui::Pos2]| {
+            let egui = egui::Context::default();
+            let mut win = SettingsUi::new(cfg.clone()).open_at(s);
+            view(&mut win);
+            let mut draw = |events: Vec<egui::Event>| {
+                let _ = egui.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)), events, ..Default::default() }, |ui| {
+                    settings_look(ui);
+                    win.page(ui, &info);
+                });
+            };
+            draw(vec![]);
+            draw(vec![]);
+            for &pos in at {
+                let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+                draw(vec![egui::Event::PointerMoved(pos)]);
+                draw(vec![button(true)]);
+                draw(vec![button(false)]);
+            }
+            (words(&egui, SIZE, |ui| win.page(ui, &info)), win)
+        };
+        // (Not those that open the system's own file window.)
+        let adds = |t: &str| (t.starts_with('＋') || t == "Duplicate") && !t.starts_with("＋ Logo") && !t.starts_with("＋ Add sounds");
+        let (mut bad, mut saved, mut pressed) = (Vec::new(), Vec::new(), 0);
+        let mut seen = Vec::new();
+        let mut settle = |page: Section, what: String, win: &mut SettingsUi| {
+            let mut applied = cfg.clone();
+            let n = save_as_you_go(win, &mut applied, 5);
+            if n > 1 {
+                bad.push(format!("{page:?}, {what}: saved {n} times or more"));
+            }
+            if n == 1 {
+                saved.push(what);
+            }
+            if page == Section::Rundown && applied.rundown.segments.len() > 2 {
+                bad.push(format!("{} segments", applied.rundown.segments.len()));
+            }
+        };
+        for page in pages {
+            let before = press(page, &[]).0;
+            for (what, at) in before.iter().filter(|(t, _)| adds(t)) {
+                pressed += 1;
+                seen.push((page.0, what.clone()));
+                let (after, mut win) = press(page, &[at.center()]);
+                let menu: Vec<_> = if win.live_differs() || win.dirty() { vec![] } else { after.into_iter().filter(|(t, r)| !t.contains(['…', '›']) && !before.iter().any(|(b, br)| b == t && br == r)).collect() };
+                settle(page.0, what.clone(), &mut win);
+                for (item, r) in menu.into_iter().take(12) {
+                    let mut win = press(page, &[at.center(), r.center()]).1;
+                    settle(page.0, format!("{what} {item}"), &mut win);
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+        // (It did find them.)
+        for what in ["＋ Segment", "Duplicate", "＋ Macro", "＋ Add a rule", "＋ Headphones", "＋ Add YouTube", "＋ Add graphics that take turns"] {
+            assert!(saved.iter().any(|s| s.starts_with(what)), "{what} saved nothing: {saved:?} {seen:?}");
+        }
+        assert!(pressed > 15, "{pressed}");
     }
 
     /// Apply hands over the settings it was opened on with the edit, so the
