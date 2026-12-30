@@ -551,8 +551,10 @@ impl App {
         let more_w = width_of(ui, "Other ▾") + 12.0;
         let bar = ui.available_width();
         let widths: Vec<f32> = area.tabs.iter().map(|tab| width_of(ui, tab.label)).collect();
+        // (Only a bar that needs Other ▾ keeps room for it.)
+        let all_fit = area.tabs.iter().all(|tab| !tab.more) && widths.iter().sum::<f32>() <= bar;
         let split = |more_w: f32| {
-            let mut room = bar - more_w;
+            let mut room = if all_fit { bar } else { bar - more_w };
             let (mut shown, mut under_more) = (Vec::new(), Vec::new());
             for (i, tab) in area.tabs.iter().enumerate() {
                 if !tab.more && widths[i] <= room && under_more.is_empty() {
