@@ -2386,7 +2386,11 @@ pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::De
     if !state.is_empty() {
         job.append(&format!("   {state}"), 0.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT_BODY), TEXT_DIM));
     }
-    let mut header = egui::CollapsingHeader::new(job).default_open(open);
+    // (Kept to the page's width: how it's set can be a long list of names.)
+    job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - ui.spacing().indent - ui.spacing().button_padding.x).max(100.0));
+    let heading = ui.painter().layout_job(job);
+    let cut = heading.elided;
+    let mut header = egui::CollapsingHeader::new(heading).default_open(open);
     if help::take_open_part(&format!("{id:?}")) {
         header = header.open(Some(true));
     }
@@ -2396,6 +2400,9 @@ pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::De
         ui.add_space(6.0);
         r
     });
+    if cut {
+        r.header_response.on_hover_text(state);
+    }
     ui.add_space(4.0);
     r.body_returned
 }
