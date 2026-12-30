@@ -21,6 +21,8 @@ use std::time::Duration;
 static ASK_FIRST: AtomicBool = AtomicBool::new(false);
 /// A quit came from outside the window and is waiting for the app.
 static REQUESTED: AtomicBool = AtomicBool::new(false);
+/// The Mac is logging out, restarting or shutting down.
+pub static LOGGING_OUT: AtomicBool = AtomicBool::new(false);
 static WAKE: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
 
 /// Start sending quits here. `wake` gets the app to its next pass.

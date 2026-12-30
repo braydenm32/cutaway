@@ -713,6 +713,41 @@ mod tests {
         d.app.engine.take().unwrap().shutdown();
     }
 
+    /// The Mac restarts in the middle of a show: nobody stopped it, so the
+    /// event is left open to carry on with. Stop is still Stop.
+    #[test]
+    fn a_mac_restarting_mid_show_leaves_the_event_open() {
+        use crate::engine::youtube_event::tests::{event, show};
+        use crate::net::{open_events::OpenEvents, youtube_live::tests::{ends, fake_event, quick}};
+        use crate::platform::quit::LOGGING_OUT;
+        use std::sync::atomic::Ordering::SeqCst;
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let mut cfg = a_show();
+        cfg.streaming.destinations = vec![crate::config::StreamDestination { name: "Nowhere".into(), service: crate::config::Service::CustomRtmp, server: format!("rtmp://127.0.0.1:{}/live", crate::util::free_tcp_port()), key: "k".into(), enabled: true, ..Default::default() }];
+        cfg.streaming.record_when_live = false;
+        cfg.upload = show(crate::config::Service::Youtube).upload;
+        let Some(mut d) = Desk::new(cfg) else { return };
+        let (port, log, _) = fake_event(serde_json::json!({"items": []}), &["live"]);
+        for restarting in [true, false] {
+            let open = OpenEvents::default();
+            let yt = event(port, open.clone(), quick());
+            let e = d.app.engine.as_mut().unwrap();
+            e.youtube_event = yt.clone();
+            e.start_stream().unwrap();
+            // (As if it had been to YouTube, with its event.)
+            yt.going_live(&show(crate::config::Service::Youtube), &d.app.waker);
+            e.status.lock_ok().stream.been_on_youtube = true;
+            LOGGING_OUT.store(restarting, SeqCst);
+            e.stop_stream();
+            LOGGING_OUT.store(false, SeqCst);
+            d.until("the stream has ended", |a| !a.engine.as_ref().unwrap().status.lock_ok().stream.stopping);
+            assert!(yt.wait_ended(Duration::from_secs(60)));
+            assert_eq!((ends(&log), open.get("ev1").is_some_and(|e| !e.stopped)), (!restarting as usize, restarting));
+        }
+        d.app.engine.take().unwrap().shutdown();
+    }
+
     /// Undoing "Switch to…" while YouTube is still being asked about this
     /// show's event waits too, as switching does: the answer would go in the
     /// other show.
