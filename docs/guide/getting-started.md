@@ -67,6 +67,10 @@
   30. Japan has both, and gets 30, as its TV does. Change it in **Scenes ›
   Other ▾ › Program picture**, and set your cameras to match (25 or 50, or 30
   or 60). A show you already have keeps the rate it has.
+- **Test pictures:** started with no camera, Cutaway puts two test pictures in
+  their place. When you add your first camera it asks once whether to replace
+  them: **Replace them** gives the camera their place in your sources and
+  scenes (Undo brings them back), **Keep them** changes nothing.
 - **The rail down the left** has the areas: **Show** (the Show screen, where you run the show),
   **Sources**, **Scenes**, **Sound**, **Graphics**, **Record & stream** (it shows as **Record** on the rail), and **More**
   at the bottom (⌘1–⌘7, or Ctrl+1–7 on Windows; **Esc** goes back to the Show screen

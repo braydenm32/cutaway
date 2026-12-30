@@ -315,6 +315,8 @@ enum Confirm {
     /// Edit layout's Delete (forensics edit #1: it asks, like Scenes ›
     /// Remove).
     DeleteScene(String),
+    /// The first camera joined the two test pictures: put it in their place?
+    ReplaceTests(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -5471,7 +5473,16 @@ impl App {
                 let air = if on_air { format!("It's on air: {next} goes on air in its place. ") } else { String::new() };
                 (format!("Remove {n}?"), format!("{air}{used}Undo ({}) brings it back.", self.key_label_or(Builtin::Undo, "⌘Z")), "Remove")
             }
+            Confirm::ReplaceTests(camera) => (
+                "Replace the two test pictures?".to_string(),
+                format!("Test 1 and Test 2 stood in until you had a camera. {camera} can take their place in your sources and scenes. Layouts for two cameras go until you add another: they're under ＋ New scene. Undo ({}) brings it all back.", self.key_label_or(Builtin::Undo, "⌘Z")),
+                "Replace them",
+            ),
         };
+        // (The one question here with nothing to lose: its button isn't red.)
+        let friendly = matches!(which, Confirm::ReplaceTests(_));
+        let fill = if friendly { theme::legacy(ACCENT().gamma_multiply(0.6), theme::ACCENT_FILL()) } else { ERROR() };
+        let mut replace_tests = false;
         let mut delete_scene = None;
         let mut close = false;
         let mut switch_to = None;
@@ -5481,13 +5492,14 @@ impl App {
             ui.label(body);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new(button).color(Color32::WHITE)).fill(ERROR())).clicked() {
+                if ui.add(egui::Button::new(RichText::new(button).color(Color32::WHITE)).fill(fill)).clicked() {
                     match (&which, &self.engine) {
                         (Confirm::EndStream, Some(e)) => e.stop_stream(),
                         (Confirm::StopRecording, Some(e)) => e.stop_recording(),
                         // (Another show is the way out when the engine can't start with this one.)
                         (Confirm::SwitchShow(n), _) => switch_to = Some(n.clone()),
                         (Confirm::DeleteScene(n), _) => delete_scene = Some(n.clone()),
+                        (Confirm::ReplaceTests(_), _) => replace_tests = true,
                         (Confirm::EndStream | Confirm::StopRecording | Confirm::Quit, _) => {}
                     }
                     if which == Confirm::Quit {
@@ -5496,13 +5508,16 @@ impl App {
                     }
                     close = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(if friendly { "Keep them" } else { "Cancel" }).clicked() {
                     close = true;
                 }
             });
         });
         if close || r.should_close() {
             self.confirm = None;
+        }
+        if replace_tests {
+            self.replace_tests(ctx);
         }
         if let Some(n) = switch_to {
             self.switch_show(&n, ctx);
@@ -7239,7 +7254,35 @@ impl App {
         new.ui.panel_order = self.cfg.ui.panel_order.clone();
         new.ui.folded = self.cfg.ui.folded.clone();
         new.ui.opened = self.cfg.ui.opened.clone();
-        self.apply_settings_as(new, ctx, false)
+        let waiting = crate::standins::waiting(&self.cfg);
+        self.apply_settings_as(new, ctx, false)?;
+        // The first camera, with the test pictures still there: ask, once.
+        let on_air = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
+        if waiting && !on_air && self.confirm.is_none() {
+            self.confirm = crate::standins::first_camera(&self.cfg).map(Confirm::ReplaceTests);
+        }
+        Ok(())
+    }
+
+    /// The camera (or two) in the test pictures' places, as one Undo step.
+    fn replace_tests(&mut self, ctx: &egui::Context) {
+        if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
+            self.toast("Stop recording and streaming first: this takes the test pictures out of the show".into(), true);
+            return;
+        }
+        let before = self.snapshot(undo::Kind::Settings, "Replace the test pictures");
+        let new = crate::standins::replace(&self.live_settings());
+        match self.apply_settings_as(new, ctx, true) {
+            Ok(()) => {
+                self.history.record(before);
+                self.toast("The test pictures are gone: your camera has their place".into(), false);
+            }
+            Err(e) => self.toast(format!("Couldn't replace the test pictures: {e}"), true),
+        }
+        let now = self.live_settings();
+        if let Some(win) = self.settings.as_mut() {
+            win.restored(&now);
+        }
     }
 
     /// `own_scenes`: the scenes in `new` already go with its sources (a

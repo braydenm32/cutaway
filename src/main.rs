@@ -26,6 +26,7 @@ mod report;
 mod scene;
 mod secrets;
 mod settings;
+mod standins;
 mod ui;
 mod util;
 
@@ -485,9 +486,7 @@ fn auto_config() -> Config {
         });
     }
     if cfg.sources.is_empty() {
-        for i in 0..2 {
-            cfg.sources.push(SourceConfig { name: format!("Test {}", i + 1), device: "test".into(), ..Default::default() });
-        }
+        cfg.sources = standins::made(cfg.program.fps);
     }
     // The mic you speak into: a USB mic before the laptop's own (forensics
     // guide #2). The guide says which one it is.

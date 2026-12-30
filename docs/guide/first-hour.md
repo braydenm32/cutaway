@@ -110,8 +110,9 @@ whole list, and what to tell the people you record.
 
 ## The first hour's common problems
 
-1. **A camera isn't listed.** Check the permission above, then **More ›
-   App › Diagnostics → List devices again**. A camera another app is using
+1. **A camera isn't listed.** Check the permission above, then press
+   **Rescan devices** at the top of **Sources › All sources**, the page where
+   you add cameras. A camera another app is using
    (Zoom, FaceTime, OBS) may not open until that app lets go of it.
 2. **A source says "no signal".** It's unplugged, asleep, or in use by
    another app. Cutaway reconnects by itself when it comes back. The status
