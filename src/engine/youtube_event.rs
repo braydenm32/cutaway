@@ -485,6 +485,23 @@ pub mod tests {
         }
     }
 
+    /// Everything said until something has `want` in it.
+    fn said_all(e: &YoutubeEvent, want: &str) -> String {
+        let until = Instant::now() + Duration::from_secs(60);
+        let mut all = String::new();
+        loop {
+            for (text, _) in e.take_news().into_iter().filter_map(|n| n.say) {
+                all += &text;
+                all.push('\n');
+            }
+            if all.contains(want) {
+                return all;
+            }
+            assert!(Instant::now() < until, "nothing said about {want:?}: {all}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     const LONG: Duration = Duration::from_secs(60);
 
     /// Stop, and the event is ended and known to be over: the page offers the
@@ -856,9 +873,10 @@ pub mod tests {
             } else {
                 e.at_start.lock_ok().id = "ev1".into();
                 e.stopped(&cfg, &waker());
-                assert!(said(&e).contains("keeps trying"));
             }
-            let text = said(&e);
+            // (On a slow machine both things said can come in one look: all of it, then.)
+            let text = said_all(&e, "left it alone");
+            assert!(next_start || text.contains("keeps trying"), "{text}");
             assert!(text.contains("left it alone") && text.contains("another computer"), "{text}");
             e.wait_ended(LONG);
             assert!(open.get("ev1").is_some_and(|e| e.watched && !e.stopped));
