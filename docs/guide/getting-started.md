@@ -146,7 +146,8 @@
 - **Problem report:** **More › App › Diagnostics → Save a problem report…**
   saves one .zip to send: the log, the last recording's note, your settings and
   the devices found. Stream keys, passwords and tokens are taken out, even
-  where they appear in the log.
+  where they appear in the log. After a crash Cutaway can offer to start an
+  email with one: see [Getting help](first-hour.md#getting-help).
 - **Now, under the status light,** shows each source's frame rate
   ("measuring…" for the first second after the cameras start, rather than a
   false 0), each file being recorded (frames written, repeated, dropped,

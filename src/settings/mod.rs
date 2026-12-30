@@ -417,6 +417,8 @@ pub struct SettingsUi {
     languages: Option<Vec<(String, String)>>,
     /// What happened when the Stream Deck plugin was opened.
     plugin_note: Option<String>,
+    /// The problem report just saved from Diagnostics, to email.
+    report_saved: Option<PathBuf>,
     pending: Option<SettingsAction>,
     previews: std::collections::HashMap<String, (u64, egui::TextureHandle)>,
     /// Syrinscape: a connection for testing and browsing, what was opened.
@@ -564,6 +566,7 @@ impl SettingsUi {
             key_capture: None,
             languages: None,
             plugin_note: None,
+            report_saved: None,
             pending: None,
             previews: Default::default(),
             syrin: None,
@@ -2129,6 +2132,7 @@ impl SettingsUi {
         self.message = Some(match report.write(&path) {
             Ok(()) => {
                 crate::logging::reveal_file(&path);
+                self.report_saved = Some(path.clone());
                 (format!("Saved {}. Send it by email or attach it to your message.", path.display()), false)
             }
             Err(e) => (format!("Couldn't save the report: {e:#}"), true),
@@ -2164,6 +2168,16 @@ impl SettingsUi {
             ui.vertical(|ui| {
                 if ui.button("Save a problem report…").clicked() {
                     self.save_report(info);
+                }
+                if let (Some(saved), Some(to)) = (&self.report_saved, crate::crash::support_address()) {
+                    ui.horizontal(|ui| {
+                        ui.label("Report saved");
+                        if ui.button("Email it").on_hover_text(crate::ui::EMAIL_IT.replace("{to}", to)).clicked() {
+                            if let Err(e) = crate::crash::write_email(crate::crash::Mail::Problem, Some(saved)) {
+                                self.message = Some((e, true));
+                            }
+                        }
+                    });
                 }
                 hint(ui, "One .zip to send when something goes wrong: the log, the last recording's note, your settings and devices. Stream keys and passwords are taken out.");
             });

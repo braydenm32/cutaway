@@ -224,9 +224,10 @@ fn on_shell(part: &str) -> &'static str {
     }
 }
 
-/// Routes that are questions or parts of the old window, not places to go.
+/// Routes that are questions or parts of the old window, not places to go
+/// (and help by email while there's no address to write to).
 fn searchable(id: &str) -> bool {
-    !(id.starts_with("dlg.confirm.") || id.starts_with("set.modal.") || id.starts_with("set.frame."))
+    !((id == "win.help.email" && crate::crash::support_address().is_none()) || id.starts_with("dlg.confirm.") || id.starts_with("set.modal.") || id.starts_with("set.frame."))
 }
 
 /// Where a route (routes.rs) is now: the section it's in, its visible twin

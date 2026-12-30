@@ -184,6 +184,9 @@ pub const ROUTES: &[Route] = &[
     // ---- windows and dialogs
     m("dlg.sync", "Measure lip sync", &[Mouse]),
     m("dlg.confirm.quit", "Quit while recording?", &[Mouse]),
+    // (Only while there's a support address: src/crash.rs.)
+    m("dlg.confirm.crash", "Cutaway closed unexpectedly last time", &[Mouse]),
+    m("win.help.email", "Get help by email", &[Mouse]),
     m("win.guide", "First-show guide", &[Mouse]),
     // ---- the Settings window
     m("set.frame.titlebar", "Settings title bar", &[Mouse]),
