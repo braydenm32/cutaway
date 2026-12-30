@@ -157,12 +157,8 @@ pub fn open_audio_output(name: &str, channels: (u32, u32), rx: Receiver<AudioBlo
         // The ASIO drivers are looked at the first time, and again only for
         // a device that's one of them.
         let mut asio = true;
-        let mut had: Option<String> = None;
         Box::new(move |fill, pulse| {
-            let opened = open_device(&wanted, had.as_deref(), asio, fill, pulse);
-            if let Ok(o) = &opened {
-                had = Some(o.name.clone());
-            }
+            let opened = audio_play::open_again(&wanted, |had| open_device(&wanted, had, asio, fill, pulse));
             asio = wanted.to_lowercase().starts_with("asio:") || opened.as_ref().is_ok_and(|o| o.name.starts_with("ASIO: "));
             opened
         })

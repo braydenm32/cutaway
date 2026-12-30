@@ -265,7 +265,21 @@ impl Feeder {
     /// `now`), re-anchoring after jumps and following the sender's clock.
     fn host(&mut self, now: Ns, t: Ns, sound: bool) -> Ns {
         let target = now + self.latency;
-        let Some(o) = self.offset.filter(|o| ((t + o) - target).abs() < 3 * NS_PER_SEC / 2) else { return self.anchor(now, t) };
+        let Some(o) = self.offset.filter(|o| ((t + o) - target).abs() < 3 * NS_PER_SEC / 2) else {
+            // The same connection, held up or jumped: what's usual is kept, so
+            // it's eased back. (A new connection has no offset, and learns its
+            // own. One that jumps ahead before that sent what it had saved up
+            // all at once, which says nothing about what's usual.)
+            let usual = self.offset.map(|o| match t + o < target {
+                true => (self.sound_drift.normal(), self.picture_drift.normal()),
+                false => (self.sound_drift.usual, self.picture_drift.usual),
+            });
+            let at = self.anchor(now, t);
+            if let Some((sound, picture)) = usual {
+                (self.sound_drift.usual, self.picture_drift.usual) = (sound, picture);
+            }
+            return at;
+        };
         let spare = t + o - now;
         if sound {
             // (One that's late catches up, or a slow network has put it all behind.)
@@ -548,6 +562,31 @@ mod tests {
             assert!(away(&after) <= 5, "{from} to {to} s: {} ms later than it was", away(&after));
             let spell = (from / 10) as usize..=(to / 10) as usize;
             assert!(heard[1..41].iter().enumerate().all(|(i, h)| spell.contains(&(i + 1)) || *h >= 998), "{from} to {to} s: all its sound on the way back: {heard:?}");
+        }
+    }
+
+    /// Nothing arrives for a while, then all of it at once (a stalled
+    /// connection): the time jumps, both ways, and still comes back to where
+    /// it was. A connection that starts with a few seconds sent at once
+    /// doesn't learn that as its usual delay.
+    #[test]
+    fn a_stall_that_catches_up_leaves_no_delay_behind() {
+        let (_, before) = hear(300, 0, 20, |_| 0);
+        let later = |f: &Feeder| (f.offset.unwrap() - before.offset.unwrap()) / 1_000_000;
+        // (The second: before it has been running long enough to know what's usual.)
+        for (from, to) in [(1250, 1350), (300, 400), (1250, 1500)] {
+            let stall = move |n: i64| if (from..to).contains(&n) { (to - n) * 20_000_000 } else { 0 };
+            let (_, during) = hear(300, 0, to / 50 + 1, stall);
+            assert!(later(&during) > 400, "{from} to {to}: later at first: {} ms", later(&during));
+            let (heard, after) = hear(300, 0, 420, stall);
+            assert!(later(&after).abs() <= 5, "{from} to {to}: {} ms later than it was", later(&after));
+            assert!(heard[4..41].iter().all(|h| *h >= 998), "{from} to {to}: all its sound on the way back: {heard:?}");
+        }
+        for burst in [100, 220] {
+            let saved = move |n: i64| if n < burst { (burst - n) * 20_000_000 } else { 0 };
+            let (_, soon) = hear(300, 0, 20, saved);
+            let (_, after) = hear(300, 0, 120, saved);
+            assert!((later(&after) - later(&soon)).abs() <= 5, "{burst} pieces at once: {} ms later at first, {} ms at the end", later(&soon), later(&after));
         }
     }
 

@@ -668,9 +668,11 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   device, in sync with the program picture, however long the show. Choose them
   by name if there are mics in the room: if they're then unplugged or switched
   off, the status light says so, and the sound comes back by itself when they
-  do. **System output** follows the computer instead, so unplugging headphones
-  can move the sound to the computer's speakers, where the mics hear it. The
-  status light says when it has moved.
+  do. (Headphones in the computer's own socket can share one name with its
+  speakers. Then Cutaway can't tell when they're unplugged.) **System output**
+  follows the computer instead, so unplugging headphones can move the sound to
+  the computer's speakers, where the mics hear it. The status light says when it
+  has moved.
 - **More outputs and mix-minus:** feed presenters' headphones, or a caller
   on a phone hybrid or video call a mix with their own voice left out, on
   any output channels. They come back by themselves too, and are best chosen
@@ -859,7 +861,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   input for sound, the disk, and that every stream server answers. It lists
   a graphic whose picture is missing, a web page that isn't loading and
   captions that aren't working. (A broken graphic that no scene, macro, key,
-  rundown or rotation puts on is listed as not in use, without a warning.) It says
+  rundown or rotation puts on is listed without a warning. Check it if you put
+  it on from a Stream Deck or another remote.) It says
   which mic is your talkback mic, as nobody hears that one in the show. It also
   starts every video the show needs at the same time (program, each
   recorded source, the stream), so a graphics card that can't make them all

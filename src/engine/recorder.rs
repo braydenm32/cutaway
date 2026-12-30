@@ -824,6 +824,7 @@ pub fn spawn_audio(
             let fan: Arc<SoundFan> = files.sound.clone();
             let mut cursor = AudioCursor::new(t0, cfg.rate, if mono { 2 } else { cfg.channels as usize });
             let mut enc = SoundEncoding::new(name, aac, make, status, track.is_none(), fan.clone());
+            let mut one = OneChannel::default();
             let mut n = 0i64;
             let mut send = |frames: Vec<Vec<u8>>| {
                 for f in frames {
@@ -839,7 +840,7 @@ pub fn spawn_audio(
             for b in rx.iter() {
                 let samples = cursor.take(&b, t1.load(Ordering::Relaxed));
                 if !samples.is_empty() {
-                    let samples = if mono { one_channel(&samples) } else { samples };
+                    let samples = if mono { one.take(&samples) } else { samples };
                     send(enc.push(samples));
                 }
             }
@@ -858,20 +859,32 @@ pub fn spawn_audio(
         .expect("thread")
 }
 
-/// Stereo that's the same on both sides, as one channel: half of each. (A mic
-/// put in the middle can be put back during the recording, and then its voice
-/// is on one side only, either one: that side as it is.)
-fn one_channel(stereo: &[f32]) -> Vec<f32> {
-    let peak = |side: usize| stereo.chunks_exact(2).fold(0.0f32, |m, f| m.max(f[side].abs()));
-    let (left, right) = (peak(0), peak(1));
-    let (l, r) = if right < left * 0.01 {
-        (1.0, 0.0)
-    } else if left < right * 0.01 {
-        (0.0, 1.0)
-    } else {
-        (0.5, 0.5)
-    };
-    stereo.chunks_exact(2).map(|f| f[0] * l + f[1] * r).collect()
+/// Stereo that was the same on both sides when the recording started, as one
+/// channel. A mic put in the middle can be put back during it (Undo): its
+/// voice is then on one side only, either one. That's the side that's taken,
+/// so the track goes on just as loud.
+#[derive(Default)]
+struct OneChannel {
+    side: usize,
+    /// How much sound each side has had since they differed.
+    heard: [f64; 2],
+}
+
+impl OneChannel {
+    fn take(&mut self, stereo: &[f32]) -> Vec<f32> {
+        let first = self.heard == [0.0; 2];
+        for f in stereo.chunks_exact(2).filter(|f| f[0] != f[1]) {
+            self.heard[0] += (f[0] * f[0]) as f64;
+            self.heard[1] += (f[1] * f[1]) as f64;
+        }
+        // (After that only for one that's clearly louder, so it doesn't go
+        // back and forth.)
+        let other = 1 - self.side;
+        if self.heard[other] > self.heard[self.side] * if first { 1.0 } else { 4.0 } {
+            self.side = other;
+        }
+        stereo.chunks_exact(2).map(|f| f[self.side]).collect()
+    }
 }
 
 /// Makes a sound encoder like the one before.
@@ -2168,13 +2181,35 @@ mod tests {
     }
 
     /// A mic in the middle has a track of one channel, exactly as it sounds.
-    /// Put back to one side during the recording, it's still on the track.
+    /// Put back to one side during the recording, it goes on just as loud,
+    /// whichever side it's on, and with some hiss on the other.
     #[test]
     fn a_mono_track_keeps_a_mic_thats_put_back_to_one_side() {
-        assert_eq!(one_channel(&[0.3, 0.3, -0.7, -0.7]), [0.3, -0.7]);
-        assert_eq!(one_channel(&[0.0, 0.4, 0.001, -0.2]), [0.4, -0.2], "as loud as it was");
-        assert_eq!(one_channel(&[0.4, 0.0, -0.2, 0.0]), [0.4, -0.2]);
-        assert_eq!(one_channel(&[0.0, 0.0]), [0.0]);
+        let voice = |i: usize| (i as f32 * 0.05).sin() * 0.3;
+        let hiss = |i: usize| if i % 2 == 0 { 0.002 } else { -0.002 };
+        const BLOCK: usize = 480;
+        for (side, empty) in [(0, false), (1, false), (0, true), (1, true)] {
+            let mut one = OneChannel::default();
+            for b in 0..200 {
+                // Ten blocks in the middle, one that slides (as the mixer
+                // does it), then one side.
+                let stereo: Vec<f32> = (b * BLOCK..(b + 1) * BLOCK)
+                    .flat_map(|i| {
+                        let gone = match b {
+                            0..10 => 0.0,
+                            10 => (i % BLOCK + 1) as f32 / BLOCK as f32,
+                            _ => 1.0,
+                        };
+                        let other = if empty { 0.0 } else { hiss(i) };
+                        let mut f = [voice(i); 2];
+                        f[1 - side] += (other - f[1 - side]) * gone;
+                        f
+                    })
+                    .collect();
+                let want: Vec<f32> = (b * BLOCK..(b + 1) * BLOCK).map(voice).collect();
+                assert_eq!(one.take(&stereo), want, "side {side}, block {b}");
+            }
+        }
     }
 
     #[test]

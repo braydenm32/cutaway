@@ -2562,9 +2562,9 @@ impl App {
             stream,
             disk_left,
             precheck: self.precheck.as_ref().map(|pc| {
-                let worst = pc.items.iter().map(|i| i.level).max().unwrap_or(Level::Ok);
+                let worst = precheck::worst(&pc.items);
                 let word = |l: Level| match l {
-                    Level::Ok => "ok",
+                    Level::Note | Level::Ok => "ok",
                     Level::Warn => "warn",
                     Level::Fail => "fail",
                 };
@@ -2578,7 +2578,7 @@ impl App {
                     verdict: precheck_verdict(&pc.items, pc.waiting == 0, pc.then.is_some()).0,
                     level: word(worst).into(),
                     waiting: pc.waiting,
-                    items: pc.items.iter().filter(|i| i.level != Level::Ok).map(|i| show::CheckLine { level: word(i.level).into(), what: i.what.clone(), detail: i.detail.clone() }).collect(),
+                    items: pc.items.iter().filter(|i| i.level > Level::Ok).map(|i| show::CheckLine { level: word(i.level).into(), what: i.what.clone(), detail: i.detail.clone() }).collect(),
                 }
             }),
             recording: e.is_recording(),
@@ -6557,7 +6557,7 @@ impl App {
                             let btn = egui::Button::new(RichText::new(if *on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if talk { TEXT_DIM() } else { TEXT_STRONG() }))
                                 .fill(if lit { GREEN_BRIGHT() } else if talk { RAISED() } else { OFF() })
                                 .min_size(vec2(strip_w.min(56.0), BUTTON_SMALL));
-                            match on_button(ui, btn, *on, recording || live, talk) {
+                            match on_button(ui, btn, *on, recording || live, talk.then(|| talkback_mic(self.cfg.mix.talkback_to_guests))) {
                                 OnPress::Turn(on) => on_changes.push((i, on)),
                                 OnPress::LetGo => hint = Some(format!("Hold {name}'s ON for a second to turn it off while you're recording or live")),
                                 OnPress::Nothing => {}
@@ -6574,7 +6574,7 @@ impl App {
                                     }
                                 }
                                 if talk {
-                                    ui.label(RichText::new("TB").strong().size(TEXT_BODY).color(AMBER())).on_hover_text(TALKBACK_MIC);
+                                    ui.label(RichText::new("TB").strong().size(TEXT_BODY).color(AMBER())).on_hover_text(talkback_mic(self.cfg.mix.talkback_to_guests));
                                 }
                                 let mut tags = String::new();
                                 if ac.processing.enabled {
@@ -6894,7 +6894,7 @@ impl App {
             }
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        let worst = pc.items.iter().map(|i| i.level).max().unwrap_or(Level::Ok);
+        let worst = precheck::worst(&pc.items);
         let done = pc.waiting == 0;
         let then = pc.then;
         // Nothing to worry about: carry on straight away.
@@ -6927,13 +6927,14 @@ impl App {
                 egui::Grid::new("checks").num_columns(3).spacing([10.0, 6.0]).show(ui, |ui| {
                     for it in &items {
                         let (sym, color) = match it.level {
+                            Level::Note => ("–", TEXT_DIM()),
                             Level::Ok => ("✔", GREEN()),
                             Level::Warn => ("⚠", AMBER()),
                             Level::Fail => ("✖", ERROR()),
                         };
                         ui.label(RichText::new(sym).color(color).strong());
                         ui.label(RichText::new(&it.what).strong());
-                        ui.add(egui::Label::new(RichText::new(&it.detail).color(if it.level == Level::Ok { TEXT_DIM() } else { color })).wrap());
+                        ui.add(egui::Label::new(RichText::new(&it.detail).color(if it.level <= Level::Ok { TEXT_DIM() } else { color })).wrap());
                         ui.end_row();
                     }
                     for (what, how) in still_checking(&items, waiting) {
@@ -8234,12 +8235,12 @@ enum OnPress {
 
 /// A strip's ON button. While recording or live (`busy`), turning a mic off
 /// takes a one-second hold (as on the phone and the Stream Deck); turning one
-/// on stays a click. The talkback mic's is the same, with words of its own.
-fn on_button(ui: &mut egui::Ui, button: egui::Button, on: bool, busy: bool, talk: bool) -> OnPress {
+/// on stays a click. The talkback mic's is the same, with words of its own (`talk`).
+fn on_button(ui: &mut egui::Ui, button: egui::Button, on: bool, busy: bool, talk: Option<&str>) -> OnPress {
     if on && busy {
         let (r, step) = hold::hold_button(ui, button, REC_HOLD_SECS, HOLD_FILL());
-        if talk {
-            r.on_hover_text(format!("{TALKBACK_MIC}. Hold for a second to turn it off"));
+        if let Some(talk) = talk {
+            r.on_hover_text(format!("{talk}. Hold for a second to turn it off"));
         } else {
             r.on_hover_text("Heard in the mixes: hold for a second to turn it off");
         }
@@ -8249,12 +8250,18 @@ fn on_button(ui: &mut egui::Ui, button: egui::Button, on: bool, busy: bool, talk
             _ => OnPress::Nothing,
         };
     }
-    let tip = if talk { TALKBACK_MIC } else if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" };
+    let tip = if let Some(talk) = talk { talk } else if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" };
     if ui.add(button).on_hover_text(tip).clicked() { OnPress::Turn(!on) } else { OnPress::Nothing }
 }
 
-/// What the talkback mic's strip says about it.
-pub(crate) const TALKBACK_MIC: &str = "TB: your talkback mic. It's left out of the recording, the stream and what guests hear, whether it says ON or OFF: only outputs with Talkback ticked hear it, while you hold TALK. If you present with this mic, pick another in Sound › Other › Headphones & talkback";
+/// What the talkback mic's strip says about it. `guests`: "Guests hear it" is ticked.
+pub(crate) fn talkback_mic(guests: bool) -> &'static str {
+    if guests {
+        "TB: your talkback mic. It's left out of the recording and the stream, whether it says ON or OFF. While you hold TALK, remote guests hear it, and so do outputs with Talkback ticked. If you present with this mic, pick another in Sound › Other › Headphones & talkback"
+    } else {
+        "TB: your talkback mic. It's left out of the recording, the stream and what guests hear, whether it says ON or OFF: only outputs with Talkback ticked hear it, while you hold TALK. If you present with this mic, pick another in Sound › Other › Headphones & talkback"
+    }
+}
 
 /// Whether an input heard on one side only is worth asking about: a mic in
 /// the show, not asked about yet. Sound that's stereo by nature (pads, apps,
@@ -9293,6 +9300,9 @@ mod small_tests {
         assert_eq!(super::precheck_verdict(&[it(Level::Ok), it(Level::Warn)], true, true).0, "1 warning: you can still start");
         assert_eq!(super::precheck_verdict(&[it(Level::Warn), it(Level::Warn), it(Level::Ok)], true, true).0, "2 warnings: you can still start");
         assert_eq!(super::precheck_verdict(&[it(Level::Warn), it(Level::Fail)], true, true).0, "Fix before going live");
+        // Something not checked yet doesn't hold a show up, nor pass for an OK.
+        assert_eq!(super::precheck_verdict(&[it(Level::Note)], true, true).0, "Ready to record");
+        assert_eq!(super::precheck_verdict(&[it(Level::Note), it(Level::Warn)], true, true).0, "1 warning: you can still start");
         // Run by hand there's no Start button, so it doesn't say you can.
         assert_eq!(super::precheck_verdict(&[it(Level::Ok), it(Level::Warn)], true, false).0, "1 warning: worth a look");
     }
@@ -9396,13 +9406,13 @@ fn still_checking(items: &[CheckItem], waiting: usize) -> Vec<(&'static str, Str
 /// The one-line verdict under the pre-show check's heading, from its worst result so far.
 /// `starts`: it opened on the way to recording or going live, so it has a Start button.
 fn precheck_verdict(items: &[CheckItem], done: bool, starts: bool) -> (String, Color32) {
-    let worst = items.iter().map(|i| i.level).max().unwrap_or(Level::Ok);
+    let worst = precheck::worst(items);
     let warnings = items.iter().filter(|i| i.level == Level::Warn).count();
     match worst {
         Level::Fail => ("Fix before going live".into(), ERROR()),
         Level::Warn => (format!("{warnings} {}: {}", if warnings == 1 { "warning" } else { "warnings" }, if starts { "you can still start" } else { "worth a look" }), AMBER()),
-        Level::Ok if done => ("Ready to record".into(), GREEN()),
-        Level::Ok => ("Checking…".into(), TEXT_DIM()),
+        _ if done => ("Ready to record".into(), GREEN()),
+        _ => ("Checking…".into(), TEXT_DIM()),
     }
 }
 
@@ -9610,7 +9620,7 @@ mod desk_tests {
             let mut out = ctx.run_ui(input, |ui| {
                 let b = egui::Button::new("ON").min_size(vec2(56.0, 24.0));
                 ui.put(Rect::from_min_size(pos2(5.0, 8.0), vec2(60.0, 26.0)), |ui: &mut egui::Ui| {
-                    did.push(super::on_button(ui, b, on, busy, talk));
+                    did.push(super::on_button(ui, b, on, busy, talk.then_some("TB")));
                     ui.label("")
                 });
             });
