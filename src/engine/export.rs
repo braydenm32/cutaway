@@ -542,7 +542,9 @@ pub fn fcpxml(t: &TakeExport) -> String {
     };
 
     let mut x = String::new();
-    x += "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE fcpxml>\n<fcpxml version=\"1.9\">\n  <resources>\n";
+    // (1.8: later versions want each asset's `src` in a `media-rep` inside it,
+    // and Final Cut checks a file against the version it says it is.)
+    x += "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE fcpxml>\n<fcpxml version=\"1.8\">\n  <resources>\n";
     for (w, h, r) in &formats {
         let _ = writeln!(x, "    <format id=\"{}\" frameDuration=\"{}\" width=\"{w}\" height=\"{h}\" colorSpace=\"1-1-1 (Rec. 709)\"/>", fmt_id(*w, *h, *r), rt(1, *r as i64));
     }
@@ -913,6 +915,15 @@ mod tests {
         assert_eq!(t.program().unwrap().name, "Program", "the sound still comes from the Program file");
         let x = fcpxml(&t);
         assert!(x.contains("Program_Clean.mp4") && x.contains("name=\"Program (clean)\""));
+    }
+
+    /// The version it says is the one it's written in: from 1.9 on, an
+    /// asset's `src` has to be inside a `media-rep`, and Final Cut checks.
+    #[test]
+    fn fcpxml_keeps_to_the_version_it_says() {
+        let x = fcpxml(&sample());
+        assert!(x.contains("<fcpxml version=\"1.8\">") && !x.contains("media-rep"));
+        assert!(x.lines().filter(|l| l.contains("<asset id=")).all(|l| l.contains(" src=\"file:")));
     }
 
     #[test]
