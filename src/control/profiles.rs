@@ -6,6 +6,9 @@ use crate::util::{safe_file_name, LockExt};
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
 
+/// What a setup that isn't a show yet is saved as before another takes its place.
+pub const UNNAMED: &str = "My setup";
+
 /// What is known of a file: its time and size when it was read, and the
 /// show's name in it.
 type Known = std::collections::HashMap<PathBuf, ((Option<std::time::SystemTime>, u64), String)>;
@@ -72,8 +75,56 @@ pub fn list(dir: &Path) -> Vec<String> {
 
 /// `base` as a name for a new show, or "base 2" and so on when it's taken.
 pub fn free_name(dir: &Path, base: &str) -> String {
-    let taken = list(dir);
+    free_among(&list(dir), base)
+}
+
+fn free_among(taken: &[String], base: &str) -> String {
     (1..).map(|i| if i == 1 { base.to_string() } else { format!("{base} {i}") }).find(|n| !taken.iter().any(|t| t.trim().eq_ignore_ascii_case(n))).expect("a free name")
+}
+
+/// The names for an import called `base`: the one the open setup is saved
+/// under first, when it isn't a show yet (None: `open` is one), and the
+/// import's own, which is never that one.
+pub fn import_names(dir: &Path, base: &str, open: &str) -> (Option<String>, String) {
+    let mut taken = list(dir);
+    let unnamed = open.trim().is_empty().then(|| free_among(&taken, UNNAMED));
+    taken.extend(unnamed.clone());
+    let show = free_among(&taken, base);
+    (unnamed, show)
+}
+
+/// Another setup is about to take the place of `open`: its show's file gets
+/// its latest changes. A setup that isn't a show yet is saved as one
+/// (`name_it`), so nothing is lost. Then the name `show` may have, free now
+/// that `open` has its own ("" for none).
+pub fn make_way(dir: &Path, open: &mut Config, name_it: bool, show: Option<&str>) -> Result<String> {
+    let unnamed = open.ui.profile.trim().is_empty();
+    if unnamed && name_it {
+        open.ui.profile = free_name(dir, UNNAMED);
+    }
+    if !open.ui.profile.trim().is_empty() {
+        if let Err(e) = save(dir, &open.ui.profile, open) {
+            if unnamed {
+                open.ui.profile.clear();
+            }
+            return Err(e);
+        }
+    }
+    Ok(show.map(|n| free_name(dir, n)).unwrap_or_default())
+}
+
+/// Delete the saved show `name`, and forget the keys only it used
+/// (`config_path`: the settings file). When it's the one that's `open`, that
+/// carries on without a name: with it, the next change would write it again.
+/// True if it was.
+pub fn delete_show(config_path: &Path, name: &str, open: &mut Config) -> Result<bool> {
+    delete(&crate::config::profiles_dir(config_path), name)?;
+    crate::secrets::tidy(config_path);
+    let was_open = open.ui.profile.trim().eq_ignore_ascii_case(name.trim());
+    if was_open {
+        open.ui.profile.clear();
+    }
+    Ok(was_open)
 }
 
 /// Save `cfg` as profile `name` (replacing one with that name). The remote's
@@ -104,7 +155,7 @@ pub fn load(dir: &Path, name: &str) -> Result<Config> {
     Ok(c)
 }
 
-pub fn delete(dir: &Path, name: &str) -> Result<()> {
+fn delete(dir: &Path, name: &str) -> Result<()> {
     let p = find(dir, name).ok_or_else(|| anyhow!("there's no show called \"{name}\""))?;
     std::fs::remove_file(p).with_context(|| format!("deleting the show \"{name}\""))
 }
@@ -171,6 +222,107 @@ mod tests {
         save(&dir, "Friday 2", &Config::default()).unwrap();
         assert_eq!(free_name(&dir, "Friday"), "Friday 3");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// "My setup.toml", brought from another computer to one whose own setup
+    /// isn't a show yet: that's saved as "My setup" first, and stays.
+    #[test]
+    fn an_import_never_takes_the_name_the_open_setup_was_just_saved_under() {
+        let d = std::env::temp_dir().join(format!("cutaway-profiles-way-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let shows = d.join("profiles");
+        for round in 1..=2 {
+            // What the question says, before anything is saved.
+            let (first, name) = import_names(&shows, "My setup", "");
+            let first = first.unwrap();
+            assert_ne!(first, name);
+            // (The second time "My setup" and "My setup 2" are taken.)
+            let mut open = Config::default();
+            open.program.fps = 50;
+            // (Even asked for by the very name.)
+            let got = make_way(&shows, &mut open, true, Some("My setup")).unwrap();
+            assert_eq!((&open.ui.profile, &got), (&first, &name), "round {round}");
+            let mut import = Config::default();
+            import.program.fps = 24;
+            save(&shows, &got, &import).unwrap();
+            assert_eq!(load(&shows, &first).unwrap().program.fps, 50, "the setup is still there");
+            assert_eq!(load(&shows, &got).unwrap().program.fps, 24);
+        }
+        assert_eq!(list(&shows).len(), 4);
+        // A show that's open keeps its name, with its latest changes; a reset
+        // (no name to be had) saves nothing that isn't a show.
+        assert_eq!(import_names(&shows, "Friday", "My setup"), (None, "Friday".into()));
+        let mut open = load(&shows, "My setup").unwrap();
+        open.program.fps = 60;
+        assert_eq!(make_way(&shows, &mut open, true, Some("my setup")).unwrap(), "my setup 5");
+        assert_eq!(load(&shows, "My setup").unwrap().program.fps, 60);
+        assert_eq!(make_way(&shows, &mut Config::default(), false, None).unwrap(), "");
+        assert_eq!(list(&shows).len(), 4);
+        // It can't be saved: it stays without a name, and nothing takes its place.
+        std::fs::remove_dir_all(&shows).unwrap();
+        std::fs::write(&shows, "").unwrap();
+        let mut open = Config::default();
+        assert!(make_way(&shows, &mut open, true, Some("Friday")).is_err());
+        assert_eq!(open.ui.profile, "");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// Deleting the open show, then changing something: it isn't written
+    /// again. Deleting another leaves the open one's name alone.
+    #[test]
+    fn the_open_show_stays_deleted_when_something_changes() {
+        let d = std::env::temp_dir().join(format!("cutaway-profiles-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (config, shows) = (d.join("config.toml"), d.join("profiles"));
+        let saver = crate::config::Saver::new();
+        let here = Default::default();
+        let mut open = Config::default();
+        open.ui.profile = "Friday".into();
+        saver.queue(&config, open.clone(), &here, true);
+        saver.wait();
+        save(&shows, "Sunday", &Config::default()).unwrap();
+        assert_eq!(list(&shows), ["Friday", "Sunday"]);
+        assert!(!delete_show(&config, "Sunday", &mut open).unwrap());
+        assert_eq!(open.ui.profile, "Friday");
+        assert!(delete_show(&config, "Friday", &mut open).unwrap());
+        for level in [-3.0, -6.0] {
+            open.mix.monitor_volume_db = level;
+            saver.queue(&config, open.clone(), &here, true);
+            saver.wait();
+            assert!(saver.take_failure().is_none());
+            assert!(list(&shows).is_empty(), "it stays deleted");
+        }
+        let back = Config::load(&config).unwrap();
+        assert_eq!((back.ui.profile.as_str(), back.mix.monitor_volume_db), ("", -6.0), "the settings carry on");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// The stream key only a deleted show had goes from the Keychain with
+    /// it; the open show's stays.
+    #[test]
+    fn deleting_a_show_forgets_the_keys_only_it_used() {
+        use crate::secrets::tests::{pretend, Mem};
+        let d = std::env::temp_dir().join(format!("cutaway-profiles-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (config, shows) = (d.join("config.toml"), d.join("profiles"));
+        let mem = Mem::default();
+        pretend(Some(mem.clone()));
+        let with_key = |name: &str, key: &str| {
+            let mut c = Config::default();
+            c.ui.profile = name.into();
+            c.streaming.destinations = vec![crate::config::StreamDestination { key: key.into(), ..Default::default() }];
+            c
+        };
+        let mut open = with_key("Friday", "friday-key-1");
+        open.save(&config).unwrap();
+        save(&shows, "Friday", &open).unwrap();
+        save(&shows, "Quiz", &with_key("Quiz", "quiz-key-1")).unwrap();
+        let kept = || mem.text.lock().unwrap().clone().unwrap();
+        assert!(kept().contains("friday-key-1") && kept().contains("quiz-key-1"));
+        delete_show(&config, "Quiz", &mut open).unwrap();
+        assert!(kept().contains("friday-key-1") && !kept().contains("quiz-key-1"), "{}", kept());
+        pretend(None);
+        std::fs::remove_dir_all(&d).ok();
     }
 
     #[test]

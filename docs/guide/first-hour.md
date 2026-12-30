@@ -68,7 +68,7 @@ doesn't break anything else, and you can change your mind later.
 |---|---|---|
 | Recordings (each in a folder of its own) | `Movies/Cutaway` | `Videos\Cutaway` |
 | Settings | `~/Library/Application Support/Cutaway/config.toml` | `%APPDATA%\Cutaway\config.toml` |
-| This computer's own settings (the remote's PIN and port, the MIDI controller, the headphones) | `this-computer.toml`, beside the settings | the same |
+| This computer's own settings (the remote: on or off, port and PIN; the MIDI controller; the headphones) | `this-computer.toml`, beside the settings | the same |
 | Log | `~/Library/Logs/Cutaway/Cutaway.log` | `%LOCALAPPDATA%\Cutaway\Logs\Cutaway.log` |
 | Upload queue | `uploads.json`, beside the settings | the same |
 | Updates being put in | `Updates`, beside the settings | the same |

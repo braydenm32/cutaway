@@ -89,12 +89,12 @@ fn remove_all(settings_dir: Option<&Path>, config_path: Option<&Path>, logs_dir:
         let here = crate::computer::file(c);
         remove(&here.with_extension("toml.saving"), keep, &mut problems);
         remove(&here, keep, &mut problems);
-        // (And the copies of it kept when it couldn't be opened: they can
-        // have passwords in them.)
+        // (And the copies of both kept when they couldn't be opened: they can
+        // have passwords or the PIN in them.)
         let kept = format!("{} (couldn't open ", c.file_stem().unwrap_or_default().to_string_lossy());
         for e in c.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with(&kept) && name.ends_with(").toml") {
+            if (name.starts_with(&kept) || name.starts_with(crate::computer::UNREADABLE)) && name.ends_with(").toml") {
                 remove(&e.path(), keep, &mut problems);
             }
         }
@@ -161,6 +161,7 @@ mod tests {
         std::fs::write(mine.join("uploads.json"), "[]").unwrap();
         std::fs::write(mine.join("this-computer.toml"), "x").unwrap();
         std::fs::write(mine.join("studio (couldn't open 2026-12-30 19-30-00).toml"), "x").unwrap();
+        std::fs::write(mine.join("this-computer (couldn't open 2026-12-30 19-30-00).toml"), "x").unwrap();
         // A folder not named Cutaway is never emptied, even if it's where
         // the settings folder is said to be.
         let odd = d.join("Documents");
@@ -173,7 +174,7 @@ mod tests {
         assert!(!mine.join("uploads.json").exists());
         assert!(!mine.join("this-computer.toml").exists(), "the remote's PIN goes too");
         assert!(mine.join("notes.txt").exists());
-        assert_eq!(std::fs::read_dir(&mine).unwrap().count(), 1, "the kept copy of the settings goes too");
+        assert_eq!(std::fs::read_dir(&mine).unwrap().count(), 1, "the kept copies of the settings go too");
         assert!(odd.join("letter.txt").exists());
         let _ = std::fs::remove_dir_all(&d);
     }

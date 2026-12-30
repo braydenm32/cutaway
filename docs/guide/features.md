@@ -790,9 +790,17 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   import settings or start over: the interface size, the appearance, the
   update choices, the phone remote (on or off, its port and PIN), the MIDI
   controller and the headphones. So a phone or Stream Deck that's connected
-  stays connected when you open another show. The recordings folder goes
-  with the show. (Shows saved by an older Cutaway have a PIN and devices in
-  them: this computer takes them once, if it has none of its own yet.)
+  stays connected when you open another show, a show never turns the remote
+  on or off, and headphones you've chosen play in every show. The recordings
+  folder goes with the show.
+- **Shows saved by an older Cutaway** can have a remote and devices of their
+  own in them. If this computer has never had the remote on, the first of
+  those shows you open that had it on brings it, with its port and PIN. The
+  MIDI controller and the headphones come the same way, each from the first
+  show that has one. After that they're this computer's, in every show: if an
+  old show brings headphones, you hear them in your other shows too, also in
+  ones where they were off. Turn them off (or pick others) in **Sound ›
+  Other ▾ › Headphones & talkback**, and that holds for every show as well.
 - **Import settings** (More › Shows) opens a settings file as a new show,
   named after the file. The show you have open isn't changed. It lists what
   the file would do before you say yes: where it streams, the web pages it

@@ -478,6 +478,18 @@ impl Switcher {
         });
     }
 
+    /// The scenes kept here run what the bank's scene of the same name runs,
+    /// and turn on and off the same inputs: a cue whose player was renamed,
+    /// or that was changed, is the new one at the next Take, and a change in
+    /// Edit layout doesn't save the old one again. The picture stays.
+    pub fn follow_bank(&self, bank: &[Scene]) {
+        self.each_scene(&mut |s| {
+            if let Some(b) = bank.iter().find(|b| b.name == s.name) {
+                (s.cues, s.audio_on, s.audio_off) = (b.cues.clone(), b.audio_on.clone(), b.audio_off.clone());
+            }
+        });
+    }
+
     /// Every scene kept here: what's live, mid transition, in preview and
     /// the last scene.
     fn each_scene(&self, f: &mut dyn FnMut(&mut Scene)) {
@@ -625,6 +637,31 @@ mod tests {
         assert!(all.len() >= 5 && all.iter().any(|s| s.name == "Third"));
         for s in all {
             assert_eq!((s.audio_on, s.audio_off), (vec!["Host".to_string()], vec!["Mic 5".to_string(), "Room".into()]), "{}", s.name);
+        }
+    }
+
+    /// A media player renamed (Clips to Films): the scene already waiting in
+    /// preview starts it at the next Take, by its new name. So with the ones
+    /// on air, on their way and last on air.
+    #[test]
+    fn a_scene_in_preview_runs_its_cues_as_the_bank_has_them_now() {
+        let scene = |name: &str| Scene { name: name.into(), cues: vec!["media:Clips:restart".into()], layers: presets(&["A".to_string()])[0].layers.clone(), ..Default::default() };
+        let s = Switcher::new((1920, 1080), vec![1.78; 2], scene("First"));
+        s.take(scene("Second"), TransitionMode::Cut, 0);
+        s.take(scene("Third"), TransitionMode::Mix, 60_000);
+        s.set_preview(Some(scene("Break")));
+        let bank: Vec<Scene> = ["First", "Second", "Break"].iter().map(|n| Scene { cues: vec!["media:Films:restart".into()], audio_on: vec!["Films".into()], layers: Vec::new(), ..scene(n) }).collect();
+        s.follow_bank(&bank);
+        let mut st = s.state.lock_ok();
+        let mut all = vec![st.current.clone(), st.preview.clone().unwrap(), st.previous.clone().unwrap()];
+        st.active.as_mut().unwrap().each_scene(&mut |s| all.push(s.clone()));
+        for name in ["First", "Second", "Third", "Break"] {
+            assert!(name == "First" || all.iter().any(|s| s.name == name), "{name}");
+        }
+        for s in all {
+            // (One the bank doesn't have stays as it is.)
+            let films = if s.name == "Third" { "media:Clips:restart" } else { "media:Films:restart" };
+            assert_eq!((s.cues, s.layers.len()), (vec![films.to_string()], 1), "{}", s.name);
         }
     }
 
