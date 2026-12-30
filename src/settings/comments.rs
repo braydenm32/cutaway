@@ -19,15 +19,15 @@ impl SettingsUi {
         ui.horizontal_wrapped(|ui| {
             let (has_key, wanted) = (!c.youtube_api_key.trim().is_empty(), !c.youtube.trim().is_empty());
             let (color, text) = match (has_key, wanted) {
-                (true, _) => (GREEN, "✓ YouTube API key added"),
-                (false, true) => (AMBER, "⚠ Reading YouTube chat needs a YouTube API key (free)."),
-                (false, false) => (TEXT_DIM, "Reading YouTube chat also needs a YouTube API key (free)."),
+                (true, _) => (GREEN(), "✓ YouTube API key added"),
+                (false, true) => (AMBER(), "⚠ Reading YouTube chat needs a YouTube API key (free)."),
+                (false, false) => (TEXT_DIM(), "Reading YouTube chat also needs a YouTube API key (free)."),
             };
             ui.label(RichText::new(text).color(color));
             to_card = ui.link(if has_key { "Change in Record & stream › Upload ›" } else { "Set up in Record & stream › Upload ›" }).clicked();
         });
         if !c.youtube.trim().is_empty() && crate::net::chat::youtube_video_id(&c.youtube).is_none() {
-            ui.label(RichText::new("⚠ That doesn't look like a YouTube video or stream address.").color(AMBER));
+            ui.label(RichText::new("⚠ That doesn't look like a YouTube video or stream address.").color(AMBER()));
         }
         ui.add_space(12.0);
         subtitle(ui, "On screen");

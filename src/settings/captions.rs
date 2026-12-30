@@ -9,7 +9,7 @@ impl SettingsUi {
         title(ui, "Captions", "Live captions from what's said, recognised on this computer, and a transcript with every recording.");
         let (lang, model) = (self.draft.captions.language.clone(), self.draft.captions.model);
         if let Some(p) = crate::platform::speech::problem(&lang, model) {
-            ui.label(RichText::new(format!("⚠ Live captions can't run yet: {p}.")).color(AMBER));
+            ui.label(RichText::new(format!("⚠ Live captions can't run yet: {p}.")).color(AMBER()));
             ui.add_space(6.0);
         }
         if self.languages.is_none() {
@@ -25,9 +25,9 @@ impl SettingsUi {
             if c.enabled {
                 label(ui, "Status");
                 match &info.captions_status {
-                    Some(s) if s == "listening" => ui.label(RichText::new("● listening").color(GREEN)),
-                    Some(s) => ui.label(RichText::new(s).color(AMBER)),
-                    None => ui.label(RichText::new("starting…").color(TEXT_DIM)),
+                    Some(s) if s == "listening" => ui.label(RichText::new("● listening").color(GREEN())),
+                    Some(s) => ui.label(RichText::new(s).color(AMBER())),
+                    None => ui.label(RichText::new("starting…").color(TEXT_DIM())),
                 };
                 ui.end_row();
             }
@@ -70,7 +70,7 @@ impl SettingsUi {
                     let f = whisper::model_file(&c.language, c.model);
                     match (whisper::installed(&c.language, c.model), whisper::download_state(&c.language, c.model)) {
                         (Some(_), _) => {
-                            ui.label(RichText::new(format!("✓ downloaded ({})", f.file)).color(GREEN));
+                            ui.label(RichText::new(format!("✓ downloaded ({})", f.file)).color(GREEN()));
                         }
                         (None, Some(d)) if d.running => {
                             let k = if d.total > 0 { d.got as f32 / d.total as f32 } else { 0.0 };
@@ -83,7 +83,7 @@ impl SettingsUi {
                                     whisper::download(&c.language, c.model);
                                 }
                                 if let Some(e) = d.and_then(|d| d.error) {
-                                    ui.label(RichText::new(e).color(AMBER).size(TEXT_BODY));
+                                    ui.label(RichText::new(e).color(AMBER()).size(TEXT_BODY));
                                 }
                             });
                         }

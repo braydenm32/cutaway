@@ -33,7 +33,7 @@ pub(crate) fn new_scene_menu(ui: &mut egui::Ui, sources: &[crate::config::Source
             ui.close();
         }
         ui.separator();
-        ui.label(RichText::new("From a layout").size(TEXT_SMALL).color(TEXT_DIM));
+        ui.label(RichText::new("From a layout").size(TEXT_SMALL).color(TEXT_DIM()));
         let defaults = crate::scene::defaults(sources);
         for l in defaults.iter().filter(|l| l.preset == Some(Preset::Full)) {
             if ui.button(format!("{} full screen", l.name)).clicked() {
@@ -96,7 +96,7 @@ pub(crate) fn scene_audio_menu(ui: &mut egui::Ui, scene: &mut Scene, inputs: &[S
                 changed = true;
             }
         }
-        ui.label(RichText::new("e.g. a break scene that mutes the mics and brings up the music. Changes land with the picture and fade with mixes.").size(TEXT_SMALL).color(TEXT_DIM));
+        ui.label(RichText::new("e.g. a break scene that mutes the mics and brings up the music. Changes land with the picture and fade with mixes.").size(TEXT_SMALL).color(TEXT_DIM()));
     })
     .response
     .on_hover_text("Scene audio: inputs this scene turns on or off");
@@ -147,7 +147,7 @@ pub(crate) fn scene_cues_menu(ui: &mut egui::Ui, scene: &mut Scene, suggestions:
                 }
             });
         });
-        ui.label(RichText::new("e.g. start a Syrinscape mood, play a pad, show a title. Pick from ＋ Add; ✕ takes one off. Several run in order.").size(TEXT_SMALL).color(TEXT_DIM));
+        ui.label(RichText::new("e.g. start a Syrinscape mood, play a pad, show a title. Pick from ＋ Add; ✕ takes one off. Several run in order.").size(TEXT_SMALL).color(TEXT_DIM()));
     })
     .response
     .on_hover_text("Also run when this scene is taken: show a title, play a pad, start a mood… And whether graphics show over this scene");
@@ -201,12 +201,12 @@ fn sketch(ui: &mut egui::Ui, scene: &Scene, sources: &[String], size: egui::Vec2
     for l in &scene.layers {
         let r = egui::Rect::from_min_size(rect.min + vec2(l.x * rect.width(), l.y * rect.height()), vec2(l.w * rect.width(), l.h * rect.height())).intersect(rect);
         p.rect_filled(r, 2.0, Color32::from_rgb(44, 52, 66));
-        p.rect_stroke(r, 2.0, egui::Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+        p.rect_stroke(r, 2.0, egui::Stroke::new(1.0, ACCENT()), egui::StrokeKind::Inside);
         let name = sources.get(l.source).cloned().unwrap_or_else(|| format!("Source {}", l.source + 1));
         p.text(r.min + vec2(5.0, 4.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(TEXT_SMALL), Color32::WHITE);
     }
     if scene.layers.is_empty() {
-        p.text(rect.center(), egui::Align2::CENTER_CENTER, "Blank: add sources with Edit layout", egui::FontId::proportional(TEXT_BODY), TEXT_DIM);
+        p.text(rect.center(), egui::Align2::CENTER_CENTER, "Blank: add sources with Edit layout", egui::FontId::proportional(TEXT_BODY), TEXT_DIM());
     }
 }
 
@@ -263,7 +263,7 @@ impl SettingsUi {
                     // The one on air: a red dot (red only means on air).
                     let on_air = info.on_air_scene.as_deref() == Some(s.name.as_str());
                     if on_air {
-                        ui.painter().circle_filled(r.rect.right_center() - vec2(14.0, 0.0), 4.5, ON_AIR);
+                        ui.painter().circle_filled(r.rect.right_center() - vec2(14.0, 0.0), 4.5, ON_AIR());
                     }
                     let key = crate::control::shortcuts::number_label(i).map(|k| format!("Key {k}")).unwrap_or_else(|| "No number key (keys 1–9 and 0 take the first ten)".into());
                     if r.on_hover_text(if on_air { format!("{key} · on air now") } else { key }).clicked() {
@@ -344,7 +344,7 @@ impl SettingsUi {
                         }
                         if let Some((_, t)) = self.scene_rename.as_ref().filter(|(i, _)| *i == sel) {
                             if let Err(e) = rename_scene(&mut self.draft.clone(), sel, t) {
-                                ui.label(RichText::new(e).color(AMBER).size(TEXT_BODY));
+                                ui.label(RichText::new(e).color(AMBER()).size(TEXT_BODY));
                             }
                         }
                         // Renamed when the box is left (or on Apply / OK), so a half-typed name never clashes.
@@ -389,7 +389,7 @@ impl SettingsUi {
                                 self.pending = Some(SettingsAction::EditLayout(scene.name.clone()));
                             }
                             if on_air && !preview {
-                                ui.label(RichText::new("● On air: changes show at once").color(ON_AIR).size(TEXT_SMALL));
+                                ui.label(RichText::new("● On air: changes show at once").color(ON_AIR()).size(TEXT_SMALL));
                             }
                         }
                     });

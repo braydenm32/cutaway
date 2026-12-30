@@ -975,7 +975,7 @@ impl SettingsUi {
                 ui.heading("Discard your changes?");
                 match self.live_problem() {
                     Some(problem) => {
-                        ui.label(RichText::new(format!("⚠ {problem}")).color(AMBER));
+                        ui.label(RichText::new(format!("⚠ {problem}")).color(AMBER()));
                         ui.label("Until that's fixed, changes made since then aren't saved either. Keep editing to fix it, or discard them.");
                     }
                     None => {
@@ -1012,10 +1012,10 @@ impl SettingsUi {
                     ui.label(format!("• {line}"));
                 }
                 ui.add_space(4.0);
-                ui.label(RichText::new("Your recordings stay where they are, and so does Cutaway itself. To keep your settings, export them first (More › Shows). This can't be undone.").color(TEXT_DIM));
+                ui.label(RichText::new("Your recordings stay where they are, and so does Cutaway itself. To keep your settings, export them first (More › Shows). This can't be undone.").color(TEXT_DIM()));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Remove and quit").color(ERROR)).clicked() {
+                    if ui.button(RichText::new("Remove and quit").color(ERROR())).clicked() {
                         action = Some(SettingsAction::RemoveMyData);
                         done = true;
                     }
@@ -1042,11 +1042,11 @@ impl SettingsUi {
                             ui.label(format!("• {n}"));
                         }
                     });
-                    ui.label(RichText::new("Stream keys and passwords aren't brought in: type yours again where needed.").color(TEXT_DIM));
+                    ui.label(RichText::new("Stream keys and passwords aren't brought in: type yours again where needed.").color(TEXT_DIM()));
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button(RichText::new(&label).color(ERROR)).clicked() {
+                    if ui.button(RichText::new(&label).color(ERROR())).clicked() {
                         action = Some(SettingsAction::Replace { cfg, label: label.clone() });
                         done = true;
                     }
@@ -1188,7 +1188,7 @@ impl SettingsUi {
                 ui.add_space(4.0);
                 let on = list_names(&check.on_air);
                 let is = if check.on_air.len() == 1 { "is" } else { "are" };
-                ui.label(RichText::new(format!("⚠ {on} {is} on the program right now: take another scene first, or that part of the picture goes empty.")).color(AMBER));
+                ui.label(RichText::new(format!("⚠ {on} {is} on the program right now: take another scene first, or that part of the picture goes empty.")).color(AMBER()));
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -1199,7 +1199,7 @@ impl SettingsUi {
                 } else {
                     "Restart and apply"
                 };
-                if ui.button(RichText::new(go).color(ERROR)).clicked() {
+                if ui.button(RichText::new(go).color(ERROR())).clicked() {
                     action = Some(SettingsAction::Apply { cfg: self.draft.clone(), base: Box::new(self.original.clone()) });
                     done = true;
                 }
@@ -1230,10 +1230,17 @@ impl SettingsUi {
             self.settings_file(ui, info);
             return;
         }
-        title(ui, "General", "Times of day, the size of the window, how sharp its monitors are, and updates.");
+        title(ui, "General", "Times of day, the size and appearance of the window, how sharp its monitors are, and updates.");
         egui::Grid::new("general").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Interface size");
             ui.add(egui::Slider::new(&mut self.draft.ui.scale, 0.75..=2.0).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+            ui.end_row();
+            label(ui, "Appearance");
+            ui.horizontal(|ui| {
+                for look in crate::config::Look::ALL {
+                    ui.selectable_value(&mut self.draft.ui.look, look, look.label());
+                }
+            });
             ui.end_row();
             // How the app's own monitors are drawn (saved with the show's
             // program settings, as before; they wait for Apply, as there).
@@ -1333,7 +1340,7 @@ impl SettingsUi {
                     match level {
                         Some(db) => paint_level(ui, strip, db),
                         None if self.original.audio.iter().all(|o| o.uid != a.uid || a.uid == 0) => {
-                            ui.painter().text(egui::pos2(strip.right(), strip.center().y), egui::Align2::RIGHT_CENTER, "Apply to hear it", egui::FontId::proportional(TEXT_SMALL), TEXT_DIM);
+                            ui.painter().text(egui::pos2(strip.right(), strip.center().y), egui::Align2::RIGHT_CENTER, "Apply to hear it", egui::FontId::proportional(TEXT_SMALL), TEXT_DIM());
                         }
                         None => {}
                     }
@@ -1401,7 +1408,7 @@ impl SettingsUi {
                             ui.horizontal(|ui| {
                                 let (rect, _) = ui.allocate_exact_size(vec2(240.0, 10.0), egui::Sense::hover());
                                 paint_level(ui, rect, db);
-                                ui.label(RichText::new(format!("{:>4.0} dB", db.max(-99.0))).monospace().color(TEXT_DIM));
+                                ui.label(RichText::new(format!("{:>4.0} dB", db.max(-99.0))).monospace().color(TEXT_DIM()));
                             });
                         }
                         None if unapplied => hint(ui, "Apply (below) to hear it"),
@@ -1544,7 +1551,7 @@ impl SettingsUi {
             if let Some(img) = &p.background_image {
                 if !crate::util::exists_recent(img) {
                     ui.label("");
-                    ui.label(RichText::new("⚠ That file doesn't exist; the colour will be used.").color(AMBER));
+                    ui.label(RichText::new("⚠ That file doesn't exist; the colour will be used.").color(AMBER()));
                     ui.end_row();
                 }
             }
@@ -1645,7 +1652,7 @@ impl SettingsUi {
             hint(ui, "Recordings are written so that if Cutaway closes mid-recording they keep everything up to about the last second, and after a power cut all but the last few seconds; Cutaway mends them next time it opens.");
             if let Some(b) = cfg.output.backup_folder.as_ref() {
                 if b == &cfg.output.folder {
-                    ui.label(RichText::new("⚠ The backup folder is the recording folder; pick a folder on another drive.").color(AMBER));
+                    ui.label(RichText::new("⚠ The backup folder is the recording folder; pick a folder on another drive.").color(AMBER()));
                 }
             }
         }
@@ -1684,7 +1691,7 @@ impl SettingsUi {
                         });
                     }
                     if !prores_ok {
-                        ui.label(RichText::new("ProRes needs a Mac").color(TEXT_DIM).size(TEXT_BODY));
+                        ui.label(RichText::new("ProRes needs a Mac").color(TEXT_DIM()).size(TEXT_BODY));
                     }
                 });
                 ui.end_row();
@@ -1769,7 +1776,7 @@ impl SettingsUi {
                         }
                     });
                     if let Some((note, err)) = &self.resolve_note {
-                        ui.label(RichText::new(note).color(if *err { AMBER } else { GREEN }).size(TEXT_BODY));
+                        ui.label(RichText::new(note).color(if *err { AMBER() } else { GREEN() }).size(TEXT_BODY));
                     }
                 });
                 ui.end_row();
@@ -1963,12 +1970,12 @@ impl SettingsUi {
                     ui.end_row();
                 });
                 if d.vertical && !self.draft.vertical.enabled {
-                    ui.label(RichText::new("⚠ The vertical version is off: turn it on in Vertical version.").color(AMBER));
+                    ui.label(RichText::new("⚠ The vertical version is off: turn it on in Vertical version.").color(AMBER()));
                 }
                 ui.add_space(6.0);
                 hint(ui, d.service.help());
                 if let Some(p) = d.problem() {
-                    ui.label(RichText::new(format!("⚠ {p}")).color(AMBER));
+                    ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
                 }
             });
         });
@@ -2005,7 +2012,7 @@ impl SettingsUi {
                 // A service's own advice beats the size's typical range (review G11).
                 if s.video_bitrate_kbps > TWITCH_KBPS && s.destinations.iter().any(|d| d.enabled && d.service == crate::config::Service::Twitch) {
                     ui.label("");
-                    ui.label(RichText::new(format!("⚠ Twitch advises {TWITCH_KBPS} kbps or less for most channels; above that, some viewers may buffer.")).color(AMBER).size(TEXT_BODY));
+                    ui.label(RichText::new(format!("⚠ Twitch advises {TWITCH_KBPS} kbps or less for most channels; above that, some viewers may buffer.")).color(AMBER()).size(TEXT_BODY));
                     ui.end_row();
                 }
                 label(ui, "Audio bitrate");
@@ -2089,11 +2096,11 @@ impl SettingsUi {
         ui.add_space(24.0);
         ui.vertical_centered(|ui| {
             ui.set_max_width(520.0);
-            ui.label(RichText::new("Nowhere to stream to yet").size(TEXT_HEADING).color(Color32::WHITE));
+            ui.label(RichText::new("Nowhere to stream to yet").size(TEXT_HEADING).color(TEXT_STRONG()));
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new("This show records only, so the Show screen shows nothing about streaming. Add where to go live (YouTube, Twitch, Facebook, Kick, any RTMP server or an SRT receiver) and GO LIVE appears beside REC.").color(TEXT_DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new("This show records only, so the Show screen shows nothing about streaming. Add where to go live (YouTube, Twitch, Facebook, Kick, any RTMP server or an SRT receiver) and GO LIVE appears beside REC.").color(TEXT_DIM())).wrap());
             ui.add_space(14.0);
-            let add = ui.add(egui::Button::new(RichText::new("＋ Add a destination").size(TEXT_STATE).color(Color32::WHITE)).fill(ACCENT.gamma_multiply(0.55)).min_size(vec2(220.0, 40.0)));
+            let add = ui.add(egui::Button::new(RichText::new("＋ Add a destination").size(TEXT_STATE).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(220.0, 40.0)));
             let mut picked = None;
             egui::Popup::from_toggle_button_response(&add).show(|ui| {
                 ui.set_min_width(220.0);
@@ -2108,7 +2115,7 @@ impl SettingsUi {
                 self.add_destination(s);
             }
             ui.add_space(14.0);
-            ui.add(egui::Label::new(RichText::new("Once there's a destination, this page also has Scheduled stream: set the next show up ahead and go live by itself at the start time.").size(TEXT_BODY).color(TEXT_DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new("Once there's a destination, this page also has Scheduled stream: set the next show up ahead and go live by itself at the start time.").size(TEXT_BODY).color(TEXT_DIM())).wrap());
         });
     }
 
@@ -2148,7 +2155,7 @@ impl SettingsUi {
             label(ui, "Settings file");
             ui.horizontal(|ui| match &info.config_path {
                 Some(p) => {
-                    ui.label(RichText::new(p.display().to_string()).monospace().color(TEXT_DIM));
+                    ui.label(RichText::new(p.display().to_string()).monospace().color(TEXT_DIM()));
                     if ui.small_button("Show").clicked() {
                         crate::logging::reveal_file(p);
                     }
@@ -2158,7 +2165,7 @@ impl SettingsUi {
             ui.end_row();
             label(ui, "Log file");
             ui.horizontal(|ui| {
-                ui.label(RichText::new(crate::logging::path().display().to_string()).monospace().color(TEXT_DIM));
+                ui.label(RichText::new(crate::logging::path().display().to_string()).monospace().color(TEXT_DIM()));
                 if ui.small_button("Show").clicked() {
                     crate::logging::reveal();
                 }
@@ -2222,7 +2229,7 @@ impl SettingsUi {
             for d in list {
                 ui.label(format!("• {}", d.name));
                 if !d.summary.is_empty() {
-                    ui.label(RichText::new(format!("    {}", d.summary)).size(TEXT_BODY).color(TEXT_DIM));
+                    ui.label(RichText::new(format!("    {}", d.summary)).size(TEXT_BODY).color(TEXT_DIM()));
                 }
             }
             ui.add_space(4.0);
@@ -2260,16 +2267,16 @@ impl SettingsUi {
                 self.message = Some(("Log copied to the clipboard".into(), false));
             }
         });
-        egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
+        egui::Frame::new().fill(BG()).inner_margin(egui::Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if info.log.is_empty() {
                 hint(ui, "empty");
             }
             for l in info.log.iter().rev().take(80) {
                 let color = match l.level {
-                    LogLevel::Info => TEXT_DIM,
-                    LogLevel::Warning => AMBER,
-                    LogLevel::Error => ERROR,
+                    LogLevel::Info => TEXT_DIM(),
+                    LogLevel::Warning => AMBER(),
+                    LogLevel::Error => ERROR(),
                 };
                 ui.label(RichText::new(format!("{}  {}", l.time, l.text)).monospace().size(TEXT_BODY).color(color));
             }
@@ -2281,7 +2288,7 @@ impl SettingsUi {
 
 /// What a page is for, in a line (the tab above names it).
 pub(super) fn title(ui: &mut egui::Ui, _text: &str, sub: &str) {
-    ui.add(egui::Label::new(RichText::new(sub).color(TEXT_DIM)).wrap());
+    ui.add(egui::Label::new(RichText::new(sub).color(TEXT_DIM())).wrap());
     ui.add_space(10.0);
 }
 
@@ -2313,9 +2320,9 @@ pub(super) fn input_advanced_changed(a: &AudioConfig, max: u32) -> Vec<&'static 
 /// A part of a page that folds away, with how it's set when folded.
 pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, name: &str, state: &str, open: bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
     let mut job = egui::text::LayoutJob::default();
-    job.append(name, 0.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT_HEADING), Color32::WHITE));
+    job.append(name, 0.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT_HEADING), TEXT_STRONG()));
     if !state.is_empty() {
-        job.append(&format!("   {state}"), 0.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT_BODY), TEXT_DIM));
+        job.append(&format!("   {state}"), 0.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT_BODY), TEXT_DIM()));
     }
     let mut header = egui::CollapsingHeader::new(job).default_open(open);
     if help::take_open_part(&format!("{id:?}")) {
@@ -2348,7 +2355,7 @@ pub(super) fn editing_saves(timelines: bool, resolve: bool) -> &'static str {
 }
 
 pub(super) fn subtitle(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text.to_uppercase()).size(TEXT_BODY).strong().color(TEXT_DIM).extra_letter_spacing(1.0));
+    ui.label(RichText::new(text.to_uppercase()).size(TEXT_BODY).strong().color(TEXT_DIM()).extra_letter_spacing(1.0));
     ui.add_space(2.0);
 }
 
@@ -2365,13 +2372,13 @@ pub(super) fn label(ui: &mut egui::Ui, text: &str) {
     ui.allocate_ui_with_layout(vec2(LABEL_W, 20.0), Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_width(LABEL_W);
         ui.spacing_mut().item_spacing.x = 5.0;
-        let r = ui.add(egui::Label::new(RichText::new(text).color(Color32::from_rgb(200, 205, 214))).selectable(false).sense(egui::Sense::hover()));
+        let r = ui.add(egui::Label::new(RichText::new(text).color(TEXT_LABEL())).selectable(false).sense(egui::Sense::hover()));
         if let Some((glow, first)) = help::lit(text) {
             // Found with ⌘K search: scrolled to, and lit for a moment.
             if first {
                 r.scroll_to_me(Some(Align::Center));
             }
-            ui.painter().rect_filled(r.rect.expand2(vec2(6.0, 3.0)), 4.0, ACCENT.gamma_multiply(0.45 * glow));
+            ui.painter().rect_filled(r.rect.expand2(vec2(6.0, 3.0)), 4.0, ACCENT().gamma_multiply(0.45 * glow));
             ui.ctx().request_repaint();
         }
         if let Some(h) = help {
@@ -2394,7 +2401,7 @@ fn help_text(ui: &mut egui::Ui, text: &str) {
 pub(super) fn column_head(ui: &mut egui::Ui, text: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(RichText::new(text).color(TEXT_DIM).size(TEXT_BODY));
+        ui.label(RichText::new(text).color(TEXT_DIM()).size(TEXT_BODY));
         if let Some(h) = help::get(text) {
             let i = info_icon(ui);
             if i.hovered() {
@@ -2407,7 +2414,7 @@ pub(super) fn column_head(ui: &mut egui::Ui, text: &str) {
 /// A small ⓘ.
 pub(super) fn info_icon(ui: &mut egui::Ui) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(15.0, 15.0), egui::Sense::hover());
-    let c = if resp.hovered() { ACCENT } else { Color32::from_rgb(120, 128, 142) };
+    let c = if resp.hovered() { ACCENT() } else { legacy(Color32::from_rgb(120, 128, 142), PLACEHOLDER()) };
     let p = ui.painter();
     p.circle_stroke(rect.center(), 6.5, egui::Stroke::new(1.1, c));
     p.text(rect.center() + vec2(0.0, 0.5), egui::Align2::CENTER_CENTER, "i", egui::FontId::proportional(TEXT_SMALL), c);
@@ -2426,7 +2433,7 @@ pub(super) fn check(ui: &mut egui::Ui, value: &mut bool, text: impl Into<egui::W
 }
 
 pub(super) fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(TEXT_BODY).color(TEXT_DIM)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(TEXT_BODY).color(TEXT_DIM())).wrap());
 }
 
 pub(super) fn short_audio_device(device: &str) -> String {
@@ -2544,11 +2551,11 @@ pub(super) fn list_buttons(ui: &mut egui::Ui, n: usize, sel: usize, add: Option<
 /// Some(false): keep it.
 pub(super) fn remove_question(ui: &mut egui::Ui, name: &str, used: &str) -> Option<bool> {
     let mut answer = None;
-    egui::Frame::new().fill(Color32::from_rgb(52, 30, 34)).corner_radius(6).inner_margin(10).show(ui, |ui| {
-        ui.label(RichText::new(format!("Remove {name}?")).strong().color(Color32::WHITE));
+    egui::Frame::new().fill(legacy(Color32::from_rgb(52, 30, 34), PANEL().lerp_to_gamma(ERROR(), 0.15))).corner_radius(6).inner_margin(10).show(ui, |ui| {
+        ui.label(RichText::new(format!("Remove {name}?")).strong().color(TEXT_STRONG()));
         hint(ui, used);
         ui.horizontal(|ui| {
-            if ui.add(egui::Button::new(RichText::new("Remove").color(Color32::WHITE)).fill(ERROR)).on_hover_text("Undo puts it back").clicked() {
+            if ui.add(egui::Button::new(RichText::new("Remove").color(Color32::WHITE)).fill(ERROR())).on_hover_text("Undo puts it back").clicked() {
                 answer = Some(true);
             }
             if ui.button("Cancel").clicked() {
@@ -2612,7 +2619,7 @@ pub(super) fn video_device_combo(ui: &mut egui::Ui, value: &mut String, id: &mut
     let before = value.clone();
     egui::ComboBox::from_id_salt("video_device").selected_text(shown).width(300.0).show_ui(ui, |ui| {
         if devices.is_empty() {
-            ui.label(RichText::new("No cameras or capture cards found").color(TEXT_DIM));
+            ui.label(RichText::new("No cameras or capture cards found").color(TEXT_DIM()));
         }
         for d in devices {
             let on = current.is_some_and(|c| c.id == d.id);
@@ -2641,7 +2648,7 @@ pub(super) fn audio_device_combo(ui: &mut egui::Ui, value: &mut String, id: &mut
     let before = value.clone();
     let r = egui::ComboBox::from_id_salt("audio_device").selected_text(shown).width(300.0).height(420.0).show_ui(ui, |ui| {
         if devices.is_empty() {
-            ui.label(RichText::new("No audio inputs found").color(TEXT_DIM));
+            ui.label(RichText::new("No audio inputs found").color(TEXT_DIM()));
         }
         for d in devices {
             let on = current.is_some_and(|c| c.id == d.id);
@@ -2661,13 +2668,13 @@ pub(super) fn audio_device_combo(ui: &mut egui::Ui, value: &mut String, id: &mut
         }
         if crate::platform::app_audio::available() {
             ui.separator();
-            ui.label(RichText::new("Sound from an app").color(TEXT_DIM).size(TEXT_BODY));
+            ui.label(RichText::new("Sound from an app").color(TEXT_DIM()).size(TEXT_BODY));
             match apps {
                 None => {
                     ui.spinner();
                 }
                 Some([]) => {
-                    ui.label(RichText::new("No apps found").color(TEXT_DIM));
+                    ui.label(RichText::new("No apps found").color(TEXT_DIM()));
                 }
                 Some(list) => {
                     for app in list {
@@ -2768,7 +2775,7 @@ pub(super) fn fps_picker(ui: &mut egui::Ui, id: &str, fps: &mut u32, allowed: Op
         }
         if let Some(a) = allowed {
             if !a.contains(fps) {
-                ui.label(RichText::new("(converted from the device's rate)").size(TEXT_BODY).color(TEXT_DIM));
+                ui.label(RichText::new("(converted from the device's rate)").size(TEXT_BODY).color(TEXT_DIM()));
             }
         }
     });
@@ -2792,10 +2799,10 @@ pub(super) fn encoder_combo(ui: &mut egui::Ui, id: &str, value: &mut String, det
         ui.selectable_value(value, "auto".to_string(), "Automatic (best available)");
         match detected {
             None => {
-                ui.label(RichText::new("No encoders listed").color(TEXT_DIM));
+                ui.label(RichText::new("No encoders listed").color(TEXT_DIM()));
             }
             Some([]) => {
-                ui.label(RichText::new("No working encoders found").color(AMBER));
+                ui.label(RichText::new("No working encoders found").color(AMBER()));
             }
             Some(list) => {
                 for e in list {
@@ -2894,7 +2901,7 @@ pub(crate) fn display_map_with(ui: &mut egui::Ui, displays: &[crate::platform::d
         let r = Rect::from_min_size(pos2(area.left() + (d.x - min_x) * scale, area.top() + (d.y - min_y) * scale), vec2(d.w * scale, d.h * scale)).shrink(3.0);
         let resp = ui.interact(r, ui.scope_id().with(("display", i)), Sense::click());
         let chosen = selected == Some(i);
-        let fill = if chosen { ACCENT.gamma_multiply(0.35) } else if resp.hovered() { RAISED.gamma_multiply(1.4) } else { RAISED };
+        let fill = if chosen { ACCENT().gamma_multiply(0.35) } else if resp.hovered() { RAISED().gamma_multiply(1.4) } else { RAISED() };
         painter.rect_filled(r, 6.0, fill);
         if let Some(Some(tex)) = pictures.get(i) {
             let pic = r.shrink(4.0);
@@ -2902,7 +2909,7 @@ pub(crate) fn display_map_with(ui: &mut egui::Ui, displays: &[crate::platform::d
             // Darker, so the number and name read over it.
             painter.rect_filled(pic, 3.0, Color32::from_black_alpha(if chosen { 70 } else { 120 }));
         }
-        painter.rect_stroke(r, 6.0, Stroke::new(if chosen { 2.5 } else { 1.0 }, if chosen { ACCENT } else { LINE }), StrokeKind::Inside);
+        painter.rect_stroke(r, 6.0, Stroke::new(if chosen { 2.5 } else { 1.0 }, if chosen { ACCENT() } else { LINE() }), StrokeKind::Inside);
         if d.main {
             // The menu bar / taskbar side.
             let bar = if cfg!(windows) { Rect::from_min_max(pos2(r.left() + 6.0, r.bottom() - 9.0), pos2(r.right() - 6.0, r.bottom() - 5.0)) } else { Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 5.0), pos2(r.right() - 6.0, r.top() + 9.0)) };
@@ -2918,7 +2925,7 @@ pub(crate) fn display_map_with(ui: &mut egui::Ui, displays: &[crate::platform::d
             }
             painter.text(r.center() + vec2(0.0, 8.0), Align2::CENTER_CENTER, name, FontId::proportional(TEXT_SMALL), Color32::from_gray(225));
             let note = if ours == Some(i) { format!("{}×{} · Cutaway is here", d.pixels.0, d.pixels.1) } else { format!("{}×{}", d.pixels.0, d.pixels.1) };
-            painter.text(r.center() + vec2(0.0, 23.0), Align2::CENTER_CENTER, note, FontId::proportional(TEXT_SMALL), TEXT_DIM);
+            painter.text(r.center() + vec2(0.0, 23.0), Align2::CENTER_CENTER, note, FontId::proportional(TEXT_SMALL), TEXT_DIM());
         }
         let resp = resp.on_hover_text(format!("{} {}: {}×{}{}", i + 1, d.name, d.pixels.0, d.pixels.1, if d.main { " (main display)" } else { "" }));
         if resp.clicked() {
@@ -2942,7 +2949,7 @@ pub fn ndi_offer(ui: &mut egui::Ui) {
         ndi_credit(ui);
         return;
     }
-    ui.label(RichText::new("⚠ NDI isn't installed on this computer.").color(AMBER));
+    ui.label(RichText::new("⚠ NDI isn't installed on this computer.").color(AMBER()));
     match ndi_install::stage() {
         Stage::Idle if ndi_install::installer().is_none() => {
             hint(ui, "Install the NDI runtime from ndi.video; Cutaway finds it as soon as it's there.");
@@ -2973,7 +2980,7 @@ pub fn ndi_offer(ui: &mut egui::Ui) {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         }
         Stage::Failed(e) => {
-            ui.add(egui::Label::new(RichText::new(format!("Couldn't get NDI: {e}")).color(AMBER)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("Couldn't get NDI: {e}")).color(AMBER())).wrap());
             ui.horizontal(|ui| {
                 if ui.button("Try again").clicked() {
                     ndi_install::start();
@@ -2989,7 +2996,7 @@ pub fn ndi_offer(ui: &mut egui::Ui) {
 pub fn ndi_credit(ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(RichText::new(crate::net::ndi_install::TRADEMARK).size(TEXT_BODY).color(TEXT_DIM));
+        ui.label(RichText::new(crate::net::ndi_install::TRADEMARK).size(TEXT_BODY).color(TEXT_DIM()));
         ui.hyperlink_to(RichText::new("ndi.video").size(TEXT_BODY), crate::net::ndi_install::SITE);
     });
 }
@@ -3021,7 +3028,7 @@ fn paint_level(ui: &egui::Ui, rect: egui::Rect, db: f32) {
     p.rect_filled(rect, 2.0, Color32::from_black_alpha(90));
     let frac = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
     if frac > 0.0 {
-        let colour = if db > -3.0 { ERROR } else if db > -12.0 { AMBER } else { GREEN };
+        let colour = if db > -3.0 { ERROR() } else if db > -12.0 { AMBER_BRIGHT() } else { GREEN_BRIGHT() };
         p.rect_filled(egui::Rect::from_min_size(rect.min, vec2(rect.width() * frac, rect.height())), 2.0, colour);
     }
 }

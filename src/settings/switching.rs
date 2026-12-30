@@ -132,7 +132,7 @@ impl SettingsUi {
             });
             if let Some(i) = &info.stinger {
                 if let Some(p) = &i.problem {
-                    ui.label(RichText::new(format!("⚠ {p}")).color(AMBER));
+                    ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
                 } else if i.loading {
                     hint(ui, "Loading…");
                 } else if i.loaded {
@@ -263,11 +263,11 @@ impl SettingsUi {
                     ui.horizontal(|ui| {
                         match level {
                             Some((_, false)) => {
-                                ui.label(RichText::new(" off").monospace().color(TEXT_DIM)).on_hover_text("This mic is OFF, so it never counts as talking");
+                                ui.label(RichText::new(" off").monospace().color(TEXT_DIM())).on_hover_text("This mic is OFF, so it never counts as talking");
                             }
                             Some((l, true)) => {
                                 let talking = l >= a.threshold_db;
-                                ui.label(RichText::new(format!("{:>4.0} dB", l.max(-99.0))).monospace().color(if talking { GREEN } else { TEXT_DIM }));
+                                ui.label(RichText::new(format!("{:>4.0} dB", l.max(-99.0))).monospace().color(if talking { GREEN() } else { TEXT_DIM() }));
                             }
                             None => {}
                         }

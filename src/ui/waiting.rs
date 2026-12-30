@@ -25,9 +25,9 @@ pub(super) fn dots(painter: &egui::Painter, center: egui::Pos2, size: f32, color
 pub(super) fn link_bars(painter: &egui::Painter, rect: Rect, q: crate::engine::guests::LinkQuality) {
     use crate::engine::guests::LinkQuality;
     let (lit, color) = match q {
-        LinkQuality::Good => (3, GREEN),
-        LinkQuality::Weak => (2, AMBER),
-        LinkQuality::Poor => (1, ERROR),
+        LinkQuality::Good => (3, GREEN_BRIGHT()),
+        LinkQuality::Weak => (2, AMBER_BRIGHT()),
+        LinkQuality::Poor => (1, ERROR()),
     };
     let w = rect.width() / 4.0;
     for k in 0..3 {
@@ -106,12 +106,12 @@ pub(super) fn draw_tile_wait(painter: &egui::Painter, pic: Rect, wait: TileWait,
     let (title, color) = match wait {
         TileWait::Connecting => ("Connecting", Color32::from_gray(225)),
         TileWait::Waiting => ("Standing by", Color32::from_gray(225)),
-        TileWait::Reconnecting => ("Reconnecting", AMBER),
-        _ => ("NO SIGNAL", AMBER),
+        TileWait::Reconnecting => ("Reconnecting", AMBER_BRIGHT()),
+        _ => ("NO SIGNAL", AMBER_BRIGHT()),
     };
     let mid = pic.center();
     if wait == TileWait::NoSignal {
-        painter.text(mid - vec2(0.0, 8.0), Align2::CENTER_CENTER, title, FontId::proportional(TEXT_HEADING), AMBER);
+        painter.text(mid - vec2(0.0, 8.0), Align2::CENTER_CENTER, title, FontId::proportional(TEXT_HEADING), AMBER_BRIGHT());
     } else {
         if !small {
             dots(painter, mid - vec2(0.0, 26.0), 4.5, color, t);
@@ -132,7 +132,7 @@ pub(super) fn draw_tile_wait(painter: &egui::Painter, pic: Rect, wait: TileWait,
         // (Network sources say "waiting for the sender".)
         let mut c = d.chars();
         let d = c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default();
-        painter.text(mid + vec2(0.0, 12.0), Align2::CENTER_CENTER, d, FontId::proportional(TEXT_SMALL), TEXT_DIM);
+        painter.text(mid + vec2(0.0, 12.0), Align2::CENTER_CENTER, d, FontId::proportional(TEXT_SMALL), TEXT_DIM());
     }
 }
 
@@ -178,8 +178,8 @@ impl App {
         let mut to_takes = false;
         egui::Area::new(egui::Id::unique("rescue")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, 90.0)).show(ctx, |ui| {
             egui::Frame::new()
-                .fill(RAISED)
-                .stroke(Stroke::new(1.0, LINE))
+                .fill(RAISED())
+                .stroke(Stroke::new(1.0, LINE()))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::same(20))
                 .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(120) })
@@ -191,20 +191,20 @@ impl App {
                     film_strip(ui.painter(), strip, if st.finished { 0.0 } else { t }, st.finished);
                     ui.add_space(12.0);
                     if !st.finished {
-                        ui.label(RichText::new(format!("{line}{}", ellipsis(t))).size(TEXT_TITLE).color(Color32::WHITE));
+                        ui.label(RichText::new(format!("{line}{}", ellipsis(t))).size(TEXT_TITLE).color(TEXT_STRONG()));
                         ui.add_space(2.0);
                         let what = if takes == 1 { "Your last recording" } else { "Some recordings" };
-                        ui.label(RichText::new(format!("{what} didn't finish properly (Cutaway stopped while recording). Everything up to about the last second is on disk, and Cutaway is turning it back into files that play.")).color(TEXT_DIM));
+                        ui.label(RichText::new(format!("{what} didn't finish properly (Cutaway stopped while recording). Everything up to about the last second is on disk, and Cutaway is turning it back into files that play.")).color(TEXT_DIM()));
                         ui.add_space(10.0);
-                        ui.add(egui::ProgressBar::new(st.fraction()).desired_height(8.0).fill(ACCENT));
+                        ui.add(egui::ProgressBar::new(st.fraction()).desired_height(8.0).fill(ACCENT()));
                         ui.add_space(4.0);
                         let mut now = if st.file.is_empty() { "Looking at the files".to_string() } else { format!("{}: file {} of {}", st.file, st.file_index + 1, st.files) };
                         if takes > 1 {
                             now = format!("Recording {} of {takes} · {now}", st.take + 1);
                         }
-                        ui.label(RichText::new(now).monospace().size(TEXT_SMALL).color(TEXT_DIM));
+                        ui.label(RichText::new(now).monospace().size(TEXT_SMALL).color(TEXT_DIM()));
                         ui.add_space(6.0);
-                        ui.label(RichText::new("You can carry on setting up while this finishes.").size(TEXT_SMALL).color(TEXT_DIM));
+                        ui.label(RichText::new("You can carry on setting up while this finishes.").size(TEXT_SMALL).color(TEXT_DIM()));
                     } else {
                         let saved = st.rescued.len();
                         let title = match (saved, takes) {
@@ -213,21 +213,21 @@ impl App {
                             (n, m) if n == m => format!("All {n} recordings are safe"),
                             (n, m) => format!("{n} of {m} recordings are safe"),
                         };
-                        ui.label(RichText::new(title).size(TEXT_TITLE).color(Color32::WHITE));
+                        ui.label(RichText::new(title).size(TEXT_TITLE).color(TEXT_STRONG()));
                         ui.add_space(2.0);
                         let body = if saved == 0 {
                             "Cutaway couldn't write to its folder. The files are still there as they were left."
                         } else {
                             "It plays up to about the last second before Cutaway stopped, with its switches, markers and timelines. A note in the folder (Take.txt) says what was saved from each file."
                         };
-                        ui.label(RichText::new(body).color(TEXT_DIM));
+                        ui.label(RichText::new(body).color(TEXT_DIM()));
                         if let Some(dir) = st.rescued.first().or(st.takes.first()) {
                             ui.add_space(4.0);
-                            ui.add(egui::Label::new(RichText::new(dir.display().to_string()).monospace().size(TEXT_SMALL).color(TEXT_DIM)).truncate());
+                            ui.add(egui::Label::new(RichText::new(dir.display().to_string()).monospace().size(TEXT_SMALL).color(TEXT_DIM())).truncate());
                         }
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.add(egui::Button::new(RichText::new("OK").color(Color32::WHITE)).fill(ACCENT.gamma_multiply(0.6)).min_size(vec2(80.0, 28.0))).clicked() {
+                            if ui.add(egui::Button::new(RichText::new("OK").color(Color32::WHITE)).fill(legacy(ACCENT().gamma_multiply(0.6), ACCENT_FILL())).min_size(vec2(80.0, 28.0))).clicked() {
                                 close = true;
                             }
                             if let Some(dir) = st.rescued.first().or(st.takes.first()) {
@@ -303,23 +303,23 @@ impl App {
         let mut act: Option<Do> = None;
         let files = crate::crash::file_manager();
         let width = (self.desk.width() - 60.0).clamp(300.0, 520.0);
-        let big = |text: &str| egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT.gamma_multiply(0.6)).min_size(vec2(0.0, 28.0));
+        let big = |text: &str| egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(legacy(ACCENT().gamma_multiply(0.6), ACCENT_FILL())).min_size(vec2(0.0, 28.0));
         let plain = |text: &str| egui::Button::new(text.to_string()).min_size(vec2(0.0, 28.0));
         egui::Area::new(egui::Id::unique("crash_card")).order(egui::Order::Foreground).pivot(Align2::CENTER_TOP).fixed_pos(pos2(self.desk.center().x, self.desk.top() + 10.0)).show(ctx, |ui| {
             egui::Frame::new()
-                .fill(PANEL)
-                .stroke(Stroke::new(1.0, LINE))
+                .fill(PANEL())
+                .stroke(Stroke::new(1.0, LINE()))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::same(18))
                 .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(120) })
                 .show(ui, |ui| {
                     ui.set_width(width);
                     let title = |ui: &mut egui::Ui, text: &str| {
-                        ui.add(egui::Label::new(RichText::new(text).size(TEXT_HEADING).color(Color32::WHITE)).wrap());
+                        ui.add(egui::Label::new(RichText::new(text).size(TEXT_HEADING).color(TEXT_STRONG())).wrap());
                         ui.add_space(4.0);
                     };
                     let dim = |ui: &mut egui::Ui, text: &str| {
-                        ui.add(egui::Label::new(RichText::new(text).color(TEXT_DIM)).wrap());
+                        ui.add(egui::Label::new(RichText::new(text).color(TEXT_DIM())).wrap());
                     };
                     match &card.step {
                         CrashStep::Ask => {
@@ -370,7 +370,7 @@ impl App {
                         }
                         CrashStep::Saved(path) => {
                             title(ui, "Report saved");
-                            ui.add(egui::Label::new(RichText::new(path.display().to_string()).monospace().size(TEXT_SMALL).color(TEXT_DIM)).truncate());
+                            ui.add(egui::Label::new(RichText::new(path.display().to_string()).monospace().size(TEXT_SMALL).color(TEXT_DIM())).truncate());
                             ui.add_space(10.0);
                             ui.horizontal_wrapped(|ui| {
                                 if ui.add(big("Email it")).on_hover_text(super::EMAIL_IT.replace("{to}", to)).clicked() {
@@ -483,13 +483,13 @@ fn film_strip(painter: &egui::Painter, area: Rect, t: f32, done: bool) {
     }
     if done {
         let c = area.center();
-        painter.circle_filled(c, 15.0, GREEN);
+        painter.circle_filled(c, 15.0, GREEN());
         painter.line_segment([c + vec2(-6.0, 0.0), c + vec2(-1.5, 5.0)], Stroke::new(2.5, Color32::WHITE));
         painter.line_segment([c + vec2(-1.5, 5.0), c + vec2(7.0, -5.0)], Stroke::new(2.5, Color32::WHITE));
     } else {
         // The splicer: a bright bar the film runs through, with a little spark.
         let bar = Rect::from_center_size(pos2(mid, area.center().y), vec2(6.0, area.height()));
-        painter.rect_filled(bar, 2.0, ACCENT);
+        painter.rect_filled(bar, 2.0, ACCENT());
         let spark = (t * 7.0).sin().abs();
         painter.circle_filled(pos2(mid, area.center().y), 3.0 + spark * 3.0, Color32::WHITE.gamma_multiply(0.4 + 0.6 * spark));
     }

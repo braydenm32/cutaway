@@ -157,9 +157,9 @@ impl App {
                 .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(4.0, -(more_h + 8.0)))
                 .show(ctx, |ui| {
                     let text = if wide { format!("Guide\n{done_n} of {counted}") } else { format!("{done_n}/{counted}") };
-                    let b = egui::Button::new(RichText::new(text).size(TEXT_SMALL).color(egui::Color32::WHITE))
-                        .fill(RAISED)
-                        .stroke(egui::Stroke::new(1.0, ACCENT))
+                    let b = egui::Button::new(RichText::new(text).size(TEXT_SMALL).color(TEXT_STRONG()))
+                        .fill(RAISED())
+                        .stroke(egui::Stroke::new(1.0, ACCENT()))
                         .min_size(egui::vec2(rail - 8.0, 38.0));
                     if ui.add(b).on_hover_text(format!("Your first show: {done_n} of {counted} steps done. Click to carry on")).clicked() {
                         unfold = true;
@@ -193,7 +193,7 @@ impl App {
                 ui.label(format!("A few steps to a first recording and its edit ({done_n} of {counted} done). Each button opens the right page and folds this down to a Guide button on the left, above More, to come back to."));
                 if cfg!(target_os = "macos") && !recorded {
                     ui.add_space(4.0);
-                    ui.add(egui::Label::new(RichText::new("macOS asks whether Cutaway may use the camera and the microphone (and later the screen, if you add it): choose Allow each time.").color(AMBER)).wrap());
+                    ui.add(egui::Label::new(RichText::new("macOS asks whether Cutaway may use the camera and the microphone (and later the screen, if you add it): choose Allow each time.").color(AMBER())).wrap());
                 }
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 220.0).max(240.0)).auto_shrink([true, true]).show(ui, |ui| {
@@ -203,14 +203,14 @@ impl App {
                     let mut clicked = false;
                     ui.horizontal_top(|ui| {
                         let (sym, color) = match state {
-                            Step::Done => ("✔", GREEN),
-                            Step::Todo => ("○", ACCENT),
-                            Step::Skip => ("–", TEXT_DIM),
+                            Step::Done => ("✔", GREEN()),
+                            Step::Todo => ("○", ACCENT()),
+                            Step::Skip => ("–", TEXT_DIM()),
                         };
                         ui.label(RichText::new(sym).color(color).strong().size(TEXT_HEADING));
                         ui.vertical(|ui| {
                             ui.label(RichText::new(format!("{n}. {title}")).strong());
-                            ui.add(egui::Label::new(RichText::new(detail).color(TEXT_DIM)).wrap());
+                            ui.add(egui::Label::new(RichText::new(detail).color(TEXT_DIM())).wrap());
                             if let Some(b) = button {
                                 clicked = ui.button(b).clicked();
                             }
@@ -369,9 +369,9 @@ impl App {
                     }
                     let again = "Open this again from More › App › Help.";
                     if all_set {
-                        ui.label(RichText::new(format!("All set: this closes itself next time. {again}")).color(GREEN));
+                        ui.label(RichText::new(format!("All set: this closes itself next time. {again}")).color(GREEN()));
                     } else {
-                        ui.label(RichText::new(again).color(TEXT_DIM));
+                        ui.label(RichText::new(again).color(TEXT_DIM()));
                     }
                 });
             });

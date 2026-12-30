@@ -144,7 +144,9 @@ impl App {
         let (title, sub) = LINES[s.line % LINES.len()];
         let area = ui.available_rect_before_wrap();
         let painter = ui.painter_at(area);
-        // A clapperboard: striped top, slate below.
+        // A clapperboard: striped top, slate below. The slate is black in
+        // every look, so its writing keeps the dark look's colours.
+        let slate = &super::theme::DARK;
         let w = (area.width() * 0.42).clamp(260.0, 460.0);
         let h = w * 0.62;
         let top = area.center().y - h * 0.62;
@@ -154,7 +156,7 @@ impl App {
         let t = s.since.elapsed().as_secs_f32();
         let open = (((t * 1.4).sin() + 1.0) * 0.5).powf(3.0) * 0.32;
         painter.rect_filled(board, 6.0, Color32::from_rgb(28, 31, 38));
-        painter.rect_stroke(board, 6.0, Stroke::new(1.5, LINE), egui::StrokeKind::Inside);
+        painter.rect_stroke(board, 6.0, Stroke::new(1.5, slate.line), egui::StrokeKind::Inside);
         let stripes = |r: egui::Rect, angle: f32| {
             let pivot = r.left_bottom();
             let rot = egui::emath::Rot2::from_angle(-angle);
@@ -174,19 +176,19 @@ impl App {
         stripes(sticks.translate(vec2(0.0, base.top() - sticks.bottom())), open);
         // The slate's writing.
         let inner = board.shrink(18.0);
-        painter.text(egui::pos2(inner.left(), inner.top()), egui::Align2::LEFT_TOP, "CUTAWAY", egui::FontId::monospace(TEXT_BODY), TEXT_DIM);
+        painter.text(egui::pos2(inner.left(), inner.top()), egui::Align2::LEFT_TOP, "CUTAWAY", egui::FontId::monospace(TEXT_BODY), slate.text_dim);
         // The take that's next: restarting the cameras isn't a take (numbers audit #23).
         let take = format!("TAKE {}", self.takes_made + 1);
-        painter.text(egui::pos2(inner.right(), inner.top()), egui::Align2::RIGHT_TOP, take, egui::FontId::monospace(TEXT_BODY), TEXT_DIM);
+        painter.text(egui::pos2(inner.right(), inner.top()), egui::Align2::RIGHT_TOP, take, egui::FontId::monospace(TEXT_BODY), slate.text_dim);
         painter.text(egui::pos2(inner.center().x, inner.center().y - 6.0), egui::Align2::CENTER_CENTER, title, egui::FontId::proportional((w / 13.0).clamp(20.0, 32.0)), Color32::WHITE);
-        painter.text(egui::pos2(inner.center().x, inner.center().y + 26.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(TEXT_STATE), TEXT_DIM);
+        painter.text(egui::pos2(inner.center().x, inner.center().y + 26.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(TEXT_STATE), slate.text_dim);
         let what = match s.sources {
             0 => "Getting the studio ready".to_string(),
             1 => "Starting 1 camera".to_string(),
             n => format!("Starting {n} cameras"),
         };
         let dots = ".".repeat(1 + (t * 2.0) as usize % 3);
-        painter.text(egui::pos2(inner.center().x, inner.bottom()), egui::Align2::CENTER_BOTTOM, format!("{what}{dots}"), egui::FontId::monospace(TEXT_BODY), ACCENT);
+        painter.text(egui::pos2(inner.center().x, inner.bottom()), egui::Align2::CENTER_BOTTOM, format!("{what}{dots}"), egui::FontId::monospace(TEXT_BODY), slate.accent);
         ui.allocate_rect(area, egui::Sense::hover());
         ui.ctx().request_repaint_after(Duration::from_millis(33));
     }

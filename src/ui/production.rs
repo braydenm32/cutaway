@@ -234,7 +234,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             for (i, name) in &cams {
                 let on_air = live.contains(i);
-                let text = RichText::new(name).size(TEXT_BODY).color(if on_air { ON_AIR } else { Color32::WHITE });
+                let text = RichText::new(name).size(TEXT_BODY).color(if on_air && (palette().dark || self.ptz_cam != *i) { ON_AIR() } else if self.ptz_cam == *i { ON_SELECTION() } else { TEXT_STRONG() });
                 if ui.add(egui::Button::selectable(self.ptz_cam == *i, text)).on_hover_text(if on_air { "On air" } else { "" }).clicked() {
                     self.ptz_cam = *i;
                 }
@@ -249,10 +249,10 @@ impl App {
             let size = 96.0;
             let (rect, resp) = ui.allocate_exact_size(vec2(size, size), egui::Sense::drag());
             let painter = ui.painter_at(rect);
-            painter.circle_filled(rect.center(), size / 2.0, RAISED);
-            painter.circle_stroke(rect.center(), size / 2.0, egui::Stroke::new(1.0, LINE));
+            painter.circle_filled(rect.center(), size / 2.0, RAISED());
+            painter.circle_stroke(rect.center(), size / 2.0, egui::Stroke::new(1.0, LINE()));
             for (dx, dy) in [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
-                painter.circle_filled(rect.center() + vec2(dx, dy) * (size / 2.0 - 9.0), 2.5, TEXT_DIM);
+                painter.circle_filled(rect.center() + vec2(dx, dy) * (size / 2.0 - 9.0), 2.5, TEXT_DIM());
             }
             let mut knob = rect.center();
             if resp.dragged() {
@@ -272,7 +272,7 @@ impl App {
             } else if self.ptz_drive.take().is_some() {
                 send.push(PtzCmd::Stop);
             }
-            painter.circle_filled(knob, 13.0, if resp.dragged() { ACCENT } else { Color32::from_gray(160) });
+            painter.circle_filled(knob, 13.0, if resp.dragged() { ACCENT() } else { Color32::from_gray(160) });
             resp.on_hover_text("Drag to pan and tilt; let go to stop");
             ui.vertical(|ui| {
                 // Zoom: hold.
@@ -306,7 +306,7 @@ impl App {
                 });
             }
             ui.menu_button(RichText::new("Save here ▾").size(TEXT_BODY), |ui| {
-                ui.label(RichText::new("Keep the shot it has now as:").size(TEXT_SMALL).color(TEXT_DIM));
+                ui.label(RichText::new("Keep the shot it has now as:").size(TEXT_SMALL).color(TEXT_DIM()));
                 for (k, name) in presets.iter().enumerate() {
                     if ui.button(format!("\"{name}\" (replaces it)")).clicked() {
                         send.push(PtzCmd::Store(Target::Index(k)));
@@ -329,7 +329,7 @@ impl App {
         let mut home = false;
         ui.horizontal(|ui| {
             if !status.is_empty() && status != "virtual" {
-                ui.label(RichText::new(&status).color(TEXT_DIM).size(TEXT_SMALL));
+                ui.label(RichText::new(&status).color(TEXT_DIM()).size(TEXT_SMALL));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let r = ui.add(egui::Button::new(RichText::new(if on_air { "⌂ Home (hold)" } else { "⌂ Home" }).size(TEXT_BODY)).min_size(vec2(84.0, 24.0)).sense(egui::Sense::click_and_drag()));
@@ -339,7 +339,7 @@ impl App {
                         (true, Some((since, false))) => {
                             let f = (since.elapsed().as_secs_f32() / super::REC_HOLD_SECS).min(1.0);
                             let fill = Rect::from_min_size(r.rect.min, vec2(r.rect.width() * f, r.rect.height()));
-                            ui.painter().with_clip_rect(fill).rect_filled(r.rect, 4.0, ACCENT.gamma_multiply(0.35));
+                            ui.painter().with_clip_rect(fill).rect_filled(r.rect, 4.0, ACCENT().gamma_multiply(0.35));
                             if f >= 1.0 {
                                 home = true;
                                 self.ptz_home_hold = Some((since, true));
@@ -491,23 +491,23 @@ impl App {
         for (p, st) in [("Twitch", tw), ("YouTube", yt)] {
             if !st.is_empty() {
                 let ok = st.starts_with("reading");
-                ui.label(RichText::new(format!("{p}: {st}")).color(if ok { TEXT_DIM } else { AMBER }).size(TEXT_SMALL));
+                ui.label(RichText::new(format!("{p}: {st}")).color(if ok { TEXT_DIM() } else { AMBER() }).size(TEXT_SMALL));
             }
         }
         let mut pick = None;
         egui::ScrollArea::vertical().id_salt("comments").max_height(170.0).stick_to_bottom(true).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if messages.is_empty() {
-                ui.label(RichText::new("No comments yet").color(TEXT_DIM).size(TEXT_BODY));
+                ui.label(RichText::new("No comments yet").color(TEXT_DIM()).size(TEXT_BODY));
             }
             for m in messages.iter().rev().take(40).rev() {
                 let showing = self.comment_on == Some(m.id);
                 let color = color_of(m.color.as_deref().unwrap_or(m.platform.color()), 0x9b6bff);
                 let mut job = egui::text::LayoutJob::default();
                 job.append(&m.author, 0.0, egui::TextFormat { color, font_id: egui::FontId::proportional(TEXT_BODY), ..Default::default() });
-                job.append(&format!("  {}", m.text), 0.0, egui::TextFormat { color: if showing { Color32::BLACK } else { Color32::from_gray(225) }, font_id: egui::FontId::proportional(TEXT_BODY), ..Default::default() });
+                job.append(&format!("  {}", m.text), 0.0, egui::TextFormat { color: if showing { Color32::BLACK } else { legacy(Color32::from_gray(225), TEXT_STRONG()) }, font_id: egui::FontId::proportional(TEXT_BODY), ..Default::default() });
                 job.wrap.max_width = ui.available_width() - 8.0;
-                let fill = if showing { AMBER } else if m.id > self.comment_cursor { RAISED } else { Color32::TRANSPARENT };
+                let fill = if showing { AMBER_BRIGHT() } else if m.id > self.comment_cursor { RAISED() } else { Color32::TRANSPARENT };
                 let r = egui::Frame::new().fill(fill).corner_radius(4.0).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(egui::Label::new(job).sense(egui::Sense::click()))
@@ -785,7 +785,7 @@ pub(super) fn draw_prompter(ui: &egui::Ui, area: egui::Rect, cfg: &crate::config
     let tip = egui::pos2(arrow_x + dir * size * 0.35, reading + size * 0.55);
     painter.add(egui::Shape::convex_polygon(
         vec![tip, egui::pos2(arrow_x - dir * size * 0.2, reading + size * 0.2), egui::pos2(arrow_x - dir * size * 0.2, reading + size * 0.9)],
-        AMBER,
+        AMBER_BRIGHT(),
         egui::Stroke::NONE,
     ));
 }

@@ -486,12 +486,12 @@ impl App {
             let on = here == i;
             let p = ui.painter();
             if on {
-                p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), 8.0, RAISED);
-                p.rect_filled(Rect::from_min_size(rect.left_top() + vec2(0.0, 10.0), vec2(3.0, rect.height() - 20.0)), 1.5, ACCENT);
+                p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), 8.0, RAISED());
+                p.rect_filled(Rect::from_min_size(rect.left_top() + vec2(0.0, 10.0), vec2(3.0, rect.height() - 20.0)), 1.5, ACCENT());
             } else if r.hovered() {
-                p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), 8.0, NEUTRAL_HOVER.gamma_multiply(0.5));
+                p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), 8.0, NEUTRAL_HOVER().gamma_multiply(0.5));
             }
-            let color = if on { Color32::WHITE } else { TEXT_DIM };
+            let color = if on { TEXT_STRONG() } else { TEXT_DIM() };
             let icon_c = if wide { rect.center_top() + vec2(0.0, 18.0) } else { rect.center() };
             draw_icon(p, area.icon, icon_c, color);
             if wide {
@@ -500,7 +500,7 @@ impl App {
             // A dot: changes not applied yet in this area, or a new version (More).
             let mark = dirty.contains(&i) || (area.id == "more" && update);
             if mark {
-                p.circle_filled(icon_c + vec2(12.0, -10.0), 4.0, if area.id == "more" && update { ACCENT } else { AMBER });
+                p.circle_filled(icon_c + vec2(12.0, -10.0), 4.0, if area.id == "more" && update { ACCENT() } else { AMBER() });
             }
             let key = area.key.and_then(area_key).map(|k| format!(" ({})", k.label())).unwrap_or_default();
             let tip = match (area.id, mark) {
@@ -579,7 +579,7 @@ impl App {
                 Some(l) => format!("{l} ▾"),
                 None => "Other ▾".to_string(),
             };
-            let text = RichText::new(text).size(TEXT_STATE).color(if current.is_some() { Color32::WHITE } else { TEXT_DIM });
+            let text = RichText::new(text).size(TEXT_STATE).color(if current.is_some() { TEXT_STRONG() } else { TEXT_DIM() });
             ui.menu_button(text, |ui| {
                 for &i in &under_more {
                     if ui.selectable_label(i == active, area.tabs[i].label).clicked() {
@@ -615,26 +615,26 @@ impl App {
             (st.rec.clone(), st.stream.clone(), st.background.clone())
         };
         if let RecState::Finalizing { step, .. } = &rec {
-            return Some((step.clone(), ACCENT));
+            return Some((step.clone(), ACCENT()));
         }
         if let Some((what, f)) = &background {
-            return Some((format!("{what}… {:.0}%", f * 100.0), ACCENT));
+            return Some((format!("{what}… {:.0}%", f * 100.0), ACCENT()));
         }
         if e.is_streaming() && !stream.stopping {
             let live = stream.destinations.iter().filter(|d| d.state == DestState::Live).count();
             let total = stream.destinations.iter().filter(|d| d.state != DestState::Off).count();
             let connecting: Vec<&str> = stream.destinations.iter().filter(|d| matches!(d.state, DestState::Connecting | DestState::Retrying { .. })).map(|d| d.name.as_str()).collect();
             if let Some(e) = &stream.error {
-                return Some((e.clone(), ERROR));
+                return Some((e.clone(), ERROR()));
             }
             if live == 0 && connecting.is_empty() && total > 0 {
-                return Some(("The stream isn't reaching anyone — see the Stream panel".into(), ERROR));
+                return Some(("The stream isn't reaching anyone — see the Stream panel".into(), ERROR()));
             }
             if live == 0 && !connecting.is_empty() {
-                return Some((format!("Connecting to {}", connecting.join(", ")), LIVE_SOFT));
+                return Some((format!("Connecting to {}", connecting.join(", ")), LIVE_SOFT()));
             }
             if live < total {
-                return Some((format!("{live} of {total} destinations live — see the Stream panel"), AMBER));
+                return Some((format!("{live} of {total} destinations live — see the Stream panel"), AMBER()));
             }
             return None;
         }
@@ -688,7 +688,7 @@ impl App {
             // ✂ ▾: a clip of another length (as `clip:N` does).
             let lengths = ui.add(egui::Button::new("▾").min_size(vec2(22.0, 30.0))).on_hover_text("A clip of another length: the last 10, 30 or 60 seconds").on_disabled_hover_text(format!("{idle}: a clip of the last 10, 30 or 60 seconds"));
             egui::Popup::menu(&lengths).show(|ui| {
-                ui.label(RichText::new("✂ Clip the last").color(TEXT_DIM).size(TEXT_SMALL));
+                ui.label(RichText::new("✂ Clip the last").color(TEXT_DIM()).size(TEXT_SMALL));
                 for secs in [10, 30, 60] {
                     if ui.button(format!("{secs} seconds")).on_hover_text(format!("Save the last {secs} seconds as a clip")).clicked() {
                         clip_secs = Some(secs);
@@ -753,11 +753,11 @@ impl App {
         // (after a while it's a problem and an alert too: see health.rs).
         if let Some(s) = silent.filter(|s| *s >= crate::engine::health::SILENT_BADGE_SECS) {
             let r = egui::Frame::new()
-                .fill(AMBER_DIM)
-                .stroke(Stroke::new(1.0, AMBER))
+                .fill(AMBER_DIM())
+                .stroke(Stroke::new(1.0, AMBER()))
                 .corner_radius(10.0)
                 .inner_margin(egui::Margin::symmetric(8, 2))
-                .show(ui, |ui| ui.label(RichText::new("no sound").strong().size(TEXT_BODY).color(Color32::WHITE)))
+                .show(ui, |ui| ui.label(RichText::new("no sound").strong().size(TEXT_BODY).color(TEXT_STRONG())))
                 .response;
             r.on_hover_text(format!(
                 "The recording has had no sound for {}. Check the mics are on (ON in the audio column), turned up and plugged in",
@@ -770,7 +770,7 @@ impl App {
         let clock = super::clock_text(chrono::Local::now().naive_local().time(), self.cfg.ui.clock_12h);
         // A plain label: 12- or 24-hour time is in More › App › General
         // (a stray click here mustn't change it).
-        ui.add(egui::Label::new(RichText::new(clock).size(TEXT_STATE).color(TEXT_DIM)).selectable(false))
+        ui.add(egui::Label::new(RichText::new(clock).size(TEXT_STATE).color(TEXT_DIM())).selectable(false))
             .on_hover_text("The time here. 12- or 24-hour time: More › App › General");
 
         // ---- the time left on the drive
@@ -779,7 +779,7 @@ impl App {
                 Some(left) => (left, Some(d.free_text())),
                 None => (d.free_text(), None),
             };
-            let color = if d.low() { AMBER } else { Color32::WHITE };
+            let color = if d.low() { AMBER() } else { TEXT_STRONG() };
             let mut tip = format!(
                 "Recording to {}\n{} of {} ({})",
                 d.path.display(),
@@ -793,14 +793,14 @@ impl App {
             // Two lines, measured first so it gets its whole width (never cut short).
             let font = |size| FontId::proportional(size);
             let g1 = ui.painter().layout_no_wrap(first.clone(), font(TEXT_BODY), color);
-            let g2 = second.as_ref().map(|t| ui.painter().layout_no_wrap(t.clone(), font(TEXT_SMALL), TEXT_DIM));
+            let g2 = second.as_ref().map(|t| ui.painter().layout_no_wrap(t.clone(), font(TEXT_SMALL), TEXT_DIM()));
             let w = g1.size().x.max(g2.as_ref().map(|g| g.size().x).unwrap_or(0.0));
             let (rect, r) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
             match g2 {
                 Some(g2) => {
                     let top = rect.center().y - (g1.size().y + g2.size().y) / 2.0;
                     ui.painter().galley(pos2(rect.right() - g1.size().x, top), g1.clone(), color);
-                    ui.painter().galley(pos2(rect.right() - g2.size().x, top + g1.size().y), g2, TEXT_DIM);
+                    ui.painter().galley(pos2(rect.right() - g2.size().x, top + g1.size().y), g2, TEXT_DIM());
                 }
                 None => {
                     ui.painter().galley(pos2(rect.right() - g1.size().x, rect.center().y - g1.size().y / 2.0), g1, color);
@@ -812,7 +812,7 @@ impl App {
         // ---- the light, and "Typing"
         self.status_light(ui);
         if ui.ctx().egui_wants_keyboard_input() {
-            ui.label(RichText::new("⌨ Typing").color(AMBER).size(TEXT_BODY))
+            ui.label(RichText::new("⌨ Typing").color(AMBER()).size(TEXT_BODY))
                 .on_hover_text("A box has the keyboard, so number keys, Space and the rest type into it. Press Esc or click elsewhere to use your show keys again.");
         }
 
@@ -870,14 +870,14 @@ impl App {
             RecState::Recording { since, folder } => {
                 let t = since.elapsed();
                 // Solid red while recording, so it's obvious at a glance.
-                p.rect_filled(rect, radius, REC_LIVE);
-                p.rect_stroke(rect, radius, Stroke::new(1.5, REC_EDGE), StrokeKind::Inside);
+                p.rect_filled(rect, radius, REC_LIVE());
+                p.rect_stroke(rect, radius, Stroke::new(1.5, REC_EDGE()), StrokeKind::Inside);
                 let pulse = 0.55 + 0.45 * ((t.as_secs_f32() * std::f32::consts::PI).cos() * 0.5 + 0.5);
                 p.circle_filled(rect.left_center() + vec2(18.0, 0.0), 6.0, Color32::WHITE.gamma_multiply(pulse));
                 let fill_to = |f: f32| {
                     // A red fill grows across the pill while it's held (see-through, so the text reads).
                     let fill = Rect::from_min_size(rect.min, vec2(rect.width() * f, rect.height()));
-                    p.with_clip_rect(fill).rect_filled(rect, radius, REC_HOLD);
+                    p.with_clip_rect(fill).rect_filled(rect, radius, REC_HOLD());
                 };
                 match step {
                     HoldStep::Holding(f) => {
@@ -902,22 +902,22 @@ impl App {
                 r.on_hover_text(format!("Hold for a second to stop recording (the key{} asks first)\nRecording to {}", self.key_hint(Builtin::Record), folder.display()));
             }
             RecState::Finalizing { folder, step, done } => {
-                p.rect_filled(rect, radius, RAISED);
+                p.rect_filled(rect, radius, RAISED());
                 // A bar along the bottom fills as it goes.
                 let bar = Rect::from_min_size(rect.left_bottom() - vec2(-14.0, 5.0), vec2(rect.width() - 28.0, 3.0));
-                p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * done.clamp(0.02, 1.0), bar.height())), 1.5, ACCENT);
-                p.text(rect.center() - vec2(0.0, 2.0), Align2::CENTER_CENTER, format!("Saving {:.0}%", done * 100.0), FontId::proportional(TEXT_STATE), Color32::WHITE);
+                p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * done.clamp(0.02, 1.0), bar.height())), 1.5, ACCENT());
+                p.text(rect.center() - vec2(0.0, 2.0), Align2::CENTER_CENTER, format!("Saving {:.0}%", done * 100.0), FontId::proportional(TEXT_STATE), TEXT_STRONG());
                 r.on_hover_text(format!("{step}\nFinishing the recording in {}", folder.display()));
                 ui.ctx().request_repaint_after(Duration::from_millis(100));
             }
             RecState::Idle => {
                 self.rec_hold.reset();
-                let fill = if r.hovered() { NEUTRAL_HOVER } else { RAISED };
+                let fill = if r.hovered() { NEUTRAL_HOVER() } else { RAISED() };
                 // Grey when idle: red means recording (and on air) only.
                 p.rect_filled(rect, radius, fill);
-                p.rect_stroke(rect, radius, Stroke::new(1.5, LINE), StrokeKind::Inside);
-                p.circle_filled(rect.left_center() + vec2(18.0, 0.0), 6.0, TEXT_DIM);
-                super::bold_text(&p, pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, "Record", TEXT_STATE, Color32::WHITE);
+                p.rect_stroke(rect, radius, Stroke::new(1.5, LINE()), StrokeKind::Inside);
+                p.circle_filled(rect.left_center() + vec2(18.0, 0.0), 6.0, TEXT_DIM());
+                super::bold_text(&p, pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, "Record", TEXT_STATE, TEXT_STRONG());
                 if r.on_hover_text(format!("Record every source, the program and the audio{}", self.key_hint(Builtin::Record))).clicked() {
                     self.toggle_record();
                 }
@@ -934,7 +934,7 @@ impl App {
         let w = if roomy { 150.0 } else { 122.0 };
         let pill = |text: RichText, fill: Color32| egui::Button::new(text).fill(fill).min_size(vec2(w, 40.0)).corner_radius(20.0);
         if stream.stopping {
-            ui.add_enabled(false, pill(RichText::new("Ending…").size(TEXT_STATE).color(Color32::WHITE), RAISED));
+            ui.add_enabled(false, pill(RichText::new("Ending…").size(TEXT_STATE).color(TEXT_STRONG()), RAISED()));
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         } else if streaming {
             let live = stream.destinations.iter().filter(|d| d.state == DestState::Live).count();
@@ -944,7 +944,7 @@ impl App {
                 None => {
                     let time = ui.input(|i| i.time) as f32;
                     let pulse = ((time * 3.0).sin() + 1.0) * 0.5;
-                    let fill = LIVE_DIM.lerp_to_gamma(LIVE_GLOW, pulse);
+                    let fill = LIVE_DIM().lerp_to_gamma(LIVE_GLOW(), pulse);
                     let text = format!("◉ Going live{}", super::waiting::ellipsis(time));
                     if ui.add(pill(RichText::new(text).size(TEXT_STATE).strong().color(Color32::WHITE), fill)).on_hover_text("Connecting. Click to stop.").clicked() {
                         self.toggle_stream();
@@ -952,7 +952,7 @@ impl App {
                     ui.ctx().request_repaint_after(Duration::from_millis(50));
                 }
                 Some(on_air) => {
-                    let fill = if live == total && total > 0 { LIVE } else { LIVE_TROUBLE };
+                    let fill = if live == total && total > 0 { LIVE() } else { LIVE_TROUBLE() };
                     let text = format!("◉ LIVE {}", fmt_clock(on_air.elapsed()));
                     if ui.add(pill(RichText::new(text).size(TEXT_STATE).strong().color(Color32::WHITE), fill)).on_hover_text(format!("{live} of {total} destinations live. Click to end the stream.")).clicked() {
                         self.toggle_stream();
@@ -961,7 +961,7 @@ impl App {
                 }
             }
         } else if self.cfg.streaming.destinations.iter().any(|d| d.enabled) {
-            let btn = pill(RichText::new("◉ Go live").size(TEXT_STATE).strong().color(LIVE), RAISED).stroke(Stroke::new(1.5, LIVE_EDGE));
+            let btn = pill(RichText::new("◉ Go live").size(TEXT_STATE).strong().color(LIVE()), RAISED()).stroke(Stroke::new(1.5, LIVE_EDGE()));
             let names: Vec<String> = self.cfg.streaming.destinations.iter().filter(|d| d.enabled).map(|d| d.name.clone()).collect();
             if ui.add(btn).on_hover_text(format!("Stream to {}", names.join(", "))).clicked() {
                 self.toggle_stream();
@@ -1001,17 +1001,17 @@ impl App {
     fn status_light(&mut self, ui: &mut egui::Ui) {
         let (problems, warnings) = self.to_check();
         let n = problems.len() + warnings;
-        let color = if n == 0 { GREEN } else { AMBER };
+        let color = if n == 0 { GREEN() } else { AMBER() };
         let text = light_text(n);
         let galley_w = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(TEXT_BODY), Color32::WHITE).size().x;
         let (rect, r) = ui.allocate_exact_size(vec2(galley_w + 34.0, 30.0), Sense::click());
         let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r));
         let p = ui.painter();
         if r.hovered() || open {
-            p.rect_filled(rect, 15.0, RAISED);
+            p.rect_filled(rect, 15.0, RAISED());
         }
         p.circle_filled(rect.left_center() + vec2(14.0, 0.0), 5.0, color);
-        p.text(rect.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER, &text, FontId::proportional(TEXT_BODY), if n == 0 { TEXT_DIM } else { AMBER });
+        p.text(rect.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER, &text, FontId::proportional(TEXT_BODY), if n == 0 { TEXT_DIM() } else { AMBER() });
         let tip = match (problems.len(), warnings) {
             (0, 0) => "Sources, drives, files and sound are fine. Click for details, the log and the checks".to_string(),
             (p, 0) => format!("{p} problem{} now. Click to see", if p == 1 { "" } else { "s" }),
@@ -1051,7 +1051,7 @@ impl App {
                 match self.shell.status_tab {
                     StatusTab::Now => {
                         for p in &problems {
-                            ui.label(RichText::new(format!("⚠ {p}")).color(AMBER));
+                            ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
                         }
                         if !problems.is_empty() {
                             ui.add_space(4.0);
@@ -1063,19 +1063,19 @@ impl App {
                 }
                 // Checks: the two things to run before a show, each one click away.
                 ui.separator();
-                ui.label(RichText::new("Checks").size(TEXT_SMALL).color(TEXT_DIM));
+                ui.label(RichText::new("Checks").size(TEXT_SMALL).color(TEXT_DIM()));
                 egui::Grid::new("status_checks").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                     if ui.button("Check cameras…").on_hover_text("Opens on Sources › All sources. Advice only: it changes nothing itself").clicked() {
                         cameras = true;
                         ui.close();
                     }
-                    ui.label(RichText::new(CHECK_CAMERAS_HINT).size(TEXT_SMALL).color(TEXT_DIM));
+                    ui.label(RichText::new(CHECK_CAMERAS_HINT).size(TEXT_SMALL).color(TEXT_DIM()));
                     ui.end_row();
                     if ui.button("Pre-show check").on_hover_text("Runs it now").clicked() {
                         check = true;
                         ui.close();
                     }
-                    ui.label(RichText::new(PRE_SHOW_CHECK_HINT).size(TEXT_SMALL).color(TEXT_DIM));
+                    ui.label(RichText::new(PRE_SHOW_CHECK_HINT).size(TEXT_SMALL).color(TEXT_DIM()));
                     ui.end_row();
                     ui.label("");
                     let mut always = self.cfg.ui.check_before_start;
@@ -1115,7 +1115,7 @@ impl App {
         if recording || replaying {
             cmd = self.replay_picks(ui, true);
         } else {
-            ui.label(RichText::new("Replay plays the last seconds again, on air, while you're recording.").size(TEXT_SMALL).color(TEXT_DIM));
+            ui.label(RichText::new("Replay plays the last seconds again, on air, while you're recording.").size(TEXT_SMALL).color(TEXT_DIM()));
         }
         ui.separator();
         if ui.button("Replay settings ›").on_hover_text("Scenes › Switching: how long, which angle, slow motion").clicked() {
@@ -1133,7 +1133,7 @@ impl App {
     fn replay_picks(&mut self, ui: &mut egui::Ui, lengths: bool) -> Option<control::ReplayCmd> {
         let replaying = self.engine.as_ref().is_some_and(|e| e.replay.playing());
         if replaying {
-            let stop = ui.add(egui::Button::new(RichText::new("Stop replay").color(Color32::WHITE)).fill(ON_AIR_DIM)).clicked();
+            let stop = ui.add(egui::Button::new(RichText::new("Stop replay").color(Color32::WHITE)).fill(ON_AIR_DIM())).clicked();
             return stop.then_some(control::ReplayCmd::Stop);
         }
         let angles: Vec<String> = self.engine.as_ref().map(|e| e.sources.iter().filter(|s| s.record || s.crop_of.is_some()).map(|s| s.name.clone()).collect()).unwrap_or_default();
@@ -1142,7 +1142,7 @@ impl App {
             play = Some((None, None));
         }
         ui.checkbox(&mut self.replay_slow, "Slow");
-        ui.label(RichText::new("from").color(TEXT_DIM));
+        ui.label(RichText::new("from").color(TEXT_DIM()));
         if ui.small_button("Program").clicked() {
             play = Some((None, Some(control::ReplayAngle::Program)));
         }
@@ -1155,7 +1155,7 @@ impl App {
             play = Some((None, Some(control::ReplayAngle::Quad)));
         }
         if lengths {
-            ui.label(RichText::new("the last").color(TEXT_DIM));
+            ui.label(RichText::new("the last").color(TEXT_DIM()));
             for secs in [5, 10, 20, 30] {
                 if ui.small_button(format!("{secs} s")).clicked() {
                     play = Some((Some(secs), None));
@@ -1286,14 +1286,14 @@ impl App {
     /// the status light).
     fn clock_choice(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Times of day").color(TEXT_DIM));
+            ui.label(RichText::new("Times of day").color(TEXT_DIM()));
             for (twelve, label) in [(false, "24-hour"), (true, "12-hour")] {
                 if ui.add(egui::Button::selectable(self.cfg.ui.clock_12h == twelve, label)).clicked() && self.cfg.ui.clock_12h != twelve {
                     self.remember(super::undo::Kind::Settings, "Clock format");
                     self.set_clock_12h(twelve);
                 }
             }
-            ui.label(RichText::new("the top bar, clock graphics, the second screen and scheduled times").size(TEXT_SMALL).color(TEXT_DIM));
+            ui.label(RichText::new("the top bar, clock graphics, the second screen and scheduled times").size(TEXT_SMALL).color(TEXT_DIM()));
         });
         ui.separator();
     }
@@ -1321,7 +1321,7 @@ impl App {
         };
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-            ui.painter().circle_filled(rect.center(), 4.5, if shown.is_some() { GREEN } else { LINE });
+            ui.painter().circle_filled(rect.center(), 4.5, if shown.is_some() { GREEN() } else { LINE() });
             match shown {
                 Some(what) => {
                     let how = if self.display_fullscreen { "full screen" } else { "in a window" };
@@ -1336,7 +1336,7 @@ impl App {
                     }
                 }
                 None => {
-                    ui.label(RichText::new("Second screen: off").size(TEXT_BODY).color(TEXT_DIM));
+                    ui.label(RichText::new("Second screen: off").size(TEXT_BODY).color(TEXT_DIM()));
                     if ui.button("Show the program there").on_hover_text("Or pick what it shows below").clicked() {
                         self.cfg.display.output = DisplayOutput::Program;
                         self.cfg_dirty = true;
@@ -1423,7 +1423,7 @@ impl App {
                     self.cfg_dirty = true;
                 }
                 if r.version == self.cfg.ui.skip_version {
-                    ui.label(RichText::new("You chose to skip this version.").size(TEXT_SMALL).color(TEXT_DIM));
+                    ui.label(RichText::new("You chose to skip this version.").size(TEXT_SMALL).color(TEXT_DIM()));
                 }
                 if restart {
                     crate::net::self_update::choose(crate::net::self_update::Finish::Restart);
@@ -1431,7 +1431,7 @@ impl App {
                 }
             }
             None => {
-                ui.label(RichText::new("You have the newest version Cutaway knows about.").color(TEXT_DIM));
+                ui.label(RichText::new("You have the newest version Cutaway knows about.").color(TEXT_DIM()));
             }
         }
     }
@@ -1443,7 +1443,7 @@ impl App {
             if ui.button("Open the first-show guide").clicked() {
                 self.open_guide();
             }
-            ui.label(RichText::new("A few steps from your cameras to a first recording.").color(TEXT_DIM));
+            ui.label(RichText::new("A few steps from your cameras to a first recording.").color(TEXT_DIM()));
         });
         ui.horizontal(|ui| {
             if ui.button("Open the manual").clicked() {
@@ -1455,18 +1455,18 @@ impl App {
             if ui.button("Privacy").clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(crate::net::update::manual_url("privacy.md")));
             }
-            ui.label(RichText::new("Everything Cutaway does, and fixes for the common first-show problems (opens in your browser).").color(TEXT_DIM));
+            ui.label(RichText::new("Everything Cutaway does, and fixes for the common first-show problems (opens in your browser).").color(TEXT_DIM()));
         });
         if let Some(to) = crate::crash::support_address() {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Get help by email").clicked() {
                     self.write_email(crate::crash::Mail::Help, None);
                 }
-                ui.label(RichText::new(format!("Opens a new message to {to} in your mail app. Nothing is sent until you send it.")).color(TEXT_DIM));
+                ui.label(RichText::new(format!("Opens a new message to {to} in your mail app. Nothing is sent until you send it.")).color(TEXT_DIM()));
             });
         }
         ui.add_space(10.0);
-        ui.label(RichText::new("KEYS").size(TEXT_SMALL).color(TEXT_DIM));
+        ui.label(RichText::new("KEYS").size(TEXT_SMALL).color(TEXT_DIM()));
         let map = match &self.keymap {
             Some((_, m)) => m.clone(),
             None => crate::control::shortcuts::Keymap::new(&self.cfg.keys),
@@ -1474,7 +1474,7 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Grid::new("help_keys").num_columns(2).spacing([16.0, 6.0]).striped(true).show(ui, |ui| {
                 let row = |ui: &mut egui::Ui, key: String, what: &str| {
-                    ui.label(RichText::new(if key.is_empty() { "—".into() } else { key }).monospace().color(Color32::WHITE));
+                    ui.label(RichText::new(if key.is_empty() { "—".into() } else { key }).monospace().color(TEXT_STRONG()));
                     ui.label(what);
                     ui.end_row();
                 };
@@ -1500,7 +1500,7 @@ impl App {
                 }
             });
             ui.add_space(6.0);
-            ui.label(RichText::new("Change these, or add your own, in More › Remote control › Shortcuts.").size(TEXT_SMALL).color(TEXT_DIM));
+            ui.label(RichText::new("Change these, or add your own, in More › Remote control › Shortcuts.").size(TEXT_SMALL).color(TEXT_DIM()));
         });
     }
 }
@@ -1542,7 +1542,7 @@ fn draw_icon(p: &egui::Painter, icon: Icon, c: egui::Pos2, color: Color32) {
         }
         Icon::RecordDot => {
             p.circle_stroke(c, 8.0, s);
-            p.circle_filled(c, 4.0, if color == Color32::WHITE { REC_DOT } else { color });
+            p.circle_filled(c, 4.0, if color == Color32::WHITE { REC_DOT() } else { color });
         }
         Icon::Dots => {
             for dx in [-6.0, 0.0, 6.0] {

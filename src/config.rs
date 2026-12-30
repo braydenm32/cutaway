@@ -1710,11 +1710,48 @@ pub struct UiConfig {
     /// closed ("Which one?" there opens it again).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hide_closeup_help: bool,
+    /// The app's look (More › App › General › Appearance).
+    #[serde(skip_serializing_if = "Look::is_dark")]
+    pub look: Look,
+}
+
+/// How Cutaway's own window looks. On-air graphics have nothing to do with
+/// it. The colours are in `ui::theme`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Look {
+    /// Cool blue-grey dark: Cutaway's look since the start.
+    #[default]
+    Dark,
+    /// Pale grey and white, for bright rooms and daytime.
+    Light,
+    /// Plain dark grey with no colour of its own, like an edit suite.
+    Charcoal,
+    /// Light or Dark, whichever the computer is set to.
+    #[serde(alias = "system")]
+    Match,
+}
+
+impl Look {
+    pub const ALL: [Look; 4] = [Look::Dark, Look::Light, Look::Charcoal, Look::Match];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Look::Dark => "Dark",
+            Look::Light => "Light",
+            Look::Charcoal => "Charcoal grey",
+            Look::Match => "Match my computer",
+        }
+    }
+
+    fn is_dark(&self) -> bool {
+        *self == Look::Dark
+    }
 }
 
 impl UiConfig {
-    /// Settings about this computer rather than the show: interface size
-    /// and updates. Switching shows, importing settings or starting over
+    /// Settings about this computer rather than the show: interface size,
+    /// look and updates. Switching shows, importing settings or starting over
     /// keeps this computer's, so they never change behind your back.
     pub fn keep_this_computers(&mut self, now: &UiConfig) {
         self.scale = now.scale;
@@ -1722,6 +1759,7 @@ impl UiConfig {
         self.auto_update = now.auto_update;
         self.skip_version = now.skip_version.clone();
         self.hide_closeup_help = now.hide_closeup_help;
+        self.look = now.look;
     }
 }
 
@@ -1797,7 +1835,7 @@ impl UiConfig {
 
 impl Default for UiConfig {
     fn default() -> Self {
-        UiConfig { scale: 1.0, confirm_stop_recording: false, confirm_end_stream: true, profile: String::new(), check_before_start: false, check_updates: true, auto_update: false, skip_version: String::new(), panel_order: Vec::new(), folded: Vec::new(), opened: Vec::new(), column_width: 0.0, clock_12h: false, hide_closeup_help: false }
+        UiConfig { scale: 1.0, confirm_stop_recording: false, confirm_end_stream: true, profile: String::new(), check_before_start: false, check_updates: true, auto_update: false, skip_version: String::new(), panel_order: Vec::new(), folded: Vec::new(), opened: Vec::new(), column_width: 0.0, clock_12h: false, hide_closeup_help: false, look: Look::Dark }
     }
 }
 
@@ -3243,6 +3281,27 @@ mod tests {
         show.keep_this_computers(&now);
         assert_eq!((show.scale, show.check_updates, show.auto_update, show.skip_version.as_str()), (1.25, false, false, "0.9.9"));
         assert_eq!((show.profile.as_str(), show.clock_12h), ("B", true), "the show's own settings come with it");
+    }
+
+    /// The look belongs to the computer too, and a settings file from
+    /// before looks existed (or that never changed it) says nothing of it.
+    #[test]
+    fn the_look_stays_with_the_computer() {
+        let now = UiConfig { look: Look::Light, ..Default::default() };
+        let mut show = UiConfig { look: Look::Charcoal, profile: "B".into(), ..Default::default() };
+        show.keep_this_computers(&now);
+        assert_eq!(show.look, Look::Light);
+        let old: Config = toml::from_str("[ui]\nscale = 1.0\n").unwrap();
+        assert_eq!(old.ui.look, Look::Dark, "today's look unless one is picked");
+        assert!(!Config::default().save_text().unwrap().contains("look ="), "nothing written while it's the usual one");
+        let mut cfg = Config::default();
+        for (look, word) in [(Look::Light, "light"), (Look::Charcoal, "charcoal"), (Look::Match, "match")] {
+            cfg.ui.look = look;
+            let text = cfg.save_text().unwrap();
+            assert!(text.contains(&format!("look = \"{word}\"")), "{text}");
+            let back: Config = toml::from_str(&text).unwrap();
+            assert_eq!(back.ui.look, look);
+        }
     }
 
     /// One 12/24-hour setting (numbers audit #8): an old show keeps what

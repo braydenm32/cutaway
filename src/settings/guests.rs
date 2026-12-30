@@ -16,10 +16,10 @@ impl SettingsUi {
             ui.horizontal(|ui| {
                 ui.add_sized([150.0, 22.0], egui::TextEdit::singleline(&mut s.name));
                 let (text, color) = match info.guest_status.iter().find(|x| x.id == id) {
-                    Some(st) if st.connected => ("● connected".to_string(), GREEN),
-                    Some(st) if st.connecting => ("connecting…".to_string(), AMBER),
-                    Some(_) => ("waiting for a phone".to_string(), TEXT_DIM),
-                    None => ("apply to open it".to_string(), TEXT_DIM),
+                    Some(st) if st.connected => ("● connected".to_string(), GREEN()),
+                    Some(st) if st.connecting => ("connecting…".to_string(), AMBER()),
+                    Some(_) => ("waiting for a phone".to_string(), TEXT_DIM()),
+                    None => ("apply to open it".to_string(), TEXT_DIM()),
                 };
                 ui.label(RichText::new(text).color(color));
                 if ui.small_button("Remove").clicked() {
@@ -68,9 +68,9 @@ impl SettingsUi {
                 ui.radio_value(&mut g.access, GuestAccess::Tailscale, "Tailscale Funnel (free, and the links stay the same)");
                 if g.access == GuestAccess::Tailscale && crate::net::tunnel::tailscale_exe().is_none() {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Tailscale isn't on this computer yet:").color(AMBER).size(TEXT_BODY));
+                        ui.label(RichText::new("Tailscale isn't on this computer yet:").color(AMBER()).size(TEXT_BODY));
                         ui.hyperlink_to(RichText::new("get it from tailscale.com").size(TEXT_BODY), "https://tailscale.com/download");
-                        ui.label(RichText::new("and sign in (a free account).").color(TEXT_DIM).size(TEXT_BODY));
+                        ui.label(RichText::new("and sign in (a free account).").color(TEXT_DIM()).size(TEXT_BODY));
                     });
                 }
                 ui.radio_value(&mut g.access, GuestAccess::Custom, "my own https:// address");
@@ -92,12 +92,12 @@ impl SettingsUi {
         if g.enabled {
             ui.add_space(4.0);
             match &info.guest_reach {
-                TunnelState::Up(a) => ui.label(RichText::new(format!("✓ Guests can reach {a}")).color(GREEN)),
-                TunnelState::Starting(s) => ui.label(RichText::new(s).color(TEXT_DIM)),
-                TunnelState::Failed(e) => ui.label(RichText::new(format!("⚠ {e}")).color(AMBER)),
-                TunnelState::Off => ui.label(RichText::new("Starting the guest page…").color(TEXT_DIM)),
+                TunnelState::Up(a) => ui.label(RichText::new(format!("✓ Guests can reach {a}")).color(GREEN())),
+                TunnelState::Starting(s) => ui.label(RichText::new(s).color(TEXT_DIM())),
+                TunnelState::Failed(e) => ui.label(RichText::new(format!("⚠ {e}")).color(AMBER())),
+                TunnelState::Off => ui.label(RichText::new("Starting the guest page…").color(TEXT_DIM())),
                 TunnelState::NeedsYou(what, url) => {
-                    ui.label(RichText::new(format!("⚠ {what}")).color(AMBER));
+                    ui.label(RichText::new(format!("⚠ {what}")).color(AMBER()));
                     ui.hyperlink_to("Allow it on Tailscale's site", url)
                 }
             };
@@ -131,16 +131,16 @@ impl SettingsUi {
                 }
                 let status = info.guest_status.iter().find(|x| x.id == id);
                 let (text, color) = match status {
-                    Some(st) if st.connected => (format!("● {}", if st.guest_name.is_empty() { "on".to_string() } else { st.guest_name.clone() }), GREEN),
-                    Some(st) if st.connecting => ("joining…".to_string(), AMBER),
-                    Some(_) => ("waiting".to_string(), TEXT_DIM),
-                    None => ("apply to open it".to_string(), TEXT_DIM),
+                    Some(st) if st.connected => (format!("● {}", if st.guest_name.is_empty() { "on".to_string() } else { st.guest_name.clone() }), GREEN()),
+                    Some(st) if st.connecting => ("joining…".to_string(), AMBER()),
+                    Some(_) => ("waiting".to_string(), TEXT_DIM()),
+                    None => ("apply to open it".to_string(), TEXT_DIM()),
                 };
                 ui.label(RichText::new(text).color(color));
                 // How their connection holds up, said here as well as on their tile (mv.guest_warn).
                 if let Some((q, note)) = status.and_then(|st| st.link.as_ref()).filter(|(q, _)| *q != crate::engine::guests::LinkQuality::Good) {
                     let worse = *q == crate::engine::guests::LinkQuality::Poor;
-                    ui.label(RichText::new(format!("⚠ {} connection: {note}", if worse { "Poor" } else { "Weak" })).color(AMBER));
+                    ui.label(RichText::new(format!("⚠ {} connection: {note}", if worse { "Poor" } else { "Weak" })).color(AMBER()));
                 }
                 match info.guest_base.as_ref() {
                     Some(base) if self.original.sources.iter().any(|o| o.guest_id() == Some(id.as_str())) => {
@@ -154,7 +154,7 @@ impl SettingsUi {
                         });
                     }
                     _ => {
-                        ui.label(RichText::new("the link appears once guests are on and this is applied").color(TEXT_DIM).size(TEXT_BODY));
+                        ui.label(RichText::new("the link appears once guests are on and this is applied").color(TEXT_DIM()).size(TEXT_BODY));
                     }
                 }
                 let mut on = screens.contains(&id);

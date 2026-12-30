@@ -99,7 +99,7 @@ impl SettingsUi {
                         Some(t) => hint(ui, &describe_start(t, self.draft.ui.clock_12h)),
                         None if s.start.trim().is_empty() => hint(ui, "Year-month-day and the time, on this computer's clock."),
                         None => {
-                            ui.label(RichText::new("⚠ Write it like 2026-10-30 19:30").color(AMBER));
+                            ui.label(RichText::new("⚠ Write it like 2026-10-30 19:30").color(AMBER()));
                         }
                     }
                 });
@@ -136,7 +136,7 @@ impl SettingsUi {
             ui.horizontal_wrapped(|ui| {
                 if busy {
                     ui.spinner();
-                    ui.label(RichText::new("Talking to YouTube…").color(TEXT_DIM));
+                    ui.label(RichText::new("Talking to YouTube…").color(TEXT_DIM()));
                 } else if google_ready(u, GoogleFor::Live) && self.google.is_none() {
                     let s = &self.draft.schedule;
                     let ready = !s.title.trim().is_empty() && s.start_time().is_some();

@@ -681,7 +681,7 @@ impl SettingsUi {
             }
             ui.add_space(8.0);
             if let Err(e) = &valid {
-                let r = ui.add(egui::Label::new(RichText::new(format!("⚠ {}", e.message)).color(AMBER)).sense(egui::Sense::click()));
+                let r = ui.add(egui::Label::new(RichText::new(format!("⚠ {}", e.message)).color(AMBER())).sense(egui::Sense::click()));
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to go there").clicked() {
                     use crate::config::ProblemAt;
                     action = Some(SettingsAction::Go(match e.at {
@@ -701,11 +701,11 @@ impl SettingsUi {
                 }
             } else if let Some((m, err)) = &self.message {
                 // Why the last change didn't save, or what a button did ("Exported to…").
-                ui.add(egui::Label::new(RichText::new(m).color(if *err { ERROR } else { TEXT_DIM })).truncate()).on_hover_text(m.clone());
+                ui.add(egui::Label::new(RichText::new(m).color(if *err { ERROR() } else { TEXT_DIM() })).truncate()).on_hover_text(m.clone());
             } else if typing {
-                ui.label(RichText::new("Saves when you press Enter or click elsewhere").color(TEXT_DIM));
+                ui.label(RichText::new("Saves when you press Enter or click elsewhere").color(TEXT_DIM()));
             } else if held.is_empty() {
-                ui.label(RichText::new("✓ Changes save as you make them").color(TEXT_DIM));
+                ui.label(RichText::new("✓ Changes save as you make them").color(TEXT_DIM()));
             }
             if !held.is_empty() {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -716,7 +716,7 @@ impl SettingsUi {
                         Restarts::Inputs => "Apply (restarts inputs)",
                         Restarts::Nothing => "Apply",
                     };
-                    let b = egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT.gamma_multiply(0.55)).min_size(vec2(0.0, 28.0));
+                    let b = egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, 28.0));
                     let why = if blocked { "Stop recording and streaming to change the program's size or frame rate" } else { "Fix what's marked first" };
                     if ui.add_enabled(can, b).on_hover_text("These changes open, close or restart sources or sound inputs, so they wait for you").on_disabled_hover_text(why).clicked() {
                         action = Some(self.apply(info));
@@ -725,7 +725,7 @@ impl SettingsUi {
                         self.drop_held();
                     }
                     let what = format!("Waiting: {}", held.join(" · "));
-                    ui.add(egui::Label::new(RichText::new(what.clone()).color(AMBER)).truncate()).on_hover_text(what);
+                    ui.add(egui::Label::new(RichText::new(what.clone()).color(AMBER())).truncate()).on_hover_text(what);
                 });
             }
         });

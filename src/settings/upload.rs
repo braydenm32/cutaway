@@ -35,9 +35,9 @@ impl SettingsUi {
         // Some(live): sign in, also asking to schedule live streams or not.
         let mut sign_in: Option<bool> = None;
         let mut cancel = false;
-        egui::Frame::new().fill(PANEL).stroke(egui::Stroke::new(1.0, RAISED)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+        egui::Frame::new().fill(PANEL()).stroke(egui::Stroke::new(1.0, if palette().dark { RAISED() } else { LINE() })).corner_radius(6.0).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
             ui.set_width(ui.available_width() - 10.0);
-            ui.label(RichText::new("YouTube and Google sign-in").size(TEXT_HEADING).color(Color32::WHITE));
+            ui.label(RichText::new("YouTube and Google sign-in").size(TEXT_HEADING).color(TEXT_STRONG()));
             hint(ui, "Set up once, here. Uploads, Scheduled stream and Viewer comments all use it. (A stream key stays with its destination, on Streaming.)");
             ui.add_space(6.0);
             egui::CollapsingHeader::new(RichText::new("Setting up your Google sign-in (once)").strong()).default_open(self.draft.upload.client_id.trim().is_empty()).show(ui, |ui| {
@@ -71,13 +71,13 @@ impl SettingsUi {
                 ui.horizontal(|ui| {
                     if signing_in {
                         ui.spinner();
-                        ui.label(RichText::new("Finish signing in in your browser…").color(TEXT_DIM));
+                        ui.label(RichText::new("Finish signing in in your browser…").color(TEXT_DIM()));
                         if ui.small_button("Cancel").clicked() {
                             cancel = true;
                         }
                     } else {
                         if u.signed_in() {
-                            ui.label(RichText::new(format!("✓ {}", if u.account.is_empty() { "signed in" } else { &u.account })).color(GREEN));
+                            ui.label(RichText::new(format!("✓ {}", if u.account.is_empty() { "signed in" } else { &u.account })).color(GREEN()));
                         }
                         let text = if u.signed_in() { "Sign in again" } else { "Sign in with Google" };
                         if ui.add_enabled(app && (u.youtube || u.drive), egui::Button::new(text)).on_disabled_hover_text("Enter the Google app ID and client secret, and tick YouTube and/or Google Drive below").clicked() {
@@ -94,11 +94,11 @@ impl SettingsUi {
                 ui.vertical(|ui| {
                     for need in GoogleFor::ALL {
                         let (color, text) = match allowed(u, need) {
-                            Allowed::Yes => (GREEN, format!("✓ {}", need.name())),
-                            Allowed::SignInAgain => (AMBER, format!("⚠ Sign in again to allow {}", need.what())),
-                            Allowed::SignIn => (TEXT_DIM, format!("– {}: allowed once you sign in", need.name())),
-                            Allowed::TickFirst if u.signed_in() => (TEXT_DIM, format!("– {}: tick {} below, then sign in again to allow it", need.name(), need.tick())),
-                            Allowed::TickFirst => (TEXT_DIM, format!("– {}: tick {} below, then sign in", need.name(), need.tick())),
+                            Allowed::Yes => (GREEN(), format!("✓ {}", need.name())),
+                            Allowed::SignInAgain => (AMBER(), format!("⚠ Sign in again to allow {}", need.what())),
+                            Allowed::SignIn => (TEXT_DIM(), format!("– {}: allowed once you sign in", need.name())),
+                            Allowed::TickFirst if u.signed_in() => (TEXT_DIM(), format!("– {}: tick {} below, then sign in again to allow it", need.name(), need.tick())),
+                            Allowed::TickFirst => (TEXT_DIM(), format!("– {}: tick {} below, then sign in", need.name(), need.tick())),
                             // Nothing to tick for it: a button of its own.
                             Allowed::Ask => {
                                 let text = if u.signed_in() { "Sign in again to allow scheduling YouTube streams" } else { "Sign in to allow scheduling YouTube streams" };
@@ -350,13 +350,13 @@ pub(super) fn google_line(ui: &mut egui::Ui, u: &UploadConfig, need: GoogleFor, 
         let ready = google_ready(u, need);
         if signing_in {
             ui.spinner();
-            ui.label(RichText::new("Finish signing in in your browser…").color(TEXT_DIM));
+            ui.label(RichText::new("Finish signing in in your browser…").color(TEXT_DIM()));
         } else if ready {
-            ui.label(RichText::new(format!("✓ {}", google_state(u, need))).color(GREEN));
+            ui.label(RichText::new(format!("✓ {}", google_state(u, need))).color(GREEN()));
         } else if here.is_some() {
-            ui.label(RichText::new(format!("⚠ {}", google_state(u, need))).color(AMBER));
+            ui.label(RichText::new(format!("⚠ {}", google_state(u, need))).color(AMBER()));
         } else {
-            ui.label(RichText::new(google_state(u, need)).color(TEXT_DIM));
+            ui.label(RichText::new(google_state(u, need)).color(TEXT_DIM()));
         }
         go = match here {
             Some(_) if ready => false,

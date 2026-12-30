@@ -20,10 +20,10 @@ pub(super) fn commands_editor(ui: &mut egui::Ui, id: &str, cues: &mut Vec<String
             let parsed = crate::control::Action::parse(c);
             match parsed {
                 Ok(_) => {
-                    ui.label(RichText::new(label_of(c)).color(TEXT_DIM).size(TEXT_BODY));
+                    ui.label(RichText::new(label_of(c)).color(TEXT_DIM()).size(TEXT_BODY));
                 }
                 Err(e) => {
-                    ui.label(RichText::new(format!("⚠ {e}")).color(AMBER).size(TEXT_BODY));
+                    ui.label(RichText::new(format!("⚠ {e}")).color(AMBER()).size(TEXT_BODY));
                 }
             }
             if let Some(e) = row_buttons(ui, i, n, scenes) {

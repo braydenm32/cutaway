@@ -467,6 +467,16 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   scheduled times all follow it. Choose at the top
   of **Graphics › Other ▾ › Clocks & timers** or in **More › App › General**. (A show from before this keeps the format its on-air clock
   had.)
+- **Appearance:** three looks for Cutaway's own window, in **More › App ›
+  General**. **Dark** is the one it has always had, **Light** is pale grey
+  and white for bright rooms and daytime, and **Charcoal grey** is dark
+  without the blue tint, like an editing suite. **Match my computer**
+  follows your computer's own light or dark mode (Light when it's light,
+  Dark when it's dark) and changes with it. The look changes as you
+  click, and nothing on air is touched: your graphics, the recording and
+  the stream look the same in all of them. In every look red is on air
+  and recording, green is preview and amber means check, and the camera
+  pictures and sound meters stay on black so you judge them the same way.
 - **The Graphics area:** **All graphics** lists every graphic in the
   order of their Alt (⌥) keys, with a preview of the one you pick beside
   **Show** / **Take off**, and adds every kind (**＋ More kinds…** has each
@@ -674,8 +684,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   the setup you're on isn't a show yet, switching saves it as "My setup"
   first, so nothing is lost. Rename a show in place, and deleting or
   replacing one asks first. Recordings are named after the show you're on (unless
-  you've given them a Recording name of your own). The interface size and the
-  update choices belong to this computer, not the show: switching shows,
+  you've given them a Recording name of your own). The interface size, the
+  appearance and the update choices belong to this computer, not the show: switching shows,
   importing settings or starting over leaves them as they are.
 - **Import settings** (More › Shows) lists what the file would do
   before you say yes: where it streams, the web pages it shows, where it

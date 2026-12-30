@@ -152,11 +152,11 @@ impl App {
         // A fade so it reads as "this goes on", then the line itself.
         for k in 0..8 {
             let r = Rect::from_min_max(pos2(bar.left(), bar.top() - 16.0 + k as f32 * 2.0), pos2(bar.right(), bar.top() - 14.0 + k as f32 * 2.0));
-            painter.rect_filled(r, 0.0, PANEL.gamma_multiply(k as f32 / 8.0));
+            painter.rect_filled(r, 0.0, PANEL().gamma_multiply(k as f32 / 8.0));
         }
-        painter.rect_filled(bar, 0.0, PANEL);
+        painter.rect_filled(bar, 0.0, PANEL());
         let r = ui.interact(bar, ui.scope_id().with("more_below"), Sense::click());
-        let color = if r.hovered() { Color32::WHITE } else { ACCENT };
+        let color = if r.hovered() { TEXT_STRONG() } else { ACCENT() };
         painter.text(bar.center(), Align2::CENTER_CENTER, text, FontId::proportional(TEXT_SMALL), color);
         if r.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -178,14 +178,14 @@ impl App {
             ui.set_height(18.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().button_padding = vec2(6.0, 0.0);
-                let r = ui.menu_button(RichText::new("⋯").size(TEXT_BODY).color(TEXT_DIM), |ui| {
+                let r = ui.menu_button(RichText::new("⋯").size(TEXT_BODY).color(TEXT_DIM()), |ui| {
                     ui.set_min_width(200.0);
                     if ui.button("Arrange panels…").clicked() {
                         self.column.arrange = true;
                         ui.close();
                     }
                     ui.separator();
-                    ui.label(RichText::new("Set up").size(TEXT_SMALL).color(TEXT_DIM));
+                    ui.label(RichText::new("Set up").size(TEXT_SMALL).color(TEXT_DIM()));
                     for p in self.cfg.ui.panel_order() {
                         let (label, section, _) = panel_info(p);
                         if ui.button(format!("{label} ›")).clicked() {
@@ -220,14 +220,14 @@ impl App {
         let mut reset = false;
         egui::Window::new("Arrange panels").id(egui::Id::unique("arrange_panels")).open(&mut open).collapsible(false).resizable(false).anchor(Align2::RIGHT_TOP, vec2(-16.0, 70.0)).show(ctx, |ui| {
             ui.set_width(330.0);
-            ui.label(RichText::new("Top to bottom, as in the column. Audio always stays at the bottom.").size(TEXT_SMALL).color(TEXT_DIM));
+            ui.label(RichText::new("Top to bottom, as in the column. Audio always stays at the bottom.").size(TEXT_SMALL).color(TEXT_DIM()));
             ui.add_space(4.0);
             let order = self.cfg.ui.panel_order();
             egui::Grid::new("arrange_grid").num_columns(4).spacing([8.0, 4.0]).show(ui, |ui| {
                 for (k, p) in order.iter().enumerate() {
                     let (label, _, when) = panel_info(p);
                     let present = self.panel_present(p);
-                    let name = ui.label(RichText::new(label).size(TEXT_BODY).color(if present { Color32::WHITE } else { TEXT_DIM }));
+                    let name = ui.label(RichText::new(label).size(TEXT_BODY).color(if present { TEXT_STRONG() } else { TEXT_DIM() }));
                     if !present {
                         name.on_hover_text(format!("Not in this show yet: it appears {when}"));
                     }
@@ -245,7 +245,7 @@ impl App {
                 }
             });
             ui.add_space(6.0);
-            ui.label(RichText::new("You can also drag a heading by its ⠿ dots, and click it to fold.").size(TEXT_SMALL).color(TEXT_DIM));
+            ui.label(RichText::new("You can also drag a heading by its ⠿ dots, and click it to fold.").size(TEXT_SMALL).color(TEXT_DIM()));
             ui.add_space(4.0);
             let default = self.cfg.ui.panel_order.is_empty() && self.cfg.ui.folded.is_empty() && self.cfg.ui.opened.is_empty() && self.cfg.ui.column_width == 0.0;
             if ui.add_enabled(!default, egui::Button::new("Reset order, folds and width")).clicked() {
@@ -278,16 +278,16 @@ impl App {
     pub(super) fn graphics_empty(&mut self, ui: &mut egui::Ui) {
         let mut make = false;
         let mut more = false;
-        egui::Frame::new().fill(RAISED).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+        egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("No titles yet. A name title puts each person's name on screen when they're on air.").size(TEXT_BODY).color(TEXT_DIM));
+            ui.label(RichText::new("No titles yet. A name title puts each person's name on screen when they're on air.").size(TEXT_BODY).color(TEXT_DIM()));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let b = egui::Button::new(RichText::new("＋ Make a name title").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(ACCENT.gamma_multiply(0.55)).min_size(vec2(0.0, 28.0));
+                let b = egui::Button::new(RichText::new("＋ Make a name title").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, 28.0));
                 if ui.add(b).on_hover_text("Adds a title that names whoever is on air (Undo takes it away)").clicked() {
                     make = true;
                 }
-                if ui.add(egui::Button::new(RichText::new("Logos, clocks and more ›").size(TEXT_SMALL).color(ACCENT)).frame(false)).clicked() {
+                if ui.add(egui::Button::new(RichText::new("Logos, clocks and more ›").size(TEXT_SMALL).color(ACCENT())).frame(false)).clicked() {
                     more = true;
                 }
             });
@@ -359,9 +359,9 @@ impl App {
         ui.add_space(4.0);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
         let p = ui.painter();
-        p.hline(rect.x_range(), rect.top(), Stroke::new(1.0, LINE));
-        p.text(pos2(rect.left(), rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), Color32::from_gray(225));
-        p.text(pos2(rect.left() + 0.5, rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), Color32::from_gray(225));
+        p.hline(rect.x_range(), rect.top(), Stroke::new(1.0, LINE()));
+        p.text(pos2(rect.left(), rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), legacy(Color32::from_gray(225), TEXT_STRONG()));
+        p.text(pos2(rect.left() + 0.5, rect.center().y + 2.0), Align2::LEFT_CENTER, "AUDIO", FontId::proportional(TEXT_SMALL), legacy(Color32::from_gray(225), TEXT_STRONG()));
     }
 }
 

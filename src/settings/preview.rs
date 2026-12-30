@@ -91,15 +91,15 @@ impl SettingsUi {
             if let Some(s) = live {
                 let p = PtzPreset { name: String::new(), x: s.x, y: s.y, zoom: s.zoom };
                 let b = to_screen(preset_rect(&p, pic.size, out));
-                painter.rect_stroke(b, 0.0, Stroke::new(2.0, ON_AIR), StrokeKind::Inside);
-                painter.text(b.left_bottom() + vec2(4.0, -3.0), egui::Align2::LEFT_BOTTOM, "now", egui::FontId::proportional(TEXT_BODY), ON_AIR);
+                painter.rect_stroke(b, 0.0, Stroke::new(2.0, ON_AIR()), StrokeKind::Inside);
+                painter.text(b.left_bottom() + vec2(4.0, -3.0), egui::Align2::LEFT_BOTTOM, "now", egui::FontId::proportional(TEXT_BODY), ON_AIR());
             }
             let boxes: Vec<Rect> = src.ptz.presets.iter().map(|p| to_screen(preset_rect(p, pic.size, out))).collect();
             for (i, b) in boxes.iter().enumerate() {
                 let on = sel == Some(i);
-                let colour = if on { ACCENT } else { Color32::from_white_alpha(200) };
+                let colour = if on { ACCENT() } else { Color32::from_white_alpha(200) };
                 if on {
-                    painter.rect_filled(*b, 0.0, ACCENT.gamma_multiply(0.12));
+                    painter.rect_filled(*b, 0.0, ACCENT().gamma_multiply(0.12));
                 }
                 dashed_rect(&painter, *b, Stroke::new(if on { 2.0 } else { 1.2 }, colour));
                 painter.text(b.left_top() + vec2(4.0, 2.0), egui::Align2::LEFT_TOP, format!("{}", i + 1), egui::FontId::proportional(TEXT_BODY), colour);
@@ -153,7 +153,7 @@ impl SettingsUi {
                 ui.painter().image(pic.tex, r, uv, Color32::WHITE);
                 ui.label(RichText::new(what).size(TEXT_BODY));
                 if let Some(i) = sel {
-                    ui.label(RichText::new(format!("{:.1}×", presets[i].zoom)).size(TEXT_BODY).color(TEXT_DIM));
+                    ui.label(RichText::new(format!("{:.1}×", presets[i].zoom)).size(TEXT_BODY).color(TEXT_DIM()));
                 }
             });
         });
@@ -187,7 +187,7 @@ fn look_picture(ui: &mut egui::Ui, pic: &Picture, look: &SourceLook) {
         ] {
             painter.rect_filled(part, 0.0, shade);
         }
-        painter.rect_stroke(keep, 0.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+        painter.rect_stroke(keep, 0.0, Stroke::new(1.5, ACCENT()), StrokeKind::Inside);
         ui.vertical(|ui| {
             let mut uv = Rect::from_min_max(pos2(c[0], c[1]), pos2(c[2], c[3]));
             if look.mirror {
@@ -199,7 +199,7 @@ fn look_picture(ui: &mut egui::Ui, pic: &Picture, look: &SourceLook) {
             ui.painter().rect_filled(r, 2.0, Color32::BLACK);
             ui.painter().image(pic.tex, r, uv, Color32::WHITE);
             ui.label(RichText::new("What it'll look like").size(TEXT_BODY));
-            ui.label(RichText::new("Colour changes show on air (Program and Preview) as you make them. The multiview tiles show the camera's own picture.").size(TEXT_BODY).color(TEXT_DIM));
+            ui.label(RichText::new("Colour changes show on air (Program and Preview) as you make them. The multiview tiles show the camera's own picture.").size(TEXT_BODY).color(TEXT_DIM()));
         });
     });
     ui.add_space(8.0);
@@ -218,7 +218,7 @@ pub(super) fn draw_picture(ui: &mut egui::Ui, pic: &Picture, width: f32, sense: 
 }
 
 fn caption(ui: &mut egui::Ui, _r: Rect, text: &str) {
-    ui.label(RichText::new(text).size(TEXT_BODY).color(TEXT_DIM));
+    ui.label(RichText::new(text).size(TEXT_BODY).color(TEXT_DIM()));
     ui.add_space(6.0);
 }
 
@@ -227,8 +227,8 @@ pub(super) fn placeholder(ui: &mut egui::Ui, text: &str) {
     let w = WIDE.min(ui.available_width());
     let (r, _) = ui.allocate_exact_size(vec2(w, w * 9.0 / 16.0 * 0.5), Sense::hover());
     ui.painter().rect_filled(r, 4.0, Color32::from_rgb(18, 20, 25));
-    dashed_rect(ui.painter(), r.shrink(1.0), Stroke::new(1.0, LINE));
-    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(TEXT_BODY), TEXT_DIM);
+    dashed_rect(ui.painter(), r.shrink(1.0), Stroke::new(1.0, LINE()));
+    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(TEXT_BODY), TEXT_DIM());
     ui.add_space(8.0);
 }
 

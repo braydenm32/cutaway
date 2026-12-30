@@ -87,14 +87,14 @@ impl CapturePicker {
             }
             if busy {
                 ui.spinner();
-                ui.label(RichText::new("Looking for screens and windows…").color(TEXT_DIM));
+                ui.label(RichText::new("Looking for screens and windows…").color(TEXT_DIM()));
             }
         });
         ui.add_space(4.0);
         let list = match &found {
             Some(Ok(l)) => l.clone(),
             Some(Err(e)) => {
-                ui.label(RichText::new(format!("⚠ {e}.")).color(AMBER));
+                ui.label(RichText::new(format!("⚠ {e}.")).color(AMBER()));
                 if e.contains(crate::platform::capture::SCREEN_NOT_ALLOWED) {
                     ui.horizontal(|ui| {
                         if ui.button("Open System Settings").on_hover_text("The Screen Recording page: turn on Cutaway there").clicked() {
@@ -138,12 +138,12 @@ impl CapturePicker {
                 // A remembered window that isn't open right now still shows.
                 if let ScreenTarget::Window { app, title } = &current {
                     if kind == TargetKind::Window && !items.iter().any(|t| t.device == device) {
-                        ui.label(RichText::new(format!("Capturing \"{title}\" ({}) — not open right now, or its title changed: the app's closest window is used.", crate::platform::capture::short_app(app))).color(AMBER).size(TEXT_BODY));
+                        ui.label(RichText::new(format!("Capturing \"{title}\" ({}) — not open right now, or its title changed: the app's closest window is used.", crate::platform::capture::short_app(app))).color(AMBER()).size(TEXT_BODY));
                     }
                 }
                 if let ScreenTarget::App(app) = &current {
                     if kind == TargetKind::App && !items.iter().any(|t| t.device == device) {
-                        ui.label(RichText::new(format!("Capturing {} — not open right now.", crate::platform::capture::short_app(app))).color(AMBER).size(TEXT_BODY));
+                        ui.label(RichText::new(format!("Capturing {} — not open right now.", crate::platform::capture::short_app(app))).color(AMBER()).size(TEXT_BODY));
                     }
                 }
                 if let Some(d) = self.cards(ui, &items, device) {
@@ -165,7 +165,7 @@ impl CapturePicker {
                     let (rect, resp) = ui.allocate_exact_size(vec2(card_w, pic_h + 40.0), Sense::click());
                     let p = ui.painter_at(rect.expand(3.0));
                     let selected = t.device == device;
-                    p.rect_filled(rect, 6.0, if resp.hovered() { RAISED.gamma_multiply(1.4) } else { RAISED });
+                    p.rect_filled(rect, 6.0, if resp.hovered() { RAISED().gamma_multiply(1.4) } else { RAISED() });
                     let pic = Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(card_w - 12.0, pic_h - 6.0));
                     p.rect_filled(pic, 3.0, Color32::from_gray(10));
                     match (self.texture(&t.device), &t.thumb) {
@@ -175,13 +175,13 @@ impl CapturePicker {
                             p.image(tex, Rect::from_center_size(pic.center(), vec2(w, h)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                         }
                         _ => {
-                            p.text(pic.center(), Align2::CENTER_CENTER, if t.kind == TargetKind::App { "▣" } else { "▢" }, FontId::proportional(TEXT_TITLE), TEXT_DIM);
+                            p.text(pic.center(), Align2::CENTER_CENTER, if t.kind == TargetKind::App { "▣" } else { "▢" }, FontId::proportional(TEXT_TITLE), TEXT_DIM());
                         }
                     }
                     let clip = |s: &str, n: usize| if s.chars().count() > n { s.chars().take(n - 1).collect::<String>() + "…" } else { s.to_string() };
-                    p.text(pos2(rect.left() + 8.0, rect.bottom() - 26.0), Align2::LEFT_CENTER, clip(&t.name, 26), FontId::proportional(TEXT_BODY), Color32::from_gray(230));
-                    p.text(pos2(rect.left() + 8.0, rect.bottom() - 11.0), Align2::LEFT_CENTER, clip(&t.detail, 30), FontId::proportional(TEXT_SMALL), TEXT_DIM);
-                    p.rect_stroke(rect, 6.0, Stroke::new(if selected { 2.5 } else { 1.0 }, if selected { ACCENT } else { LINE }), StrokeKind::Inside);
+                    p.text(pos2(rect.left() + 8.0, rect.bottom() - 26.0), Align2::LEFT_CENTER, clip(&t.name, 26), FontId::proportional(TEXT_BODY), legacy(Color32::from_gray(230), TEXT_STRONG().gamma_multiply(0.9)));
+                    p.text(pos2(rect.left() + 8.0, rect.bottom() - 11.0), Align2::LEFT_CENTER, clip(&t.detail, 30), FontId::proportional(TEXT_SMALL), TEXT_DIM());
+                    p.rect_stroke(rect, 6.0, Stroke::new(if selected { 2.5 } else { 1.0 }, if selected { ACCENT() } else { LINE() }), StrokeKind::Inside);
                     if resp.on_hover_text(format!("{}\n{}", t.name, t.detail)).clicked() {
                         chosen = Some(t.device.clone());
                     }

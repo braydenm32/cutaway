@@ -366,8 +366,8 @@ impl App {
                 1 => "1 recording · recording to".to_string(),
                 n => format!("The last {n} recordings · recording to"),
             };
-            ui.label(RichText::new(what).color(TEXT_DIM));
-            ui.add(egui::Label::new(RichText::new(folder.display().to_string()).color(TEXT_DIM)).truncate());
+            ui.label(RichText::new(what).color(TEXT_DIM()));
+            ui.add(egui::Label::new(RichText::new(folder.display().to_string()).color(TEXT_DIM())).truncate());
             if folder.exists() && ui.small_button(reveal_label()).clicked() {
                 action = Some(TakeAction::Reveal(folder.clone()));
             }
@@ -375,7 +375,7 @@ impl App {
         ui.add_space(6.0);
         if self.takes.recent.is_empty() {
             ui.add_space(20.0);
-            ui.label(RichText::new("Press Record and each recording shows here when it stops: how long, how big, its markers, and buttons to open it in Resolve, find it or upload it.").color(TEXT_DIM));
+            ui.label(RichText::new("Press Record and each recording shows here when it stops: how long, how big, its markers, and buttons to open it in Resolve, find it or upload it.").color(TEXT_DIM()));
         }
         let upload = self.cfg.upload.ready();
         let sent: Vec<String> = self.uploads.jobs.lock_ok().iter().filter(|j| matches!(j.state, uploads::JobState::Waiting | uploads::JobState::Uploading | uploads::JobState::Done)).map(|j| j.take.clone()).collect();
@@ -392,15 +392,15 @@ impl App {
                 }
             }
             let pending = report.is_some_and(|r| r.podcast_pending);
-            egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+            egui::Frame::new().fill(PANEL()).stroke(Stroke::new(1.0, LINE())).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.set_max_width((ui.available_width() - 330.0).max(200.0));
                         ui.horizontal(|ui| {
-                            ui.add(egui::Label::new(RichText::new(&name).size(TEXT_STATE).color(Color32::WHITE)).truncate()).on_hover_text(t.folder.display().to_string());
+                            ui.add(egui::Label::new(RichText::new(&name).size(TEXT_STATE).color(TEXT_STRONG())).truncate()).on_hover_text(t.folder.display().to_string());
                             if t.recovered {
-                                ui.label(RichText::new("Recovered").size(TEXT_SMALL).color(AMBER)).on_hover_text("Rescued after Cutaway stopped mid-recording: the files play up to about the last second written");
+                                ui.label(RichText::new("Recovered").size(TEXT_SMALL).color(AMBER())).on_hover_text("Rescued after Cutaway stopped mid-recording: the files play up to about the last second written");
                             }
                         });
                         let mut line = Vec::new();
@@ -409,10 +409,10 @@ impl App {
                         }
                         line.push(take_line(t.length, t.size, t.files));
                         line.push(markers_text(t.markers.len()));
-                        ui.label(RichText::new(line.join(" · ")).size(TEXT_BODY).color(TEXT_DIM));
+                        ui.label(RichText::new(line.join(" · ")).size(TEXT_BODY).color(TEXT_DIM()));
                         // From another folder (one used before, or the backup drive): which.
                         if let Some(dir) = t.folder.parent().filter(|d| *d != folder.as_path()) {
-                            ui.add(egui::Label::new(RichText::new(format!("in {}", dir.display())).size(TEXT_SMALL).color(TEXT_DIM)).truncate());
+                            ui.add(egui::Label::new(RichText::new(format!("in {}", dir.display())).size(TEXT_SMALL).color(TEXT_DIM())).truncate());
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -434,23 +434,23 @@ impl App {
                     });
                 });
                 for p in problems.iter().take(3) {
-                    ui.add(egui::Label::new(RichText::new(format!("⚠ {p}")).size(TEXT_BODY).color(AMBER)).wrap());
+                    ui.add(egui::Label::new(RichText::new(format!("⚠ {p}")).size(TEXT_BODY).color(AMBER())).wrap());
                 }
                 if problems.len() > 3 {
-                    ui.label(RichText::new(format!("…and {} more (see Take.txt)", problems.len() - 3)).size(TEXT_BODY).color(AMBER));
+                    ui.label(RichText::new(format!("…and {} more (see Take.txt)", problems.len() - 3)).size(TEXT_BODY).color(AMBER()));
                 }
                 if pending {
-                    ui.label(RichText::new(format!("Making the podcast copy{}", waiting::ellipsis(ui.input(|i| i.time) as f32))).size(TEXT_BODY).color(ACCENT));
+                    ui.label(RichText::new(format!("Making the podcast copy{}", waiting::ellipsis(ui.input(|i| i.time) as f32))).size(TEXT_BODY).color(ACCENT()));
                 }
                 if let Some((_, note)) = self.takes.resolve_note.as_ref().filter(|(f, _)| *f == t.folder) {
-                    ui.add(egui::Label::new(RichText::new(note).size(TEXT_BODY).color(ACCENT)).wrap());
+                    ui.add(egui::Label::new(RichText::new(note).size(TEXT_BODY).color(ACCENT())).wrap());
                 }
                 if !t.markers.is_empty() {
                     let label = if t.markers.len() == 1 { "1 marker".to_string() } else { format!("{} markers", t.markers.len()) };
                     egui::CollapsingHeader::new(RichText::new(label).size(TEXT_BODY)).id_salt(("take_markers", &t.folder)).default_open(i == 0).show(ui, |ui| {
                         egui::Grid::new(("take_marker_grid", &t.folder)).num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
                             for (at, m) in &t.markers {
-                                ui.label(RichText::new(fmt_clock(Duration::from_secs_f64(*at))).monospace().color(TEXT_DIM));
+                                ui.label(RichText::new(fmt_clock(Duration::from_secs_f64(*at))).monospace().color(TEXT_DIM()));
                                 ui.label(RichText::new(m).size(TEXT_BODY));
                                 ui.end_row();
                             }
@@ -504,22 +504,22 @@ impl App {
         let mut to_takes = false;
         let shown = egui::Area::new(egui::Id::unique("take_card")).order(egui::Order::Foreground).fixed_pos(anchor.left_bottom() + vec2(0.0, 8.0)).show(ctx, |ui| {
             egui::Frame::new()
-                .fill(RAISED)
-                .stroke(Stroke::new(1.0, LINE))
+                .fill(RAISED())
+                .stroke(Stroke::new(1.0, LINE()))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::same(14))
                 .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(120) })
                 .show(ui, |ui| {
                     ui.set_width(360.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Recording saved").size(TEXT_HEADING).strong().color(Color32::WHITE));
+                        ui.label(RichText::new("Recording saved").size(TEXT_HEADING).strong().color(TEXT_STRONG()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.add(egui::Button::new("✕").frame(false)).on_hover_text("Hide this card (the recording stays first in Record & stream › Recordings)").clicked() {
                                 close = true;
                             }
                         });
                     });
-                    ui.add(egui::Label::new(RichText::new(&name).size(TEXT_SMALL).color(TEXT_DIM)).truncate()).on_hover_text(r.folder.display().to_string());
+                    ui.add(egui::Label::new(RichText::new(&name).size(TEXT_SMALL).color(TEXT_DIM())).truncate()).on_hover_text(r.folder.display().to_string());
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(take_line(Some(r.duration), total, r.files.len())).size(TEXT_BODY));
@@ -530,30 +530,30 @@ impl App {
                                 to_takes = true;
                             }
                         } else {
-                            ui.label(RichText::new(markers_text(0)).size(TEXT_BODY).color(TEXT_DIM));
+                            ui.label(RichText::new(markers_text(0)).size(TEXT_BODY).color(TEXT_DIM()));
                         }
                     });
                     ui.add_space(2.0);
                     if problems.is_empty() {
-                        ui.label(RichText::new("✓ All files saved").size(TEXT_BODY).color(GREEN));
+                        ui.label(RichText::new("✓ All files saved").size(TEXT_BODY).color(GREEN()));
                     } else {
                         for p in problems.iter().take(4) {
-                            ui.add(egui::Label::new(RichText::new(format!("⚠ {p}")).size(TEXT_BODY).color(AMBER)).wrap());
+                            ui.add(egui::Label::new(RichText::new(format!("⚠ {p}")).size(TEXT_BODY).color(AMBER())).wrap());
                         }
                         if problems.len() > 4 {
-                            ui.label(RichText::new(format!("…and {} more (see the Log)", problems.len() - 4)).size(TEXT_BODY).color(AMBER));
+                            ui.label(RichText::new(format!("…and {} more (see the Log)", problems.len() - 4)).size(TEXT_BODY).color(AMBER()));
                         }
                     }
                     if r.podcast_pending {
-                        ui.label(RichText::new(format!("Making the podcast copy{}", waiting::ellipsis(ui.input(|i| i.time) as f32))).size(TEXT_BODY).color(ACCENT));
+                        ui.label(RichText::new(format!("Making the podcast copy{}", waiting::ellipsis(ui.input(|i| i.time) as f32))).size(TEXT_BODY).color(ACCENT()));
                         ui.ctx().request_repaint_after(Duration::from_millis(250));
                     }
                     if let Some(note) = &note {
                         ui.add_space(4.0);
-                        ui.add(egui::Label::new(RichText::new(note).size(TEXT_BODY).color(ACCENT)).wrap());
+                        ui.add(egui::Label::new(RichText::new(note).size(TEXT_BODY).color(ACCENT())).wrap());
                     }
                     ui.add_space(8.0);
-                    let button = |text: &str| egui::Button::new(text).fill(Color32::from_rgb(46, 51, 62)).min_size(vec2(0.0, 28.0));
+                    let button = |text: &str| egui::Button::new(text).fill(legacy(Color32::from_rgb(46, 51, 62), HOVER())).min_size(vec2(0.0, 28.0));
                     ui.horizontal(|ui| {
                         if ui.add(button("Open in Resolve")).on_hover_text("Start DaVinci Resolve and build a project from this recording: every camera on its own track, with your live edit on top").clicked() {
                             action = Some(TakeAction::Resolve(r.folder.clone()));

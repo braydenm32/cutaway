@@ -47,7 +47,7 @@ impl App {
             let mut person: String = ui.data_mut(|d| d.get_temp(kp)).unwrap_or_else(|| s.person.clone());
             let mut role: String = ui.data_mut(|d| d.get_temp(kr)).unwrap_or_else(|| s.role.clone());
             ui.horizontal(|ui| {
-                let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut name).desired_width(name_w).background_color(RAISED).hint_text("camera name"));
+                let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut name).desired_width(name_w).background_color(RAISED()).hint_text("camera name"));
                 // A camera, screen or close-up carries on as it's renamed;
                 // the kinds that bring their own sound start again.
                 let carries_on = crate::engine::sources::keeps_running_when_renamed(s);
@@ -66,8 +66,8 @@ impl App {
                     edit = Some(RowEdit::Rename(i, name.trim().to_string()));
                     name = s.name.clone();
                 }
-                let a = ui.add(egui::TextEdit::singleline(&mut person).desired_width(who_w).background_color(RAISED).hint_text(if guest { "the name they type" } else { "who's in it" }));
-                let b = ui.add(egui::TextEdit::singleline(&mut role).desired_width(role_w).background_color(RAISED).hint_text("role or handle"));
+                let a = ui.add(egui::TextEdit::singleline(&mut person).desired_width(who_w).background_color(RAISED()).hint_text(if guest { "the name they type" } else { "who's in it" }));
+                let b = ui.add(egui::TextEdit::singleline(&mut role).desired_width(role_w).background_color(RAISED()).hint_text("role or handle"));
                 // Who's in it changes live (nothing reopens), so it's saved as typed.
                 if (a.changed() || b.changed()) && (person != s.person || role != s.role) {
                     edit = Some(RowEdit::Who(i, person.clone(), role.clone()));
@@ -82,10 +82,10 @@ impl App {
             }
         }
         if busy && wide {
-            ui.label(RichText::new("Camera names can be changed once recording and streaming stop (a new name restarts the camera).").size(TEXT_SMALL).color(TEXT_DIM));
+            ui.label(RichText::new("Camera names can be changed once recording and streaming stop (a new name restarts the camera).").size(TEXT_SMALL).color(TEXT_DIM()));
         }
         if rows.len() > max {
-            ui.label(RichText::new(format!("and {} more in Sources › People & names", rows.len() - max)).color(TEXT_DIM));
+            ui.label(RichText::new(format!("and {} more in Sources › People & names", rows.len() - max)).color(TEXT_DIM()));
         }
         match edit {
             Some(RowEdit::Rename(i, new)) => self.rename_camera(i, &new, ui.ctx()),
@@ -142,18 +142,18 @@ impl App {
             ui.set_max_width(760.0);
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Who's in each picture").size(TEXT_HEADING).color(Color32::WHITE));
-                ui.label(RichText::new(format!("{named} of {} named", rows.len())).color(if named == rows.len() { GREEN } else { TEXT_DIM }));
+                ui.label(RichText::new("Who's in each picture").size(TEXT_HEADING).color(TEXT_STRONG()));
+                ui.label(RichText::new(format!("{named} of {} named", rows.len())).color(if named == rows.len() { GREEN() } else { TEXT_DIM() }));
             });
-            ui.label(RichText::new("A name title shows the person in the picture that fills most of the program, changing at each cut.").color(TEXT_DIM));
+            ui.label(RichText::new("A name title shows the person in the picture that fills most of the program, changing at each cut.").color(TEXT_DIM()));
             ui.add_space(8.0);
             // A show with no name title yet: make one here (guide #1).
             if !self.has_name_title() {
                 let mut make = false;
-                egui::Frame::new().fill(RAISED).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("No name title yet: these names show on screen once there is one.").color(TEXT_DIM));
-                        let b = egui::Button::new(RichText::new("＋ Make a name title").strong().color(Color32::WHITE)).fill(ACCENT.gamma_multiply(0.55)).min_size(vec2(0.0, 28.0));
+                        ui.label(RichText::new("No name title yet: these names show on screen once there is one.").color(TEXT_DIM()));
+                        let b = egui::Button::new(RichText::new("＋ Make a name title").strong().color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, 28.0));
                         if ui.add(b).on_hover_text("Adds a title that names whoever is on air (Undo takes it away)").clicked() {
                             make = true;
                         }
@@ -168,7 +168,7 @@ impl App {
                 for (t, w) in [("CAMERA", 160.0), ("WHO'S IN IT", 200.0), ("ROLE OR HANDLE", 170.0)] {
                     ui.allocate_ui_with_layout(vec2(w, 16.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.set_min_width(w);
-                        ui.label(RichText::new(t).size(TEXT_SMALL).color(TEXT_DIM));
+                        ui.label(RichText::new(t).size(TEXT_SMALL).color(TEXT_DIM()));
                     });
                 }
             });
@@ -176,8 +176,8 @@ impl App {
             ui.add_space(12.0);
             // Two people sharing one camera: a close-up each (guide #5).
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Two or three people in one camera? Give each a close-up of their own, then name them here.").color(TEXT_DIM));
-                if ui.add(egui::Button::new(RichText::new("Make close-ups ›").color(ACCENT)).frame(false)).clicked() {
+                ui.label(RichText::new("Two or three people in one camera? Give each a close-up of their own, then name them here.").color(TEXT_DIM()));
+                if ui.add(egui::Button::new(RichText::new("Make close-ups ›").color(ACCENT())).frame(false)).clicked() {
                     self.go("sources/closeups/split");
                 }
             });
@@ -210,7 +210,7 @@ impl App {
             }
             ui.add_space(8.0);
             let text = if typing { "Saves when you press Enter or click elsewhere" } else { "✓ Changes save as you make them" };
-            ui.label(RichText::new(text).color(TEXT_DIM));
+            ui.label(RichText::new(text).color(TEXT_DIM()));
         });
     }
 }

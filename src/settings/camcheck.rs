@@ -210,10 +210,10 @@ fn checkable(sources: &[SourceConfig], running: &[(u64, Arc<FrameSlot>)]) -> Vec
 
 fn mark_colour(m: Mark) -> Color32 {
     match m {
-        Mark::Good => GREEN,
-        Mark::Warn => AMBER,
-        Mark::Bad => ERROR,
-        Mark::Skipped => TEXT_DIM,
+        Mark::Good => GREEN(),
+        Mark::Warn => AMBER(),
+        Mark::Bad => ERROR(),
+        Mark::Skipped => TEXT_DIM(),
     }
 }
 
@@ -303,7 +303,7 @@ impl SettingsUi {
     }
 
     fn camcheck_setup(&mut self, ui: &mut egui::Ui, c: &mut CamCheck) -> bool {
-        egui::Frame::new().fill(RAISED).corner_radius(6.0).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+        egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
             ui.set_width(ui.available_width().min(760.0));
             ui.label(RichText::new("Check cameras").size(TEXT_HEADING).strong());
             ui.add_space(4.0);
@@ -335,7 +335,7 @@ impl SettingsUi {
         ui.add_space(8.0);
         let mut keep = true;
         ui.horizontal(|ui| {
-            let go = egui::Button::new(RichText::new("Start").color(Color32::WHITE)).fill(ACCENT.gamma_multiply(0.55));
+            let go = egui::Button::new(RichText::new("Start").color(Color32::WHITE)).fill(ACCENT_FILL());
             if ui.add(go).clicked() {
                 c.readings.clear();
                 c.marked.clear();
@@ -414,7 +414,7 @@ impl SettingsUi {
                 let (r, _) = draw_picture(ui, pic, 560.0, Sense::hover());
                 if let Some(p) = seen.filter(|_| page_stage) {
                     let b = Rect::from_min_max(r.lerp_inside(vec2(p.rect[0], p.rect[1])), r.lerp_inside(vec2(p.rect[2], p.rect[3])));
-                    ui.painter().rect_stroke(b, 2.0, Stroke::new(2.5, GREEN), StrokeKind::Outside);
+                    ui.painter().rect_stroke(b, 2.0, Stroke::new(2.5, GREEN()), StrokeKind::Outside);
                 }
             }
             None => placeholder(ui, "No picture from it right now."),
@@ -515,7 +515,7 @@ impl SettingsUi {
             let src = self.draft.sources.iter().find(|s| s.uid == *u);
             let worst = camcheck::overall(found);
             let changed_light = Self::slot_of(info, *u).and_then(|s| s.latest()).zip(c.readings.get(u)).is_some_and(|((_, f), r)| r.level > 0.02 && (level_of(&f) - r.level).abs() / r.level > 0.25);
-            egui::Frame::new().fill(RAISED).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+            egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
                 ui.set_width(ui.available_width().min(760.0));
                 ui.horizontal(|ui| {
                     dot(ui, worst);
@@ -526,10 +526,10 @@ impl SettingsUi {
                     }
                 });
                 if changed_light {
-                    ui.label(RichText::new("The light has changed since this was checked: check again before trusting it.").color(AMBER).size(TEXT_BODY));
+                    ui.label(RichText::new("The light has changed since this was checked: check again before trusting it.").color(AMBER()).size(TEXT_BODY));
                 }
                 if c.marked.contains(u) {
-                    ui.label(RichText::new("✓ Marked as done").color(GREEN).size(TEXT_BODY));
+                    ui.label(RichText::new("✓ Marked as done").color(GREEN()).size(TEXT_BODY));
                 }
                 // The one or two fixes that matter most.
                 let mut todo: Vec<&Finding> = found.iter().filter(|f| f.fix.is_some() && f.mark >= Mark::Warn).collect();
@@ -539,7 +539,7 @@ impl SettingsUi {
                 }
                 for f in todo.iter().take(2) {
                     ui.add_space(2.0);
-                    ui.label(RichText::new(format!("{}: {}", f.check.label(), f.seen)).size(TEXT_BODY).color(Color32::WHITE));
+                    ui.label(RichText::new(format!("{}: {}", f.check.label(), f.seen)).size(TEXT_BODY).color(TEXT_STRONG()));
                     if let Some(fix) = &f.fix {
                         ui.add(egui::Label::new(RichText::new(format!("→ {fix}")).size(TEXT_BODY).color(mark_colour(f.mark))).wrap());
                     }
@@ -551,7 +551,7 @@ impl SettingsUi {
                             ui.vertical(|ui| {
                                 ui.label(RichText::new(format!("{}: {}", f.check.label(), f.seen)).size(TEXT_BODY));
                                 if let Some(fix) = &f.fix {
-                                    ui.add(egui::Label::new(RichText::new(fix).size(TEXT_SMALL).color(TEXT_DIM)).wrap());
+                                    ui.add(egui::Label::new(RichText::new(fix).size(TEXT_SMALL).color(TEXT_DIM())).wrap());
                                 }
                             });
                         });

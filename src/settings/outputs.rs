@@ -45,7 +45,7 @@ impl SettingsUi {
                         d.screen.clear();
                     }
                     if !d.screen.is_empty() && chosen.is_none() {
-                        ui.label(RichText::new(format!("{} isn't connected: using another screen for now", d.screen)).color(AMBER).size(TEXT_SMALL));
+                        ui.label(RichText::new(format!("{} isn't connected: using another screen for now", d.screen)).color(AMBER()).size(TEXT_SMALL));
                     }
                 });
                 if let Some(i) = display_map(ui, &displays, shown, ours, 150.0) {
@@ -114,11 +114,11 @@ impl SettingsUi {
         part(ui, "vcam", "Virtual camera", state, true, |ui| {
             ui.horizontal(|ui| {
                 let (text, color) = if info.vcam_on {
-                    ("On: video apps can choose the \"Cutaway\" camera", GREEN)
+                    ("On: video apps can choose the \"Cutaway\" camera", GREEN())
                 } else if installed {
-                    ("Installed, off", TEXT_DIM)
+                    ("Installed, off", TEXT_DIM())
                 } else {
-                    ("Not installed", AMBER)
+                    ("Not installed", AMBER())
                 };
                 ui.label(RichText::new(text).color(color));
             });
