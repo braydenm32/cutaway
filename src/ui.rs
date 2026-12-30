@@ -6802,7 +6802,7 @@ impl App {
         let sources_changed = new.sources.len() != self.cfg.sources.len() || new.sources.iter().zip(&self.cfg.sources).any(|(a, b)| a.name != b.name || a.uid != b.uid);
         let control_changed = new.remote != self.cfg.remote || new.midi != self.cfg.midi || new.osc != self.cfg.osc;
         if restart && self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
-            return Err("Stop recording and streaming first: the program's size or frame rate changed".into());
+            return Err("Stop recording and streaming first: the program's settings changed (its size, frame rate or background, or how sharp the monitors are)".into());
         }
         // Scenes (the user's own, kept if the settings had none) follow the
         // sources that moved or went.
