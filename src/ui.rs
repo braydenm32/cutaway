@@ -1218,7 +1218,12 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(14, 10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&t.text).color(if t.error { Color32::WHITE } else { TEXT_STRONG() }));
+                            // A long one goes on in more lines: its button
+                            // and ✕ stay in the window.
+                            let room = (ctx.content_rect().width() - 260.0).clamp(200.0, 640.0);
+                            let text = RichText::new(&t.text).color(if t.error { Color32::WHITE } else { TEXT_STRONG() });
+                            let text = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), room, egui::TextStyle::Body);
+                            ui.add(egui::Label::new(text));
                             if let Some((label, at)) = place {
                                 if ui.button(format!("{label} ›")).on_hover_text("Go there").clicked() {
                                     go = Some(at);
