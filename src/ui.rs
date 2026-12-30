@@ -6852,6 +6852,10 @@ impl App {
             }
             self.mv_selected = None;
         }
+        if own_scenes && new.ui.column_width != self.cfg.ui.column_width {
+            // Another show's right-hand column: at the width it's kept with.
+            self.column.resets += 1;
+        }
         self.cfg = new;
         self.scenes = if self.cfg.scenes.is_empty() { self.cfg.effective_scenes() } else { self.cfg.scenes.clone() };
         // Scenes renamed in Scenes › Scenes: the one on air keeps its picture under its new name.
