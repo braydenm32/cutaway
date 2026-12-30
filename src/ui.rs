@@ -5391,7 +5391,7 @@ impl App {
             ui.label(body);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new(button).color(Color32::WHITE)).fill(ERROR())).clicked() {
+                if ui.add(egui::Button::new(RichText::new(button).color(Color32::WHITE)).fill(ERROR_FILL())).clicked() {
                     match (&which, &self.engine) {
                         (Confirm::EndStream, Some(e)) => e.stop_stream(),
                         (Confirm::StopRecording, Some(e)) => e.stop_recording(),
@@ -7821,7 +7821,7 @@ fn draw_meter(ui: &mut egui::Ui, size: egui::Vec2, peak: &[f32], rms: &[f32], ho
         let x = rect.left() + 3.0 + c as f32 * (bar_w + 2.0);
         let p = peak.get(c).copied().unwrap_or(-100.0);
         let r = rms.get(c).copied().unwrap_or(-100.0);
-        let zones = [(-60.0, -18.0, GREEN_BRIGHT()), (-18.0, -6.0, AMBER_BRIGHT()), (-6.0, 0.0, ERROR())];
+        let zones = [(-60.0, -18.0, GREEN_BRIGHT()), (-18.0, -6.0, AMBER_BRIGHT()), (-6.0, 0.0, METER_RED())];
         for (lo, hi, color) in zones {
             if r > lo {
                 let top = to_y(r.min(hi));
@@ -7836,7 +7836,7 @@ fn draw_meter(ui: &mut egui::Ui, size: egui::Vec2, peak: &[f32], rms: &[f32], ho
         if let Some(&h) = hold.get(c) {
             if h > floor {
                 let y = to_y(h);
-                let color = if h > -1.0 { ERROR() } else { Color32::from_white_alpha(120) };
+                let color = if h > -1.0 { METER_RED() } else { Color32::from_white_alpha(120) };
                 painter.line_segment([pos2(x, y), pos2(x + bar_w, y)], Stroke::new(1.0, color));
             }
         }

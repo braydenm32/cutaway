@@ -7,7 +7,8 @@
 //! names from when they were constants.
 //!
 //! The same in every look: red is on air and recording, green is preview,
-//! amber is something to check, and pictures and meters sit on black. Text
+//! amber is something to check, an orange red is something that failed, and
+//! pictures and meters sit on black. Text
 //! drawn over a picture or a coloured fill stays white; text on a panel is
 //! `TEXT_STRONG()`.
 #![allow(non_snake_case)]
@@ -72,6 +73,14 @@ palette! {
     rec_live REC_LIVE,
     /// A red recording dot.
     rec_dot REC_DOT,
+    /// Errors, failures and things that can't be undone, as text and marks:
+    /// an orange red, so it's never taken for on air or recording.
+    error ERROR,
+    /// The same as a fill, under white text (the "no signal" label on the
+    /// program picture, a button that deletes for good).
+    error_fill ERROR_FILL,
+    /// A deep orange red behind a whole message, under white text.
+    error_dim ERROR_DIM,
     rec_edge REC_EDGE,
     /// Pressed-and-held across the REC pill (to stop): a see-through dark.
     rec_hold REC_HOLD,
@@ -130,13 +139,10 @@ pub fn ON_SELECTION() -> Color32 {
 pub fn ON_SELECTION_DIM() -> Color32 {
     Color32::from_white_alpha(215)
 }
-/// Errors, failures, clipping and things that can't be undone (the same
-/// red as on air: never next to the on-air ones in a way that mixes them up).
-pub fn ERROR() -> Color32 {
+/// The top of a level meter, where sound is about to clip: the red every
+/// meter has (an orange one would run into the amber under it).
+pub fn METER_RED() -> Color32 {
     ON_AIR()
-}
-pub fn ERROR_DIM() -> Color32 {
-    ON_AIR_DIM()
 }
 /// Second-line text on a camera's name bar while it's in preview (the bar
 /// is GREEN_DIM): the usual dim grey in the dark looks, near-white in light.
@@ -167,6 +173,9 @@ pub const DARK: Palette = Palette {
     on_air_dim: rgb(120, 30, 38),
     rec_live: rgb(204, 38, 48),
     rec_dot: rgb(255, 64, 64),
+    error: rgb(255, 116, 76),
+    error_fill: rgb(190, 60, 8),
+    error_dim: rgb(116, 44, 16),
     rec_edge: rgb(255, 110, 110),
     rec_hold: Color32::from_rgba_premultiplied(0, 0, 0, 110),
     hold_fill: Color32::from_rgba_premultiplied(70, 70, 70, 70),
@@ -235,6 +244,9 @@ pub const LIGHT: Palette = Palette {
     on_air_dim: rgb(176, 44, 54),
     rec_live: rgb(204, 38, 48),
     rec_dot: rgb(226, 40, 50),
+    error: rgb(186, 54, 4),
+    error_fill: rgb(190, 60, 8),
+    error_dim: rgb(166, 62, 22),
     rec_edge: rgb(240, 120, 126),
     rec_hold: Color32::from_rgba_premultiplied(0, 0, 0, 110),
     hold_fill: Color32::from_rgba_premultiplied(0, 0, 0, 40),
@@ -360,12 +372,16 @@ mod tests {
                 check(&format!("dim text on {surface}"), p.text_dim, s, 4.0);
                 check(&format!("a link on {surface}"), p.accent, s, 3.5);
                 check(&format!("on-air red on {surface}"), p.on_air, s, 3.0);
+                check(&format!("an error on {surface}"), p.error, s, 4.5);
                 check(&format!("green on {surface}"), p.green, s, 3.0);
                 check(&format!("amber on {surface}"), p.amber, s, 3.0);
             }
             // White text sits on these fills in every look.
             for (fill, f) in [("the selection", p.selection), ("Take", p.take), ("on air", p.on_air), ("the on-air bar", p.on_air_dim), ("the preview bar", p.green_dim), ("the live pill", p.live_dim), ("the REC pill", p.rec_live)] {
                 check(&format!("white on {fill}"), Color32::WHITE, f, 3.0);
+            }
+            for (fill, f) in [("the no signal label", p.error_fill), ("an error message", p.error_dim)] {
+                check(&format!("white on {fill}"), Color32::WHITE, f, 4.5);
             }
             // (The second line of a picked row: this white, over that blue.)
             check("a picked row's second line on the selection", p.selection.blend(ON_SELECTION_DIM()), p.selection, if p.dark { 4.5 } else { 3.0 });
@@ -376,6 +392,23 @@ mod tests {
             check("strong text on the soft amber fill", p.text_strong, p.amber_dim, 4.5);
             // A button stands off its panel by its fill or, in the light look, its outline.
             check("a line on a panel", p.line, p.panel, 1.3);
+        }
+    }
+
+    #[test]
+    fn an_error_isnt_on_air_red() {
+        // Where a red or an amber is round the colour wheel, in degrees (red is 0, amber near 37).
+        fn hue(c: Color32) -> f32 {
+            let (r, g, b) = (c.r() as f32, c.g() as f32, c.b() as f32);
+            60.0 * (g - b) / (r - r.min(g).min(b)).max(1.0)
+        }
+        for (name, p) in [("dark", &DARK), ("light", &LIGHT), ("charcoal", &CHARCOAL)] {
+            for e in [p.error, p.error_fill, p.error_dim] {
+                for red in [p.on_air, p.on_air_dim, p.rec_live, p.rec_dot] {
+                    assert!(hue(e) - hue(red) >= 11.0, "{name}: {e:?} is too near {red:?}");
+                }
+                assert!(hue(p.amber) - hue(e) >= 11.0, "{name}: {e:?} is too near amber");
+            }
         }
     }
 

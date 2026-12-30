@@ -423,7 +423,7 @@ impl SettingsUi {
                 if asking {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Delete this show?").color(AMBER()));
-                        if ui.add(egui::Button::new(RichText::new("Delete for good").color(Color32::WHITE)).fill(ERROR()).small()).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Delete for good").color(Color32::WHITE)).fill(ERROR_FILL()).small()).clicked() {
                             self.pending = Some(SettingsAction::Shows(ShowsEdit::Delete(name.clone())));
                             self.deleting = None;
                         }
@@ -448,7 +448,7 @@ impl SettingsUi {
             let save = if exists && self.replacing.is_some() {
                 ui.label(RichText::new("Replace this show?").color(AMBER()));
                 // (Not the second click of a double-click on the button that was here.)
-                let yes = ui.add(egui::Button::new(RichText::new("Replace").color(Color32::WHITE)).fill(ERROR()));
+                let yes = ui.add(egui::Button::new(RichText::new("Replace").color(Color32::WHITE)).fill(ERROR_FILL()));
                 let yes = yes.clicked() && !yes.double_clicked();
                 if ui.button("Keep it").clicked() {
                     self.replacing = None;

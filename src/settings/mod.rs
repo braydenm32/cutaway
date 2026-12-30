@@ -2824,7 +2824,7 @@ pub(super) fn remove_question(ui: &mut egui::Ui, name: &str, used: &str) -> Opti
         ui.label(RichText::new(format!("Remove {name}?")).strong().color(TEXT_STRONG()));
         hint(ui, used);
         ui.horizontal(|ui| {
-            if ui.add(egui::Button::new(RichText::new("Remove").color(Color32::WHITE)).fill(ERROR())).on_hover_text("Undo puts it back").clicked() {
+            if ui.add(egui::Button::new(RichText::new("Remove").color(Color32::WHITE)).fill(ERROR_FILL())).on_hover_text("Undo puts it back").clicked() {
                 answer = Some(true);
             }
             if ui.button("Cancel").clicked() {
@@ -3310,7 +3310,7 @@ fn paint_level(ui: &egui::Ui, rect: egui::Rect, db: f32) {
     p.rect_filled(rect, 2.0, Color32::from_black_alpha(90));
     let frac = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
     if frac > 0.0 {
-        let colour = if db > -3.0 { ERROR() } else if db > -12.0 { AMBER_BRIGHT() } else { GREEN_BRIGHT() };
+        let colour = if db > -3.0 { METER_RED() } else if db > -12.0 { AMBER_BRIGHT() } else { GREEN_BRIGHT() };
         p.rect_filled(egui::Rect::from_min_size(rect.min, vec2(rect.width() * frac, rect.height())), 2.0, colour);
     }
 }

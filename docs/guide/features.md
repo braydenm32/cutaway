@@ -510,8 +510,9 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   Dark when it's dark) and changes with it. The look changes as you
   click, and nothing on air is touched: your graphics, the recording and
   the stream look the same in all of them. In every look red is on air
-  and recording, green is preview and amber means check, and the camera
-  pictures and sound meters stay on black so you judge them the same way.
+  and recording, green is preview and amber means check. Errors have a red
+  of their own, nearer orange, so a failure never looks like being on air.
+  The camera pictures and sound meters stay on black so you judge them the same way.
 - **The Graphics area:** **All graphics** lists every graphic in the
   order of their Alt (⌥) keys, with a preview of the one you pick beside
   **Show** / **Take off**, and adds every kind (**＋ More kinds…** has each
