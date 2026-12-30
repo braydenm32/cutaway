@@ -594,6 +594,10 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   picture, start time) as a YouTube event you can share before you go live,
   and Cutaway can go live by itself at the start time. See
   [Scheduling a stream](running-a-show.md#scheduling-a-stream).
+- **One YouTube and Google sign-in:** uploads, scheduled streams and YouTube
+  chat are all set up in one card, at the top of **Record & stream ›
+  Upload**; the pages that use it say whether it's ready and link there. See
+  [YouTube and Google sign-in](after-the-show.md#youtube-and-google-sign-in).
 - **Vertical streams:** send the 9:16 version to YouTube Shorts, TikTok or
   anywhere else, while the other destinations get the program.
 - **NDI output:** the program (with its sound), and optionally every source,

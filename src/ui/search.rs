@@ -77,6 +77,8 @@ const OLD_NAMES: &[(&str, &str, &str)] = &[
     ("camera controls", "Close-ups & PTZ panel", "show/switch/column"),
     // (Not an old name: what people type for the names a name title shows.)
     ("name title, name titles, lower third", "Who's in each picture", "sources/people/who"),
+    // (The card at the top of Upload, by its name and by what's done there.)
+    ("youtube and google sign-in, sign in with google, setting up your google sign-in, allow cutaway to schedule youtube streams, oauth", "YouTube and Google sign-in", "record/upload/upload"),
 ];
 
 const SETTING_HOME: &[(Section, &str, &str)] = &[
@@ -804,6 +806,13 @@ mod tests {
         assert!(finds("auto-framed", "Close-up that follows people"));
         assert!(finds("auto-framing", "Close-up that follows people"));
         assert!(finds("camera controls", "Close-ups & PTZ panel"));
+        // The Google details are all on Upload, whatever they're looked for by.
+        for q in ["google sign-in", "sign in with google", "youtube sign-in", "schedule youtube streams"] {
+            assert!(finds(q, "YouTube and Google sign-in"), "{q}");
+        }
+        for q in ["youtube api key", "google app id", "client secret"] {
+            assert_eq!(search(q, 8)[0].place, "Record & stream › Upload", "{q}");
+        }
         // A sample, by hand.
         assert_eq!(breadcrumb(setting_at(Section::Sources, "Follow").0), "Sources › Close-ups & PTZ › Close-ups that follow people");
         assert_eq!(setting_at(Section::Mixing, "Ducking").1, Some("mix_duck"));
