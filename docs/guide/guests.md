@@ -59,7 +59,9 @@
 - **One device at a time:** each link is for one guest on one device. If they
   join on another (their phone instead of the laptop, say), the newer one
   takes over, and the first page says so and stops, with a button to use it
-  instead.
+  instead. Anyone who has a guest's link can join in that guest's spot, and
+  **✕** only takes off whoever is on it now: to shut a link for good, remove
+  the spot and add a new one, which has a new link.
 - **Changing camera or mic:** guests press **Camera & mic** on their page to
   pick another camera, microphone or speaker without leaving the show. If a
   headset is unplugged, their page tells them and carries on with the
