@@ -53,7 +53,7 @@ use rtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication
 use rtc::rtp::codec::h264::H264Packet;
 use rtc::rtp_transceiver::rtp_sender::{RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind};
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -1036,9 +1036,23 @@ impl GuestHub {
             return Err(("409 Conflict", format!("expected piece {next}")));
         }
         let write = || -> std::io::Result<()> {
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
-            f.write_all(data)?;
-            f.flush()
+            // (Not opened to append: Windows won't shorten a file that is.)
+            let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&path)?;
+            // A full drive takes part of a piece before it says so, and the
+            // piece is sent again: none of it may stay, or the file is broken
+            // from there on. (Looked at first too: a drive that went away
+            // couldn't be tidied then.)
+            let len = f.metadata()?.len();
+            let had = self.inner.lock_ok().backups.get(&key).map_or(0, |b| b.bytes).min(len);
+            if len > had {
+                f.set_len(had)?;
+            }
+            f.seek(std::io::SeekFrom::End(0))?;
+            let wrote = f.write_all(data).and_then(|_| f.flush());
+            if wrote.is_err() {
+                let _ = f.set_len(had);
+            }
+            wrote
         };
         let written = write();
         let mut given_up = false;
@@ -3148,6 +3162,56 @@ mod tests {
         drop(running);
     }
 
+    /// A drive fills up in the middle of a piece: the system writes some of
+    /// it and then says there's no room. When there is, the same piece comes
+    /// again, and the file is as it was sent. (The test runs itself again
+    /// with a limit on how big a file may get, which acts the same.)
+    #[test]
+    #[cfg(unix)]
+    fn a_full_drive_leaves_no_torn_piece_in_a_guests_recording() {
+        const INSIDE: &str = "CUTAWAY_TEST_SMALL_FILES";
+        if std::env::var_os(INSIDE).is_none() {
+            let me = std::env::current_exe().unwrap();
+            let run = "trap '' XFSZ; ulimit -S -f 16; exec \"$0\" --exact engine::guests::tests::a_full_drive_leaves_no_torn_piece_in_a_guests_recording --nocapture";
+            let o = std::process::Command::new("sh").arg("-c").arg(run).arg(me).env(INSIDE, "1").output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            assert!(o.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let _turn = turn();
+        let port = crate::util::free_tcp_port();
+        let id = "fulldrive1";
+        let dir = std::env::temp_dir().join(format!("cutaway-guest-full-{}", std::process::id()));
+        let take = dir.join("Take 1");
+        std::fs::create_dir_all(&take).unwrap();
+        let src = SourceConfig { name: "Guest T".into(), device: format!("guest:{id}"), width: 320, height: 180, fps: 30, ..Default::default() };
+        let running = start_source(&src, SourceSlot::new(0, 0, 0), AudioHub::new()).unwrap();
+        let mut cfg = guests_on(port, true);
+        let h = hub();
+        let status = Arc::new(Mutex::new(Status { rec: RecState::Recording { since: Instant::now(), folder: take.clone() }, ..Default::default() }));
+        h.attach_engine(EngineLink { mix_taps: Arc::new(Mutex::new(Vec::new())), video_taps: Arc::new(Mutex::new(VideoTaps::default())), inputs: Vec::new(), status, waker: Arc::new(|| {}), on_air: Arc::new(HashSet::new) });
+        let token = page_state(port, id, "")["take"].as_str().unwrap().to_string();
+        let piece = |part: &str, seq: u64, body: &[u8]| post(port, &format!("/g/{id}/backup?take={token}&part={part}&seq={seq}&ext=mp4"), body).split_whitespace().nth(1).unwrap().to_string();
+        let file = |n: &str| std::fs::read(take.join("Guests").join(n)).unwrap();
+        let (small, big) = (vec![b'A'; 3000], vec![b'B'; 200_000]);
+        assert_eq!(piece("one", 0, &small), "204");
+        for _ in 0..3 {
+            assert_eq!(piece("one", 1, &big), "500", "no room");
+            assert!(file("Guest_T_backup.mp4") == small, "none of it stays");
+        }
+        // The very first piece of a part, too.
+        assert_eq!(piece("two", 0, &big), "500");
+        assert_eq!(file("Guest_T_backup_2.mp4").len(), 0);
+        // There's room now.
+        assert_eq!((piece("one", 1, b"CCC").as_str(), piece("two", 0, b"DDD").as_str()), ("204", "204"));
+        assert!(file("Guest_T_backup.mp4") == [&small[..], b"CCC"].concat() && file("Guest_T_backup_2.mp4") == b"DDD");
+        h.detach_engine();
+        cfg.guests.enabled = false;
+        h.apply(&cfg, Arc::new(|| {}));
+        drop(running);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The main drive stops while guests send their own recordings: a part
     /// that was on it ends there, and its page goes on to the next one, which
     /// lands on the backup drive. (It used to send the same piece for ever.)
@@ -3315,11 +3379,14 @@ mod tests {
         let b = g.backup.clone().unwrap();
         assert!(b.recording && !b.done && b.bytes == 3, "{b:?}");
         assert!(piece(1, "", b"BBB").starts_with("HTTP/1.1 204"));
+        // Half a piece is left behind by a drive that then went away for a
+        // moment: it goes before the next one is added.
+        let file = take.join("Guests").join("Guest_B_backup.webm");
+        std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"CC").unwrap();
         // The show stops recording; the last pieces still come in.
         status.lock_ok().rec = RecState::Idle;
         assert_eq!(state(id)["recording"], false);
         assert!(piece(2, "&last=1", b"").starts_with("HTTP/1.1 204"));
-        let file = take.join("Guests").join("Guest_B_backup.webm");
         assert_eq!(std::fs::read(&file).unwrap(), b"AAABBB");
         let note = std::fs::read_to_string(file.with_extension("txt")).unwrap();
         assert!(note.contains("3.25 s after"), "{note}");
