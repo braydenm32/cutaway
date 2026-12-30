@@ -1160,9 +1160,10 @@ impl SideFiles {
         let session = if cfg.output.daw_sessions || cfg.output.resolve_project {
             let marks: Vec<(f64, String)> = self.markers.iter().map(|m| (m.at as f64 / 1e9, m.name.clone())).collect();
             let mut session = super::sessions::Session::from_folder(&self.folder, &marks, cfg.output.timecode.then_some(self.tc_seconds), fps).ok();
-            // (The program in more than one file: each where it starts.)
+            // (The program in more than one file, or in one that started
+            // late: each where it starts.)
             let program: Vec<&ExportFile> = self.export_files.iter().filter(|f| f.source.is_none() && !f.clean && written.contains(&f.path)).collect();
-            if let Some(s) = session.as_mut().filter(|_| program.len() > 1) {
+            if let Some(s) = session.as_mut().filter(|_| program.len() > 1 || program.first().is_some_and(|f| f.start > 0)) {
                 let secs = |t: Ns| t as f64 / NS_PER_SEC as f64;
                 s.video = program.iter().map(|f| (f.path.file_name().unwrap_or_default().to_string_lossy().to_string(), secs(f.start), secs(f.length.unwrap_or(t1 - t0) - f.start))).collect();
             }
@@ -1983,6 +1984,37 @@ mod tests {
     impl Drop for Kit {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// The program in two files, and in one that starts late: Stop puts each
+    /// where it starts in the REAPER project and the Resolve file.
+    #[test]
+    fn a_program_in_parts_reaches_every_project() {
+        let second = "Program (from 00-00-50).mp4";
+        for (what, parts) in [("two", vec![("Program.mp4", 0, Some(50)), (second, 50, None)]), ("late", vec![(second, 50, None)])] {
+            let mut k = Kit::new(&format!("parts-{what}"));
+            k.cfg.output.daw_sessions = true;
+            let program = k.side.export_files.remove(0);
+            // (As they finished: the camera first.)
+            std::fs::remove_file(k.main.join("Program.mp4")).unwrap();
+            k.report.files.remove(0);
+            for (f, start, end) in &parts {
+                std::fs::write(k.main.join(f), "x").unwrap();
+                k.report.files.push((k.main.join(f), 5));
+                k.side.export_files.push(ExportFile { path: k.main.join(f), start: start * NS_PER_SEC, length: end.map(|e: i64| e * NS_PER_SEC), ..program.clone() });
+            }
+            k.save(None);
+            let name = k.main.file_name().unwrap().to_string_lossy().to_string();
+            let rpp = k.read(&k.main, &format!("{name}.rpp"));
+            let lua = k.read(&k.main, &format!("{name} (Resolve).lua"));
+            for (f, start, end) in &parts {
+                let long = end.unwrap_or(120) - start;
+                let at = if *start == 0 { "0".to_string() } else { format!("{start}.000000") };
+                assert!(rpp.contains(&format!("      POSITION {at}\n      LENGTH {long}.000000\n      NAME \"{f}\"")), "{what}: {rpp}");
+                let line = lua.split("  sounds = {").nth(1).unwrap_or_else(|| panic!("{what}: {lua}")).lines().find(|l| l.contains(f)).unwrap();
+                assert!(line.contains(&format!("at = {}, frames = {}", start * 30, long * 30)), "{what}: {line}");
+            }
         }
     }
 

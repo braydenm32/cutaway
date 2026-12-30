@@ -539,9 +539,11 @@ pub fn fcpxml(t: &TakeExport) -> String {
         }
     }
     let fmt_id = |w: u32, h: u32, r: u32| format!("f{}", formats.iter().position(|x| *x == (w, h, r)).unwrap_or(0) + 1);
-    // Every file starts at the same instant; the multicam's clock is the
+    // Every file starts at the same instant, or says when it does; the
+    // multicam's clock is the time of day the recording started, from the
     // program's timecode.
-    let prog_tc = t.program().and_then(|p| p.tc_frame).unwrap_or(0) as i64;
+    let day = 86_400 * fps;
+    let prog_tc = t.program().and_then(|p| Some((p.tc_frame? as i64 - t.file_start(p)).rem_euclid(day))).unwrap_or(0);
     let mc_start = (prog_tc, fps);
     let asset_start = |f: &ExportFile| (f.tc_frame.unwrap_or(0) as i64, f.fps as i64);
     // A crop's asset is its wide camera's file.
@@ -1023,6 +1025,29 @@ mod tests {
         // Without a mix of its own, Resolve gets the sound of both.
         let r = crate::engine::sessions::ResolveEdit::from_export(&t, false);
         assert_eq!(r.sounds, [("Program.mp4".to_string(), 0, 150), ("Program (from 00-00-05).mp4".to_string(), 165, 135)]);
+    }
+
+    /// The program's only file starts 3 s in (its encoder wouldn't start at
+    /// first): the multicam's clock is still the recording's, not the file's.
+    #[test]
+    fn a_program_that_starts_late_keeps_the_recordings_clock() {
+        let clock = |t: &TakeExport| fcpxml(t).split(" tcStart=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+        let mut t = sample();
+        let whole = clock(&t);
+        assert_eq!(whole, "37230s");
+        (t.files[0].start, t.files[0].tc_frame) = (3 * NS_PER_SEC, Some(37233 * 30));
+        t.files[0].path = PathBuf::from("/tmp/Take 1/Program (from 00-00-03).mp4");
+        assert_eq!(clock(&t), whole);
+        let x = fcpxml(&t);
+        assert!(x.contains("name=\"Program\" offset=\"37233s\" start=\"37233s\" duration=\"7s\""), "{x}");
+        assert!(x.contains("name=\"Wide\" offset=\"37230s\" start=\"37230s\" duration=\"10s\""), "{x}");
+        // (Without timecode, everything counts from 0 as before.)
+        t.files.iter_mut().for_each(|f| f.tc_frame = None);
+        assert_eq!(clock(&t), "0s");
+        // Past midnight by the time it starts.
+        let day = 86_400 * 30;
+        (t.files[0].tc_frame, t.files[1].tc_frame) = (Some(60), Some(day - 30));
+        assert_eq!(clock(&t), "86399s");
     }
 
     /// Host restarted 7 s in: its first file ends there, a second starts

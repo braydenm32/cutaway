@@ -217,13 +217,17 @@ fn new_id() -> u64 {
 /// start), and how long it is.
 fn chapters_of(file: &Path, parts: usize, report: &TakeReport) -> (Vec<(f64, String)>, f64) {
     let whole = report.duration.as_secs_f64();
-    if parts < 2 {
+    let from = starts_at(file);
+    // (Only one, but it may have started late.)
+    if parts < 2 && from == 0.0 {
         return (report.markers.clone(), whole);
     }
-    let from = starts_at(file);
     let markers = report.markers.iter().filter(|m| m.0 >= from).map(|m| (m.0 - from, m.1.clone())).collect();
     (markers, crate::media::mp4::duration_secs(file).unwrap_or(whole - from))
 }
+
+/// A part of the program shorter than this (seconds) isn't sent to YouTube.
+const SCRAP: f64 = 10.0;
 
 /// The jobs for a take, as the settings say.
 fn jobs_for(cfg: &Config, report: &TakeReport) -> (Vec<Job>, Vec<String>) {
@@ -248,12 +252,23 @@ fn jobs_for(cfg: &Config, report: &TakeReport) -> (Vec<Job>, Vec<String>) {
     };
     let granted = |g: &str| u.granted.iter().any(|x| x == g);
     if u.youtube {
-        let files = files_named(report, "Program");
+        let mut files = files_named(report, "Program");
+        // Parts of a few seconds, from an encoder that kept failing, aren't
+        // worth a video each (unless there's nothing else).
+        let (long, scraps): (Vec<PathBuf>, Vec<PathBuf>) = files.iter().cloned().partition(|f| crate::media::mp4::duration_secs(f).unwrap_or(SCRAP) >= SCRAP);
+        let scraps: Vec<String> = scraps.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy().to_string()).collect();
+        let left_out = !long.is_empty() && !scraps.is_empty();
+        if left_out {
+            files = long;
+        }
         if files.is_empty() {
             problems.push("the recording has no program file for YouTube".into());
         } else if !granted("youtube") {
             problems.push("sign in again to allow YouTube (Record & stream › Upload)".into());
         } else {
+            if left_out {
+                problems.push(format!("parts of the program shorter than {SCRAP:.0} seconds aren't sent to YouTube: {}", scraps.join(", ")));
+            }
             // (In more than one file: a video for each.)
             let parts = files.len();
             for (k, file) in files.into_iter().enumerate() {
@@ -881,6 +896,49 @@ mod tests {
         let Work::Drive { files, .. } = &jobs[2].work else { panic!() };
         assert_eq!(files.iter().map(|f| f.0.clone()).collect::<Vec<_>>(), [dir.join("Program.mp4"), second]);
         assert_eq!((starts_at(Path::new("Program (from 01-02-03)_2.mp4")), starts_at(Path::new("Program.mp4"))), (3723.0, 0.0));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Only one program file, but it starts 20 s in: its chapters count from
+    /// there. And a part of a few seconds (an encoder that kept failing) isn't
+    /// a video worth sending.
+    #[test]
+    fn a_program_that_starts_late_or_in_scraps_is_sent_right() {
+        let dir = std::env::temp_dir().join(format!("cutaway-uplate-{}", std::process::id())).join("Take_2026-10-20_19-00-00");
+        let mut report = take(&dir);
+        report.files.retain(|f| !f.0.ends_with("Program.mp4"));
+        std::fs::remove_file(dir.join("Program.mp4")).unwrap();
+        let video = |name: &str, secs: i64| {
+            let p = dir.join(name);
+            let mut w = crate::media::mp4::Mp4Writer::create(&p, crate::media::mp4::Brand::Mp4).unwrap();
+            let v = w.add_video(&crate::media::mp4::tests::fake_video_config(), 1);
+            for i in 0..secs {
+                w.write(v, i * 1_000_000_000, &[0, 0, 0, 1, 0x65], true).unwrap();
+            }
+            w.finish().unwrap();
+            (p, 1u64)
+        };
+        report.files.push(video("Program (from 00-00-20).mp4", 580));
+        let mut cfg = Config::default();
+        cfg.upload = UploadConfig { refresh_token: "r1".into(), granted: vec!["youtube".into()], youtube: true, youtube_title: "Show".into(), ..Default::default() };
+        let (jobs, problems) = jobs_for(&cfg, &report);
+        assert!(problems.is_empty() && jobs.len() == 1, "{problems:?}");
+        let said = |j: &Job| match &j.work {
+            Work::Youtube { title, description, .. } => (title.clone(), description.clone()),
+            _ => panic!(),
+        };
+        assert_eq!(said(&jobs[0]), ("Show".into(), "0:00 Start\n1:40 News\n4:40 Guest".into()));
+
+        report.files.push(video("Program (from 00-00-03).mp4", 9));
+        report.files.push(video("Program (from 00-00-13).mp4", 6));
+        let (jobs, problems) = jobs_for(&cfg, &report);
+        assert_eq!(jobs.iter().map(said).collect::<Vec<_>>(), [("Show".to_string(), "0:00 Start\n1:40 News\n4:40 Guest".to_string())], "the one that's worth it, as if it were the only one");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("Program (from 00-00-03).mp4") && problems[0].contains("Program (from 00-00-13).mp4"), "{problems:?}");
+        // (Nothing but scraps: they're all there is, so they go.)
+        report.files.retain(|f| !f.0.ends_with("Program (from 00-00-20).mp4"));
+        let (jobs, problems) = jobs_for(&cfg, &report);
+        assert!(jobs.len() == 2 && problems.is_empty(), "{problems:?}");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
