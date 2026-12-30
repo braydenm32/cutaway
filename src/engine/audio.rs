@@ -769,6 +769,13 @@ fn db_to_gain(db: f32) -> f32 {
     }
 }
 
+/// A block with its level sliding from one gain to another (a fader that's
+/// moving would click if it jumped).
+fn slide(buf: &[f32], from: f32, to: f32) -> Vec<f32> {
+    let n = (buf.len() / 2).max(1) as f32;
+    buf.iter().enumerate().map(|(k, s)| s * (from + (to - from) * ((k / 2) as f32 / n))).collect()
+}
+
 /// Gain sharing (the way Dan Dugan's automixer works): each mic's share of
 /// how loud all of them are, as a level in dB. One person talking gets
 /// (nearly) all of it; two at once split it; nobody talking leaves every
@@ -983,7 +990,7 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                 let g_from = std::mem::replace(&mut strip.gain, g);
                 let Some(buf) = processed[i].as_ref() else { continue };
                 if wanted.contains(&MixKind::Input(i)) {
-                    solos.push((i, buf.iter().map(|s| s * g).collect()));
+                    solos.push((i, slide(buf, g_from, g)));
                 }
                 if wanted.contains(&MixKind::Track { input: i, post_fader: false }) {
                     tracks.push((i, false, buf.clone()));
@@ -992,7 +999,7 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                 if Some(i) == talkback_input {
                     // Talkback: only ever in feeds with talkback, while pressed.
                     if talkback_on {
-                        talkback_sig = Some(buf.iter().map(|s| s * g).collect());
+                        talkback_sig = Some(slide(buf, g_from, g));
                     }
                     if post {
                         tracks.push((i, true, vec![0.0; buf.len()]));
@@ -1527,6 +1534,18 @@ mod tests {
     /// times a second. Nothing fades in when the mixer starts.
     #[test]
     fn a_moving_fader_leaves_no_steps_in_the_mix() {
+        ride_a_fader(MixKind::Recording, false);
+    }
+
+    /// Nor in the headphones with that input soloed, or in the presenters'
+    /// ears while it's the talkback mic.
+    #[test]
+    fn a_moving_fader_leaves_no_steps_in_solo_or_talkback() {
+        ride_a_fader(MixKind::Input(0), false);
+        ride_a_fader(MixKind::Feed { stream: false, minus: 0, talkback: true }, true);
+    }
+
+    fn ride_a_fader(kind: MixKind, talkback: bool) {
         let stop = Arc::new(AtomicBool::new(false));
         let shared = InputShared::new(&crate::config::AudioConfig { gain_db: -6.0, ..input(false) });
         let (audio, rx) = crossbeam_channel::unbounded();
@@ -1537,8 +1556,12 @@ mod tests {
         let inputs = vec![MixInput { rx, left: 1, right: 2, delay: 0, shared: shared.clone(), gaps_expected: false }];
         let taps: MixTaps = Arc::new(Mutex::new(Vec::new()));
         let (tx, rx) = crossbeam_channel::unbounded();
-        taps.lock_ok().push((1, MixKind::Recording, tx));
+        taps.lock_ok().push((1, kind, tx));
         let master = MixShared::new(&crate::config::MixConfig { limiter: false, ..Default::default() });
+        if talkback {
+            master.set_talkback_input(Some(0));
+            master.set_talkback(true);
+        }
         let s2 = stop.clone();
         let th = std::thread::spawn(move || run_mixer(inputs, vec!["Music".into()], taps, master, Arc::new(Mutex::new(Status::default())), s2, 60_000_000));
         std::thread::sleep(std::time::Duration::from_millis(400));
