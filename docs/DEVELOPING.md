@@ -133,7 +133,8 @@ key kept off line (never on GitHub):
    its `SHA256SUMS.txt`, run `cutaway --sign-update SHA256SUMS.txt --key
    ~/cutaway-update.key`, add the `SHA256SUMS.txt.sig` it writes to the draft,
    and publish it. Running Release again while it's still a draft replaces the
-   files and moves the draft to the new code: sign the new list again.
+   files, moves the draft to the new code and takes an earlier signature off:
+   sign the new list again.
 
 From the first version with the public key in it, Cutaway refuses an update
 whose fingerprints aren't signed with that key. Versions before it keep
@@ -144,9 +145,10 @@ updating as they always have.
 The Release workflow signs Cutaway.app with an Apple Developer ID and has
 Apple notarize it, so Macs open it without "Apple could not verify". It only
 does this for releases; builds of ordinary pushes stay ad-hoc signed and never
-see the certificate. If one of the secrets it needs is missing, the release
-stops with an error before anything is built: a Mac app never goes out
-unsigned.
+see the certificate. If one of the secrets below is missing, the release stops
+with an error before anything is built, naming it: a Mac app never goes out
+unsigned, or without its virtual camera. (Only an empty `MAC_CERT_PASSWORD`
+gets a warning instead, as a certificate can have no password.)
 
 Once (needs the Apple Developer Program):
 
@@ -156,7 +158,7 @@ Once (needs the Apple Developer Program):
 2. App Store Connect → Users and Access → Integrations → App Store Connect
    API → **+**, access **Developer**. Download the `.p8` and note its Key ID
    and the Issuer ID.
-3. Optional, to ship the virtual camera: register the App ID
+3. For the virtual camera: register the App ID
    `app.cutaway.Cutaway` with the **System Extension** capability and make a
    **Developer ID** provisioning profile for it.
 4. Repository → Settings → Secrets and variables → Actions, add (files as
@@ -169,7 +171,7 @@ Once (needs the Apple Developer Program):
 | `MAC_NOTARY_KEY_P8` | the `.p8`, base64 |
 | `MAC_NOTARY_KEY_ID` | the key's Key ID |
 | `MAC_NOTARY_ISSUER` | the Issuer ID |
-| `MAC_PROVISION_PROFILE` | optional: the provisioning profile, base64; adds the virtual camera |
+| `MAC_PROVISION_PROFILE` | the provisioning profile, base64; adds the virtual camera. A release stops without it; signing tried by hand (Actions → macOS → sign) goes on, without the camera |
 
 What it does (`macos/sign.sh`, which also works on your own Mac): signs with
 the hardened runtime, a secure timestamp and `macos/Cutaway.entitlements`

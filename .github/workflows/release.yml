@@ -49,8 +49,10 @@ jobs:
     uses: ./.github/workflows/macos.yml
     # Signed with the Developer ID and notarized. A release never goes out
     # unsigned: without the MAC_* secrets (docs/DEVELOPING.md) this stops.
+    # Nor without its virtual camera: MAC_PROVISION_PROFILE is needed too.
     with:
       sign: true
+      release: true
     secrets: inherit
 
   windows:
@@ -93,10 +95,16 @@ jobs:
             fi
             # GitHub makes the tag when the draft is published, on the commit
             # the draft was made for: move it to the code these files are from.
-            # (If it's been signed already, that was for the old files.)
             gh release edit "$TAG" --target "$GITHUB_SHA"
+            # If it's been signed already, that was for the old files: with
+            # that signature still on it, the draft would look ready, and every
+            # Cutaway would refuse the update.
+            if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx SHA256SUMS.txt.sig; then
+              gh release delete-asset "$TAG" SHA256SUMS.txt.sig --yes
+              echo "::warning::$TAG had been signed already: that signature was for the old files, so it's been taken off."
+            fi
             gh release upload "$TAG" dist/* --clobber
-            echo "::notice::$TAG is still a draft, now with these files. Sign SHA256SUMS.txt (again, if it was already) and put the new SHA256SUMS.txt.sig on it before publishing."
+            echo "::notice::$TAG is still a draft, now with these files. Sign its SHA256SUMS.txt (again, if it was already) and put the new SHA256SUMS.txt.sig on it before publishing."
           else
             notes=(--generate-notes)
             if [ -f "docs/releases/$TAG.md" ]; then notes=(--notes-file "docs/releases/$TAG.md"); fi
