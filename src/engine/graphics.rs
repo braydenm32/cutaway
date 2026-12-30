@@ -30,6 +30,18 @@ pub struct GraphicLayer {
 
 pub const FULL_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
+/// Show only this much of every graphic (1 all, 0 none), for a scene that
+/// shows no graphics: they fade with the scene change.
+pub fn fade_all(layers: &mut Vec<GraphicLayer>, shown: f32) {
+    if shown >= 0.999 {
+        return;
+    }
+    layers.retain_mut(|l| {
+        l.alpha *= shown.max(0.0);
+        l.alpha > 0.001
+    });
+}
+
 /// A viewer comment to show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comment {
@@ -858,6 +870,21 @@ fn together(people: &[(String, String)]) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A scene that shows no graphics fades every one of them, and drops
+    /// them once there's nothing left to draw.
+    #[test]
+    fn fading_all_graphics() {
+        let img = Arc::new(RgbaImage::new(2, 2));
+        let layer = |alpha: f32| GraphicLayer { key: (0, 0), image: img.clone(), rect: [0.0, 0.0, 1.0, 1.0], alpha, stream_only: false, uv: FULL_UV };
+        let mut all = vec![layer(1.0), layer(0.5)];
+        fade_all(&mut all, 1.0);
+        assert_eq!(all.iter().map(|l| l.alpha).collect::<Vec<_>>(), vec![1.0, 0.5], "untouched when they all show");
+        fade_all(&mut all, 0.5);
+        assert_eq!(all.iter().map(|l| l.alpha).collect::<Vec<_>>(), vec![0.5, 0.25]);
+        fade_all(&mut all, 0.0);
+        assert!(all.is_empty());
+    }
 
     #[test]
     fn two_people_share_one_title() {

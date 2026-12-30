@@ -674,6 +674,14 @@ mod tests {
         assert_eq!((app.2, target_at(app.0, app.1, 0)), (0, Some(Target::Help)));
     }
 
+    /// Hiding graphics over a scene is in the scene's Also run… menu:
+    /// found by what the help says.
+    #[test]
+    fn hiding_graphics_is_found() {
+        let hits = search("hide graphics", 40);
+        assert!(hits.iter().any(|h| h.title == "Sound and cues" && h.place.starts_with("Scenes")), "{:?}", hits.iter().map(|h| (&h.title, &h.place)).collect::<Vec<_>>());
+    }
+
     #[test]
     fn desk_actions_are_found() {
         let first = |q: &str| search(q, 20).into_iter().find(|h| h.setting.is_none() && h.title.to_lowercase().contains(&q.to_lowercase())).unwrap_or_else(|| panic!("{q}: nothing"));
