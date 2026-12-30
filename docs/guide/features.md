@@ -191,7 +191,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   can re-balance the show without the WAVs.
 - **No sleeping mid-show:** while recording or live, the computer and its
   screens stay awake, even when you only switch from a Stream Deck or the
-  phone remote and nobody touches the laptop. After Stop, the computer (not
+  phone remote and nobody touches the laptop. The same goes, recording or
+  not, while the program (or the multiview) shows on a second screen or the
+  virtual camera is on. After Stop, the computer (not
   the screens) stays awake until the recording is saved, its podcast made and
   its uploads sent.
 - **Crash rescue:** the video files are written so that if Cutaway closes

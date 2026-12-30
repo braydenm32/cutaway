@@ -1572,12 +1572,20 @@ impl App {
     /// What must stay awake now (see `platform::awake`).
     fn awake_level(&self) -> crate::platform::awake::Awake {
         let on_air = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
-        let saving = self.engine.as_ref().is_some_and(|e| {
+        let saving = self.saving();
+        let uploading = self.uploads.jobs.lock_ok().iter().any(|j| matches!(j.state, uploads::JobState::Waiting | uploads::JobState::Uploading));
+        // (The prompter on the second screen isn't the program.)
+        let screen = matches!(self.cfg.display.output, DisplayOutput::Program | DisplayOutput::Multiview);
+        let showing = self.engine.as_ref().is_some_and(|e| screen || e.virtual_camera_on());
+        crate::platform::awake::awake_for(on_air, showing, saving, uploading)
+    }
+
+    /// The last recording is still being saved (or its podcast made).
+    fn saving(&self) -> bool {
+        self.engine.as_ref().is_some_and(|e| {
             let st = e.status.lock_ok();
             matches!(st.rec, RecState::Finalizing { .. }) || st.background.is_some()
-        });
-        let uploading = self.uploads.jobs.lock_ok().iter().any(|j| matches!(j.state, uploads::JobState::Waiting | uploads::JobState::Uploading));
-        crate::platform::awake::awake_for(on_air, saving, uploading)
+        })
     }
 
     fn start_recording_now(&mut self) {
@@ -7143,8 +7151,9 @@ impl eframe::App for App {
         // start, saving settings, a macro's next step after a wait, and the
         // scheduled start.
         self.close_guard(ctx);
-        // No sleeping (computer or screens) while recording or live; nor the
-        // computer while the take is still saved or uploads go.
+        // No sleeping (computer or screens) while recording or live, or while
+        // the program shows on a second screen or the virtual camera; nor
+        // the computer while the take is still saved or uploads go.
         crate::platform::awake::keep_awake(self.awake_level());
         self.tick_starting(ctx);
         if !self.is_starting() {
