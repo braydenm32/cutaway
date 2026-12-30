@@ -1062,14 +1062,22 @@ impl App {
                 ui.separator();
                 match self.shell.status_tab {
                     StatusTab::Now => {
-                        for p in &problems {
-                            ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
-                        }
-                        if !problems.is_empty() {
-                            ui.add_space(4.0);
-                            ui.separator();
-                        }
-                        egui::ScrollArea::vertical().id_salt("status_now").max_height(300.0).show(ui, |ui| self.health_body(ui));
+                        // The problems scroll with the rest when the window
+                        // is too short for them, so the checks stay in it
+                        // (190: the tabs above and the checks below).
+                        let room = (ui.ctx().content_rect().bottom() - rect.bottom() - 190.0).max(120.0);
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        let listed: f32 = problems.iter().map(|p| ui.painter().layout(format!("⚠ {p}"), font.clone(), AMBER(), ui.available_width()).size().y + ui.spacing().item_spacing.y).sum();
+                        egui::ScrollArea::vertical().id_salt("status_now").max_height((300.0 + listed).min(room)).show(ui, |ui| {
+                            for p in &problems {
+                                ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
+                            }
+                            if !problems.is_empty() {
+                                ui.add_space(4.0);
+                                ui.separator();
+                            }
+                            self.health_body(ui);
+                        });
                     }
                     StatusTab::Log => self.log_panel(ui),
                 }
