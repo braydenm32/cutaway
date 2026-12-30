@@ -155,6 +155,28 @@ fn reduction(src: (u32, u32), dst: (u32, u32)) -> (f32, [f32; 2]) {
     (taps, [1.0 / dst.0 as f32, 1.0 / dst.1 as f32])
 }
 
+/// The same for a source's picture, `src` pixels of it drawn `dst` pixels
+/// big: taps per axis, and how much of the output pixel's footprint they
+/// spread over. (Shrunk only a little, they start close together, so a frame
+/// that glides from full size to small softens smoothly rather than in a step.)
+fn shrink(src: [f32; 2], dst: [f32; 2]) -> (f32, f32) {
+    let f = (src[0] / dst[0].max(1.0)).max(src[1] / dst[1].max(1.0));
+    if f <= 1.02 {
+        return (1.0, 0.0);
+    }
+    // (A tap blends two pixels across, so they can be a little further apart
+    // than one; at two they'd miss every other line.)
+    let taps = (f / 1.2).ceil().clamp(2.0, 4.0).max((f / 1.5).ceil().min(12.0));
+    (taps, ((f - 1.0) / 0.5).min(1.0))
+}
+
+/// `shrink` for the part `uv` of a picture of `size`, as `fs_layer` takes it.
+fn layer_taps(alpha: f32, size: (u32, u32), uv: [f32; 4], px: [f32; 4]) -> [f32; 4] {
+    let shown = [(uv[2] - uv[0]).abs() * size.0 as f32, (uv[3] - uv[1]).abs() * size.1 as f32];
+    let (taps, spread) = shrink(shown, [px[2] - px[0], px[3] - px[1]]);
+    [alpha, taps, spread, spread]
+}
+
 /// A render target that can be read back.
 struct Target {
     tex: wgpu::Texture,
@@ -929,7 +951,8 @@ impl Compositor {
         let tw = self.thumb_width.min(width) & !1;
         let th = ((tw as u64 * height as u64 / width as u64) as u32).max(2) & !1;
         let thumb = Target::new(&self.device, "thumb", tw, th, wgpu::TextureFormat::Rgba8Unorm, 4);
-        let (tbuf, tbind) = self.bind(Quad::full(1.0, 1.0, [0.0, 0.0]), &yv, &uvv);
+        let (taps, spread) = shrink([width as f32, height as f32], [tw as f32, th as f32]);
+        let (tbuf, tbind) = self.bind(Quad::full(1.0, taps, [spread / tw as f32, spread / th as f32]), &yv, &uvv);
         SourceGpu { width, height, y, uv, slots, thumb: Some((thumb, tbuf, tbind)), serial: None, thumb_serial: None, mask: None, mask_pts: None, lut, bg }
     }
 
@@ -1096,7 +1119,7 @@ impl Compositor {
         Quad {
             rect: [a[0], a[1], b[0], b[1]],
             uv,
-            params: [st.alpha as f32, 1.0, 0.0, 0.0],
+            params: layer_taps(st.alpha as f32, (self.sources[i].width, self.sources[i].height), uv, px),
             px,
             style: [s.radius * k, s.border * k, s.shadow, amount],
             style2: [shadow_off[0], shadow_off[1], blur, 0.0],
@@ -1144,7 +1167,7 @@ impl Compositor {
         Quad {
             rect: [a[0], a[1], b[0], b[1]],
             uv,
-            params: [f.alpha, 1.0, 0.0, 0.0],
+            params: layer_taps(f.alpha, (src.width, src.height), uv, px),
             px,
             style: [st.radius * k, st.border * k, st.shadow, amount],
             style2: [shadow_off[0], shadow_off[1], blur, 0.0],
@@ -2065,6 +2088,72 @@ mod tests {
         let r = c.render(&Layout::One(vec![tile]), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
         let brightest = r.program.unwrap().pixels.with_planes(|p| p.y.iter().copied().max().unwrap());
         assert!(brightest <= 17, "a black picture on black, at its brightest: {brightest}");
+    }
+
+    /// Fine detail in a picture shrunk into a small frame averages out: it
+    /// isn't skipped (which draws false patterns that crawl as things move),
+    /// and at full size it's untouched.
+    #[test]
+    fn a_shrunk_picture_has_no_false_patterns() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (640, 360), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 90 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        // Stripes one pixel wide, black and white, from a camera twice and four times the canvas.
+        for (i, (w, h)) in [(640u32, 360u32), (1280, 720), (2560, 1440)].into_iter().enumerate() {
+            c.add_source(w, h);
+            let y: Vec<u8> = (0..w * h).map(|p| if p % w % 2 == 0 { 16 } else { 235 }).collect();
+            c.upload(i, &VideoFrame::new_nv12(w, h, 0, y, vec![128; (w * h / 2) as usize], 1));
+        }
+        c.set_looks(&[SourceLook::default(), SourceLook::default(), SourceLook { mirror: true, ..Default::default() }], &FrameStyle { corner_radius: 0.0, border_width: 0.0, shadow: 0.0, ..Default::default() });
+        // The darkest and brightest inside its frame.
+        let mut range = |i: usize, w: i32, h: i32, crop: [f32; 4]| {
+            let mut states = vec![PadState::HIDDEN; 3];
+            states[i] = PadState { x: 40, y: 30, w, h, alpha: 1.0, zorder: 1, crop };
+            if w == 640 {
+                (states[i].x, states[i].y) = (0, 0);
+            }
+            let r = c.render(&Layout::One(states), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+            r.program.unwrap().pixels.with_planes(|p| {
+                let inside: Vec<u8> = (36..30 + h - 6).flat_map(|y| (46..40 + w - 6).map(move |x| (x, y))).filter(|(x, y)| *x < 640 && *y < 360).map(|(x, y)| p.y[y as usize * p.y_stride + x as usize]).collect();
+                (*inside.iter().min().unwrap(), *inside.iter().max().unwrap())
+            })
+        };
+        assert_eq!(range(0, 640, 360, PadState::WHOLE), (16, 235), "full size: every line as it was");
+        for (i, w, h) in [(1, 173, 97), (1, 230, 129), (1, 400, 225), (2, 173, 97), (2, 311, 175)] {
+            let (low, high) = range(i, w, h, PadState::WHOLE);
+            println!("source {i} into {w}x{h}: {low} to {high}");
+            assert!(high - low < 80, "source {i} into {w}x{h}: {low} to {high}");
+        }
+        // Zoomed in to where it's nearly full size, it stays sharp.
+        let (low, high) = range(1, 320, 180, [0.375, 0.375, 0.625, 0.625]);
+        assert!(high - low > 200, "part of it, full size: {low} to {high}");
+        // And its tile in the window.
+        let r = c.render(&Layout::One(vec![PadState::HIDDEN; 3]), None, &[], 0, 1, &Wants { thumbs: vec![2], ..Default::default() }).unwrap();
+        let t = &r.thumbs[0].3;
+        let (low, high) = (t.chunks(4).map(|p| p[0]).min().unwrap(), t.chunks(4).map(|p| p[0]).max().unwrap());
+        assert!(high - low < 60, "the tile: {low} to {high}");
+    }
+
+    /// The taps for a picture shrunk by more and more never thin out so far
+    /// that detail is skipped, and start from one place, so a frame gliding
+    /// to a small one doesn't change in a step.
+    #[test]
+    fn shrinking_starts_gently() {
+        let by = |f: f32| shrink([f * 200.0, f * 100.0], [200.0, 100.0]);
+        assert_eq!(by(1.0).0, 1.0, "full size: one spot, as before");
+        assert_eq!(by(0.5).0, 1.0, "made bigger: the same");
+        assert!(by(1.03).0 == 2.0 && by(1.03).1 < 0.1, "together at first: {:?}", by(1.03));
+        assert_eq!(by(2.0), (2.0, 1.0));
+        for k in 11..=160 {
+            let (taps, spread) = by(k as f32 / 10.0);
+            assert!(k as f32 / 10.0 * spread / taps <= 1.5 + 1e-3, "{k}: {taps} {spread}");
+        }
     }
 
     /// Sources moved, removed and added while it runs keep their pictures.
