@@ -61,7 +61,8 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
 - **Media player.** A source that plays a playlist of video files and still
   images, with sound: intros, stings, holding slides, B-roll. Play, pause,
   next and restart from its tile, the remote or MIDI; optionally restart when
-  it goes on air.
+  it goes on air. Rename it in **Sources › People & names**, between
+  recordings: keys, macros, MIDI pads and cues that use its name follow.
 - **Devices that come back.** A camera, capture card or interface that's
   unplugged is marked offline and reopened automatically when it returns,
   without touching anything else. Its tile says what's happening: "Connecting"

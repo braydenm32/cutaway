@@ -801,14 +801,18 @@ impl SettingsUi {
                         (p, "") => p.to_string(),
                         (p, r) => format!("{p}, {r}"),
                     };
-                    let link = "Rename or name people ›";
+                    // (Nobody's in a media player: only its name is there.)
+                    let player = kind == SourceKind::Media;
+                    let link = if player { "Rename ›" } else { "Rename or name people ›" };
                     // On one line when they fit, else one under another.
                     let wide = |ui: &egui::Ui, t: &str, font: egui::FontId| ui.painter().layout_no_wrap(t.to_string(), font, Color32::WHITE).size().x;
                     let body = egui::TextStyle::Body.resolve(ui.style());
                     let one_line = wide(ui, &format!("{}· {who}", src.name), body) + wide(ui, link, egui::FontId::proportional(TEXT_SMALL)) + ui.spacing().item_spacing.x * 2.0 + ui.spacing().button_padding.x * 2.0 < ui.available_width();
                     let rows = |ui: &mut egui::Ui| {
                         ui.add(egui::Label::new(RichText::new(&src.name).color(TEXT_STRONG())).truncate());
-                        ui.add(egui::Label::new(RichText::new(if one_line { format!("· {who}") } else { who }).color(TEXT_DIM())).truncate());
+                        if !player {
+                            ui.add(egui::Label::new(RichText::new(if one_line { format!("· {who}") } else { who }).color(TEXT_DIM())).truncate());
+                        }
                         if ui.add(egui::Button::new(RichText::new(link).size(TEXT_SMALL).color(ACCENT())).frame(false)).on_hover_text("Names are changed in one place: Sources › People & names").clicked() {
                             go_people = true;
                         }

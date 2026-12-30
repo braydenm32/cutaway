@@ -1042,6 +1042,13 @@ impl App {
     /// their new names, and what the show keeps that picks a scene (macros,
     /// MIDI, keys, cues, the rundown…) goes on picking the same one.
     fn scenes_moved(&mut self, before: &[String]) {
+        self.scenes_follow(before, None);
+    }
+
+    /// `undone`: the scenes just came back from an Undo or Redo step (the
+    /// settings before that, and the step's own). What followed them when
+    /// the change was made goes back to exactly what it was.
+    fn scenes_follow(&mut self, before: &[String], undone: Option<(&Config, &Config)>) {
         let after = self.scene_names();
         if before == after.as_slice() {
             return;
@@ -1053,9 +1060,17 @@ impl App {
         follow_rename(&mut self.edited_scene, &renamed);
         let midi = self.cfg.midi.clone();
         // (The bank's own cues too: it stands in for the saved scenes.)
+        let cues: Vec<Vec<String>> = self.scenes.iter().map(|s| s.cues.clone()).collect();
         let saved = std::mem::replace(&mut self.cfg.scenes, std::mem::take(&mut self.scenes));
-        let changed = control::follow_scenes(&mut self.cfg, before, &after);
+        let mut changed = control::follow_scenes(&mut self.cfg, before, &after);
         self.scenes = std::mem::replace(&mut self.cfg.scenes, saved);
+        if let Some((was, step)) = undone {
+            changed |= control::unfollow_scenes(&mut self.cfg, was, step, before, &after);
+            // (Cues came back with their scenes, right as they are.)
+            for (s, c) in self.scenes.iter_mut().zip(cues) {
+                s.cues = c;
+            }
+        }
         if changed {
             // (Written with the scenes, so the file never has one without the other.)
             self.scenes_dirty = true;
@@ -1328,6 +1343,7 @@ impl App {
     /// going; only its layout changes (or, if it was renamed, the old one
     /// takes its place).
     fn restore(&mut self, s: &undo::Snapshot, ctx: &egui::Context) -> Result<(), String> {
+        let was = self.cfg.clone();
         match s.kind {
             undo::Kind::Settings if s.settings_differ(&self.cfg) => {
                 // Only what that step changed: faders, mic ON/OFF, the
@@ -1381,7 +1397,7 @@ impl App {
         // A move or rename undone or redone: what's on air, in preview and
         // last on air, and what picks a scene, follow.
         let before: Vec<String> = before.iter().map(|s| s.name.clone()).collect();
-        self.scenes_moved(&before);
+        self.scenes_follow(&before, Some((&was, &s.cfg)));
         if let Some(e) = &self.engine {
             if self.preview_mode() {
                 // With Preview on, the program never changes but by Take:
@@ -6903,6 +6919,7 @@ impl App {
             new.scenes = self.cfg.scenes.clone();
         }
         new.follow_inputs(&self.cfg);
+        control::follow_sources(&mut new, &self.cfg);
         // (The blank ones stay blank, rather than going with those that lose
         // their last picture. A show's own scenes all stay.)
         let blank: Vec<String> = new.scenes.iter().filter(|s| own_scenes || s.layers.is_empty()).map(|s| s.name.clone()).collect();

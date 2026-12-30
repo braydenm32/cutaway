@@ -23,6 +23,12 @@ impl App {
         self.cfg.sources.iter().enumerate().filter(|(_, s)| !s.device.trim().eq_ignore_ascii_case("media")).map(|(i, _)| i).collect()
     }
 
+    /// The media players: nobody's in them, but they're renamed here too.
+    fn player_sources(&self) -> Vec<usize> {
+        let people = self.people_sources();
+        (0..self.cfg.sources.len()).filter(|i| !people.contains(i)).collect()
+    }
+
     /// Is there a title that names whoever is on air?
     pub(super) fn has_name_title(&self) -> bool {
         self.cfg.graphics.iter().any(|g| g.follow)
@@ -30,14 +36,20 @@ impl App {
 
     /// One row per source: its name, who's in it and their role. Saved when
     /// a box is left (Enter or a click elsewhere), straight away, as one
-    /// Undo step. `max`: rows shown (the guide shows a few).
+    /// Undo step. `max`: rows shown (the guide shows a few). The page
+    /// (`wide`) has the media players last, with only a name to change.
     pub(super) fn people_rows(&mut self, ui: &mut egui::Ui, max: usize, wide: bool) {
-        let rows = self.people_sources();
+        let mut rows = self.people_sources();
+        let people = rows.len();
+        if wide {
+            rows.extend(self.player_sources());
+        }
         let busy = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
         let (name_w, who_w, role_w) = if wide { (160.0, 200.0, 170.0) } else { (110.0, 130.0, 110.0) };
         let mut edit = None;
-        for &i in rows.iter().take(max) {
+        for (n, &i) in rows.iter().enumerate().take(max) {
             let s = &self.cfg.sources[i];
+            let player = n >= people;
             let guest = s.guest_id().is_some();
             // A new name is kept beside the row until the box is left, so
             // nothing is renamed (or reopened) at every letter.
@@ -47,7 +59,7 @@ impl App {
             let mut person: String = ui.data_mut(|d| d.get_temp(kp)).unwrap_or_else(|| s.person.clone());
             let mut role: String = ui.data_mut(|d| d.get_temp(kr)).unwrap_or_else(|| s.role.clone());
             ui.horizontal(|ui| {
-                let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut name).desired_width(name_w).background_color(RAISED()).hint_text("camera name"));
+                let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut name).desired_width(name_w).background_color(RAISED()).hint_text(if player { "player name" } else { "camera name" }));
                 // A camera, screen or close-up carries on as it's renamed;
                 // the kinds that bring their own sound start again.
                 let carries_on = crate::engine::sources::keeps_running_when_renamed(s);
@@ -66,6 +78,10 @@ impl App {
                     edit = Some(RowEdit::Rename(i, name.trim().to_string()));
                     name = s.name.clone();
                 }
+                if player {
+                    ui.label(RichText::new("Media player").color(TEXT_DIM()));
+                    return;
+                }
                 let a = ui.add(egui::TextEdit::singleline(&mut person).desired_width(who_w).background_color(RAISED()).hint_text(if guest { "the name they type" } else { "who's in it" }));
                 let b = ui.add(egui::TextEdit::singleline(&mut role).desired_width(role_w).background_color(RAISED()).hint_text("role or handle"));
                 // Who's in it changes live (nothing reopens), so it's saved as typed.
@@ -82,7 +98,7 @@ impl App {
             }
         }
         if busy && wide {
-            ui.label(RichText::new("Camera names can be changed once recording and streaming stop (a new name restarts the camera).").size(TEXT_SMALL).color(TEXT_DIM()));
+            ui.label(RichText::new("Names can be changed once recording and streaming stop (a new name restarts some sources).").size(TEXT_SMALL).color(TEXT_DIM()));
         }
         if rows.len() > max {
             ui.label(RichText::new(format!("and {} more in Sources › People & names", rows.len() - max)).color(TEXT_DIM()));

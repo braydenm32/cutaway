@@ -220,7 +220,10 @@ that go by name (the rundown's scenes, "if it drops, cut to", automatic
 switching, the vertical version's layouts, `scene:Wide`) are unaffected by
 the order, and follow a scene when it's renamed. Back to the last scene
 goes by name too. A deleted scene's references are left as they were
-(Scenes › Scenes and Edit layout list them before you delete).
+(Scenes › Scenes and Edit layout list them before you delete), and ↶ Undo
+puts the scene back with everything that picked it. In the same way,
+commands that name a source or a media player (`media:Clips:play`) follow it
+when it's renamed.
 
 Scenes and rundown segments can run commands as **cues** when they start
 (Edit layout → Also run…; More › Show tools › Rundown), e.g. a break scene that
