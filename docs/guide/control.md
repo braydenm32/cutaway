@@ -80,7 +80,8 @@ remote is open and showing, turn on **Keep screen on** on the More tab (it
 uses more battery). A tally light page always keeps its screen on. If nothing has come from
 Cutaway for five seconds (the phone left the Wi-Fi, the laptop went to
 sleep), a **Reconnecting to Cutaway…** strip shows at the top and the
-buttons dim, so a frozen screen never looks live; Cutaway sends a small sign
+buttons dim, so a frozen screen never looks live (a tally light page goes
+grey and says **No connection to Cutaway**); Cutaway sends a small sign
 of life every two seconds, so a quiet show isn't mistaken for a lost one. If
 Cutaway itself stops updating the show (it is stuck, not the Wi-Fi), the
 strip says **Cutaway isn't updating**.
@@ -181,6 +182,7 @@ destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
 | `gain:Mic:-6` | Set an input's level in dB |
 | `media:Clips:play` | Media player: `play`, `pause`, `toggle`, `restart`, `next`, `previous` |
 | `source:2` | A source full screen, straight on air (to preview with Preview on), like Shift+clicking its tile |
+| `preview-source:2` | A source full screen in preview, whether Preview is on or not |
 | `captions`, `captions:on`, `captions:off` | Captions on screen |
 | `transition:stinger` | Use the stinger (set in Scenes › Switching) |
 | `pad:1`, `pad:Applause`, `pad:1:stop`, `pads:stop` | Sound pads (press: play, or stop if playing; `play`, `stop`, `release`) |

@@ -11,11 +11,13 @@
   html, body { margin: 0; height: 100%; background: #000; color: #fff; overflow: hidden; font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
   #view { position: absolute; inset: 0; overflow: hidden; }
   #flip { position: absolute; inset: 0; }
-  #text { position: absolute; left: 8%; right: 8%; top: 0; white-space: pre-wrap; line-height: 1.3; font-weight: 600; will-change: transform; }
+  /* (Clear of the arrow, whose size goes by the text's: on a tall screen 8% isn't enough.) */
+  #text { position: absolute; left: max(8%, calc(2% + 0.8em)); right: 8%; top: 0; white-space: pre-wrap; line-height: 1.3; font-weight: 600; will-change: transform; }
   #shade { position: absolute; left: 0; right: 0; top: 0; pointer-events: none; }
   #arrow { position: absolute; width: 0; height: 0; border-top: 0.45em solid transparent; border-bottom: 0.45em solid transparent; border-left: 0.6em solid #f5a524; }
-  #bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 8px; justify-content: center; padding: 10px; background: rgba(20,22,28,.85); transition: opacity .4s; }
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; padding: 10px; background: rgba(20,22,28,.85); transition: opacity .4s; }
   #bar.hide { opacity: 0; pointer-events: none; }
+  #bar div { display: flex; gap: 8px; }
   #bar button { font: inherit; font-size: 18px; min-width: 52px; padding: 10px 14px; border-radius: 10px; border: 0; background: #2a2f3a; color: #fff; }
   #bar span { align-self: center; color: #aab; min-width: 90px; text-align: center; }
   /* The keys, where there's a keyboard (not on a phone or tablet). */
@@ -23,17 +25,21 @@
   @media (hover: hover) and (pointer: fine) { #bar .keys { display: inline; } }
   #pin { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: #10131a; }
   #pin input { font-size: 28px; width: 160px; text-align: center; padding: 8px; border-radius: 8px; border: 0; }
-  #msg { position: fixed; top: 12px; left: 0; right: 0; text-align: center; color: #f5a524; font-size: 14px; }
+  #msg { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); width: max-content; max-width: 90%; box-sizing: border-box; padding: 5px 12px; border-radius: 8px; background: rgba(20,22,28,.85); text-align: center; color: #f5a524; font-size: 14px; pointer-events: none; }
+  #msg:empty { display: none; }
 </style>
 </head>
 <body>
 <div id="view"><div id="flip"><div id="text"></div><div id="shade"></div><div id="arrow"></div></div></div>
 <div id="bar">
-  <button id="top" title="Back to the top (Home)">⏮</button>
-  <button id="back" title="Back a paragraph (←)">◀</button>
-  <button id="play" title="Roll / pause (Space, or tap the script)">▶</button>
-  <button id="fwd" title="Forward a paragraph (→)">▶▶</button>
-  <button id="slower" title="Slower (↑)">−</button><span id="wpm"></span><button id="faster" title="Faster (↓)">＋</button>
+  <!-- (Two groups: on a phone the speed goes on a row of its own.) -->
+  <div>
+    <button id="top" title="Back to the top (Home)">⏮</button>
+    <button id="back" title="Back a paragraph (←)">◀</button>
+    <button id="play" title="Roll / pause (Space, or tap the script)">▶</button>
+    <button id="fwd" title="Forward a paragraph (→)">▶▶</button>
+  </div>
+  <div><button id="slower" title="Slower (↑)">−</button><span id="wpm"></span><button id="faster" title="Faster (↓)">＋</button></div>
   <span class="keys">Space roll · ← → paragraph · ↑ ↓ speed · Home top</span>
 </div>
 <div id="pin"><form><input id="pinbox" inputmode="numeric" placeholder="PIN" autocomplete="off"></form></div>
@@ -44,53 +50,108 @@
 // it's rolling come with the show's state over the WebSocket. Between
 // messages it rolls on by itself so it stays smooth.
 const $ = (id) => document.getElementById(id);
-let pin = new URLSearchParams(location.search).get("pin") || (document.cookie.match(/cutaway_pin=([^;]+)/) || [])[1] || localStorage.getItem("cutaway_pin") || "";
+// The PIN from the address, or one this device has used: an old one that's
+// refused gives way to the next before the page asks.
+const query = new URLSearchParams(location.search);
+const pins = [...new Set([query.get("pin"), (document.cookie.match(/cutaway_pin=([^;]+)/) || [])[1], localStorage.getItem("cutaway_pin")])].filter(Boolean);
+let pin = pins.shift() || "";
 let st = null, stAt = 0, version = -1, textNode = null, ws = null;
+// While the PIN box is up nothing else asks Cutaway. `retry`: the one timer
+// that tries again. `note`: what the page has to say while it's connected.
+let needPin = false, retry = null, note = "", lastHeard = Date.now(), lost = false, wsAt = 0;
 const q = () => (pin ? "?pin=" + encodeURIComponent(pin) : "");
 
 function send(cmd) {
   if (ws && ws.readyState === 1) ws.send(cmd);
-  else fetch("/api/action?do=" + encodeURIComponent(cmd) + (pin ? "&pin=" + encodeURIComponent(pin) : ""));
+  else fetch("/api/action?do=" + encodeURIComponent(cmd) + (pin ? "&pin=" + encodeURIComponent(pin) : "")).catch(() => {});
 }
 
+function say(t) { note = t; showMsg(); }
+function showMsg() { const t = lost ? "No connection to Cutaway" : note; if ($("msg").textContent !== t) $("msg").textContent = t; }
+function heard() { lastHeard = Date.now(); if (lost) { lost = false; showMsg(); } }
+
+// The script, then the live connection; tried again until both are there.
+async function start() {
+  clearTimeout(retry);
+  if (needPin) return;
+  try { if (await loadScript()) connect(); } catch (e) { again(); }
+}
+function again() { clearTimeout(retry); if (!needPin) retry = setTimeout(start, 1500); }
+
+// False if it wants the PIN first.
 async function loadScript() {
-  const r = await fetch("/api/prompter" + q());
-  if (r.status === 401) return askPin();
-  const j = await r.json();
+  const stop = new AbortController(), late = setTimeout(() => stop.abort(), 5000);
+  let r, j;
+  try {
+    r = await fetch("/api/prompter" + q(), { signal: stop.signal });
+    if (r.ok) j = await r.json();
+  } finally { clearTimeout(late); }
+  if (r.status === 401) {
+    if (pins.length) { pin = pins.shift(); return loadScript(); }
+    askPin();
+    return false;
+  }
+  if (r.status === 429) { heard(); say("Too many wrong PINs: wait a minute"); }
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  heard();
+  // The address keeps the PIN that works (a home-screen icon keeps the
+  // address it's made with).
+  if (query.get("pin") && query.get("pin") !== pin) { query.set("pin", pin); history.replaceState(null, "", location.pathname + "?" + query); }
   version = j.version;
   const el = $("text");
   el.textContent = j.text || "";
   textNode = el.firstChild;
+  return true;
 }
 
 function askPin() {
+  needPin = true;
+  clearTimeout(retry);
+  hangUp();
+  lost = false;
+  say("");
   $("pin").style.display = "flex";
   $("pinbox").focus();
 }
 document.querySelector("#pin form").onsubmit = (e) => {
   e.preventDefault();
   pin = $("pinbox").value.trim();
+  pins.length = 0;
   localStorage.setItem("cutaway_pin", pin);
   $("pin").style.display = "none";
-  connect();
+  needPin = false;
+  lastHeard = Date.now();
+  start();
 };
 
+function hangUp() { if (ws) { ws.onclose = null; ws.close(); ws = null; } }
+
 function connect() {
+  if (needPin || (ws && ws.readyState <= 1)) return;
   const proto = location.protocol === "https:" ? "wss" : "ws";
+  wsAt = Date.now();
   ws = new WebSocket(proto + "://" + location.host + "/api/ws" + q());
   ws.onmessage = (ev) => {
+    heard();
     const m = JSON.parse(ev.data);
     if (m.type !== "state") return;
     const p = m.state.prompter;
-    if (!p) { $("msg").textContent = "No script (More › Show tools › Teleprompter)"; st = null; return; }
-    $("msg").textContent = "";
+    if (!p) { say("No script (More › Show tools › Teleprompter)"); st = null; return; }
+    say("");
     st = p; stAt = performance.now();
-    if (p.version !== version) loadScript();
+    if (p.version !== version) loadScript().catch(again);
     style();
   };
-  ws.onclose = () => setTimeout(connect, 1500);
-  ws.onerror = () => { fetch("/api/state" + q()).then((r) => { if (r.status === 401) askPin(); }); };
+  // (Asking for the script again also finds out if it's the PIN.)
+  ws.onclose = again;
 }
+// Cutaway sends something at least every two seconds. Nothing for five: say
+// so, and start a fresh connection (this one may be quietly dead).
+setInterval(() => {
+  if (needPin || document.hidden || Date.now() - lastHeard < 5000) return;
+  if (!lost) { lost = true; showMsg(); }
+  if (ws && Date.now() - wsAt > 5000) { hangUp(); start(); }
+}, 1000);
 
 function style() {
   const h = innerHeight;
@@ -159,7 +220,7 @@ async function keepAwake() {
 keepAwake();
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") keepAwake(); });
 showBar();
-loadScript().then(connect);
+start();
 requestAnimationFrame(frame);
 </script>
 </body>

@@ -247,6 +247,12 @@ function check(ok, what) {
       key("keyUp", "k-talk", "talkback", { settings: { mode: "hold" } });
       await until("talkback off", async () => !(await state()).talkback);
       check(true, "talkback key talks while held");
+      // The page changes while it's held (Stream Deck may never say "up").
+      key("keyDown", "k-talk", "talkback", { settings: { mode: "hold" } });
+      await until("talkback on again", async () => (await state()).talkback);
+      key("willDisappear", "k-talk", "talkback", { settings: { mode: "hold" } });
+      await sleep(1500);
+      check(!(await state()).talkback, "changing the page lets go of a held talkback key");
     }
     if (sx.rundown) {
       appear("k-rundown", "rundown", { button: "next" });
@@ -266,6 +272,21 @@ function check(ok, what) {
       check(true, "rundown key shows the time left");
       key("keyDown", "k-rundown-back", "rundown", { settings: { button: "previous" } });
       key("keyUp", "k-rundown-back", "rundown", { settings: { button: "previous" } });
+    }
+    // A Guest key set to preview puts that guest in preview, full screen
+    // (their source's number isn't a scene's number).
+    const gi = (sx.guests || []).findIndex((g) => g.source && (sx.scenes[g.source - 1] || {}).name !== g.name);
+    if (gi >= 0) {
+      const g = sx.guests[gi];
+      const set = { settings: { guest: String(gi + 1), press: "preview" } };
+      appear("k-guest", "guest", set.settings);
+      key("keyDown", "k-guest", "guest", set);
+      key("keyUp", "k-guest", "guest", set);
+      const s = await until("something in preview", async () => {
+        const s = await state();
+        return s.preview && s;
+      });
+      check(s.sources[g.source - 1].tally === "preview" && s.sources.filter((x) => x.tally === "preview").length === 1, `guest key puts "${g.name}" in preview (${s.preview})`);
     }
     const timer = (sx.clocks || []).find((c) => c.timer);
     if (timer) {

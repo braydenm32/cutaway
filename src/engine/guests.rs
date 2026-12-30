@@ -389,6 +389,52 @@ pub fn turn_login(secret: &str, expires: u64, who: &str) -> (String, String) {
     (username, crate::control::ws::base64(&mac.finalize().into_bytes()))
 }
 
+/// The addresses typed as the TURN server (more than one with commas), as a
+/// browser wants them: "turn:" added when it's left out. Err: one that isn't
+/// an address a browser takes, as typed.
+fn turn_urls(typed: &str) -> Vec<Result<String, String>> {
+    typed.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| turn_url(s).ok_or_else(|| s.to_string())).collect()
+}
+
+fn turn_url(s: &str) -> Option<String> {
+    let (scheme, rest) = match s.split_once(':') {
+        Some((a, rest)) if ["turn", "turns", "stun", "stuns"].iter().any(|x| a.eq_ignore_ascii_case(x)) => (a.to_ascii_lowercase(), rest),
+        _ => ("turn".to_string(), s),
+    };
+    let (place, query) = rest.split_once('?').map_or((rest, None), |(a, b)| (a, Some(b)));
+    if query.is_some_and(|q| !scheme.starts_with("turn") || !matches!(q, "transport=udp" | "transport=tcp")) {
+        return None;
+    }
+    // host, host:port, [IPv6] or [IPv6]:port
+    let (host, port) = match place.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        Some((ip, after)) => (ip.parse::<std::net::Ipv6Addr>().is_ok(), if after.is_empty() { None } else { Some(after.strip_prefix(':')?) }),
+        None => {
+            let (host, port) = place.split_once(':').map_or((place, None), |(h, p)| (h, Some(p)));
+            (!host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')), port)
+        }
+    };
+    let port = port.is_none_or(|p| p.chars().all(|c| c.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0));
+    (host && port).then(|| format!("{scheme}:{rest}"))
+}
+
+/// Whether a TURN server's login is filled in (with a shared secret,
+/// Cutaway makes the username).
+fn has_turn_login(g: &GuestsConfig) -> bool {
+    !g.turn_password.is_empty() && (g.turn_shared_secret || !g.turn_username.is_empty())
+}
+
+/// What's wrong with the TURN server as typed, for Settings.
+pub fn turn_problem(g: &GuestsConfig) -> Option<String> {
+    let urls = turn_urls(&g.turn_url);
+    if let Some(Err(bad)) = urls.iter().find(|u| u.is_err()) {
+        return Some(format!("\"{bad}\" isn't an address browsers can use, so guests aren't given it. It should look like turn:turn.example.com:3478"));
+    }
+    if urls.iter().flatten().any(|u| u.starts_with("turn")) && !has_turn_login(g) {
+        return Some(if g.turn_shared_secret { "Type the shared secret in the Password box: until then guests aren't given this server.".into() } else { "It needs a username and a password: until both are filled in, guests aren't given this server.".into() });
+    }
+    None
+}
+
 pub fn screen_key(id: &str) -> String {
     format!("{id}.screen")
 }
@@ -872,6 +918,17 @@ impl GuestHub {
         Ok(())
     }
 
+    /// A guest's page says they left. `gen`: the number its connection was
+    /// given. If the link has a newer one by now (they joined again on
+    /// another device, then closed the old page), that one stays on.
+    fn leave(&self, id: &str, gen: Option<u64>) {
+        if gen.is_some_and(|g| self.inner.lock_ok().conns.get(id).is_some_and(|c| c.gen != g)) {
+            return;
+        }
+        self.kick(&screen_key(id));
+        self.kick(id);
+    }
+
     /// Disconnect a guest (or they left).
     pub fn kick(&self, id: &str) {
         let mut inner = self.inner.lock_ok();
@@ -977,7 +1034,13 @@ impl GuestHub {
             } else {
                 (cfg.turn_username.clone(), cfg.turn_password.clone())
             };
-            v.push(RTCIceServer { urls: cfg.turn_url.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(), username, credential });
+            // (Only what a browser takes: one bad address, or a missing login,
+            // and a guest couldn't join at all. Settings says what's wrong.)
+            let login = has_turn_login(&cfg);
+            let urls: Vec<String> = turn_urls(&cfg.turn_url).into_iter().flatten().filter(|u| login || u.starts_with("stun")).collect();
+            if !urls.is_empty() {
+                v.push(RTCIceServer { urls, username, credential });
+            }
         }
         v
     }
@@ -1005,8 +1068,9 @@ impl GuestHub {
 
     // ---- connecting --------------------------------------------------------------------
 
-    /// A guest's offer in, Cutaway's answer out.
-    async fn negotiate(self: Arc<Self>, id: String, offer: String, guest_name: String) -> Result<String> {
+    /// A guest's offer in, Cutaway's answer out, with the number of this
+    /// connection (for `leave`).
+    async fn negotiate(self: Arc<Self>, id: String, offer: String, guest_name: String) -> Result<(String, u64)> {
         let (return_video, camera) = {
             let inner = self.inner.lock_ok();
             let Some(slot) = inner.slots.get(&id).filter(|_| inner.cfg.enabled) else {
@@ -1114,7 +1178,7 @@ impl GuestHub {
             self.ensure_program_feed();
         }
         self.wake();
-        Ok(sdp)
+        Ok((sdp, gen))
     }
 
     /// The program, encoded once for every guest who sees it.
@@ -1673,14 +1737,13 @@ fn handle(mut conn: TcpStream, hub: &Arc<GuestHub>) -> std::io::Result<()> {
             let h = hub.clone();
             let r = hub.rt().block_on(async move { tokio::time::timeout(Duration::from_secs(15), h.negotiate(id, sdp, name)).await });
             match r {
-                Ok(Ok(answer)) => respond(&mut conn, "200 OK", "application/json", serde_json::json!({ "sdp": answer }).to_string().as_bytes()),
+                Ok(Ok((answer, gen))) => respond(&mut conn, "200 OK", "application/json", serde_json::json!({ "sdp": answer, "conn": gen }).to_string().as_bytes()),
                 Ok(Err(e)) => respond(&mut conn, "409 Conflict", "application/json", serde_json::json!({ "error": format!("{e:#}") }).to_string().as_bytes()),
                 Err(_) => respond(&mut conn, "504 Timeout", "application/json", br#"{"error":"the show took too long to answer"}"#),
             }
         }
         ("POST", Some("leave")) => {
-            hub.kick(&screen_key(&id));
-            hub.kick(&id);
+            hub.leave(&id, query.get("conn").and_then(|n| n.parse().ok()));
             respond(&mut conn, "204 No Content", "text/plain", b"")
         }
         ("POST", Some("stats")) => {
@@ -1827,6 +1890,38 @@ mod tests {
         // Odd characters in who it's for don't end up in the username.
         assert_eq!(turn_login("north", 5, "a:b c").0, "5:abc");
         assert_eq!(turn_login("north", 5, "").0, "5");
+    }
+
+    #[test]
+    fn a_turn_address_is_tidied_and_a_bad_one_never_reaches_guests() {
+        let one = |s: &str| turn_urls(s).pop().unwrap().ok();
+        assert_eq!(one("turn.example.com:3478").as_deref(), Some("turn:turn.example.com:3478"));
+        assert_eq!(one(" turn.example.com ").as_deref(), Some("turn:turn.example.com"));
+        assert_eq!(one("203.0.113.7:3478?transport=tcp").as_deref(), Some("turn:203.0.113.7:3478?transport=tcp"));
+        for as_it_is in ["turn:turn.example.com:3478", "turns:turn.example.com:5349?transport=tcp", "stun:stun.example.com", "turn:[2001:db8::1]:3478"] {
+            assert_eq!(one(as_it_is).as_deref(), Some(as_it_is));
+        }
+        for bad in ["https://turn.example.com", "turn://turn.example.com:3478", "turn example.com", "turn:", "turn.example.com:port", "turn.example.com:0", "turn:a.com?transport=quic", "stun:a.com?transport=udp", "me@turn.example.com", "turn:[2001:db8::1]3478"] {
+            assert_eq!(one(bad), None, "{bad}");
+        }
+        // Several, with commas: the good one still goes.
+        assert_eq!(turn_urls("a.com, https://b.com,, turns:c.com"), vec![Ok("turn:a.com".into()), Err("https://b.com".into()), Ok("turns:c.com".into())]);
+
+        let mut g = GuestsConfig { turn_url: "turn.example.com:3478".into(), turn_username: "me".into(), turn_password: "secret".into(), ..Default::default() };
+        assert_eq!(turn_problem(&g), None);
+        g.turn_url = "https://turn.example.com".into();
+        assert!(turn_problem(&g).unwrap().contains("https://turn.example.com"));
+        g.turn_url = "turn.example.com".into();
+        g.turn_username.clear();
+        assert!(turn_problem(&g).is_some());
+        g.turn_shared_secret = true;
+        assert_eq!(turn_problem(&g), None, "Cutaway makes the username");
+        g.turn_password.clear();
+        assert!(turn_problem(&g).is_some());
+        g.turn_url = "stun:stun.example.com".into();
+        assert_eq!(turn_problem(&g), None, "no login needed");
+        g.turn_url.clear();
+        assert_eq!(turn_problem(&g), None);
     }
     use std::io::{Read, Write};
 
@@ -2314,6 +2409,42 @@ mod tests {
 
         h.detach_engine();
         assert!(!on_air("airmaya"), "no show, not on air");
+        cfg.guests.enabled = false;
+        h.apply(&cfg, Arc::new(|| {}));
+        drop(running);
+    }
+
+    /// A guest joins on their phone, then closes the page still open on
+    /// their laptop: the phone, and the screen it shares, stay on.
+    #[test]
+    fn closing_an_old_page_leaves_the_newer_connection_on() {
+        let _turn = turn();
+        let port = crate::util::free_tcp_port();
+        let src = |name: &str, device: &str| SourceConfig { name: name.into(), device: device.into(), width: 320, height: 180, fps: 30, ..Default::default() };
+        let running: Vec<_> = [src("Guest L", "guest:leavel"), src("Guest L's screen", "guest-screen:leavel")].iter().map(|s| start_source(s, SourceSlot::new(0, 0, 0), AudioHub::new()).unwrap()).collect();
+        let mut cfg = guests_on(port, false);
+        let h = hub();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let number = || h.inner.lock_ok().conns.get("leavel").map(|c| c.gen);
+        let screen = || h.inner.lock_ok().conns.contains_key(&screen_key("leavel"));
+        joined(&h, &rt, "leavel", "Laptop");
+        let laptop = number().unwrap();
+        joined(&h, &rt, "leavel", "Phone");
+        joined(&h, &rt, &screen_key("leavel"), "Phone");
+        let phone = number().unwrap();
+        post(port, &format!("/g/leavel/leave?conn={laptop}"), b"");
+        assert_eq!(number(), Some(phone), "the laptop's page only hangs up the laptop");
+        assert!(screen());
+        post(port, &format!("/g/leavel/leave?conn={phone}"), b"");
+        assert!(number().is_none() && !screen(), "the phone's own page hangs up the phone");
+        // A page that doesn't say which (one opened before an update): as before.
+        joined(&h, &rt, "leavel", "Phone");
+        post(port, "/g/leavel/leave", b"");
+        assert_eq!(number(), None);
+        // The desk's own ✕ always works.
+        joined(&h, &rt, "leavel", "Phone");
+        h.kick("leavel");
+        assert_eq!(number(), None);
         cfg.guests.enabled = false;
         h.apply(&cfg, Arc::new(|| {}));
         drop(running);

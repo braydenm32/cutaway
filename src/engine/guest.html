@@ -15,8 +15,8 @@
   .sub { color:var(--dim); margin-bottom:16px; }
   .stage { position:relative; background:#000; border-radius:12px; overflow:hidden; aspect-ratio:16/9; }
   .stage video { width:100%; height:100%; object-fit:cover; display:block; }
-  #self { position:absolute; right:12px; bottom:12px; width:24%; aspect-ratio:16/9; border-radius:8px; border:2px solid #fff6; object-fit:cover; background:#111; transform:scaleX(-1); }
-  #self.big { position:static; width:100%; border:none; border-radius:0; }
+  #self { position:absolute; right:12px; bottom:12px; width:24%; height:auto; aspect-ratio:16/9; border-radius:8px; border:2px solid #fff6; object-fit:cover; background:#111; transform:scaleX(-1); }
+  #self.big { position:static; width:100%; height:100%; border:none; border-radius:0; }
   .badge { position:absolute; left:12px; top:12px; padding:4px 10px; border-radius:6px; font-size:13px; font-weight:700; background:#000a; }
   .badge.on { background:#1f5c3a; }
   .badge.air { background:var(--red); font-size:20px; padding:6px 16px; letter-spacing:.04em; }
@@ -85,7 +85,10 @@
 const id = location.pathname.split('/').filter(Boolean)[1];
 const base = '/g/' + id;
 let info = { iceServers: [], show: '', slot: '', returnVideo: true };
-let stream = null, pc = null, meterStop = null;
+// `connNo`: the number the show gave this page's connection, so leaving only
+// ever hangs up this one (not one made since on another device).
+let stream = null, pc = null, connNo = null, meterStop = null;
+const leaveUrl = () => base + '/leave' + (connNo === null ? '' : '?conn=' + connNo);
 const $ = (x) => document.getElementById(x);
 const say = (t, warn, where) => { const s = $(where || 'status'); s.textContent = t; s.className = 'note' + (warn ? ' warn' : ''); };
 
@@ -197,7 +200,11 @@ async function join() {
   const name = $('name').value.trim();
   try { localStorage.setItem('cutaway_guest_name', name); } catch (e) {}
   say('Connecting…');
-  pc = new RTCPeerConnection({ iceServers: info.iceServers });
+  try { pc = new RTCPeerConnection({ iceServers: info.iceServers }); } catch (e) {
+    say('Couldn\'t join: ' + e.message, true);
+    pc = null; $('join').disabled = false;
+    return;
+  }
   const vt = stream.getVideoTracks()[0], at = stream.getAudioTracks()[0];
   const audio = pc.addTransceiver(at, { direction: 'sendrecv', streams: [stream] });
   const video = pc.addTransceiver(vt, { direction: info.returnVideo ? 'sendrecv' : 'sendonly', streams: [stream], sendEncodings: [{ maxBitrate: 2500000, maxFramerate: 30 }] });
@@ -234,6 +241,7 @@ async function join() {
     const r = await fetch(base + '/offer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sdp: pc.localDescription.sdp, name }) });
     const body = await r.json().catch(() => ({ error: 'no answer from the show' }));
     if (!r.ok || !body.sdp) throw new Error(body.error || ('HTTP ' + r.status));
+    if (body.conn !== undefined) connNo = body.conn;
     await pc.setRemoteDescription({ type: 'answer', sdp: body.sdp });
   } catch (e) {
     say('Couldn\'t join: ' + e.message, true);
@@ -241,6 +249,7 @@ async function join() {
     return;
   }
   $('setup').hidden = true; $('onair').hidden = false;
+  $('subtitle').textContent = 'Keep this page open while you\'re on.';
   $('self').classList.toggle('big', !info.returnVideo);
   if (!info.returnVideo) $('program').hidden = true;
   followShow();
@@ -275,7 +284,11 @@ async function share() {
   try { t.contentHint = 'detail'; } catch (e) {}
   t.onended = () => stopShare();
   shareSay('Starting to share…');
-  spc = new RTCPeerConnection({ iceServers: info.iceServers });
+  try { spc = new RTCPeerConnection({ iceServers: info.iceServers }); } catch (e) {
+    shareSay('Couldn\'t share the screen: ' + e.message, true);
+    stopShare(true);
+    return;
+  }
   const tr = spc.addTransceiver(t, { direction: 'sendonly', streams: [sstream], sendEncodings: [{ maxBitrate: 4000000, maxFramerate: 30 }] });
   try {
     const caps = RTCRtpSender.getCapabilities('video').codecs;
@@ -527,7 +540,7 @@ $('camoff').onclick = () => {
   $('camoff').textContent = t.enabled ? 'Camera off' : 'Camera on'; $('camoff').className = t.enabled ? '' : 'off';
 };
 $('leave').onclick = () => {
-  fetch(base + '/leave', { method: 'POST' }).catch(() => {});
+  fetch(leaveUrl(), { method: 'POST' }).catch(() => {});
   left = true;
   clearTimeout(noteTimer);
   clearInterval(linkTimer);
@@ -539,7 +552,7 @@ $('leave').onclick = () => {
   $('title').textContent = 'Thanks for joining!'; $('subtitle').textContent = 'You can close this page.';
   showBackup();
 };
-window.addEventListener('pagehide', () => { if (pc) navigator.sendBeacon(base + '/leave'); });
+window.addEventListener('pagehide', () => { if (pc) navigator.sendBeacon(leaveUrl()); });
 load();
 </script>
 </body>

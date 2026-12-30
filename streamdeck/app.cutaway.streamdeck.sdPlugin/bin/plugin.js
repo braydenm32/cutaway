@@ -234,9 +234,15 @@ function onStreamDeck(m) {
       render(ctx, true);
       break;
     }
-    case "willDisappear":
+    case "willDisappear": {
+      // The page or profile changed: a key still held is let go (its "up"
+      // may never come), and one held to confirm does nothing.
+      const k = keys.get(ctx);
+      if (k && k.down) sendRelease(k.down);
+      if (k && k.hold) clearTimeout(k.hold.timer);
       keys.delete(ctx);
       break;
+    }
     case "didReceiveSettings": {
       const k = keys.get(ctx);
       if (k) {
@@ -601,7 +607,7 @@ function press(ctx) {
     case "guest": {
       const g = (st && st.guests || [])[indexIn(st && st.guests, s.guest)];
       if (!g || !g.source) sdSend({ event: "showAlert", context: ctx });
-      else run(ctx, `${(s.press || "source") === "preview" ? "preview" : "source"}:#${g.source}`);
+      else run(ctx, `${(s.press || "source") === "preview" ? "preview-source" : "source"}:#${g.source}`);
       break;
     }
     case "ftb":

@@ -117,7 +117,7 @@ impl SettingsUi {
         hint(ui, "Going live has no key unless you give it one, so a stray key can't start or end a broadcast.");
 
         subtitle(ui, "Your own");
-        let commands = crate::control::suggestions(&self.draft);
+        let commands = crate::control::held_suggestions(&self.draft);
         let mut remove = None;
         let mut add = false;
         if self.draft.keys.custom.is_empty() {
@@ -191,7 +191,7 @@ impl SettingsUi {
             self.draft.keys.custom.push(CustomKey::default());
             self.key_capture = Some(KeyCapture::Custom(self.draft.keys.custom.len() - 1));
         }
-        hint(ui, "A key you pick here wins over a built-in one on the same key. Sound pads and talkback set here work while the key is held.");
+        hint(ui, "A key you pick here wins over a built-in one on the same key. Sound pads and \"Talkback (while held)\" set here work while the key is held.");
 
         subtitle(ui, "Always");
         let rows: Vec<(&str, &str)> = vec![

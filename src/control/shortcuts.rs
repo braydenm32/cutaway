@@ -491,7 +491,7 @@ pub fn capture_problem(m: Modifiers) -> Option<&'static str> {
 
 /// A command in words, from the same list Settings offers.
 pub fn describe_command(cfg: &crate::config::Config, command: &str) -> String {
-    super::suggestions(cfg).into_iter().find(|(code, _)| code == command.trim()).map(|(_, words)| words).unwrap_or_else(|| command.trim().to_string())
+    super::held_suggestions(cfg).into_iter().find(|(code, _)| code == command.trim()).map(|(_, words)| words).unwrap_or_else(|| command.trim().to_string())
 }
 
 #[cfg(test)]

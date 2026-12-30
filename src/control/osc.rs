@@ -16,10 +16,12 @@
 //! ```
 //!
 //! A button that sends 1 when pressed and 0 when released works for
-//! everything: momentary commands (scene, take, marker...) ignore the 0.
+//! everything: momentary commands (scene, take, marker...) ignore the 0, and
+//! a sound pad set to "while held" stops on it.
 
 use super::state::{clock, ShowState};
-use super::{fader_db, Action, Request};
+use super::{fader_db, Action, PadCmd, Request};
+use crate::config::TransitionMode;
 use crate::engine::Waker;
 use anyhow::{Context, Result};
 use crossbeam_channel::Sender;
@@ -197,6 +199,11 @@ pub fn command_for(m: &Message) -> Option<Result<Action, String>> {
             }
             parts.join(":")
         }
+        // A sound pad is pressed and let go, as from MIDI (so one that plays
+        // while held stops), unless the address says what to do with it.
+        "pad" | "sound" if !target.is_empty() && number.is_some() && !target.join(":").rsplit_once(':').is_some_and(|(_, word)| PadCmd::parse(word).is_some()) => {
+            format!("pad:{}:{}", target.join(":"), if number.unwrap_or(0.0) >= 0.5 { "press" } else { "release" })
+        }
         v => {
             // Momentary: a press (or no value) runs it, a release doesn't.
             if target.is_empty() {
@@ -236,7 +243,7 @@ pub fn state_messages(s: &ShowState) -> Vec<Message> {
         msg("/cutaway/stream".into(), Arg::Str(s.stream.state.clone())),
         msg("/cutaway/stream/live".into(), Arg::Str(if s.stream.total > 0 { format!("{} of {}", s.stream.live_count, s.stream.total) } else { String::new() })),
     ];
-    for t in ["cut", "mix", "wipe", "push", "dip"] {
+    for t in TransitionMode::ALL.iter().map(|t| t.name()) {
         v.push(msg(format!("/cutaway/transition/{t}"), f(s.transition == t)));
     }
     for (i, sc) in s.scenes.iter().enumerate() {
@@ -419,6 +426,35 @@ mod tests {
             assert!(command_for(&m(a, vec![Arg::Float(f64::NAN)])).unwrap().is_err(), "{a}");
             assert_eq!(cmd(a, vec![Arg::Float(f64::NEG_INFINITY)]), Some(Action::Gain(Target::Name("Room".into()), -60.0)));
         }
+    }
+
+    #[test]
+    fn a_pad_held_over_osc_is_let_go() {
+        let pad = |t: Target, c: PadCmd| Some(Action::Pad(t, c));
+        let (on, off) = (|| vec![Arg::Float(1.0)], || vec![Arg::Float(0.0)]);
+        assert_eq!(cmd("/cutaway/pad/3", on()), pad(Target::Index(2), PadCmd::Press));
+        assert_eq!(cmd("/cutaway/pad/3", off()), pad(Target::Index(2), PadCmd::Release));
+        assert_eq!(cmd("/cutaway/sound/Air horn", off()), pad(Target::Name("Air horn".into()), PadCmd::Release));
+        assert_eq!(cmd("/cutaway/pad", vec![Arg::Str("Air horn".into()), Arg::Int(0)]), pad(Target::Name("Air horn".into()), PadCmd::Release));
+        // No value: a press, as before.
+        assert_eq!(cmd("/cutaway/pad/3", vec![]), pad(Target::Index(2), PadCmd::Press));
+        // Addresses that say what to do go on doing just that, on the press.
+        assert_eq!(cmd("/cutaway/pad/3/stop", on()), pad(Target::Index(2), PadCmd::Stop));
+        assert_eq!(cmd("/cutaway/pad/3/stop", off()), None);
+        assert_eq!(cmd("/cutaway/pad/3/play", on()), pad(Target::Index(2), PadCmd::Play));
+        assert_eq!(cmd("/cutaway/pad/3/release", on()), pad(Target::Index(2), PadCmd::Release));
+        assert_eq!(cmd("/cutaway/pad/all/stop", on()), Some(Action::PadsStop));
+        assert_eq!(cmd("/cutaway/pad/all/stop", off()), None);
+        // A pad called "Stop" is a pad.
+        assert_eq!(cmd("/cutaway/pad/Stop", on()), pad(Target::Name("Stop".into()), PadCmd::Press));
+    }
+
+    #[test]
+    fn every_transition_says_whether_its_chosen() {
+        let said = state_messages(&ShowState { transition: "stinger".into(), ..Default::default() });
+        let on = |t: &str| said.iter().find(|m| m.addr == format!("/cutaway/transition/{t}")).map(|m| m.args.clone());
+        assert_eq!(on("stinger"), Some(vec![Arg::Float(1.0)]));
+        assert_eq!(on("mix"), Some(vec![Arg::Float(0.0)]));
     }
 
     #[test]

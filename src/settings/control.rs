@@ -5,32 +5,49 @@ use super::*;
 use crate::config::MidiMapping;
 use crate::control::{midi, profiles};
 
-/// The remote's address with the PIN in it (`?pin=`, which the page reads), for the QR code.
-fn remote_link(url: &str, pin: &str) -> String {
-    let pin = pin.trim();
-    if pin.is_empty() {
-        return format!("{url}/");
-    }
+/// A PIN as it goes in an address: one you type can have symbols in it.
+fn pin_in_address(pin: &str) -> String {
     let mut enc = String::new();
-    for b in pin.bytes() {
+    for b in pin.trim().bytes() {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
             enc.push(b as char);
         } else {
             enc.push_str(&format!("%{b:02X}"));
         }
     }
-    format!("{url}/?pin={enc}")
+    enc
+}
+
+/// The remote's address with the PIN in it (`?pin=`, which the page reads), for the QR code.
+fn remote_link(url: &str, pin: &str) -> String {
+    if pin.trim().is_empty() {
+        return format!("{url}/");
+    }
+    format!("{url}/?pin={}", pin_in_address(pin))
+}
+
+/// The address that makes a phone a tally light for source `n` (from 1).
+fn tally_link(url: &str, n: usize, pin: &str) -> String {
+    let pin = if pin.trim().is_empty() { String::new() } else { format!("&pin={}", pin_in_address(pin)) };
+    format!("{url}/?tally={n}{pin}")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::remote_link;
+    use super::{remote_link, tally_link};
 
     #[test]
     fn the_qr_link_carries_the_pin() {
         assert_eq!(remote_link("http://10.0.0.5:8080", " 4821 "), "http://10.0.0.5:8080/?pin=4821");
         assert_eq!(remote_link("http://10.0.0.5:8080", "a b&c"), "http://10.0.0.5:8080/?pin=a%20b%26c");
         assert_eq!(remote_link("http://10.0.0.5:8080", ""), "http://10.0.0.5:8080/");
+    }
+
+    #[test]
+    fn tally_links_carry_a_pin_with_symbols_in_it() {
+        assert_eq!(tally_link("http://10.0.0.5:8080", 2, "4821"), "http://10.0.0.5:8080/?tally=2&pin=4821");
+        assert_eq!(tally_link("http://10.0.0.5:8080", 2, " a&b+c#d% "), "http://10.0.0.5:8080/?tally=2&pin=a%26b%2Bc%23d%25");
+        assert_eq!(tally_link("http://10.0.0.5:8080", 2, ""), "http://10.0.0.5:8080/?tally=2");
     }
 }
 
@@ -144,13 +161,12 @@ impl SettingsUi {
             if info.remote_port.is_none() && self.original.remote.enabled {
                 ui.label(RichText::new("⚠ The remote isn't running (see the log: the port may be in use).").color(AMBER()));
             }
-            let pin_q = if r.pin.trim().is_empty() { String::new() } else { format!("&pin={}", r.pin.trim()) };
             ui.add_space(6.0);
             ui.label(RichText::new("Tally lights").strong());
             hint(ui, "Open one of these on a phone mounted on each camera: red when it's on air, green in preview. (The phone remote's More tab lists them too.)");
             ui.horizontal_wrapped(|ui| {
                 for (i, name) in sources.iter().enumerate() {
-                    let link = format!("{url}/?tally={}{pin_q}", i + 1);
+                    let link = tally_link(&url, i + 1, &r.pin);
                     if ui.small_button(format!("{name}  ⧉")).on_hover_text(format!("Copy {link}")).clicked() {
                         ui.ctx().copy_text(link);
                     }
@@ -162,7 +178,7 @@ impl SettingsUi {
             ui.add_space(6.0);
             egui::CollapsingHeader::new(RichText::new("For scripts, Companion and other apps").strong()).id_salt("remote_api").show(ui, |ui| {
                 hint(ui, "Any button that can open a web address can run a command:");
-                let pin = format!("&pin={}", if r.pin.trim().is_empty() { "PIN" } else { r.pin.trim() });
+                let pin = format!("&pin={}", if r.pin.trim().is_empty() { "PIN".to_string() } else { pin_in_address(&r.pin) });
                 for (cmd, what) in [("scene:1", "take scene 1"), ("preview:2", "preview scene 2"), ("take", "take preview to program"), ("record", "record on/off"), ("marker", "add a marker"), ("graphic:1", "graphic 1 on/off")] {
                     ui.label(RichText::new(format!("{url}/api/action?do={cmd}{pin}    ({what})")).monospace().size(TEXT_BODY).color(TEXT_DIM()));
                 }
@@ -262,7 +278,7 @@ impl SettingsUi {
                         ui.label(RichText::new(what).size(TEXT_BODY).color(TEXT_DIM()));
                     });
                 }
-                hint(ui, "State goes back to the address above whenever it changes: /cutaway/scene/N and /cutaway/preview/N (1 or 0), /cutaway/record, /cutaway/live, /cutaway/graphic/N, /cutaway/audio/N, /cutaway/level/N (0–1), /cutaway/tally/N and more (see the README).");
+                hint(ui, "State goes back to the address above whenever it changes: /cutaway/scene/N and /cutaway/preview/N (1 or 0), /cutaway/record, /cutaway/live, /cutaway/graphic/N, /cutaway/audio/N, /cutaway/level/N (0–1), /cutaway/tally/N and more (see the manual: Remote control, Stream Deck, OSC and MIDI).");
             }
         });
         if !midi::available() {
@@ -301,7 +317,7 @@ impl SettingsUi {
                 hint(ui, &format!("Connected: {}", info.midi_connected.join(", ")));
             }
             ui.add_space(6.0);
-            let commands = crate::control::suggestions(&self.draft);
+            let commands = crate::control::held_suggestions(&self.draft);
             let m = &mut self.draft.midi;
             let mut remove = None;
             // Learn: the next message received fills in the mapping.
