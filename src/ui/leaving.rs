@@ -26,6 +26,8 @@ pub(super) struct Leaving {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Saving,
+    /// Only the stream is ending: there's no recording.
+    Stopping,
     Ending,
     Making,
 }
@@ -34,6 +36,7 @@ impl Step {
     fn words(self) -> (&'static str, &'static str) {
         match self {
             Step::Saving => ("Saving your recording…", "Then the YouTube event is ended, and Cutaway closes."),
+            Step::Stopping => ("Ending your live stream…", "Then the YouTube event is ended, and Cutaway closes."),
             Step::Ending => ("Ending the YouTube event…", "Everything's saved. Cutaway closes by itself when this is done."),
             Step::Making => ("Finishing with YouTube…", "Everything's saved. Cutaway closes by itself when your scheduled stream is done."),
         }
@@ -139,14 +142,24 @@ impl App {
         self.leaving = Some(l);
     }
 
+    fn leaving_step(&self, l: &Leaving) -> Step {
+        match l.safe {
+            None if self.saving() || self.engine.as_ref().is_some_and(|e| e.is_recording()) => Step::Saving,
+            None => Step::Stopping,
+            Some(_) if self.google_jobs.borrow().scheduling() && !self.youtube.busy() => Step::Making,
+            Some(_) => Step::Ending,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn leaving_words(&self, l: &Leaving) -> &'static str {
+        self.leaving_step(l).words().0
+    }
+
     /// What it's waiting for, over the window.
     pub(super) fn leaving_card(&mut self, ctx: &egui::Context) {
         let Some(l) = &self.leaving else { return };
-        let step = match l.safe {
-            None => Step::Saving,
-            Some(_) if self.google_jobs.borrow().scheduling() && !self.youtube.busy() => Step::Making,
-            Some(_) => Step::Ending,
-        };
+        let step = self.leaving_step(l);
         // (Not at once: it comes up where Quit was, for a second click.)
         let can_quit = l.safe.is_some_and(|t| t.elapsed() > Duration::from_secs(1));
         let (title, body) = step.words();
@@ -166,7 +179,7 @@ impl App {
             if let Some(slow) = slow {
                 ui.label(RichText::new(slow).color(TEXT_DIM()));
             }
-            if step != Step::Saving {
+            if !matches!(step, Step::Saving | Step::Stopping) {
                 ui.add_space(10.0);
                 let hint = if step == Step::Ending { "The event stays open on YouTube for now. Cutaway ends it the next time it starts, or end it in YouTube Studio" } else { "The event may still be made on YouTube: look in YouTube Studio" };
                 quit = ui.add_enabled(can_quit, egui::Button::new("Quit now")).on_hover_text(hint).clicked();

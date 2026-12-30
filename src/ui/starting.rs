@@ -428,6 +428,7 @@ mod tests {
         assert!(d.app.stays_for_youtube() || cfg!(windows));
         assert!((stops.load(std::sync::atomic::Ordering::Relaxed) && !d.app.rec_waits) || cfg!(windows), "no podcast copy, and no new recording");
         d.app.leaving = None;
+        assert_eq!(d.app.leaving_words(&Default::default()), "Saving your recording…");
 
         // With no patience at all for the cameras, it still waits.
         let slow = std::thread::spawn(move || {
@@ -550,6 +551,26 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Quit while live and not recording: the window doesn't say it's saving
+    /// a recording there isn't.
+    #[test]
+    fn quitting_while_only_live_never_says_its_saving_a_recording() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let mut cfg = a_show();
+        cfg.streaming.destinations = vec![crate::config::StreamDestination { name: "Nowhere".into(), service: crate::config::Service::CustomRtmp, server: format!("rtmp://127.0.0.1:{}/live", crate::util::free_tcp_port()), key: "k".into(), enabled: true, ..Default::default() }];
+        cfg.streaming.record_when_live = false;
+        let Some(mut d) = Desk::new(cfg) else { return };
+        d.app.run_action(Action::Live(Toggle::On)).unwrap();
+        let l = leaving::Leaving::default();
+        assert_eq!(d.app.leaving_words(&l), "Ending your live stream…");
+        let (save, saving) = crossbeam_channel::bounded(1);
+        d.app.engine.as_ref().unwrap().save_until(saving, Default::default());
+        assert_eq!(d.app.leaving_words(&l), "Saving your recording…", "one from before that isn't saved yet");
+        save.send(()).unwrap();
+        d.app.engine.take().unwrap().shutdown();
     }
 
     /// Undoing "Switch to…" while YouTube is still being asked about this
