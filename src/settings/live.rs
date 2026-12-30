@@ -694,9 +694,26 @@ impl SettingsUi {
                 self.undo_page();
             }
             ui.add_space(8.0);
+            let apply = match restarts {
+                Restarts::Cameras => "Apply (restarts cameras)",
+                Restarts::Inputs => "Apply (restarts inputs)",
+                Restarts::Nothing => "Apply",
+            };
+            // The words here stop short of Undo these and Apply, which are the
+            // way out of a problem: a long message is cut, with all of it on hover.
+            let buttons = if held.is_empty() {
+                0.0
+            } else {
+                let width = |t: &str| ui.painter().layout_no_wrap(t.to_string(), egui::TextStyle::Button.resolve(ui.style()), Color32::WHITE).size().x + ui.spacing().button_padding.x * 2.0 + ui.spacing().item_spacing.x;
+                width(apply) + width("Undo these") + 8.0
+            };
+            let room = ui.available_width() - buttons;
             if let Err(e) = &valid {
-                let r = ui.add(egui::Label::new(RichText::new(format!("⚠ {}", e.message)).color(AMBER())).sense(egui::Sense::click()));
-                if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to go there").clicked() {
+                let what = format!("⚠ {}", e.message);
+                let text = egui::WidgetText::from(RichText::new(&what).color(AMBER())).into_galley(ui, Some(egui::TextWrapMode::Truncate), room.max(40.0), egui::TextStyle::Body);
+                let tip = if text.elided { format!("{what}\nClick to go there") } else { "Click to go there".into() };
+                let r = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
                     use crate::config::ProblemAt;
                     action = Some(SettingsAction::Go(match e.at {
                         ProblemAt::Source(i) => {
@@ -715,9 +732,9 @@ impl SettingsUi {
                 }
             } else if let Some((m, err)) = &self.message {
                 // Why the last change didn't save, or what a button did ("Exported to…").
-                ui.add(egui::Label::new(RichText::new(m).color(if *err { ERROR() } else { TEXT_DIM() })).truncate()).on_hover_text(m.clone());
+                short_label(ui, RichText::new(m).color(if *err { ERROR() } else { TEXT_DIM() }), room).on_hover_text(m.clone());
             } else if typing {
-                ui.label(RichText::new("Saves when you press Enter or click elsewhere").color(TEXT_DIM()));
+                short_label(ui, RichText::new("Saves when you press Enter or click elsewhere").color(TEXT_DIM()), room);
             } else if held.is_empty() {
                 ui.label(RichText::new("✓ Changes save as you make them").color(TEXT_DIM()));
             }
@@ -725,12 +742,7 @@ impl SettingsUi {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let blocked = live && self.original.needs_restart(&self.draft);
                     let can = valid.is_ok() && !blocked;
-                    let text = match restarts {
-                        Restarts::Cameras => "Apply (restarts cameras)",
-                        Restarts::Inputs => "Apply (restarts inputs)",
-                        Restarts::Nothing => "Apply",
-                    };
-                    let b = egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, 28.0));
+                    let b = egui::Button::new(RichText::new(apply).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, 28.0));
                     let why = if blocked { "Stop recording and streaming to change the program's settings (its size, frame rate or background, or how sharp the monitors are)" } else { "Fix what's marked first" };
                     if ui.add_enabled(can, b).on_hover_text("These changes open, close or restart sources or sound inputs, so they wait for you").on_disabled_hover_text(why).clicked() {
                         action = Some(self.apply(info));
@@ -739,7 +751,10 @@ impl SettingsUi {
                         self.drop_held();
                     }
                     let what = format!("Waiting: {}", held.join(" · "));
-                    ui.add(egui::Label::new(RichText::new(what.clone()).color(AMBER())).truncate()).on_hover_text(what);
+                    // (Beside a long message there may be no room left for it.)
+                    if ui.available_width() > 60.0 {
+                        ui.add(egui::Label::new(RichText::new(what.clone()).color(AMBER())).truncate()).on_hover_text(what);
+                    }
                 });
             }
         });
@@ -779,6 +794,35 @@ mod tests {
         assert!(!win.unapplied());
         win.draft.sources[1].device = "test:bars".into();
         assert!(win.unapplied());
+    }
+
+    /// Whatever the bar has to say, Undo these and Apply stay in the
+    /// window and nothing is drawn over them.
+    #[test]
+    fn the_bottom_bar_keeps_its_buttons_clear() {
+        let long = "Phone camera added. Phones join through the guest link, so Guests is now switched on (Sources › Guests).";
+        for case in ["a problem", "a message", "nothing"] {
+            for width in [908.0, 1188.0, 1388.0] {
+                let ctx = egui::Context::default();
+                let mut win = SettingsUi::new(two()).open_at(Section::Sources);
+                win.draft.sources[1].device = if case == "a problem" { "vptz:".into() } else { "test:bars".into() };
+                win.message = (case == "a message").then(|| (long.to_string(), false));
+                assert_eq!(win.draft.check().is_err(), case == "a problem");
+                let info = crate::settings::tests::ctx(false);
+                let mut bar = egui::Rect::NOTHING;
+                let found = crate::settings::tests::words(&ctx, egui::vec2(width, 200.0), |ui| {
+                    ui.set_max_width(width);
+                    bar = ui.scope(|ui| win.live_bar(ui, &info)).response.rect;
+                });
+                assert!(bar.width() <= width + 0.5, "{case} at {width}: the bar is {} wide", bar.width());
+                let at = |w: &str| found.iter().find(|(t, _)| t.starts_with(w)).unwrap_or_else(|| panic!("{case} at {width}: no {w:?} in {found:?}")).1;
+                let undo = at("Undo these");
+                assert!(at("Apply").right() <= width, "{case} at {width}");
+                for (t, r) in &found {
+                    assert!(t.starts_with("Undo these") || t.starts_with("Apply") || r.right() < undo.left(), "{case} at {width}: {t:?} runs into the buttons");
+                }
+            }
+        }
     }
 
     fn two() -> Config {
