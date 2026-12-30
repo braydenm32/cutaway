@@ -253,8 +253,14 @@ if want check; then
   guest
   # The check that recording asked for came before the guest did. Start that,
   # then another for going live, with one thing to put right.
-  do_ precheck:start
-  until_state "the recording" 's["recording"]' 60
+  # (Asked again until it has started: on a busy computer the check may not
+  # be open yet the first time.)
+  for _ in $(seq 20); do
+    do_ precheck:start
+    state | python3 -c 'import json, sys; sys.exit(not json.load(sys.stdin)["recording"])' 2>/dev/null && break
+    sleep 3
+  done
+  until_state "the recording" 's["recording"]' 10
   do_ pad:Opening mute:Tomasz live:on
   until_state "the check" 's["precheck"]' 60
   snap precheck.png 1280 100% 1300x1640
