@@ -796,7 +796,8 @@ Recordings start with the **Recording name** from Record & stream › Quality an
 - **Pre-show check:** one button checks every source for a picture, every
   input for sound, the disk, and that every stream server answers. It lists
   a graphic whose picture is missing, a web page that isn't loading and
-  captions that aren't working. It says
+  captions that aren't working. (A broken graphic that no scene, macro, key,
+  rundown or rotation puts on is listed as not in use, without a warning.) It says
   which mic is your talkback mic, as nobody hears that one in the show. It also
   starts every video the show needs at the same time (program, each
   recorded source, the stream), so a graphics card that can't make them all

@@ -857,6 +857,19 @@ pub fn scene_uses(cfg: &Config, names: &[String], i: usize) -> Vec<String> {
     out
 }
 
+/// Whether the show puts the graphic at `i` on by itself or by something set
+/// up for it: on from the start, naming whoever's on air, or by a scene, a
+/// macro, a key, a MIDI pad, the rundown or a rotation. (Any graphic can
+/// still be put on by hand.)
+pub fn graphic_used(cfg: &Config, i: usize) -> bool {
+    let Some(g) = cfg.graphics.get(i) else { return false };
+    let names: Vec<String> = cfg.graphics.iter().map(|g| g.name.clone()).collect();
+    g.visible
+        || (g.follow && g.auto_secs > 0)
+        || cfg.rotations.iter().any(|r| r.graphics.iter().any(|n| n.eq_ignore_ascii_case(&g.name)))
+        || commands(&mut cfg.clone()).iter().any(|(_, c)| matches!(Action::parse(c), Ok(Action::Graphic(t, on)) if on != Toggle::Off && t.find(&names) == Some(i)))
+}
+
 /// A request from a controller, with somewhere to send the result.
 pub struct Request {
     pub action: Action,
