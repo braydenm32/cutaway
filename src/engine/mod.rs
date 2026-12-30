@@ -2461,11 +2461,11 @@ impl CompositorLoop {
                         let aspect = w as f32 / h as f32;
                         let names = self.tall.lock_ok().names.clone();
                         let canvas_aspect = canvas.0 as f32 / canvas.1.max(1) as f32;
-                        let taken: Vec<[f32; 4]> = if cfg.graphics { self.graphics.corner_places().into_iter().map(|r| vertical::graphic_rect(r, canvas_aspect, aspect)).collect() } else { Vec::new() };
+                        let taken: Vec<([f32; 4], f32)> = if cfg.graphics { self.graphics.corner_places(t).into_iter().map(|(r, on)| (vertical::graphic_rect(r, canvas_aspect, aspect), on)).collect() } else { Vec::new() };
                         let frames_of = |scene: &crate::scene::Scene| {
                             let l = cfg.layout_of(&scene.name);
                             let one = names.iter().position(|n| n.eq_ignore_ascii_case(&l.source));
-                            vertical::frames(scene, l.mode, one, aspect, framing, &taken)
+                            vertical::frames_clear_of(scene, l.mode, one, aspect, framing, &taken)
                         };
                         fn mixed(m: &switcher::SceneMix, frames_of: &dyn Fn(&crate::scene::Scene) -> Vec<vertical::TallFrame>) -> Vec<vertical::TallFrame> {
                             let from = m.from.as_ref().map(|f| mixed(f, frames_of));

@@ -133,6 +133,22 @@ pub fn frames(scene: &Scene, mode: VerticalMode, one: Option<usize>, tall_aspect
         .collect()
 }
 
+/// `frames`, with small pictures clear of the logos and clocks that show
+/// (`taken`: where, and how far on each is): they glide out of the way as
+/// one comes on, and back as it goes.
+pub fn frames_clear_of(scene: &Scene, mode: VerticalMode, one: Option<usize>, tall_aspect: f32, framing: &Framing, taken: &[([f32; 4], f32)]) -> Vec<TallFrame> {
+    let clear_of = |least: f32| {
+        let taken: Vec<[f32; 4]> = taken.iter().filter(|(_, on)| *on >= least).map(|t| t.0).collect();
+        frames(scene, mode, one, tall_aspect, framing, &taken)
+    };
+    let on = taken.iter().map(|t| t.1).fold(1.0, f32::min);
+    let all = clear_of(0.0);
+    if on >= 1.0 {
+        return all;
+    }
+    compose(Some(&clear_of(1.0)), &all, on)
+}
+
 fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -266,6 +282,22 @@ mod tests {
         assert_eq!(arrange(&plain, VerticalMode::Auto, None, TALL, &[right])[1].1, usual);
         // Something as big as the picture can't be avoided.
         assert_eq!(inset(&[[0.0, 0.0, 1.0, 0.7]]), usual);
+    }
+
+    /// A logo that comes on during the show: the small picture glides out of
+    /// its way, and back when it goes.
+    #[test]
+    fn insets_glide_out_of_a_logos_way() {
+        let p = presets(&names(2));
+        let pip = p.iter().find(|s| s.name == "Picture in picture").unwrap();
+        let logo = graphic_rect([0.85, 0.063, 0.11, 0.196], 16.0 / 9.0, TALL);
+        let f = vec![([0.5, 0.5], 1.0); 2];
+        let x = |taken: &[([f32; 4], f32)]| frames_clear_of(pip, VerticalMode::Auto, None, TALL, &f, taken).iter().find(|f| f.source == 1).unwrap().rect[0];
+        let (off, on) = (x(&[]), x(&[(logo, 1.0)]));
+        assert!(off > 0.4 && on < 0.1);
+        let half = x(&[(logo, 0.5)]);
+        assert!((half - (off + on) / 2.0).abs() < 0.01, "{half}");
+        assert!((x(&[(logo, 0.01)]) - off).abs() < 0.01 && (x(&[(logo, 0.99)]) - on).abs() < 0.01);
     }
 
     /// Cut short halfway, the next change starts from what was there.

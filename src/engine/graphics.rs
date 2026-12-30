@@ -779,14 +779,17 @@ impl Graphics {
         places.filter(|r| r[2] * r[3] < 0.4).collect()
     }
 
-    /// Where the show's logos, clocks and web pages in the top half go, on
-    /// or not (so what keeps clear of them doesn't move each time one comes
-    /// on). Not ones too big to keep clear of.
-    pub fn corner_places(&self) -> Vec<[f32; 4]> {
+    /// Where the logos, clocks and web pages in the top half are that show
+    /// at `t`, each with how far on it is (0 to 1, less while it comes on or
+    /// goes off). Not ones too big to keep clear of.
+    pub fn corner_places(&self, t: Ns) -> Vec<([f32; 4], f32)> {
         let items = self.items.lock_ok();
         let corner = |i: &&Item| matches!(i.cfg.kind, GraphicKind::Image | GraphicKind::Clock | GraphicKind::Web);
-        let places = items.iter().filter(corner).filter_map(|i| Some(place(&i.cfg, i.image.as_ref()?.dimensions(), self.canvas)));
-        places.filter(|r| r[1] + r[3] / 2.0 < 0.5 && r[2] * r[3] < 0.25).collect()
+        // (A web page takes up its place before it has loaded.)
+        let size = |i: &Item| i.image.as_ref().map(|p| p.dimensions()).or((i.cfg.kind == GraphicKind::Web).then_some((i.cfg.page_size[0].max(1), i.cfg.page_size[1].max(1))));
+        let on = |i: &Item| (i.alpha_at(t) / i.cfg.opacity.clamp(0.001, 1.0)).clamp(0.0, 1.0);
+        let places = items.iter().filter(corner).filter(|i| on(i) > 0.001).filter_map(|i| Some((place(&i.cfg, size(i)?, self.canvas), on(i))));
+        places.filter(|(r, _)| r[1] + r[3] / 2.0 < 0.5 && r[2] * r[3] < 0.25).collect()
     }
 
     /// What captions keep clear of at `t`: the graphics that are up, and a
@@ -1522,6 +1525,25 @@ mod tests {
         assert_eq!(title(&g), "Ana Diaz");
         let log = g.on_air(t, t + 30 * s);
         assert_eq!(log[0].showings.len(), 3);
+    }
+
+    /// Small pictures of the vertical version keep clear of what shows, not
+    /// of a logo that's never switched on.
+    #[test]
+    fn only_what_shows_takes_up_a_corner() {
+        let clock = Graphic { visible: false, fade_ms: 1000, ..Graphic::clock("Clock", crate::config::ClockKind::Time, "") };
+        let page = Graphic { kind: GraphicKind::Web, visible: true, x: 0.05, y: 0.05, width: 0.2, ..clock.clone() };
+        let g = Graphics::new(&[clock], (1280, 720), Timers::new());
+        assert!(g.corner_places(clock::now()).is_empty(), "off");
+        g.set_visible(0, true);
+        let t = g.items.lock_ok()[0].changed_at;
+        let half = g.corner_places(t + 500_000_000);
+        assert!(half.len() == 1 && (half[0].1 - 0.5).abs() < 0.01, "{half:?}");
+        assert_eq!(g.corner_places(t + 2_000_000_000)[0].1, 1.0);
+        // A page that hasn't loaded yet has its place already.
+        g.items.lock_ok()[0].cfg = page;
+        g.items.lock_ok()[0].image = None;
+        assert_eq!(g.corner_places(t + 2_000_000_000).len(), 1);
     }
 
     #[test]
