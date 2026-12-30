@@ -317,7 +317,7 @@ impl SettingsUi {
                 hint(ui, &format!("Connected: {}", info.midi_connected.join(", ")));
             }
             ui.add_space(6.0);
-            let commands = crate::control::suggestions(&self.draft);
+            let commands = crate::control::held_suggestions(&self.draft);
             let m = &mut self.draft.midi;
             let mut remove = None;
             // Learn: the next message received fills in the mapping.

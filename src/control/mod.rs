@@ -846,8 +846,32 @@ pub fn suggestions(cfg: &Config) -> Vec<(String, String)> {
     v
 }
 
+/// The same for a key or a MIDI pad, which can be held down: talkback while
+/// it is, first. (Nothing lets go of a macro's step or a cue, so it isn't
+/// offered there.)
+pub fn held_suggestions(cfg: &Config) -> Vec<(String, String)> {
+    let mut v = suggestions(cfg);
+    if let Some(i) = v.iter().position(|(c, _)| c == "talkback") {
+        v.insert(i, ("talkback:on".into(), "Talkback (while held)".into()));
+    }
+    v
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn held_talkback_is_offered_for_keys_and_pads_only() {
+        use super::{held_suggestions, shortcuts, suggestions, Config};
+        let mut cfg = Config::default();
+        let talk = |v: Vec<(String, String)>| v.into_iter().map(|(c, _)| c).filter(|c| c.starts_with("talkback")).collect::<Vec<_>>();
+        assert!(talk(held_suggestions(&cfg)).is_empty(), "no talkback mic chosen");
+        cfg.mix.talkback_input = "Desk mic".into();
+        assert_eq!(talk(held_suggestions(&cfg)), ["talkback:on", "talkback"]);
+        assert_eq!(talk(suggestions(&cfg)), ["talkback"], "a macro or a cue would leave it open");
+        assert!(shortcuts::release_of("talkback:on").is_some());
+        assert_eq!(shortcuts::describe_command(&cfg, "talkback:on"), "Talkback (while held)");
+    }
+
     #[test]
     fn late_switching_requests_are_dropped() {
         use super::{Action, Request};
