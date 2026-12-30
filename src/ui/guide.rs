@@ -95,7 +95,7 @@ impl App {
         // Sound on another input while the mic is quiet: maybe the wrong one.
         let elsewhere = (0..self.cfg.audio.len()).find(|&i| Some(i) != mic && loud(i) && !self.cfg.audio[i].is_pads()).map(|i| self.cfg.audio[i].name.clone());
         let folder = self.cfg.output.folder.clone();
-        let free = crate::engine::health::disk_space(&folder).map(|(free, _)| free);
+        let free = crate::engine::health::disk_space_lately(&folder).map(|(free, _)| free);
         let dests = self.cfg.streaming.destinations.iter().filter(|d| d.enabled && !d.key.trim().is_empty()).count();
         if let Some(i) = mic.filter(|&i| loud(i)) {
             self.guide_heard = self.cfg.audio[i].uid;
@@ -380,8 +380,12 @@ impl App {
                 let mut cfg = self.cfg.clone();
                 cfg.scenes = self.scenes.clone();
                 cfg.remote.enabled = true;
+                let before = self.snapshot(super::undo::Kind::Settings, "Turn on the remote");
                 match self.apply_settings(cfg, ctx) {
-                    Ok(()) => go_place = Some("more/control/remote"),
+                    Ok(()) => {
+                        self.history.record(before);
+                        go_place = Some("more/control/remote");
+                    }
                     Err(e) => self.toast(format!("Couldn't turn on the remote: {e}"), true),
                 }
             } else {
@@ -404,7 +408,8 @@ impl App {
             self.open_page(section, Some(part));
         }
         if edit_layout {
-            self.edit_mode = true;
+            // (From an area's page too, where it was switched on out of sight.)
+            self.go("show/edit/canvas");
         }
         if check_cameras {
             self.open_camera_check();

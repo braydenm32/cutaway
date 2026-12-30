@@ -408,6 +408,8 @@ pub struct SettingsUi {
     renaming: Option<(String, String)>,
     /// The show waiting for "Delete for good".
     deleting: Option<String>,
+    /// The show (by name) being asked about before it's replaced.
+    replacing: Option<String>,
     ndi_found: Arc<Mutex<Option<Result<Vec<String>, String>>>>,
     capture: capture_picker::CapturePicker,
     vcam_job: Arc<Mutex<Option<Result<String, String>>>>,
@@ -560,6 +562,7 @@ impl SettingsUi {
             profile_name: String::new(),
             renaming: None,
             deleting: None,
+            replacing: None,
             ndi_found: Arc::new(Mutex::new(None)),
             capture: capture_picker::CapturePicker::new(),
             vcam_job: Arc::new(Mutex::new(None)),
@@ -1656,7 +1659,7 @@ impl SettingsUi {
             let draft_rate = crate::engine::health::estimate_for(cfg);
             let measured = info.disk_rate.filter(|(_, take)| *take == draft_rate).map(|(r, _)| r);
             let rate = measured.unwrap_or(draft_rate);
-            let free = crate::engine::health::disk_space(&cfg.output.folder).map(|(f, _)| f);
+            let free = crate::engine::health::disk_space_lately(&cfg.output.folder).map(|(f, _)| f);
             ui.add_space(4.0);
             hint(ui, &format!(
                 "These settings write about {}/hour ({}){}.",

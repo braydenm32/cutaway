@@ -275,7 +275,7 @@ pub fn run(cfg: Config, save_path: Option<PathBuf>, self_test: bool, made_pin: b
                 let pin = format!("The remote now needs a PIN: {} (More › Remote control › Phone remote)", app.cfg.remote.pin);
                 // Up for half a minute rather than the usual few seconds:
                 // phones and the Stream Deck stop working until it's typed in.
-                app.toasts.push(Toast { text: pin, until: Some(Instant::now() + Duration::from_secs(30)), error: false });
+                app.toasts.push(Toast { text: pin, until: Some(Instant::now() + Duration::from_secs(30)), error: false, kept: true });
             }
             if self_test {
                 app.self_test = Some((Instant::now(), 0));
@@ -316,10 +316,23 @@ enum Confirm {
     DeleteScene(String),
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Then {
     Record,
     Live,
+}
+
+/// Whether a controller's Record or Go live (`want`) starts its own pre-show
+/// check: not when the one on screen (`open`: what it starts, if anything)
+/// is for the same thing. One with nothing to start makes way; one that's
+/// for the other thing is left to finish.
+fn check_afresh(open: Option<Option<Then>>, want: Then) -> Result<bool, String> {
+    match open.flatten() {
+        None => Ok(true),
+        Some(then) if then == want => Ok(false),
+        Some(Then::Record) => Err("the check before recording is open on the computer: start or cancel that first".into()),
+        Some(Then::Live) => Err("the check before going live is open on the computer: start or cancel that first".into()),
+    }
 }
 
 struct Precheck {
@@ -379,6 +392,9 @@ pub struct App {
     waker: Waker,
     edit_mode: bool,
     selected_layer: Option<usize>,
+    /// The scene the picked frame is in: with another one to edit, nothing
+    /// in it is picked yet.
+    edited_scene: Option<String>,
     /// A scene button dropped in a new place in the bank: (from, before).
     bank_move: Option<(usize, usize)>,
     /// A scene's new name being typed (scene, text): it's renamed when
@@ -392,6 +408,9 @@ pub struct App {
     /// Saving a change made as you go: no "Saved settings" message.
     quiet_save: bool,
     drag: Option<Drag>,
+    /// A box was being typed in at the end of the last frame. (Esc has
+    /// taken the keyboard from it by the time the keys are looked at.)
+    was_typing: bool,
     /// Edit layout's Move picture tool: a drag moves the picture inside
     /// its frame (as Alt/Option-drag does).
     pan_tool: bool,
@@ -680,11 +699,13 @@ impl App {
             edit_mode: false,
             bank_move: None,
             selected_layer: None,
+            edited_scene: None,
             scene_name_edit: None,
             history: undo::History::default(),
             deferred_settings: Vec::new(),
             quiet_save: false,
             drag: None,
+            was_typing: false,
             pan_tool: false,
             drop_says: None,
             settings: None,
@@ -1020,6 +1041,7 @@ impl App {
         if let (Some(e), false) = (&self.engine, renamed.is_empty()) {
             e.switcher.rename_scenes(&|n| renamed.iter().find(|(a, _)| a == n).map(|(_, b)| b.clone()));
         }
+        follow_rename(&mut self.edited_scene, &renamed);
         let midi = self.cfg.midi.clone();
         // (The bank's own cues too: it stands in for the saved scenes.)
         let saved = std::mem::replace(&mut self.cfg.scenes, std::mem::take(&mut self.scenes));
@@ -1155,8 +1177,7 @@ impl App {
 
     fn toast(&mut self, text: String, error: bool) {
         // One passing message at a time; errors pile up (for a while).
-        self.toasts.retain(|t| t.error);
-        self.toasts.retain(|t| t.text != text);
+        self.toasts.retain(|t| t.stays_for(&text));
         if error {
             // Errors go in the log too, to look back at (and for problem reports).
             if let Some(e) = &self.engine {
@@ -1175,7 +1196,7 @@ impl App {
         // pictures for the rest of the show (they're in the Log, and the
         // status light keeps them).
         let until = Some(Instant::now() + Duration::from_secs(if error { 30 } else { 6 }));
-        self.toasts.push(Toast { text, until, error });
+        self.toasts.push(Toast { text, until, error, kept: false });
     }
 
     fn toasts(&mut self, ctx: &egui::Context) {
@@ -1361,6 +1382,11 @@ impl App {
                     e.switcher.set_live(sc);
                 }
             }
+        }
+        if self.preview_mode() {
+            // The scene in preview went with the step (a new one, undone):
+            // the first goes there, or edits to it would be saved nowhere.
+            self.follow_deleted_scenes(&before);
         }
         if let Some(e) = &self.engine {
             e.set_scenes(&self.scenes);
@@ -1794,7 +1820,7 @@ impl App {
                 let want = toggle(&t, now);
                 if want && !now && self.cfg.ui.check_before_start {
                     // Controllers get the same pre-show check as the button.
-                    if self.precheck.is_none() {
+                    if check_afresh(self.precheck.as_ref().map(|p| p.then), Then::Record)? {
                         self.start_precheck(Some(Then::Record));
                     }
                     return Ok("Running the pre-show check on the computer".into());
@@ -1814,7 +1840,7 @@ impl App {
                 let now = self.engine.as_ref().is_some_and(|e| e.is_streaming());
                 let want = toggle(&t, now);
                 if want && !now && self.cfg.ui.check_before_start && self.cfg.streaming.destinations.iter().any(|d| d.enabled) {
-                    if self.precheck.is_none() {
+                    if check_afresh(self.precheck.as_ref().map(|p| p.then), Then::Live)? {
                         self.start_precheck(Some(Then::Live));
                     }
                     return Ok("Running the pre-show check on the computer".into());
@@ -2426,9 +2452,13 @@ impl App {
         // the one that's picked.
         self.edit_tab(ctx, &mut from_output);
         self.edit_nudge(ctx, &mut from_output);
+        // (Esc out of a box only stops the typing: it isn't a show key too.)
+        let was_typing = self.was_typing;
+        let ends_typing = |e: &egui::Event| was_typing && matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, modifiers, .. } if modifiers.is_none());
         let downs: Vec<(KeyCombo, Option<Key>, bool)> = ctx.input(|i| {
             i.events
                 .iter()
+                .filter(|e| !ends_typing(e))
                 .chain(&from_output)
                 .filter_map(|e| match e {
                     // (Control on a Mac isn't ⌘, so it's left to the system.)
@@ -2531,6 +2561,7 @@ impl App {
         let name = engine.sources.get(source).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {}", source + 1));
         let aspect = engine.sources.get(source).map(|s| s.size.0 as f32 / s.size.1.max(1) as f32).map(|a| self.cfg.sources.get(source).map(|c| c.look.cropped_aspect(a)).unwrap_or(a)).unwrap_or(16.0 / 9.0);
         let mut what = "Move";
+        let before = scene.layers[i];
         for (key, m) in presses {
             let step = if m.shift { 10.0 } else { 1.0 };
             let (dx, dy) = match key {
@@ -2551,6 +2582,10 @@ impl App {
                 what = "Move";
                 l.nudge(part_x, part_y);
             }
+        }
+        if scene.layers[i] == before {
+            // As far as it goes, or a picture with no room to move: nothing to undo.
+            return;
         }
         // (Presses close together are one step to undo.)
         self.remember(undo::Kind::Scenes, format!("{what} {name}"));
@@ -3282,9 +3317,9 @@ impl App {
             if let Err(e) = profiles::save(&dir, &self.cfg.ui.profile, &self.cfg) {
                 if unnamed.is_some() {
                     self.cfg.ui.profile.clear();
-                    self.toast(format!("Couldn't save this setup before switching: {e:#}"), true);
-                    return;
                 }
+                self.toast(format!("Couldn't save this setup before switching: {e:#}"), true);
+                return;
             }
         }
         match profiles::load(&dir, name) {
@@ -3649,11 +3684,14 @@ impl App {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if resp.hovered() && scroll.abs() > 0.1 {
             if let Some(i) = pointer.and_then(|p| hit_at(&scene.layers, p)) {
-                self.remember(undo::Kind::Scenes, format!("Zoom {}", names.get(scene.layers[i].source).map(String::as_str).unwrap_or("frame")));
-                let l = &mut scene.layers[i];
-                l.zoom = (l.zoom * (scroll * 0.004).exp()).clamp(1.0, crate::scene::MAX_ZOOM);
                 self.selected_layer = Some(i);
-                self.apply_edit(scene.clone());
+                let zoom = (scene.layers[i].zoom * (scroll * 0.004).exp()).clamp(1.0, crate::scene::MAX_ZOOM);
+                // (As far out or in as it goes already: nothing to undo.)
+                if zoom != scene.layers[i].zoom {
+                    self.remember(undo::Kind::Scenes, format!("Zoom {}", names.get(scene.layers[i].source).map(String::as_str).unwrap_or("frame")));
+                    scene.layers[i].zoom = zoom;
+                    self.apply_edit(scene.clone());
+                }
             }
         }
         if resp.double_clicked() {
@@ -4942,10 +4980,8 @@ impl App {
             Confirm::EndStream => ("End the live stream?".to_string(), "Viewers on every destination will see the broadcast end.".to_string(), "End stream"),
             Confirm::StopRecording => ("Stop recording?".to_string(), "The files for this recording will be finished and saved.".to_string(), "Stop recording"),
             Confirm::SwitchShow(n) => {
-                let keep = match self.unnamed_setup_name() {
-                    Some(m) => format!("This setup isn't a show yet, so Cutaway first saves it as \"{m}\" (rename it in More › Shows)."),
-                    None => "The current show keeps its changes.".to_string(),
-                };
+                let waiting = self.settings.as_ref().and_then(|w| w.waiting_for_apply());
+                let keep = switch_keeps(self.unnamed_setup_name().as_deref(), waiting.as_deref());
                 (format!("Switch to \"{n}\"?"), format!("Sources, scenes, audio and everything else change to that show's setup. {keep}"), "Switch")
             }
             Confirm::Quit => {
@@ -4979,14 +5015,13 @@ impl App {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui.add(egui::Button::new(RichText::new(button).color(Color32::WHITE)).fill(ERROR())).clicked() {
-                    if let Some(e) = &self.engine {
-                        match &which {
-                            Confirm::EndStream => e.stop_stream(),
-                            Confirm::StopRecording => e.stop_recording(),
-                            Confirm::SwitchShow(n) => switch_to = Some(n.clone()),
-                            Confirm::Quit => {}
-                            Confirm::DeleteScene(n) => delete_scene = Some(n.clone()),
-                        }
+                    match (&which, &self.engine) {
+                        (Confirm::EndStream, Some(e)) => e.stop_stream(),
+                        (Confirm::StopRecording, Some(e)) => e.stop_recording(),
+                        // (Another show is the way out when the engine can't start with this one.)
+                        (Confirm::SwitchShow(n), _) => switch_to = Some(n.clone()),
+                        (Confirm::DeleteScene(n), _) => delete_scene = Some(n.clone()),
+                        (Confirm::EndStream | Confirm::StopRecording | Confirm::Quit, _) => {}
                     }
                     if which == Confirm::Quit {
                         self.quit_ok = true;
@@ -5982,7 +6017,7 @@ impl App {
         let mut open_sync = false;
         let items = pc.items.clone();
         let waiting = pc.waiting;
-        egui::Modal::new(egui::Id::unique("precheck")).show(ctx, |ui| {
+        let r = egui::Modal::new(egui::Id::unique("precheck")).show(ctx, |ui| {
             ui.set_width(560.0);
             ui.heading(match then {
                 Some(Then::Record) => "Pre-show check: before recording",
@@ -6039,6 +6074,7 @@ impl App {
                 }
             });
         });
+        close |= esc_closes(&r);
         if again {
             self.precheck = None;
             self.start_precheck(then);
@@ -6076,7 +6112,7 @@ impl App {
         let mut close = false;
         let mut apply: Option<(Vec<(String, u32)>, Vec<(String, u32)>)> = None;
         let busy = engine.is_recording() || engine.is_streaming();
-        egui::Modal::new(egui::Id::unique("lipsync")).show(ctx, |ui| {
+        let r = egui::Modal::new(egui::Id::unique("lipsync")).show(ctx, |ui| {
             ui.set_width(560.0);
             ui.heading("Lip sync");
             match (&w.job, &result) {
@@ -6153,6 +6189,7 @@ impl App {
                 }
             }
         });
+        close |= esc_closes(&r);
         if start {
             if let Some(w) = self.sync.as_mut() {
                 w.job = Some(engine.measure_sync(6.0));
@@ -6172,8 +6209,12 @@ impl App {
                     a.delay_ms = *ms;
                 }
             }
+            let before = self.snapshot(undo::Kind::Settings, "Lip sync delays");
             match self.apply_settings(cfg, ctx) {
-                Ok(()) => self.toast(format!("Lip sync: {} delays set", video.len() + audio.len()), false),
+                Ok(()) => {
+                    self.history.record(before);
+                    self.toast(format!("Lip sync: {} delays set", video.len() + audio.len()), false);
+                }
                 Err(e) => self.toast(e, true),
             }
             close = true;
@@ -6710,7 +6751,7 @@ impl App {
         let sources_changed = new.sources.len() != self.cfg.sources.len() || new.sources.iter().zip(&self.cfg.sources).any(|(a, b)| a.name != b.name || a.uid != b.uid);
         let control_changed = new.remote != self.cfg.remote || new.midi != self.cfg.midi || new.osc != self.cfg.osc;
         if restart && self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
-            return Err("Stop recording and streaming first: the program's size or frame rate changed".into());
+            return Err("Stop recording and streaming first: the program's settings changed (its size, frame rate or background, or how sharp the monitors are)".into());
         }
         // Scenes (the user's own, kept if the settings had none) follow the
         // sources that moved or went.
@@ -6762,6 +6803,10 @@ impl App {
             }
             self.mv_selected = None;
         }
+        if own_scenes && new.ui.column_width != self.cfg.ui.column_width {
+            // Another show's right-hand column: at the width it's kept with.
+            self.column.resets += 1;
+        }
         self.cfg = new;
         self.scenes = if self.cfg.scenes.is_empty() { self.cfg.effective_scenes() } else { self.cfg.scenes.clone() };
         // Scenes renamed in Scenes › Scenes: the one on air keeps its picture under its new name.
@@ -6769,6 +6814,7 @@ impl App {
         if let (Some(e), false) = (&self.engine, renamed.is_empty()) {
             e.switcher.rename_scenes(&|n| renamed.iter().find(|(a, _)| a == n).map(|(_, b)| b.clone()));
         }
+        follow_rename(&mut self.edited_scene, &renamed);
         // A scene deleted in Scenes › Scenes that's in preview or on air
         // goes the way Edit layout's Delete does it (review D9).
         self.follow_deleted_scenes(&old_names);
@@ -6901,6 +6947,7 @@ impl App {
             self.toast(a, true);
         }
         self.guest_notes();
+        self.was_typing = ctx.text_edit_focused();
         // (Last in the frame: whatever it changed in the bank.)
         self.sync_engine_scenes();
     }
@@ -7013,6 +7060,15 @@ impl eframe::App for App {
             self.edit_opened();
         }
         self.edit_seen = self.edit_mode;
+        if self.edit_mode {
+            // Another scene came in under the edit (automatic switching, a
+            // controller): the keys mustn't carry on with one of its frames.
+            if let Some(scene) = self.edit_target() {
+                if another_scene(&mut self.edited_scene, &scene.name) {
+                    self.selected_layer = None;
+                }
+            }
+        }
         if self.settle_at.is_some_and(|t| Instant::now() >= t) {
             self.settle_at = None;
             if let Ok(me) = crate::net::self_update::Install::here() {
@@ -7121,6 +7177,29 @@ struct Toast {
     /// When it goes; None stays until clicked.
     until: Option<Instant>,
     error: bool,
+    /// Stays its whole time, as an error does, whatever's said meanwhile.
+    kept: bool,
+}
+
+impl Toast {
+    /// Whether it stays up when `text` is said: one passing message at a
+    /// time, and never the same words twice.
+    fn stays_for(&self, text: &str) -> bool {
+        (self.error || self.kept) && self.text != text
+    }
+}
+
+/// What the switch-show question says becomes of this show: one that isn't
+/// saved yet is first saved as `unnamed`; what's `waiting` for Apply is lost.
+fn switch_keeps(unnamed: Option<&str>, waiting: Option<&str>) -> String {
+    let saved = unnamed.map(|m| format!("This setup isn't a show yet, so Cutaway first saves it as \"{m}\" (rename it in More › Shows)."));
+    let lost = waiting.map(|w| format!("Some changes are still waiting for Apply ({w}): switching leaves them out. Cancel, then press Apply on the bar at the bottom, to keep them."));
+    match (saved, lost) {
+        (Some(s), Some(l)) => format!("{s} {l}"),
+        (Some(s), None) => s,
+        (None, Some(l)) => l,
+        (None, None) => "The current show keeps its changes.".into(),
+    }
 }
 
 /// What the quit confirmation says, for what's running.
@@ -7514,6 +7593,12 @@ fn edit_turns_preview_on(recording_or_live: bool, preview_on: bool) -> bool {
     recording_or_live && !preview_on
 }
 
+/// Esc closes a box like its Close or Cancel. (Not a click outside it: a
+/// stray one mustn't call off the check before going live.)
+fn esc_closes<T>(r: &egui::ModalResponse<T>) -> bool {
+    r.is_top_modal && !r.any_popup_open && r.response.ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+}
+
 /// Whether the Preview turned on just for an edit goes back now: Edit
 /// layout has closed, or the Show area has been left .
 /// How long a change waits before it's written (more made meanwhile go
@@ -7525,6 +7610,22 @@ const AUTOSAVE_AFTER: Duration = Duration::from_secs(3);
 /// (they used to wait for Done, so a crash mid-edit lost them).
 fn autosave_due(cfg_dirty: bool, scenes_dirty: bool, waited: Duration) -> bool {
     (cfg_dirty || scenes_dirty) && waited >= AUTOSAVE_AFTER
+}
+
+/// Whether `now` is another scene than the one being edited until now
+/// (`edited`, which becomes it).
+fn another_scene(edited: &mut Option<String>, now: &str) -> bool {
+    if edited.as_deref() == Some(now) {
+        return false;
+    }
+    edited.replace(now.to_string()).is_some()
+}
+
+/// The scene being edited keeps its picked frame when it's renamed.
+fn follow_rename(edited: &mut Option<String>, renamed: &[(String, String)]) {
+    if let Some((_, to)) = renamed.iter().find(|(from, _)| Some(from) == edited.as_ref()) {
+        *edited = Some(to.clone());
+    }
 }
 
 fn temp_preview_ends(temporary: bool, edit_mode: bool, away_from_show: bool) -> bool {
@@ -7858,6 +7959,50 @@ mod desk_tests {
         assert_eq!(on_air_after_restore(&bank, &with_copy, "Wide 2", "Wide").map(|s| s.name.as_str()), Some("Wide"));
         // A source on air by itself is left on air.
         assert!(on_air_after_restore(&bank, &names, "Screen (full screen) 2", "Wide").is_none());
+    }
+
+    #[test]
+    fn another_scene_to_edit_has_no_frame_picked() {
+        use super::{another_scene, follow_rename};
+        let mut edited = None;
+        assert!(!another_scene(&mut edited, "Wide"), "the first one: what's picked stays");
+        assert!(!another_scene(&mut edited, "Wide"));
+        assert!(another_scene(&mut edited, "Desk"));
+        assert!(!another_scene(&mut edited, "Desk"));
+        // Renamed, it's still the same scene.
+        follow_rename(&mut edited, &[("Wide".into(), "Room".into()), ("Desk".into(), "Table".into())]);
+        assert!(!another_scene(&mut edited, "Table"));
+        assert!(another_scene(&mut edited, "Room"));
+    }
+
+    #[test]
+    fn a_controllers_record_makes_way_for_its_own_check() {
+        use super::{check_afresh, Then};
+        assert_eq!(check_afresh(None, Then::Record), Ok(true));
+        assert_eq!(check_afresh(Some(None), Then::Record), Ok(true), "a check with nothing to start is replaced");
+        assert_eq!(check_afresh(Some(Some(Then::Record)), Then::Record), Ok(false), "already on its way");
+        assert!(check_afresh(Some(Some(Then::Live)), Then::Record).unwrap_err().contains("going live"));
+        assert!(check_afresh(Some(Some(Then::Record)), Then::Live).unwrap_err().contains("recording"));
+    }
+
+    #[test]
+    fn switching_shows_says_what_it_leaves_out() {
+        use super::switch_keeps;
+        assert_eq!(switch_keeps(None, None), "The current show keeps its changes.");
+        let waiting = switch_keeps(None, Some("adds Cam 5"));
+        assert!(waiting.contains("(adds Cam 5): switching leaves them out") && !waiting.contains("keeps its changes"), "{waiting}");
+        let both = switch_keeps(Some("My setup"), Some("adds Cam 5"));
+        assert!(both.contains("saves it as \"My setup\"") && both.contains("leaves them out"), "{both}");
+    }
+
+    #[test]
+    fn a_message_meant_to_stay_outlasts_passing_ones() {
+        use super::Toast;
+        let toast = |text: &str, error, kept| Toast { text: text.into(), until: None, error, kept };
+        assert!(toast("The remote now needs a PIN: 1234", false, true).stays_for("Undone: Move Cam 1"));
+        assert!(toast("Cam 1 dropped", true, false).stays_for("Undone: Move Cam 1"));
+        assert!(!toast("Maya joined", false, false).stays_for("Undone: Move Cam 1"));
+        assert!(!toast("Cam 1 dropped", true, false).stays_for("Cam 1 dropped"), "never the same words twice");
     }
 
     #[test]

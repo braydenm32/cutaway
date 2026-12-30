@@ -62,10 +62,10 @@ use std::time::{Duration, Instant};
 pub const LIVE: &[Section] = &Section::ALL;
 
 /// Settings applied only once the pointer is let go: each step of a drag
-/// would restart the remote or OSC on another port, or zoom the window
-/// under the slider being dragged.
+/// would restart the remote, the guest page or OSC on another port, or zoom
+/// the window under the slider being dragged.
 fn settles(applied: &Config, now: &Config) -> bool {
-    applied.ui.scale != now.ui.scale || applied.remote.port != now.remote.port || applied.osc.port != now.osc.port || applied.osc.feedback_port != now.osc.feedback_port
+    applied.ui.scale != now.ui.scale || applied.remote.port != now.remote.port || applied.guests.port != now.guests.port || applied.osc.port != now.osc.port || applied.osc.feedback_port != now.osc.feedback_port
 }
 
 /// While a slider is dragged, it's applied at most this often.
@@ -717,7 +717,7 @@ impl SettingsUi {
                         Restarts::Nothing => "Apply",
                     };
                     let b = egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, 28.0));
-                    let why = if blocked { "Stop recording and streaming to change the program's size or frame rate" } else { "Fix what's marked first" };
+                    let why = if blocked { "Stop recording and streaming to change the program's settings (its size, frame rate or background, or how sharp the monitors are)" } else { "Fix what's marked first" };
                     if ui.add_enabled(can, b).on_hover_text("These changes open, close or restart sources or sound inputs, so they wait for you").on_disabled_hover_text(why).clicked() {
                         action = Some(self.apply(info));
                     }
@@ -953,6 +953,9 @@ mod tests {
         let mut moved = applied.clone();
         moved.remote.port += 1;
         assert!(settles(&applied, &moved));
+        let mut moved = applied.clone();
+        moved.guests.port += 1;
+        assert!(settles(&applied, &moved), "each step would restart the guest page, and its public link with it");
         let mut moved = applied.clone();
         moved.ui.scale = 1.25;
         assert!(settles(&applied, &moved));

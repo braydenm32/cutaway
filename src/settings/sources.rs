@@ -199,7 +199,8 @@ const PHONE_TURNED_GUESTS_ON: &str = "Phone camera added. Phones join through th
 /// A copy of a source for Duplicate: its own name, and its own link or
 /// port where two sources can't share one (a phone's QR code, a listener).
 fn duplicate_source(s: &SourceConfig, list: &[SourceConfig], taken: &[(bool, u16)]) -> SourceConfig {
-    let mut copy = SourceConfig { name: unique(list.iter().map(|s| s.name.clone()).collect(), &s.name), ..s.clone() };
+    // (Not the original's identity: it's a new source.)
+    let mut copy = SourceConfig { uid: 0, name: unique(list.iter().map(|s| s.name.clone()).collect(), &s.name), ..s.clone() };
     if copy.phone_id().is_some() {
         copy.device = SourceKind::Phone.default_device(&[]);
     }
@@ -1862,6 +1863,24 @@ mod tests {
         assert_eq!(super::duplicate_source(&list[1], &list, &taken).device, "srt-in:9001");
         let screen = super::duplicate_source(&list[2], &list, &taken);
         assert_eq!((screen.name.as_str(), screen.device.as_str()), ("Screen 2", "screen"));
+    }
+
+    /// A duplicate is a new source: the page lets it be named, and the
+    /// Apply bar says it's added, not that the original restarts.
+    #[test]
+    fn a_duplicate_is_a_new_source_until_its_applied() {
+        use crate::config::{Config, SourceConfig};
+        use crate::settings::live::held_list;
+        let mut applied = Config { sources: vec![SourceConfig { name: "Cam 1".into(), device: "test".into(), ..Default::default() }], ..Default::default() };
+        applied.assign_uids();
+        let mut edited = applied.clone();
+        let mut copy = super::duplicate_source(&applied.sources[0], &applied.sources, &[]);
+        copy.device = "test:bars".into();
+        // (Even moved above the original, it doesn't take its place.)
+        edited.sources.insert(0, copy);
+        assert_eq!(held_list(&applied, &edited).0, ["adds Cam 1 2"]);
+        edited.assign_uids();
+        assert_eq!(edited.sources[1].uid, applied.sources[0].uid);
     }
 
     /// Remove asks only about a source something uses, and says what: the
