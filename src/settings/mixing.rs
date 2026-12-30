@@ -348,6 +348,7 @@ impl SettingsUi {
             for i in 0..n_out {
                 let o = &mut self.draft.mix.outputs[i];
                 egui::Frame::new().fill(RAISED).corner_radius(4.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                    on_card(ui);
                     egui::Grid::new(("out", i)).num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                         label(ui, "Name");
                         ui.horizontal(|ui| {

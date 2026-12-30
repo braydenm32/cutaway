@@ -2363,6 +2363,15 @@ pub(super) fn tick_name(ui: &mut egui::Ui, on: &mut bool, name: &str, room: f32)
     if cut { r.on_hover_text(name) } else { r }
 }
 
+/// For a grey card (a frame filled with RAISED): the fill of buttons,
+/// dropdowns, tick boxes and sliders is that same grey, so on the card they
+/// get a lighter one. Call it first thing inside the frame.
+pub(super) fn on_card(ui: &mut egui::Ui) {
+    let v = &mut ui.visuals_mut().widgets.inactive;
+    v.weak_bg_fill = LINE;
+    v.bg_fill = LINE;
+}
+
 /// A part of a page that folds away, with how it's set when folded.
 pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, name: &str, state: &str, open: bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
     let mut job = egui::text::LayoutJob::default();

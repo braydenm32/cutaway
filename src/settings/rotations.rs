@@ -16,6 +16,7 @@ impl SettingsUi {
             for (ri, r) in self.draft.rotations.iter_mut().enumerate() {
                 ui.add_space(6.0);
                 egui::Frame::new().fill(RAISED).corner_radius(6.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                    on_card(ui);
                     egui::Grid::new(("rotation", ri)).num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                         label(ui, "Group name");
                         ui.horizontal(|ui| {
@@ -24,7 +25,7 @@ impl SettingsUi {
                             match info.rotations_now.iter().find(|(name, _)| *name == r.name) {
                                 Some((name, running)) => {
                                     let (text, tip) = if *running { ("Stop", "Stop it taking turns now") } else { ("Start now", "Start it taking turns now") };
-                                    let b = egui::Button::new(RichText::new(text).color(if *running { Color32::BLACK } else { Color32::WHITE })).fill(if *running { AMBER } else { RAISED });
+                                    let b = egui::Button::new(RichText::new(text).color(if *running { Color32::BLACK } else { Color32::WHITE })).fill(if *running { AMBER } else { LINE });
                                     if ui.add(b).on_hover_text(tip).clicked() {
                                         run = Some(name.clone());
                                     }

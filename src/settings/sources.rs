@@ -617,8 +617,7 @@ impl SettingsUi {
                 });
             });
             ui.add_space(2.0);
-            // (Buttons that show as buttons on the card's own grey.)
-            ui.visuals_mut().widgets.inactive.weak_bg_fill = LINE;
+            on_card(ui);
             egui::Grid::new("which_closeup").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
                 ui.add_enabled_ui(has_wide, |ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -684,6 +683,7 @@ impl SettingsUi {
         let help_hidden = self.original.ui.hide_closeup_help;
         let mut show_help = false;
         egui::Frame::new().fill(RAISED).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+            on_card(ui);
             ui.set_width(ui.available_width().min(760.0));
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Two or three people in one camera? Give each a close-up of their own").strong());
