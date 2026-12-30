@@ -525,8 +525,8 @@ pub struct App {
     dropped: Option<HashSet<String>>,
     /// Each source (by number): no signal now.
     offline_sources: Vec<bool>,
-    /// Inputs already asked about being heard on one side only (by uid).
-    one_side_asked: HashSet<u64>,
+    /// Inputs the log already says are heard on one side only (by uid).
+    one_side_logged: HashSet<u64>,
     /// What Google and YouTube have been asked (Record & stream), answered
     /// or not, whatever page is open.
     google_jobs: std::rc::Rc<std::cell::RefCell<crate::settings::GoogleJobs>>,
@@ -676,7 +676,7 @@ impl App {
             mv_selected_at: None,
             dropped: None,
             offline_sources: Vec::new(),
-            one_side_asked: HashSet::new(),
+            one_side_logged: HashSet::new(),
             google_jobs: Default::default(),
             scheduled_done: None,
             replay_slow: false,
@@ -1269,9 +1269,9 @@ impl App {
                             let text = RichText::new(&t.text).color(if t.error { Color32::WHITE } else { TEXT_STRONG() });
                             let text = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), room, egui::TextStyle::Body);
                             ui.add(egui::Label::new(text));
-                            if let Some((uid, channel)) = t.offer {
-                                if ui.button("Put it in the middle").on_hover_text("Heard on both sides from now on. Its own WAV file stays as it is").clicked() {
-                                    centre = Some((uid, Some(channel)));
+                            if let Some((uid, left)) = t.offer {
+                                if ui.button("Put it in the middle").on_hover_text(middle_help(left)).clicked() {
+                                    centre = Some((uid, Some(left)));
                                     gone = Some(i);
                                 }
                                 if ui.button("Leave it").on_hover_text("It's meant to be on one side: don't ask about this input again").clicked() {
@@ -1309,57 +1309,60 @@ impl App {
         if let Some((a, t, s)) = go {
             self.go_to(a, t, s);
         }
-        if let Some((uid, channel)) = centre {
-            self.answer_one_side(uid, channel);
+        if let Some((uid, left)) = centre {
+            self.answer_one_side(uid, left);
         }
         ctx.request_repaint_after(Duration::from_millis(500));
     }
 
-    /// An input that's been heard on one side only for a while (one mic in a
-    /// two-input interface): say so, and offer to put it in the middle. Once
-    /// for each input.
+    /// Inputs heard on one side only for a while (one mic in a two-input
+    /// interface): say so, and offer to put each in the middle. Asked once for
+    /// each input, and only while nothing's being recorded or streamed: on air
+    /// it's a line in the log (which the status light counts), and the question
+    /// waits for the end.
     fn offer_centre(&mut self) {
-        let Some(e) = &self.engine else { return };
-        let found: Vec<(String, u64, u32, bool)> = e
-            .audio
-            .iter()
-            .zip(&self.cfg.audio)
-            .enumerate()
-            .filter(|(i, (h, a))| !a.one_side_ok && Some(*i) != e.mix.talkback_input() && !self.one_side_asked.contains(&h.uid))
-            .filter_map(|(_, (h, a))| h.shared.one_sided().map(|c| (a.name.clone(), h.uid, c, c == a.program_left)))
-            .collect();
-        for (name, uid, channel, left) in found {
-            self.one_side_asked.insert(uid);
-            let side = if left { "left" } else { "right" };
-            if let Some(e) = &self.engine {
-                e.status.lock_ok().push(LogLevel::Warning, format!("{name} is heard in the {side} ear only. Sound › Inputs › Advanced › Program left / right puts it in the middle"));
+        let mut found: Vec<(String, u64, bool)> = Vec::new();
+        let mut on_air = false;
+        if let Some(e) = &self.engine {
+            on_air = e.is_recording() || e.is_streaming();
+            let talk_mic = e.mix.talkback_input();
+            for (i, (h, a)) in e.audio.iter().zip(&self.cfg.audio).enumerate() {
+                if one_side_matters(a, h.shared.is_on(), talk_mic == Some(i)) {
+                    found.extend(h.shared.one_sided().map(|left| (a.name.clone(), h.uid, left)));
+                }
             }
-            self.toasts.push(Toast {
-                text: format!("{name} is heard in the {side} ear only, as one mic in a two-input interface is. Put it in the middle?"),
-                until: Some(Instant::now() + Duration::from_secs(60)),
-                error: false,
-                kept: true,
-                offer: Some((uid, channel)),
-            });
+            for (name, uid, left) in &found {
+                if on_air && self.one_side_logged.insert(*uid) {
+                    e.status.lock_ok().push(LogLevel::Warning, format!("{name} is heard in the {} ear only. When you're not recording or live, Cutaway offers to put it in the middle", side(*left)));
+                }
+            }
+        }
+        // (A question that no longer holds goes: the mic was turned off, or
+        // someone's talking on the other side after all.)
+        self.toasts.retain(|t| t.offer.is_none_or(|o| !on_air && found.iter().any(|(_, uid, left)| (*uid, *left) == o)));
+        for (name, uid, left) in found {
+            if !on_air && !self.toasts.iter().any(|t| t.offer.is_some_and(|o| o.0 == uid)) {
+                self.toasts.push(Toast { text: one_side_question(&name, left), until: None, error: false, kept: true, offer: Some((uid, left)) });
+            }
         }
     }
 
-    /// The answer: that channel on both sides, or (None) leave it as it is.
-    fn answer_one_side(&mut self, uid: u64, channel: Option<u32>) {
+    /// The answer: the side it's on (true: the left) in both ears, or (None)
+    /// leave it as it is. Either way it isn't asked again, even if it's undone.
+    fn answer_one_side(&mut self, uid: u64, left: Option<bool>) {
         let Some(i) = self.cfg.audio.iter().position(|a| a.uid == uid) else { return };
-        let name = self.cfg.audio[i].name.clone();
-        match channel {
-            Some(c) => {
-                self.remember(undo::Kind::Settings, format!("{name} in the middle"));
-                (self.cfg.audio[i].program_left, self.cfg.audio[i].program_right) = (c, c);
-                if let Some(e) = &self.engine {
-                    e.centre_input(i, c);
-                }
-                self.toast(format!("{name} is heard on both sides now"), false);
-            }
-            None => self.cfg.audio[i].one_side_ok = true,
-        }
+        self.cfg.audio[i].one_side_ok = true;
         self.cfg_dirty = true;
+        let Some(left) = left else { return };
+        let name = self.cfg.audio[i].name.clone();
+        self.remember(undo::Kind::Settings, format!("{name} in the middle"));
+        let a = &mut self.cfg.audio[i];
+        let c = if left { a.program_left } else { a.program_right };
+        (a.program_left, a.program_right) = (c, c);
+        if let Some(e) = &self.engine {
+            e.set_sides(i, c, c);
+        }
+        self.toast(format!("{name} is heard on both sides now"), false);
     }
 
     // ---- undo ---------------------------------------------------------------------------
@@ -1430,17 +1433,35 @@ impl App {
                 // Only what that step changed: faders, mic ON/OFF, the
                 // transition and the like moved on the desk since stay put.
                 let target = s.settings_onto(&self.live_settings());
+                // Inputs only heard on other sides (put in the middle) change
+                // as they run, on air too.
+                let sides = self.cfg.sides_changed(&target);
+                let mut now = self.cfg.clone();
+                for &(i, left, right) in &sides {
+                    (now.audio[i].program_left, now.audio[i].program_right) = (left, right);
+                }
                 // While recording or live, the same care as Settings and the
                 // show list: no sources taken out or restarted, no other show.
                 if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
                     if target.ui.profile != self.cfg.ui.profile {
                         return Err("stop recording and streaming before switching shows".into());
                     }
-                    if target.lineup_changed(&self.cfg) {
+                    if target.lineup_changed(&now) {
                         return Err("it changes the sources or inputs: stop recording and streaming first, then Undo again".into());
                     }
                 }
-                self.apply_settings_as(target, ctx, true)?;
+                if let (Some(e), false) = (&self.engine, sides.is_empty()) {
+                    self.cfg.audio = now.audio;
+                    sides.iter().for_each(|&(i, left, right)| e.set_sides(i, left, right));
+                }
+                if let Err(e) = self.apply_settings_as(target, ctx, true) {
+                    // Not undone after all: they're heard as before.
+                    if let (Some(engine), false) = (&self.engine, sides.is_empty()) {
+                        self.cfg.audio = was.audio.clone();
+                        sides.iter().for_each(|&(i, ..)| engine.set_sides(i, was.audio[i].program_left, was.audio[i].program_right));
+                    }
+                    return Err(e);
+                }
                 let now = self.live_settings();
                 if let Some(win) = self.settings.as_mut() {
                     win.restored(&now);
@@ -6317,23 +6338,10 @@ impl App {
                             let btn = egui::Button::new(RichText::new(if *on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if talk { TEXT_DIM() } else { TEXT_STRONG() }))
                                 .fill(if lit { GREEN() } else if talk { RAISED() } else { OFF() })
                                 .min_size(vec2(strip_w.min(56.0), 24.0));
-                            if talk {
-                                if ui.add(btn).on_hover_text(TALKBACK_MIC).clicked() {
-                                    on_changes.push((i, !*on));
-                                }
-                            } else if *on && (recording || live) {
-                                // While recording or live, turning a mic off takes a
-                                // one-second hold (as on the phone and the Stream
-                                // Deck); turning one on stays a click.
-                                let (r, step) = hold::hold_button(ui, btn, REC_HOLD_SECS, HOLD_FILL());
-                                r.on_hover_text("Heard in the mixes: hold for a second to turn it off");
-                                match step {
-                                    hold::HoldStep::Done => on_changes.push((i, false)),
-                                    hold::HoldStep::LetGo => hint = Some(format!("Hold {name}'s ON for a second to turn it off while you're recording or live")),
-                                    _ => {}
-                                }
-                            } else if ui.add(btn).on_hover_text(if *on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" }).clicked() {
-                                on_changes.push((i, !*on));
+                            match on_button(ui, btn, *on, recording || live, talk) {
+                                OnPress::Turn(on) => on_changes.push((i, on)),
+                                OnPress::LetGo => hint = Some(format!("Hold {name}'s ON for a second to turn it off while you're recording or live")),
+                                OnPress::Nothing => {}
                             }
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
@@ -7975,8 +7983,60 @@ impl eframe::App for App {
     }
 }
 
+/// What pressing a strip's ON button did.
+#[derive(Debug, PartialEq)]
+enum OnPress {
+    Nothing,
+    /// Turn it on or off.
+    Turn(bool),
+    /// Let go too soon to turn it off (say how).
+    LetGo,
+}
+
+/// A strip's ON button. While recording or live (`busy`), turning a mic off
+/// takes a one-second hold (as on the phone and the Stream Deck); turning one
+/// on stays a click. The talkback mic's is the same, with words of its own.
+fn on_button(ui: &mut egui::Ui, button: egui::Button, on: bool, busy: bool, talk: bool) -> OnPress {
+    if on && busy {
+        let (r, step) = hold::hold_button(ui, button, REC_HOLD_SECS, HOLD_FILL());
+        if talk {
+            r.on_hover_text(format!("{TALKBACK_MIC}. Hold for a second to turn it off"));
+        } else {
+            r.on_hover_text("Heard in the mixes: hold for a second to turn it off");
+        }
+        return match step {
+            hold::HoldStep::Done => OnPress::Turn(false),
+            hold::HoldStep::LetGo => OnPress::LetGo,
+            _ => OnPress::Nothing,
+        };
+    }
+    let tip = if talk { TALKBACK_MIC } else if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" };
+    if ui.add(button).on_hover_text(tip).clicked() { OnPress::Turn(!on) } else { OnPress::Nothing }
+}
+
 /// What the talkback mic's strip says about it.
 pub(crate) const TALKBACK_MIC: &str = "TB: your talkback mic. It's left out of the recording, the stream and what guests hear, whether it says ON or OFF: only outputs with Talkback ticked hear it, while you hold TALK. If you present with this mic, pick another in Sound › Other › Headphones & talkback";
+
+/// Whether an input heard on one side only is worth asking about: a mic in
+/// the show, not asked about yet. Sound that's stereo by nature (pads, apps,
+/// media, guests) never is.
+fn one_side_matters(a: &crate::config::AudioConfig, on: bool, talkback: bool) -> bool {
+    let device = a.device.trim();
+    on && (a.to_recording || a.to_stream) && !talkback && !a.one_side_ok && !a.is_pads() && !device.starts_with("app:") && !device.starts_with("source:")
+}
+
+fn side(left: bool) -> &'static str {
+    if left { "left" } else { "right" }
+}
+
+/// What's asked about a mic heard on one side only (true: the left).
+fn one_side_question(name: &str, left: bool) -> String {
+    format!("{name} is heard in the {} ear only, as one mic in a two-input interface is. Put it in the middle? The {} side, silent so far, is then left out.", side(left), side(!left))
+}
+
+fn middle_help(left: bool) -> String {
+    format!("The {} side is heard in both ears from now on, and the {} side is left out. If a second mic or person is coming on that side, leave it. Its own WAV file, if it records one, keeps both", side(left), side(!left))
+}
 
 struct Toast {
     text: String,
@@ -7985,9 +8045,9 @@ struct Toast {
     error: bool,
     /// Stays its whole time, as an error does, whatever's said meanwhile.
     kept: bool,
-    /// An input (its uid) heard on one side only, and the channel it's on:
-    /// offers to put it in the middle.
-    offer: Option<(u64, u32)>,
+    /// An input (its uid) heard on one side only (true: the left): offers to
+    /// put it in the middle.
+    offer: Option<(u64, bool)>,
 }
 
 impl Toast {
@@ -9201,6 +9261,65 @@ mod desk_tests {
         assert!(toast("Cam 1 dropped", true, false).stays_for("Undone: Move Cam 1"));
         assert!(!toast("Maya joined", false, false).stays_for("Undone: Move Cam 1"));
         assert!(!toast("Cam 1 dropped", true, false).stays_for("Cam 1 dropped"), "never the same words twice");
+    }
+
+    /// A strip's ON button in a headless window, pressed for this long:
+    /// everything it did.
+    fn press_on_button(secs: f64, on: bool, busy: bool, talk: bool) -> Vec<super::OnPress> {
+        use eframe::egui::{self, pos2, vec2, Event, PointerButton, RawInput, Rect};
+        let ctx = egui::Context::default();
+        let (at, frames) = (pos2(20.0, 20.0), (secs * 60.0) as usize);
+        let mut did = Vec::new();
+        for i in 0..frames + 5 {
+            let mut input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 100.0))), time: Some(i as f64 / 60.0), predicted_dt: 1.0 / 60.0, ..Default::default() };
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+            input.events.push(if i == 2 { button(true) } else if i == frames + 2 { button(false) } else { Event::PointerMoved(at) });
+            let mut out = ctx.run_ui(input, |ui| {
+                let b = egui::Button::new("ON").min_size(vec2(56.0, 24.0));
+                ui.put(Rect::from_min_size(pos2(5.0, 8.0), vec2(60.0, 26.0)), |ui: &mut egui::Ui| {
+                    did.push(super::on_button(ui, b, on, busy, talk));
+                    ui.label("")
+                });
+            });
+            out.textures_delta.clear();
+        }
+        did.retain(|d| *d != super::OnPress::Nothing);
+        did
+    }
+
+    /// While recording or live, a slip on ON turns no mic off, the talkback
+    /// mic included: it takes a one-second hold. Off to on, and everything
+    /// between shows, is a click.
+    #[test]
+    fn the_talkback_mic_takes_a_hold_to_turn_off_too() {
+        use super::OnPress::{LetGo, Turn};
+        for talk in [false, true] {
+            assert_eq!(press_on_button(0.1, true, true, talk), [LetGo], "a click on air, talkback: {talk}");
+            assert_eq!(press_on_button(1.3, true, true, talk), [Turn(false)], "a hold on air, talkback: {talk}");
+            assert_eq!(press_on_button(0.1, false, true, talk), [Turn(true)]);
+            assert_eq!(press_on_button(0.1, true, false, talk), [Turn(false)]);
+        }
+    }
+
+    /// Only a mic that's in the show, on, and not answered about is asked
+    /// about being in one ear; sound that's stereo by nature never is. The
+    /// question says what putting it in the middle leaves out.
+    #[test]
+    fn only_a_mic_in_the_show_is_asked_about_one_ear() {
+        use super::{one_side_matters as asks, one_side_question};
+        use crate::config::AudioConfig;
+        let mic = AudioConfig { device: "Scarlett 2i2".into(), ..Default::default() };
+        assert!(asks(&mic, true, false));
+        assert!(!asks(&mic, false, false), "it's OFF");
+        assert!(!asks(&mic, true, true), "the talkback mic is in neither mix");
+        assert!(!asks(&AudioConfig { to_recording: false, to_stream: false, ..mic.clone() }, true, false));
+        assert!(asks(&AudioConfig { to_recording: false, ..mic.clone() }, true, false));
+        assert!(!asks(&AudioConfig { one_side_ok: true, ..mic.clone() }, true, false), "answered");
+        for device in ["pads", "app:Spotify", "source:Guest 1", " source:Clip"] {
+            assert!(!asks(&AudioConfig { device: device.into(), ..mic.clone() }, true, false), "{device}");
+        }
+        let q = one_side_question("Host mic", false);
+        assert!(q.contains("in the right ear only") && q.contains("The left side, silent so far, is then left out"), "{q}");
     }
 
     #[test]

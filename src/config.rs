@@ -1420,8 +1420,8 @@ pub struct AudioConfig {
     /// One of the mics the automatic mixer shares out (whoever's talking
     /// is up, the others go down).
     pub automix: bool,
-    /// Heard on one side only, and that's how it should be: not asked about
-    /// again.
+    /// Asked about being heard on one side only, and answered (put in the
+    /// middle, or left): not asked again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub one_side_ok: bool,
     /// Which input this is while Cutaway runs (never saved), as for sources.
@@ -2874,6 +2874,19 @@ impl Config {
         let video = |c: &Config| c.sources.iter().map(source_key).collect::<Vec<_>>();
         let audio = |c: &Config| c.audio.iter().map(audio_key).collect::<Vec<_>>();
         video(self) != video(other) || audio(self) != audio(other)
+    }
+
+    /// Inputs that `to` has as they are here but for which channels are
+    /// heard left and right: (which one, left, right). That can change while
+    /// the input runs.
+    pub fn sides_changed(&self, to: &Config) -> Vec<(usize, u32, u32)> {
+        let changed = |(i, a): (usize, &AudioConfig)| {
+            let b = to.audio.iter().find(|b| b.uid == a.uid)?;
+            let (left, right) = (b.program_left, b.program_right);
+            let moved = AudioConfig { program_left: left, program_right: right, ..a.clone() };
+            ((a.program_left, a.program_right) != (left, right) && audio_key(&moved) == audio_key(b)).then_some((i, left, right))
+        };
+        self.audio.iter().enumerate().filter_map(changed).collect()
     }
 
     /// Give every source, input and rundown segment an identity (new ones,
@@ -4603,6 +4616,23 @@ mod tests {
     /// Inputs and Syrinscape buttons saved before one-sided mics and
     /// one-shots were noticed load as they were, and answering about a side
     /// doesn't reopen the input.
+    /// Which inputs are only heard on other sides (that changes as they
+    /// run), and which changed in a way that opens them again.
+    #[test]
+    fn only_a_change_of_sides_is_made_as_an_input_runs() {
+        let mut now = Config::default();
+        now.audio = (1..=3).map(|n| AudioConfig { name: format!("Mic {n}"), uid: n, ..Default::default() }).collect();
+        assert_eq!(now.sides_changed(&now), []);
+        let mut to = now.clone();
+        (to.audio[1].program_left, to.audio[1].program_right) = (2, 2);
+        // (The fader and voice processing don't open it again either.)
+        to.audio[1].gain_db = -6.0;
+        (to.audio[2].program_left, to.audio[2].channels) = (3, 4);
+        assert_eq!(now.sides_changed(&to), [(1, 2, 2)], "the third gets more channels: it opens again");
+        to.audio.remove(0);
+        assert_eq!(now.sides_changed(&to), [(1, 2, 2)], "found by which input it is, not its number");
+    }
+
     #[test]
     fn older_inputs_and_syrinscape_buttons_still_load() {
         let old: Config = toml::from_str("[[audio]]\nname = \"Host\"\ndevice = \"default\"\n[[syrinscape.buttons]]\nname = \"Thunder\"\nkind = \"element\"\nid = 7\n").unwrap();

@@ -287,7 +287,7 @@ impl SettingsUi {
         part(ui, "mix_phones", "Headphones", &state, true, |ui| {
             egui::Grid::new("monitor").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Output");
-                let shown = if m.monitor_device.is_empty() { "Off".to_string() } else { m.monitor_device.clone() };
+                let shown = match m.monitor_device.as_str() { "" => "Off", "default" => "System output", d => d }.to_string();
                 egui::ComboBox::from_id_salt("monitor_device").selected_text(shown).width(300.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut m.monitor_device, String::new(), "Off");
                     ui.selectable_value(&mut m.monitor_device, "default".to_string(), "System output");
@@ -296,6 +296,11 @@ impl SettingsUi {
                     }
                 });
                 ui.end_row();
+                if m.monitor_device == "default" {
+                    ui.label("");
+                    hint(ui, SYSTEM_OUTPUT_NOTE);
+                    ui.end_row();
+                }
                 label(ui, "Listen to");
                 let label_of = |s: &str| match s {
                     "stream" => "The stream mix".to_string(),
@@ -348,8 +353,8 @@ impl SettingsUi {
             });
             // The key as it's set now (numbers audit #22).
             hint(ui, &match info.talkback_key.as_str() {
-                "" => "To talk, hold TALK in the Sound pads panel on the Show screen, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: it's never in the recording's or the stream's mix. If this mic records its own WAV (or its own track), what you say is saved there.".to_string(),
-                k => format!("To talk, hold TALK in the Sound pads panel on the Show screen, or hold {k}, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: it's never in the recording's or the stream's mix. If this mic records its own WAV (or its own track), what you say is saved there."),
+                "" => "To talk, hold TALK in the Sound pads panel on the Show screen, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: it's never in the recording's or the stream's mix. If this mic records its own WAV (or its own track, before the fader), what you say is saved there.".to_string(),
+                k => format!("To talk, hold TALK in the Sound pads panel on the Show screen, or hold {k}, a Stream Deck Talkback key or TALK on the phone. Only outputs with Talkback ticked hear you: it's never in the recording's or the stream's mix. If this mic records its own WAV (or its own track, before the fader), what you say is saved there."),
             });
         });
 
@@ -385,6 +390,11 @@ impl SettingsUi {
                             }
                         });
                         ui.end_row();
+                        if o.device.is_empty() || o.device == "default" {
+                            ui.label("");
+                            hint(ui, SYSTEM_OUTPUT_NOTE);
+                            ui.end_row();
+                        }
                         label(ui, "Channels");
                         ui.horizontal(|ui| {
                             let max = devs.iter().find(|d| d.name == o.device).map(|d| d.max_channels.max(2)).unwrap_or(2).max(o.right).max(2);
@@ -445,6 +455,9 @@ impl SettingsUi {
     }
 }
 
+/// Said under an output that's on System output, where it's chosen.
+const SYSTEM_OUTPUT_NOTE: &str = "This follows the computer: if headphones are unplugged, the sound can move to its speakers, and any mics in the room hear it. With mics on, choose the headphones by name.";
+
 /// The warning for picking `name` as the talkback mic, when it's an input
 /// that's on in the show.
 fn talkback_warning(name: &str, inputs: &[AudioConfig]) -> Option<String> {
@@ -456,6 +469,26 @@ fn talkback_warning(name: &str, inputs: &[AudioConfig]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Choosing System output says, right there, what unplugging can do. A
+    /// device chosen by name doesn't get the note.
+    #[test]
+    fn system_output_says_the_sound_can_move_to_the_speakers() {
+        let ctx = egui::Context::default();
+        let notes = |phones: &str, output: &str| {
+            let mut cfg = crate::config::Config::default();
+            cfg.mix.monitor_device = phones.into();
+            cfg.mix.outputs = vec![crate::config::AudioOutput { device: output.into(), ..Default::default() }];
+            let mut win = SettingsUi::new(cfg);
+            let info = crate::settings::tests::ctx(false);
+            let page = crate::settings::tests::words(&ctx, vec2(900.0, 3000.0), |ui| win.phones(ui, &info));
+            page.iter().filter(|(t, _)| t.starts_with("This follows the computer")).count()
+        };
+        assert_eq!(notes("default", "Desk phones"), 1);
+        assert_eq!(notes("Desk phones", "default"), 1);
+        assert_eq!(notes("Desk phones", "Desk phones"), 0);
+        assert_eq!(notes("", "Desk phones"), 0, "off");
+    }
 
     /// Picking a mic that's on in the show for talkback warns that it leaves
     /// the show; one that's off, or none, doesn't.

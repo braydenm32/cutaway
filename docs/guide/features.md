@@ -640,13 +640,16 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   break scene that mutes the mics and brings up the music), in sync with the
   picture (Edit layout → Audio).
 - **Headphones:** listen to either mix, or solo any input, on any output
-  device, in sync with the program picture, however long the show. If they're
-  unplugged or switched off, the status light says so, and the sound comes back
-  by itself when they do. **System output** follows the computer when you pick
-  another output there.
+  device, in sync with the program picture, however long the show. Choose them
+  by name if there are mics in the room: if they're then unplugged or switched
+  off, the status light says so, and the sound comes back by itself when they
+  do. **System output** follows the computer instead, so unplugging headphones
+  can move the sound to the computer's speakers, where the mics hear it. The
+  status light says when it has moved.
 - **More outputs and mix-minus:** feed presenters' headphones, or a caller
   on a phone hybrid or video call a mix with their own voice left out, on
-  any output channels. They come back by themselves too.
+  any output channels. They come back by themselves too, and are best chosen
+  by name for the same reason.
 - **Talkback:** hold **TALK** (or `B`, or a Stream Deck key) and your mic
   goes to the presenters' headphones, and to remote guests if you tick that
   (it's off to start with), while the rest is dipped. Use a mic of its own for
@@ -654,7 +657,7 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   (and what guests hear) all the time, not just while you talk. Cutaway warns
   you if you pick one that's on in the show, and its strip says **TB**. What
   you say is still saved if that mic records its own WAV file, or has its own
-  track in the program video. Headphones, talkback and
+  track (before the fader) in the program video. Headphones, talkback and
   more outputs are set in **Sound › Other ▾ › Headphones & talkback**, which
   shows the talkback key as it's set now.
 - **Automatic mic mixing:** for panels and round tables. The mics you tick
@@ -673,8 +676,14 @@ Recordings start with the **Recording name** from Record & stream › Quality an
   minutes of its file. They play through their
   own input strip, so they're recorded and can duck.
 - **One-ear mics noticed:** one mic in a two-input interface is heard only in
-  the left ear. After about half a minute of talking Cutaway points it out and
-  offers to put it in the middle, once for each input.
+  one ear (the left, for the first input). After half a minute or so of talking
+  Cutaway asks, once for each input, whether to put it in the middle: that side
+  is then heard in both ears, and the silent side is left out of the mixes. If
+  a second person is coming on that side, press **Leave it**. It never asks
+  while you're recording or live: the status light has a line about it, and the
+  question waits until you stop. It stays until you answer, and Undo takes the
+  change back, even during a recording. Music, sound pads, apps, guests and two
+  mics on two sides are left alone.
 - **Syrinscape:** start your Syrinscape Online moods and sounds from
   Cutaway's sound panel, scenes, the rundown, the Stream Deck and MIDI, or
   with ▶ beside each button in **Sound › Other ▾ › Syrinscape**, which also

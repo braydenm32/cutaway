@@ -795,7 +795,7 @@ pub fn trim(block: &AudioBlock, t0: Ns, t1: Ns) -> std::ops::Range<usize> {
 
 /// Encodes a mix once and hands the frames to every file: the program
 /// mix (`track` None), or one input for its own track (stereo blocks in;
-/// `mono` keeps the left channel). `make` gives another encoder like `aac`,
+/// `mono`: both sides are the same, so one channel is kept). `make` gives another encoder like `aac`,
 /// for when it fails.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_audio(
@@ -833,7 +833,7 @@ pub fn spawn_audio(
             for b in rx.iter() {
                 let samples = cursor.take(&b, t1.load(Ordering::Relaxed));
                 if !samples.is_empty() {
-                    let samples = if mono { samples.chunks_exact(2).map(|f| f[0]).collect() } else { samples };
+                    let samples = if mono { one_channel(&samples) } else { samples };
                     send(enc.push(samples));
                 }
             }
@@ -850,6 +850,13 @@ pub fn spawn_audio(
             result
         })
         .expect("thread")
+}
+
+/// Stereo that's the same on both sides, as one channel. (Half of each: a mic
+/// put in the middle can be put back during the recording, and then its voice
+/// is on one side only, either one.)
+fn one_channel(stereo: &[f32]) -> Vec<f32> {
+    stereo.chunks_exact(2).map(|f| (f[0] + f[1]) * 0.5).collect()
 }
 
 /// Makes a sound encoder like the one before.
@@ -2106,6 +2113,14 @@ mod tests {
         assert_eq!(gap.len(), (1440 + 480) * 2);
         assert!(gap[..2880].iter().all(|s| *s == 0.0));
         assert_eq!(c.take(&blk(1_020_000_000), i64::MAX).len(), 0); // already covered: dropped
+    }
+
+    /// A mic in the middle has a track of one channel, exactly as it sounds.
+    /// Put back to one side during the recording, it's still on the track.
+    #[test]
+    fn a_mono_track_keeps_a_mic_thats_put_back_to_one_side() {
+        assert_eq!(one_channel(&[0.3, 0.3, -0.7, -0.7]), [0.3, -0.7]);
+        assert_eq!(one_channel(&[0.0, 0.4, 0.4, 0.0]), [0.2, 0.2]);
     }
 
     #[test]

@@ -32,13 +32,17 @@ const RESERVE_MAX_SECS: f64 = 0.050;
 const RESERVE_STEP_SECS: f64 = 0.005;
 /// Running out twice within this long counts as again and again.
 const AGAIN_SECS: f64 = 60.0;
+/// After this long with sound to spare the whole time, a step less is kept.
+const CALM_SECS: f64 = 600.0;
 /// Further over than this (the computer paused, then caught up): cut back at
 /// once, crossfaded, rather than slowly.
 const TRIM_SECS: f64 = 0.040;
 /// The most the speed is changed by (a fifth of a percent: too little to
-/// hear), and how firmly.
+/// hear), how firmly, and how much of the way to it each second: one late
+/// moment on a busy computer mustn't be heard as a wobble.
 const STEER_MAX: f64 = 0.002;
 const STEER: f64 = 0.1;
+const STEER_SMOOTH: f64 = 0.25;
 /// Never more than this waiting (a device that has stopped taking it).
 const MOST_SECS: f64 = 0.5;
 /// Fades where the sound stops short or starts again, so neither clicks.
@@ -63,12 +67,17 @@ pub(crate) struct Line {
     reserve: usize,
     /// How long ago it last ran out, in samples.
     since_out: Option<usize>,
+    /// How much faster or slower the sound is made now.
+    speed: f64,
+    /// The fewest left waiting for this many samples (see `CALM_SECS`).
+    least: usize,
+    calm: usize,
 }
 
 impl Line {
     pub(crate) fn new(rate: u32) -> Line {
         let rate = rate.max(1) as f64;
-        let mut l = Line { rate, ring: VecDeque::new(), filling: true, last: [0.0; 2], quiet: 0, going: 0, low: None, ran_out: false, reserve: 0, since_out: None };
+        let mut l = Line { rate, ring: VecDeque::new(), filling: true, last: [0.0; 2], quiet: 0, going: 0, low: None, ran_out: false, reserve: 0, since_out: None, speed: 1.0, least: usize::MAX, calm: 0 };
         l.reserve = l.frames(RESERVE_SECS);
         l
     }
@@ -137,14 +146,34 @@ impl Line {
                 self.reserve = (self.reserve + self.frames(RESERVE_STEP_SECS)).min(self.frames(RESERVE_MAX_SECS));
             }
             self.since_out = Some(0);
+            (self.least, self.calm) = (usize::MAX, 0);
         }
-        let Some(low) = self.low.take() else { return 1.0 };
+        let Some(low) = self.low.take() else { return self.speed };
         let over = (low as f64 - self.reserve as f64) / self.rate;
         if over > TRIM_SECS {
             self.trim(low - self.reserve);
-            return 1.0;
+            return self.speed;
         }
-        1.0 - (over * STEER).clamp(-STEER_MAX, STEER_MAX)
+        self.ease(low, gone);
+        let to = 1.0 - (over * STEER).clamp(-STEER_MAX, STEER_MAX);
+        self.speed += (to - self.speed) * STEER_SMOOTH;
+        self.speed
+    }
+
+    /// The computer has kept up for a good while: less needs to be waiting
+    /// (what was kept after some bad moments isn't kept for the whole show).
+    fn ease(&mut self, low: usize, gone: usize) {
+        self.least = self.least.min(low);
+        self.calm += gone;
+        if self.calm < self.frames(CALM_SECS) {
+            return;
+        }
+        let (step, floor) = (self.frames(RESERVE_STEP_SECS), self.frames(RESERVE_SECS));
+        // (Only if it wouldn't have run close to empty with a step less.)
+        if self.reserve > floor && self.least >= 2 * step {
+            self.reserve = self.reserve.saturating_sub(step).max(floor);
+        }
+        (self.least, self.calm) = (usize::MAX, 0);
     }
 
     /// Skip `n` samples, crossfading over the join.
@@ -253,6 +282,22 @@ pub(crate) struct Opened {
     pub name: String,
     pub rate: u32,
     pub channels: usize,
+}
+
+/// Whether the device called `name` will do for the one asked for: `Some(true)`
+/// is the one, `Some(false)` will do if the one isn't there. The first time,
+/// a name with `wanted` in it will do; after that (`had`) only the one that
+/// was open, or someone else's headphones could be picked up mid-show.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+pub(crate) fn will_do(name: &str, wanted: &str, had: Option<&str>) -> Option<bool> {
+    if name == wanted {
+        return Some(true);
+    }
+    match had {
+        Some(had) => name == had,
+        None => name.to_lowercase().contains(&wanted.to_lowercase()),
+    }
+    .then_some(false)
 }
 
 /// Opens the device, if it's there now.
@@ -446,12 +491,22 @@ pub enum TroubleKind {
 /// How an output is doing (see `Playing::watch`).
 #[derive(Clone)]
 pub struct OutputWatch {
+    id: u64,
     state: Arc<State>,
     left: usize,
     right: usize,
+    /// It plays on whatever the system's output is.
+    follows: bool,
 }
 
 impl OutputWatch {
+    /// For one that follows the system's output: the device it's on now, and
+    /// a number that's another once it's another output.
+    pub fn followed(&self) -> Option<(u64, String)> {
+        let open = self.follows && self.state.rate.load(Ordering::Acquire) != 0;
+        open.then(|| (self.id, self.state.text.lock_ok().name.clone()))
+    }
+
     /// What's wrong, if it isn't being heard.
     pub fn trouble(&self) -> Option<Trouble> {
         let t = self.state.text.lock_ok();
@@ -524,7 +579,8 @@ pub(crate) fn play(name: &str, channels: (u32, u32), rx: Receiver<AudioBlock>, v
     };
     let stop = Arc::new(AtomicBool::new(false));
     let (stop2, state2) = (stop.clone(), state.clone());
-    let watch = OutputWatch { state, left, right };
+    let follows = key.is_empty() || key == "default";
+    let watch = OutputWatch { id, state, left, right, follows };
     let feeder = std::thread::Builder::new().name("audio output feed".into()).spawn(move || {
         let mut feeder: Option<Feeder> = None;
         while !stop2.load(Ordering::Relaxed) {
@@ -558,7 +614,9 @@ pub(crate) fn play(name: &str, channels: (u32, u32), rx: Receiver<AudioBlock>, v
     Ok(playing)
 }
 
-/// Made-up headphones that are plugged in while `plug` exists.
+/// Made-up headphones that are plugged in while `plug` exists. What's in it,
+/// if anything, is what they're called (write another name there, and the
+/// system's output has changed).
 #[cfg(not(any(target_os = "macos", windows)))]
 pub(crate) fn pretend(name: &str, plug: std::path::PathBuf, mut fill: Fill, pulse: Arc<Pulse>) -> Result<Opened> {
     struct Stop(Arc<AtomicBool>);
@@ -570,17 +628,20 @@ pub(crate) fn pretend(name: &str, plug: std::path::PathBuf, mut fill: Fill, puls
     if !plug.exists() {
         anyhow::bail!("{name} isn't connected");
     }
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).ok();
+    let called = read(&plug);
+    let name = called.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(name).to_string();
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
     std::thread::spawn(move || {
         let mut buf = vec![0.0f32; 960];
-        while !stop2.load(Ordering::Relaxed) && plug.exists() {
+        while !stop2.load(Ordering::Relaxed) && read(&plug) == called {
             fill(&mut buf, 2);
             std::thread::sleep(Duration::from_millis(10));
         }
         pulse.lose("it was unplugged");
     });
-    Ok(Opened { stream: Box::new(Stop(stop)), name: name.to_string(), rate: MIX_RATE, channels: 2 })
+    Ok(Opened { stream: Box::new(Stop(stop)), name, rate: MIX_RATE, channels: 2 })
 }
 
 #[cfg(test)]
@@ -598,16 +659,23 @@ mod tests {
         late: Vec<f64>,
         /// The biggest step between two samples of the tone.
         step: f32,
+        /// The most the speed changed by from one second to the next.
+        wobble: f64,
     }
 
     fn show(rate: u32, ppm: f64, ask: usize, secs: f64, pause: f64) -> Heard {
+        show_on(rate, ppm, ask, secs, pause, false)
+    }
+
+    /// `busy`: now and then a block of the mix is up to 30 ms late.
+    fn show_on(rate: u32, ppm: f64, ask: usize, secs: f64, pause: f64, busy: bool) -> Heard {
         let mut line = Line::new(rate);
         let mut feeder = Feeder::new(rate);
         let true_rate = rate as f64 * (1.0 + ppm * 1e-6);
         let (mut blocks, mut taken) = (0u64, 0u64);
         let mut jitter = 12345u64;
         let mut arrives = 0.012;
-        let (mut heard, mut last) = (Heard { late: Vec::new(), step: 0.0 }, 0.0f32);
+        let (mut heard, mut last) = (Heard { late: Vec::new(), step: 0.0, wobble: 0.0 }, 0.0f32);
         let (mut i, mut q, mut window) = (0.0, 0.0, 0u32);
         let mut block = vec![0.0f32; BLOCK * 2];
         loop {
@@ -622,10 +690,15 @@ mod tests {
                     f[0] = ((t * 440.0 * TAU).sin() * 0.5) as f32;
                     f[1] = ((t * TAU).sin() * 0.5) as f32;
                 }
+                let speed = line.speed;
                 feeder.feed(&block, 1.0, |put| put(&mut line));
+                heard.wobble = heard.wobble.max((line.speed - speed).abs());
                 blocks += 1;
                 jitter = jitter.wrapping_mul(6364136223846793005).wrapping_add(1);
                 arrives = (blocks + 1) as f64 * 0.01 + ((jitter >> 33) % 3000) as f64 * 1e-6;
+                if busy && (jitter >> 20).is_multiple_of(70) {
+                    arrives += ((jitter >> 40) % 30_000) as f64 * 1e-6;
+                }
                 if pause > 0.0 && arrives > secs / 2.0 && arrives < secs / 2.0 + pause {
                     arrives = secs / 2.0 + pause;
                 }
@@ -688,6 +761,75 @@ mod tests {
         eprintln!("{:.1} ms late before, {:.1} after, biggest step {:.4}", before * 1e3, after * 1e3, h.step);
         assert!((after - before).abs() < 0.010, "{before} {after}");
         assert!(h.step < 0.035, "a click: {}", h.step);
+    }
+
+    /// A busy computer, where the mix is up to 30 ms late now and then: the
+    /// speed hardly moves from one second to the next (a held note would
+    /// waver), and the headphones still keep up.
+    #[test]
+    fn a_busy_computer_doesnt_make_the_headphones_waver() {
+        let h = show_on(48_000, 50.0, 512, 600.0, 0.0, true);
+        let late = h.late[60..].iter().fold(0.0f64, |a, l| a.max(*l));
+        eprintln!("the speed moves by up to {:.3} % in a second, {:.1} ms late at most", h.wobble * 100.0, late * 1e3);
+        assert!(h.wobble < 0.001, "{}", h.wobble);
+        assert!(late < 0.090, "{late}");
+    }
+
+    /// Bad moments make it keep more waiting. Once there's been plenty to
+    /// spare for long enough it keeps less again, a step at a time, down to
+    /// the usual; with little to spare it doesn't.
+    #[test]
+    fn what_was_kept_for_bad_moments_is_let_go_again() {
+        let ms = |l: &Line, n: usize| n as f64 / l.rate * 1e3;
+        let minutes = |l: &mut Line, m: usize| {
+            for _ in 0..m * 60 {
+                for _ in 0..100 {
+                    l.push(&[0.1; 160]);
+                    l.take(80, |_, _| {});
+                }
+                l.steer(8000);
+            }
+        };
+        let grown = |waiting: usize| {
+            let mut l = Line::new(8000);
+            for _ in 0..5 {
+                l.push(&[0.1; 1600]);
+                l.take(80, |_, _| {});
+                l.take(2000, |_, _| {});
+                l.steer(8000);
+            }
+            assert!(ms(&l, l.reserve) > 30.0, "grown to {}", ms(&l, l.reserve));
+            l.push(&vec![0.1; (l.reserve + 80) * 2]);
+            l.take(80, |_, _| {});
+            l.take(l.reserve - waiting, |_, _| {});
+            l
+        };
+        let mut l = grown(280);
+        let most = l.reserve;
+        minutes(&mut l, 9);
+        assert_eq!(l.reserve, most, "not yet");
+        minutes(&mut l, 5);
+        assert!(l.reserve < most, "a step back");
+        minutes(&mut l, 120);
+        assert_eq!(ms(&l, l.reserve), RESERVE_SECS * 1e3, "the usual, and no less");
+        let mut l = grown(60);
+        minutes(&mut l, 60);
+        assert_eq!(l.reserve, most, "7.5 ms to spare: it needs what it has");
+    }
+
+    /// A device that's away is only taken over by itself. The first time, a
+    /// name that has the asked-for one in it will do.
+    #[test]
+    fn someone_elses_headphones_arent_picked_up_mid_show() {
+        assert_eq!(will_do("AirPods Pro", "AirPods Pro", None), Some(true));
+        assert_eq!(will_do("Maya's AirPods Pro", "airpods pro", None), Some(false));
+        assert_eq!(will_do("Speakers", "AirPods Pro", None), None);
+        let had = Some("AirPods Pro");
+        assert_eq!(will_do("AirPods Pro", "AirPods Pro", had), Some(true));
+        assert_eq!(will_do("Maya's AirPods Pro", "AirPods Pro", had), None);
+        // (Picked by part of its name to begin with: that one again.)
+        assert_eq!(will_do("Maya's AirPods Pro", "AirPods", Some("Maya's AirPods Pro")), Some(false));
+        assert_eq!(will_do("Sam's AirPods Pro", "AirPods", Some("Maya's AirPods Pro")), None);
     }
 
     /// A made-up device: whether it's plugged in, what it last played on each
