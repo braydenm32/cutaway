@@ -153,13 +153,29 @@ pub fn install(remove: bool) -> Result<String> {
         bail!("the virtual camera isn't in this copy of Cutaway (the download from the Releases page has it)");
     };
     let out = std::process::Command::new(h).arg(if remove { "uninstall" } else { "install" }).output()?;
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let answer = helper_answer(&text, out.status.success(), remove);
+    if answer.is_err() {
+        crate::logging::note(&format!("virtual camera installer: {}; it said \"{}\" {}", out.status, text.trim(), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    answer
+}
+
+/// What the helper's output means. Only its "done" says it worked: macOS
+/// can stop it before it has said anything.
+fn helper_answer(text: &str, success: bool, remove: bool) -> Result<String> {
     if let Some(e) = text.lines().find_map(|l| l.strip_prefix("error: ")) {
         bail!("{e}");
     }
-    Ok(text.lines().filter_map(|l| l.strip_prefix("approval: ")).next().map(String::from).unwrap_or_else(|| {
-        if remove { "The virtual camera was removed.".into() } else { "The virtual camera is installed. Choose \"Cutaway\" as the camera in your video app.".into() }
-    }))
+    let done = text.lines().find_map(|l| l.strip_prefix("done"));
+    Ok(match (done.filter(|_| success), remove) {
+        (None, false) => bail!("the installer stopped before it finished, so the virtual camera wasn't installed (see the log)"),
+        (None, true) => bail!("the installer stopped before it finished, so the virtual camera wasn't removed (see the log)"),
+        (Some(": restart needed"), false) => "Restart your Mac to finish installing the virtual camera. Then choose \"Cutaway\" as the camera in your video app.".into(),
+        (Some(": restart needed"), true) => "Restart your Mac to finish removing the virtual camera.".into(),
+        (Some(_), false) => "The virtual camera is installed. Choose \"Cutaway\" as the camera in your video app.".into(),
+        (Some(_), true) => "The virtual camera was removed.".into(),
+    })
 }
 
 struct VcamRunning {
@@ -279,3 +295,25 @@ pub fn start(rx: Receiver<VideoFrame>) -> Result<Box<dyn Running>> {
 
 // Raw CoreMedia objects are only touched on the sender thread.
 unsafe impl Send for Sink {}
+
+#[cfg(test)]
+mod tests {
+    use super::helper_answer;
+
+    #[test]
+    fn a_camera_install_only_counts_when_the_helper_says_done() {
+        let ok = |t: &str, remove| helper_answer(t, true, remove).unwrap();
+        assert!(ok("done\n", false).contains("is installed"));
+        assert!(ok("approval: Allow Cutaway in System Settings\ndone\n", false).contains("is installed"));
+        assert!(ok("done\n", true).contains("was removed"));
+        assert!(ok("done: restart needed\n", false).contains("Restart your Mac"));
+        assert!(ok("done: restart needed\n", true).contains("Restart your Mac"));
+        // Stopped by macOS, or crashed, before it said anything.
+        assert!(helper_answer("", false, false).is_err());
+        assert!(helper_answer("", true, false).is_err());
+        assert!(helper_answer("done\n", false, false).is_err());
+        assert!(helper_answer("approval: Allow Cutaway in System Settings\n", false, false).is_err());
+        let e = helper_answer("approval: Allow Cutaway\nerror: timed out waiting for approval\n", false, false).unwrap_err();
+        assert_eq!(e.to_string(), "timed out waiting for approval");
+    }
+}
