@@ -113,7 +113,7 @@ pub fn find_unfinished_before(output: &Path, before: Option<std::time::SystemTim
         let files = media_in(&dir);
         let ours = files.iter().any(|p| {
             let name = p.file_name().unwrap_or_default().to_string_lossy();
-            name.starts_with("Program.") || name.starts_with("ISO_") || name.starts_with("Audio_")
+            name.starts_with("Program.") || name.starts_with("Program (from ") || name.starts_with("ISO_") || name.starts_with("Audio_")
         }) || dir.join(crate::engine::journal::FILE).exists();
         if ours && !files.is_empty() && !(care == Care::Careful && in_use(&dir, &files)) {
             takes.push(Unfinished { dir, files });
@@ -180,12 +180,16 @@ fn repair_copy(take: &Unfinished, full_copy: Option<&Path>, mut on_file: impl Fn
         }
     }
     let journal = crate::engine::journal::read(&take.dir);
+    // Where a file starts in the take (0, unless it was started part way).
+    let starts_at = |p: &Path| {
+        let files = journal.as_ref().map(|j| j.files.as_slice()).unwrap_or_default();
+        files.iter().find(|f| f.path.file_name().is_some() && f.path.file_name() == p.file_name()).map_or(0, |f| f.start)
+    };
     // Chapters in the files, as Stop puts them there.
     // (A file that started mid-take counts its chapters from its own start.)
     let chapters_for = |p: &Path| -> Vec<(i64, String)> {
         let Some(j) = journal.as_ref() else { return Vec::new() };
-        let start = j.files.iter().find(|f| f.path.file_name().is_some() && f.path.file_name() == p.file_name()).map(|f| f.start).unwrap_or(0);
-        crate::engine::recorder::file_chapters(&j.markers, start)
+        crate::engine::recorder::file_chapters(&j.markers, starts_at(p))
     };
     let mut lines = Vec::new();
     // (A file with no room to mend it keeps the take unfinished: the next
@@ -245,9 +249,12 @@ fn repair_copy(take: &Unfinished, full_copy: Option<&Path>, mut on_file: impl Fn
             seconds.push((p.clone(), secs));
         }
     }
-    // The take's length: the program's, else the longest file's.
-    let is_program = |p: &Path| p.parent() == Some(take.dir.as_path()) && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("Program."));
-    let secs = seconds.iter().find(|(p, _)| is_program(p)).map(|s| s.1).unwrap_or_else(|| seconds.iter().map(|s| s.1).fold(0.0, f64::max));
+    // The take's length: where the program ends, else the file that goes
+    // furthest. (One that starts part way counts from there.)
+    let is_program = |p: &Path| p.parent() == Some(take.dir.as_path()) && p.file_name().map(|n| n.to_string_lossy()).is_some_and(|n| n.starts_with("Program.") || n.starts_with("Program (from "));
+    let ends: Vec<(bool, f64)> = seconds.iter().map(|(p, s)| (is_program(p), starts_at(p) as f64 / 1e9 + s)).collect();
+    let furthest = |program: bool| ends.iter().filter(|e| e.0 || !program).map(|e| e.1).reduce(f64::max);
+    let secs = furthest(true).or_else(|| furthest(false)).unwrap_or(0.0);
     let length = std::time::Duration::from_secs_f64(secs.max(0.0));
     if let Some(j) = &journal {
         // (A note that couldn't be written, on a full drive: the journal stays
@@ -442,6 +449,51 @@ mod tests {
         assert_eq!(stamp_of("Show_2026-11-01_20-04-12_2").map(|t| t.to_string()), Some("2026-11-01 20:04:12".into()));
         assert_eq!(stamp_of("My_Show_2026-11-01_20-04-12").map(|t| t.to_string()), Some("2026-11-01 20:04:12".into()));
         assert!(stamp_of("Other").is_none());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A crash after the Program had carried on in a second file: both are
+    /// kept, the recording is as long as where the second one ends, and the
+    /// timelines have each in its place.
+    #[test]
+    fn rescues_a_program_in_two_files() {
+        use crate::engine::export::ExportFile;
+        use crate::engine::journal::{Entry, Journal, Start};
+        use crate::media::mp4::tests::fake_video_config;
+        const S: i64 = 1_000_000_000;
+        let root = std::env::temp_dir().join(format!("cutaway-recovery-parts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let name = "Show_2026-01-01_00-00-00";
+        let take = root.join(name);
+        fs::create_dir_all(&take).unwrap();
+        let second = "Program (from 00-00-20).mp4";
+        for (file, secs, finished) in [("Program.mp4", 20, true), (second, 15, false)] {
+            let mut w = mp4::Mp4Writer::create(&take.join(file), mp4::Brand::Mp4).unwrap();
+            let v = w.add_video(&fake_video_config(), 25);
+            for i in 0..secs * 25 {
+                w.write(v, i * S / 25, &[0, 0, 0, 1, 0x65], i % 25 == 0).unwrap();
+            }
+            if finished {
+                w.finish().unwrap();
+            } else {
+                std::mem::forget(w); // simulate a crash: no finish()
+            }
+        }
+        let file = |path: &str, start| ExportFile { path: path.into(), name: "Program".into(), width: 1920, height: 1080, fps: 25, has_audio: false, source: None, tc_frame: None, length: None, clean: false, start, crop: None };
+        let mut cfg = crate::config::Config::default().output;
+        cfg.export_timelines = true;
+        let start = Start { take: name.into(), t0: 0, fps: 25, canvas: (1920, 1080), wall: "2026-01-01T00:00:00+00:00".into(), tc_seconds: 0.0, first_scene: "Wide".into(), first_angle: None, files: vec![file("Program.mp4", 0)], setup: String::new(), output: cfg };
+        let j = Journal::create(&[take.as_path()], start).unwrap();
+        j.add(&Entry::FileEnds { path: "Program.mp4".into(), length: 20 * S });
+        j.add(&Entry::File(file(second, 20 * S)));
+        j.close();
+        assert_eq!(recover_unfinished(&root, Care::Holding), vec![take.clone()]);
+        let note = fs::read_to_string(take.join("Take.txt")).unwrap();
+        let length = note.lines().find(|l| l.starts_with("Length: ")).unwrap();
+        assert!(["Length: 00:00:34", "Length: 00:00:35"].contains(&length), "{note}");
+        assert!(note.contains("  Program.mp4  (") && note.contains(&format!("  {second}  (")), "{note}");
+        let x = fs::read_to_string(take.join(format!("{name} (Premiere).xml"))).unwrap();
+        assert!(x.contains("<start>0</start><end>500</end><in>0</in><out>500</out>") && x.contains("<start>500</start><end>8"), "{x}");
         fs::remove_dir_all(&root).unwrap();
     }
 

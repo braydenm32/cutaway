@@ -32,8 +32,9 @@ pub struct Track {
 pub struct Session {
     pub name: String,
     pub tracks: Vec<Track>,
-    /// Program video file name, if there is one.
-    pub video: Option<(String, f64)>,
+    /// The program's video files: name, where it starts and how long it is
+    /// (seconds). One, unless its encoder was started again.
+    pub video: Vec<(String, f64, f64)>,
     /// (seconds from the start, name)
     pub markers: Vec<(f64, String)>,
     /// Time of day at the start (seconds), for the timeline's clock.
@@ -85,9 +86,9 @@ impl Session {
         }
         let video = ["Program.mp4", "Program.mov"].iter().find(|v| folder.join(v).exists()).map(|v| {
             let secs = tracks.iter().map(|t| t.seconds).fold(0.0, f64::max);
-            (v.to_string(), secs)
+            (v.to_string(), 0.0, secs)
         });
-        Ok(Session { name, tracks, video, markers: markers.to_vec(), start_tc, fps })
+        Ok(Session { name, tracks, video: video.into_iter().collect(), markers: markers.to_vec(), start_tc, fps })
     }
 
     /// A REAPER project (.rpp).
@@ -102,26 +103,29 @@ impl Session {
         for (i, (t, n)) in self.markers.iter().enumerate() {
             let _ = writeln!(s, "  MARKER {} {t:.6} \"{}\" 0 0 1", i + 1, q(n));
         }
-        let item = |s: &mut String, name: &str, file: &str, len: f64, kind: &str, channels: u16, muted: bool| {
+        let item = |s: &mut String, name: &str, files: &[(String, f64, f64)], kind: &str, channels: u16, muted: bool| {
             let _ = writeln!(s, "  <TRACK");
             let _ = writeln!(s, "    NAME \"{}\"", q(name));
             let _ = writeln!(s, "    NCHAN {}", (channels.max(2) as u32).div_ceil(2) * 2);
             let _ = writeln!(s, "    MUTESOLO {} 0 0", if muted { 1 } else { 0 });
-            let _ = writeln!(s, "    <ITEM");
-            let _ = writeln!(s, "      POSITION 0");
-            let _ = writeln!(s, "      LENGTH {len:.6}");
-            let _ = writeln!(s, "      NAME \"{}\"", q(file));
-            let _ = writeln!(s, "      <SOURCE {kind}");
-            let _ = writeln!(s, "        FILE \"{}\"", q(file));
-            let _ = writeln!(s, "      >");
-            let _ = writeln!(s, "    >");
+            for (file, at, len) in files {
+                let at = if *at > 0.0 { format!("{at:.6}") } else { "0".into() };
+                let _ = writeln!(s, "    <ITEM");
+                let _ = writeln!(s, "      POSITION {at}");
+                let _ = writeln!(s, "      LENGTH {len:.6}");
+                let _ = writeln!(s, "      NAME \"{}\"", q(file));
+                let _ = writeln!(s, "      <SOURCE {kind}");
+                let _ = writeln!(s, "        FILE \"{}\"", q(file));
+                let _ = writeln!(s, "      >");
+                let _ = writeln!(s, "    >");
+            }
             let _ = writeln!(s, "  >");
         };
-        if let Some((v, len)) = &self.video {
-            item(&mut s, "Program (video)", v, *len, "VIDEO", 2, true);
+        if !self.video.is_empty() {
+            item(&mut s, "Program (video)", &self.video, "VIDEO", 2, true);
         }
         for t in &self.tracks {
-            item(&mut s, &t.name, &t.file, t.seconds, "WAVE", t.channels, t.muted);
+            item(&mut s, &t.name, &[(t.file.clone(), 0.0, t.seconds)], "WAVE", t.channels, t.muted);
         }
         s.push_str(">\n");
         s
@@ -224,6 +228,14 @@ impl Session {
             if let Some(f) = sound {
                 let _ = writeln!(s, "  sound = {},", path(&f));
             }
+            // The program's own, when it's in more than one file.
+            if edit.sounds.len() > 1 {
+                s.push_str("  sounds = {\n");
+                for (f, at, frames) in &edit.sounds {
+                    let _ = writeln!(s, "    {{ file = {}, at = {at}, frames = {frames} }},", path(f));
+                }
+                s.push_str("  },\n");
+            }
             s.push_str("  edit = {\n");
             for c in &edit.cuts {
                 let _ = writeln!(s, "    {{ file = {}, scene = {}, at = {}, length = {}, from = {}, to = {}{} }},", path(&c.file), lua(&c.scene), c.at, c.length, c.from, c.to, resolve_framing(c.framing));
@@ -293,6 +305,9 @@ pub struct ResolveEdit {
     pub angles: Vec<ResolveAngle>,
     /// The sound under the edit (a file name), when not Mix.wav.
     pub sound: Option<String>,
+    /// All of that sound's files: where each starts, and its length, in
+    /// program frames.
+    pub sounds: Vec<(String, i64, i64)>,
     /// The edit's length in program frames.
     pub frames: i64,
 }
@@ -319,8 +334,8 @@ impl ResolveEdit {
                 ResolveAngle { file: name(&f.path), name: f.name.clone(), frames: te.file_frames(f), at: te.file_start(f), framing, from }
             })
             .collect();
-        let sound = if have_mix { None } else { te.sound().map(|f| name(&f.path)) };
-        ResolveEdit { cuts, angles, sound, frames: te.frames }
+        let sounds: Vec<_> = if have_mix { Vec::new() } else { te.sound().into_iter().map(|f| (name(&f.path), te.file_start(f), te.file_end(f) - te.file_start(f))).collect() };
+        ResolveEdit { cuts, angles, sound: sounds.first().map(|s| s.0.clone()), sounds, frames: te.frames }
     }
 }
 
@@ -404,7 +419,7 @@ pub fn premiere_take(xml: &str) -> Option<PremiereTake> {
             markers.push((at, xml_unescape(n)));
         }
     }
-    Some(PremiereTake { fps, width, height, edit: ResolveEdit { cuts, angles, sound: None, frames }, markers })
+    Some(PremiereTake { fps, width, height, edit: ResolveEdit { cuts, angles, sound: None, sounds: Vec::new(), frames }, markers })
 }
 
 
@@ -670,7 +685,7 @@ mod tests {
         assert!(s.tracks[3].muted && !s.tracks[0].muted);
         assert_eq!((s.tracks[0].channels, s.tracks[1].channels), (2, 1));
         assert!((s.tracks[0].seconds - 2.0).abs() < 1e-9);
-        assert_eq!(s.video.as_ref().map(|v| v.0.as_str()), Some("Program.mp4"));
+        assert_eq!(s.video.iter().map(|v| v.0.as_str()).collect::<Vec<_>>(), ["Program.mp4"]);
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
     }
 
@@ -708,7 +723,7 @@ mod tests {
     #[test]
     fn reaper_counts_the_takes_frames() {
         let line = |fps| {
-            let s = Session { name: "T".into(), tracks: vec![], video: None, markers: vec![], start_tc: None, fps };
+            let s = Session { name: "T".into(), tracks: vec![], video: Vec::new(), markers: vec![], start_tc: None, fps };
             s.reaper().lines().find(|l| l.trim_start().starts_with("TIMEMODE")).unwrap().trim().to_string()
         };
         assert_eq!(line(25), "TIMEMODE 5 2 -1 25 0 0 -1");
@@ -719,6 +734,39 @@ mod tests {
         // Not in REAPER's menu: the nearest that is.
         assert_eq!(line(0), "TIMEMODE 5 1 -1 24 0 0 -1");
         assert_eq!(line(120), "TIMEMODE 5 6 -1 75 0 0 -1");
+    }
+
+    /// The program in two files (its encoder was started again): one track in
+    /// REAPER with both in place, and in Resolve the sound of each under the
+    /// edit, when there's no mix of its own.
+    #[test]
+    fn a_program_in_two_files_is_put_together() {
+        let (folder, mut s) = take("parts");
+        s.video = vec![("Program.mp4".into(), 0.0, 5.0), ("Program (from 00-00-05).mp4".into(), 5.5, 4.5)];
+        let rpp = s.reaper();
+        assert_eq!(rpp.matches("<TRACK").count(), 5, "video + 4 audio tracks");
+        assert!(rpp.contains("      POSITION 5.500000\n      LENGTH 4.500000\n      NAME \"Program (from 00-00-05).mp4\""), "{rpp}");
+
+        let config = folder.parent().unwrap().join("config");
+        let mut te = export_of(&folder);
+        let mut again = te.files[0].clone();
+        te.files[0].length = Some(5 * crate::media::NS_PER_SEC);
+        (again.path, again.start) = (folder.join("Program (from 00-00-05).mp4"), 5_500_000_000);
+        te.files.push(again);
+        std::fs::remove_file(folder.join("Mix.wav")).unwrap();
+        for f in &te.files {
+            std::fs::write(&f.path, b"x").unwrap();
+        }
+        let videos: Vec<String> = te.files.iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into()).collect();
+        let text = s.resolve_lua(&folder, &videos, None, (1920, 1080), &ResolveEdit::from_export(&te, false));
+        assert!(text.contains("  sounds = {\n    { file = ") && text.contains("at = 165, frames = 135 },"), "{text}");
+        std::fs::write(folder.join(format!("{} (Resolve).lua", s.name)), &text).unwrap();
+        write_build_note(&config, &folder).unwrap();
+        if let Some(calls) = run_script(&config, "-", "inclusive") {
+            let sound: Vec<&str> = appends(&calls).into_iter().filter(|c| c.ends_with("media=2")).collect();
+            assert_eq!(sound, ["APPEND\tProgram.mp4\tfrom=0\tend=149\trecord=108000\ttrack=1\tmedia=2", "APPEND\tProgram (from 00-00-05).mp4\tfrom=0\tend=134\trecord=108165\ttrack=1\tmedia=2"]);
+        }
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
     }
 
     #[test]

@@ -188,6 +188,15 @@ pub fn start_video(s: &VideoSettings, sink: VideoSink) -> Result<Started> {
 }
 
 fn create_backend(s: &VideoSettings, backend: &'static str, sink: VideoSink) -> Result<Box<dyn VideoEncoder>> {
+    #[cfg(test)]
+    let sink = bad_encoder::starting(s.bitrate_kbps, sink)?;
+    let enc = create_real(s, backend, sink)?;
+    #[cfg(test)]
+    let enc = bad_encoder::wrap(s.bitrate_kbps, enc);
+    Ok(enc)
+}
+
+fn create_real(s: &VideoSettings, backend: &'static str, sink: VideoSink) -> Result<Box<dyn VideoEncoder>> {
     match backend {
         #[cfg(target_os = "macos")]
         "videotoolbox" => Ok(Box::new(crate::platform::macos::vt::VtEncoder::new(s, sink)?)),
@@ -200,6 +209,15 @@ fn create_backend(s: &VideoSettings, backend: &'static str, sink: VideoSink) -> 
 }
 
 pub fn create_aac(rate: u32, channels: u16, bitrate_kbps: u32) -> Result<Box<dyn AudioEncoder>> {
+    #[cfg(test)]
+    bad_encoder::may_start(bitrate_kbps)?;
+    let enc = create_real_aac(rate, channels, bitrate_kbps)?;
+    #[cfg(test)]
+    let enc = bad_encoder::wrap_sound(bitrate_kbps, enc);
+    Ok(enc)
+}
+
+fn create_real_aac(rate: u32, channels: u16, bitrate_kbps: u32) -> Result<Box<dyn AudioEncoder>> {
     #[cfg(target_os = "macos")]
     {
         Ok(Box::new(crate::platform::macos::aac::AtAacEncoder::new(rate, channels, bitrate_kbps)?))
@@ -211,6 +229,142 @@ pub fn create_aac(rate: u32, channels: u16, bitrate_kbps: u32) -> Result<Box<dyn
     #[cfg(not(any(target_os = "macos", windows)))]
     {
         Ok(Box::new(software::FdkAac::new(rate, channels, bitrate_kbps)?))
+    }
+}
+
+/// For tests: encoders that fail, as a graphics card's does when its driver
+/// is reset. Known by their bitrate (each test uses its own odd one); every
+/// other encoder is as it is.
+#[cfg(test)]
+pub mod bad_encoder {
+    use super::*;
+    use crate::util::LockExt;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// What goes wrong with encoders of one bitrate.
+    #[derive(Clone, Default)]
+    pub struct Bad {
+        /// Each one fails after this many pictures (or pushes of sound), the
+        /// first in the list first; those after them work.
+        pub fails_after: Vec<u32>,
+        /// Every one does, once the list is used up.
+        pub always: Option<u32>,
+        /// It crashes instead of saying so.
+        pub panics: bool,
+        /// So many starts are refused, after the first.
+        pub refuses: u32,
+        /// It takes this many pictures with it (as one that works on several
+        /// at once does).
+        pub takes_with_it: usize,
+        /// How many have started.
+        pub started: u32,
+    }
+
+    static BAD: Mutex<Option<HashMap<u32, Bad>>> = Mutex::new(None);
+
+    pub fn set(kbps: u32, bad: Bad) {
+        BAD.lock_ok().get_or_insert_default().insert(kbps, bad);
+    }
+
+    pub fn started(kbps: u32) -> u32 {
+        with(kbps, |b| b.started).unwrap_or(0)
+    }
+
+    fn with<T>(kbps: u32, f: impl FnOnce(&mut Bad) -> T) -> Option<T> {
+        BAD.lock_ok().as_mut()?.get_mut(&kbps).map(f)
+    }
+
+    pub(super) fn may_start(kbps: u32) -> Result<()> {
+        let refused = with(kbps, |b| {
+            let no = b.started > 0 && b.refuses > 0;
+            b.refuses -= no as u32;
+            b.started += !no as u32;
+            no
+        });
+        anyhow::ensure!(refused != Some(true), "no encoder is free");
+        Ok(())
+    }
+
+    /// Packets go through here, so the last few can be lost with it.
+    type Late = Arc<Mutex<std::collections::VecDeque<VideoPacket>>>;
+    static LATE: Mutex<Option<HashMap<u32, (Late, VideoSink)>>> = Mutex::new(None);
+
+    pub(super) fn starting(kbps: u32, sink: VideoSink) -> Result<VideoSink> {
+        may_start(kbps)?;
+        let hold = with(kbps, |b| b.takes_with_it).unwrap_or(0);
+        if hold == 0 {
+            return Ok(sink);
+        }
+        let late = Late::default();
+        LATE.lock_ok().get_or_insert_default().insert(kbps, (late.clone(), sink.clone()));
+        Ok(Arc::new(move |p| {
+            let mut l = late.lock_ok();
+            l.push_back(p);
+            if l.len() > hold {
+                sink(l.pop_front().unwrap());
+            }
+        }))
+    }
+
+    fn next_limit(kbps: u32) -> Option<(u32, bool)> {
+        with(kbps, |b| (if b.fails_after.is_empty() { b.always } else { Some(b.fails_after.remove(0)) }).map(|n| (n, b.panics))).flatten()
+    }
+
+    fn count(left: &mut Option<(u32, bool)>) -> Result<()> {
+        if let Some((n, panics)) = left {
+            if *n == 0 {
+                assert!(!*panics, "the driver was reset");
+                anyhow::bail!("the driver was reset");
+            }
+            *n -= 1;
+        }
+        Ok(())
+    }
+
+    struct Video(Box<dyn VideoEncoder>, Option<(u32, bool)>, u32);
+
+    pub(super) fn wrap(kbps: u32, enc: Box<dyn VideoEncoder>) -> Box<dyn VideoEncoder> {
+        if with(kbps, |_| ()).is_none() {
+            return enc;
+        }
+        Box::new(Video(enc, next_limit(kbps), kbps))
+    }
+
+    impl VideoEncoder for Video {
+        fn encode(&mut self, frame: &VideoFrame, pts: Ns, force_keyframe: bool) -> Result<()> {
+            count(&mut self.1)?;
+            self.0.encode(frame, pts, force_keyframe)
+        }
+        fn finish(&mut self) -> Result<()> {
+            self.0.finish()?;
+            if let Some((late, sink)) = LATE.lock_ok().as_mut().and_then(|l| l.remove(&self.2)) {
+                late.lock_ok().drain(..).for_each(|p| sink(p));
+            }
+            Ok(())
+        }
+    }
+
+    struct Sound(Box<dyn AudioEncoder>, Option<(u32, bool)>);
+
+    pub(super) fn wrap_sound(kbps: u32, enc: Box<dyn AudioEncoder>) -> Box<dyn AudioEncoder> {
+        if with(kbps, |_| ()).is_none() {
+            return enc;
+        }
+        Box::new(Sound(enc, next_limit(kbps)))
+    }
+
+    impl AudioEncoder for Sound {
+        fn config(&self) -> AudioConfig {
+            self.0.config()
+        }
+        fn push(&mut self, samples: &[f32]) -> Result<Vec<Vec<u8>>> {
+            count(&mut self.1)?;
+            self.0.push(samples)
+        }
+        fn finish(&mut self) -> Result<Vec<Vec<u8>>> {
+            self.0.finish()
+        }
     }
 }
 

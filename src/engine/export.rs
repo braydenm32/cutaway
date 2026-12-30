@@ -413,7 +413,7 @@ impl TakeExport {
     }
 
     /// Where a file ends, in program frames.
-    fn file_end(&self, f: &ExportFile) -> i64 {
+    pub fn file_end(&self, f: &ExportFile) -> i64 {
         self.length_of(f).map_or(self.frames, |ns| ns_to_frame(ns, self.fps).clamp(0, self.frames))
     }
 
@@ -479,10 +479,11 @@ impl TakeExport {
     pub fn edit(&self) -> Vec<EditShot> {
         let mut out = Vec::new();
         for (start, end, f, scene) in self.shots() {
-            // The files of that angle (one, unless it restarted).
+            // The files of that angle (one, unless it restarted, or its
+            // encoder did).
             let files: Vec<usize> = match f.source {
                 Some(src) => (0..self.files.len()).filter(|&i| self.files[i].source == Some(src)).collect(),
-                None => vec![self.files.iter().position(|g| std::ptr::eq(g, f)).unwrap_or(0)],
+                None => self.parts_of(f),
             };
             for i in files {
                 let g = &self.files[i];
@@ -500,12 +501,19 @@ impl TakeExport {
         out
     }
 
+    /// The files of `f`'s picture (the program, or the program without
+    /// graphics): one, or more when its encoder was started again.
+    fn parts_of(&self, f: &ExportFile) -> Vec<usize> {
+        (0..self.files.len()).filter(|&i| self.files[i].source == f.source && self.files[i].clean == f.clean).collect()
+    }
+
     /// The angles of the multicam: one per recorded source (all of its
-    /// files), and one each for the program files. File indices.
+    /// files), and one each for the program and the program without
+    /// graphics. File indices.
     fn angles(&self) -> Vec<Vec<usize>> {
         let mut out: Vec<Vec<usize>> = Vec::new();
         for (i, f) in self.files.iter().enumerate() {
-            match f.source.and_then(|s| out.iter_mut().find(|a| self.files[a[0]].source == Some(s))) {
+            match out.iter_mut().find(|a| self.files[a[0]].source == f.source && self.files[a[0]].clean == f.clean) {
                 Some(a) => a.push(i),
                 None => out.push(vec![i]),
             }
@@ -513,9 +521,11 @@ impl TakeExport {
         out
     }
 
-    /// The file whose sound goes under the edit: the program's (the mix).
-    pub fn sound(&self) -> Option<&ExportFile> {
-        self.files.iter().find(|f| f.source.is_none() && f.has_audio).or_else(|| self.files.iter().find(|f| f.has_audio))
+    /// The files whose sound goes under the edit, one after the other: the
+    /// program's (the mix).
+    pub fn sound(&self) -> Vec<&ExportFile> {
+        let first = self.files.iter().find(|f| f.source.is_none() && f.has_audio).or_else(|| self.files.iter().find(|f| f.has_audio));
+        first.map(|f| self.parts_of(f).into_iter().map(|i| &self.files[i]).filter(|f| f.has_audio).collect()).unwrap_or_default()
     }
 }
 
@@ -788,19 +798,25 @@ pub fn premiere_xml(t: &TakeExport) -> String {
         );
     }
     x += "      </video>\n      <audio>\n        <numOutputChannels>2</numOutputChannels>\n";
-    if let Some(p) = t.sound() {
+    let sound = t.sound();
+    if !sound.is_empty() {
         for ch in 1..=2 {
-            clip_id += 1;
-            let _ = writeln!(
-                x,
-                "        <track><clipitem id=\"clipitem-{clip_id}\"><name>{} audio</name><enabled>TRUE</enabled><duration>{}</duration>{}<start>0</start><end>{}</end><in>0</in><out>{}</out>{}<sourcetrack><mediatype>audio</mediatype><trackindex>{ch}</trackindex></sourcetrack></clipitem></track>",
-                esc(&p.name),
-                t.file_frames(p),
-                xm_rate(p.fps),
-                t.frames,
-                t.file_frames(p),
-                file_el(p, &mut described)
-            );
+            x += "        <track>";
+            for p in &sound {
+                clip_id += 1;
+                let _ = write!(
+                    x,
+                    "<clipitem id=\"clipitem-{clip_id}\"><name>{} audio</name><enabled>TRUE</enabled><duration>{}</duration>{}<start>{}</start><end>{}</end><in>0</in><out>{}</out>{}<sourcetrack><mediatype>audio</mediatype><trackindex>{ch}</trackindex></sourcetrack></clipitem>",
+                    esc(&p.name),
+                    t.file_frames(p),
+                    xm_rate(p.fps),
+                    t.file_start(p),
+                    t.file_end(p),
+                    t.file_frames(p),
+                    file_el(p, &mut described)
+                );
+            }
+            x += "</track>\n";
         }
     }
     x += "      </audio>\n    </media>\n";
@@ -974,6 +990,39 @@ mod tests {
         assert_eq!(f.matches("<mc-clip ").count(), 3);
         xml_balanced(&x);
         xml_balanced(&f);
+    }
+
+    /// The Program's encoder failed 5 s in and another file carried on from
+    /// 5.5 s. The edit takes each part from the file that has it, its sound
+    /// too, and it's still one angle.
+    #[test]
+    fn a_program_in_two_files() {
+        let mut t = sample();
+        let mut again = t.files[0].clone();
+        t.files[0].length = Some(5 * NS_PER_SEC);
+        again.path = PathBuf::from("/tmp/Take 1/Program (from 00-00-05).mp4");
+        again.start = 5_500_000_000;
+        again.tc_frame = Some(37230 * 30 + 165);
+        t.files.push(again);
+        let e = t.edit();
+        // The side by side (90 to 180), with a gap where neither has it.
+        let shown: Vec<_> = e.iter().filter(|s| s.scene == "Side by side").map(|s| (s.start, s.end, s.file, s.src_in, s.src_out)).collect();
+        assert_eq!(shown, [(90, 150, 0, 90, 150), (165, 180, 3, 0, 15)]);
+        assert_eq!(t.sound().iter().map(|f| t.file_start(f)..t.file_end(f)).collect::<Vec<_>>(), [0..150, 165..300]);
+        let x = premiere_xml(&t);
+        assert_eq!(x.matches("name>Program audio</name>").count(), 4, "both files, left and right: {x}");
+        assert_eq!(x.split("<audio>\n").nth(1).unwrap().matches("<start>165</start><end>300</end><in>0</in><out>135</out>").count(), 2, "{x}");
+        xml_balanced(&x);
+        let f = fcpxml(&t);
+        assert_eq!(f.matches("<mc-angle ").count(), 3, "one Program angle: {f}");
+        xml_balanced(&f);
+        // The program without graphics is an angle of its own, still.
+        t.files.push(ExportFile { path: "/tmp/Take 1/Program_Clean.mp4".into(), clean: true, start: 0, ..t.files[3].clone() });
+        assert_eq!(fcpxml(&t).matches("<mc-angle ").count(), 4);
+        assert_eq!(t.sound().len(), 2, "its sound isn't laid over the program's");
+        // Without a mix of its own, Resolve gets the sound of both.
+        let r = crate::engine::sessions::ResolveEdit::from_export(&t, false);
+        assert_eq!(r.sounds, [("Program.mp4".to_string(), 0, 150), ("Program (from 00-00-05).mp4".to_string(), 165, 135)]);
     }
 
     /// Host restarted 7 s in: its first file ends there, a second starts

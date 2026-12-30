@@ -166,9 +166,22 @@ fn client_of(u: &UploadConfig) -> Client {
     Client { id: u.client_id.trim().to_string(), secret: u.client_secret.trim().to_string(), ep: Endpoints::default() }
 }
 
-/// The take's program file (or another of its files by stem).
-fn file_named(report: &TakeReport, stem: &str) -> Option<PathBuf> {
-    report.files.iter().map(|f| f.0.clone()).find(|p| p.parent() == Some(report.folder.as_path()) && p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(stem)))
+/// The take's program file (or another of its files by stem): more than
+/// one, in order, when its encoder was started again part way.
+fn files_named(report: &TakeReport, stem: &str) -> Vec<PathBuf> {
+    let later = format!("{stem} (from ");
+    let ours = |p: &Path| p.parent() == Some(report.folder.as_path()) && p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(stem) || s.to_string_lossy().starts_with(&later));
+    let mut files: Vec<PathBuf> = report.files.iter().map(|f| f.0.clone()).filter(|p| ours(p)).collect();
+    files.sort_by_key(|p| p.file_stem().map(|s| s.to_os_string()));
+    files
+}
+
+/// Where a file starts in its take (seconds), by its name:
+/// "Program (from 00-12-03).mp4".
+fn starts_at(file: &Path) -> f64 {
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    let at = |s: &str| Some(s.split('-').map(|n| n.parse::<u32>().ok()).collect::<Option<Vec<_>>>()?.iter().fold(0.0, |t, n| t * 60.0 + *n as f64));
+    stem.rsplit_once(" (from ").and_then(|(_, t)| at(t.split(')').next()?)).unwrap_or(0.0)
 }
 
 /// Every file under `dir`, with the folders between.
@@ -200,6 +213,18 @@ fn new_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// The markers in one of a take's `parts` program files (timed from its own
+/// start), and how long it is.
+fn chapters_of(file: &Path, parts: usize, report: &TakeReport) -> (Vec<(f64, String)>, f64) {
+    let whole = report.duration.as_secs_f64();
+    if parts < 2 {
+        return (report.markers.clone(), whole);
+    }
+    let from = starts_at(file);
+    let markers = report.markers.iter().filter(|m| m.0 >= from).map(|m| (m.0 - from, m.1.clone())).collect();
+    (markers, crate::media::mp4::duration_secs(file).unwrap_or(whole - from))
+}
+
 /// The jobs for a take, as the settings say.
 fn jobs_for(cfg: &Config, report: &TakeReport) -> (Vec<Job>, Vec<String>) {
     let u = &cfg.upload;
@@ -223,8 +248,15 @@ fn jobs_for(cfg: &Config, report: &TakeReport) -> (Vec<Job>, Vec<String>) {
     };
     let granted = |g: &str| u.granted.iter().any(|x| x == g);
     if u.youtube {
-        match file_named(report, "Program") {
-            Some(file) if granted("youtube") => {
+        let files = files_named(report, "Program");
+        if files.is_empty() {
+            problems.push("the recording has no program file for YouTube".into());
+        } else if !granted("youtube") {
+            problems.push("sign in again to allow YouTube (Record & stream › Upload)".into());
+        } else {
+            // (In more than one file: a video for each.)
+            let parts = files.len();
+            for (k, file) in files.into_iter().enumerate() {
                 let show = [cfg.podcast.show.trim(), cfg.ui.profile.trim()].into_iter().find(|s| !s.is_empty()).unwrap_or("").to_string();
                 // The day it was recorded (a show past midnight, or sent the next day).
                 let date = report.recorded_at.unwrap_or_else(chrono::Local::now).format("%-d %B %Y").to_string();
@@ -235,19 +267,21 @@ fn jobs_for(cfg: &Config, report: &TakeReport) -> (Vec<Job>, Vec<String>) {
                 } else {
                     take.clone()
                 };
+                // (YouTube cuts titles at 100 characters: not this off.)
+                let title = if parts > 1 { format!("{} (part {} of {parts})", title.chars().take(80).collect::<String>(), k + 1) } else { title };
                 let mut description = u.youtube_description.trim().replace("{date}", &date).replace("{show}", &show);
                 if u.youtube_chapters {
-                    if let Some(ch) = crate::engine::export::youtube_chapters(&report.markers, report.duration.as_secs_f64()) {
+                    let (markers, length) = chapters_of(&file, parts, report);
+                    if let Some(ch) = crate::engine::export::youtube_chapters(&markers, length) {
                         if !description.is_empty() {
                             description.push_str("\n\n");
                         }
                         description.push_str(&ch);
                     }
                 }
-                jobs.push(job("YouTube".into(), Work::Youtube { file, title, description, privacy: u.youtube_privacy.api().to_string() }));
+                let label = if parts > 1 { format!("YouTube (part {} of {parts})", k + 1) } else { "YouTube".into() };
+                jobs.push(job(label, Work::Youtube { file, title, description, privacy: u.youtube_privacy.api().to_string() }));
             }
-            Some(_) => problems.push("sign in again to allow YouTube (Record & stream › Upload)".into()),
-            None => problems.push("the recording has no program file for YouTube".into()),
         }
     }
     if u.drive {
@@ -255,8 +289,8 @@ fn jobs_for(cfg: &Config, report: &TakeReport) -> (Vec<Job>, Vec<String>) {
             problems.push("sign in again to allow Google Drive (Record & stream › Upload)".into());
         } else {
             let files: Vec<(PathBuf, Vec<String>)> = match u.drive_files {
-                DriveFiles::Program => file_named(report, "Program").into_iter().map(|f| (f, Vec::new())).collect(),
-                DriveFiles::ProgramAndMix => ["Program", "Program_Vertical", "Mix"].iter().filter_map(|s| file_named(report, s)).chain(report.podcast.clone().filter(|p| p.exists())).map(|f| (f, Vec::new())).collect(),
+                DriveFiles::Program => files_named(report, "Program").into_iter().map(|f| (f, Vec::new())).collect(),
+                DriveFiles::ProgramAndMix => ["Program", "Program_Vertical", "Mix"].iter().flat_map(|s| files_named(report, s)).chain(report.podcast.clone().filter(|p| p.exists())).map(|f| (f, Vec::new())).collect(),
                 DriveFiles::Everything => {
                     let mut v = Vec::new();
                     all_files(&report.folder, Vec::new(), &mut v);
@@ -811,6 +845,42 @@ mod tests {
                 assert!(files.iter().any(|(f, path)| f.ends_with("Guest_1_backup.webm") && path == &vec!["Guests".to_string()]));
             }
         }
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The Program carried on in a second file (its encoder was started
+    /// again): each is a video of its own with its own chapters, and Drive
+    /// gets both.
+    #[test]
+    fn a_program_in_two_files_is_sent_whole() {
+        let dir = std::env::temp_dir().join(format!("cutaway-upparts-{}", std::process::id())).join("Take_2026-10-20_19-00-00");
+        let mut report = take(&dir);
+        report.duration = Duration::from_secs(1200);
+        report.markers.extend([(600.0, "Songs".into()), (660.0, "Letters".into()), (900.0, "Goodbye".into())]);
+        let second = dir.join("Program (from 00-09-00).mp4");
+        for (p, secs) in [(&dir.join("Program.mp4"), 539), (&second, 659)] {
+            let mut w = crate::media::mp4::Mp4Writer::create(p, crate::media::mp4::Brand::Mp4).unwrap();
+            let v = w.add_video(&crate::media::mp4::tests::fake_video_config(), 1);
+            for i in 0..secs {
+                w.write(v, i * 1_000_000_000, &[0, 0, 0, 1, 0x65], true).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        report.files.insert(0, (second.clone(), 1));
+        let mut cfg = Config::default();
+        cfg.upload = UploadConfig { refresh_token: "r1".into(), granted: vec!["youtube".into(), "drive".into()], youtube: true, youtube_title: "Show".into(), drive: true, drive_files: DriveFiles::Program, ..Default::default() };
+        let (jobs, problems) = jobs_for(&cfg, &report);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(jobs.iter().map(|j| j.label.as_str()).collect::<Vec<_>>(), ["YouTube (part 1 of 2)", "YouTube (part 2 of 2)", "Google Drive"]);
+        let video = |k: usize| match &jobs[k].work {
+            Work::Youtube { file, title, description, .. } => (file.clone(), title.clone(), description.clone()),
+            _ => panic!(),
+        };
+        assert_eq!(video(0), (dir.join("Program.mp4"), "Show (part 1 of 2)".into(), "0:00 Welcome\n2:00 News\n5:00 Guest".into()));
+        assert_eq!(video(1), (second.clone(), "Show (part 2 of 2)".into(), "0:00 Start\n1:00 Songs\n2:00 Letters\n6:00 Goodbye".into()));
+        let Work::Drive { files, .. } = &jobs[2].work else { panic!() };
+        assert_eq!(files.iter().map(|f| f.0.clone()).collect::<Vec<_>>(), [dir.join("Program.mp4"), second]);
+        assert_eq!((starts_at(Path::new("Program (from 01-02-03)_2.mp4")), starts_at(Path::new("Program.mp4"))), (3723.0, 0.0));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
