@@ -381,6 +381,8 @@ struct SourceGpu {
     slots: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     thumb: Option<(Target, wgpu::Buffer, wgpu::BindGroup)>,
     serial: Option<u64>,
+    /// Restarting: it shows its last picture until then, or its first new one.
+    held_until: Option<Instant>,
     /// The picture its thumbnail was last made from.
     thumb_serial: Option<u64>,
     /// Person mask (background removal): texture and size, and the
@@ -422,6 +424,10 @@ struct SceneTex {
     _tex: wgpu::Texture,
     view: wgpu::TextureView,
 }
+
+/// How long a source that's restarting shows its last picture, waiting for
+/// its first new one (a capture card can take a few seconds to open).
+const HOLD: Duration = Duration::from_secs(10);
 
 /// Results of one render.
 #[derive(Default)]
@@ -1003,15 +1009,18 @@ impl Compositor {
 
     /// Sources added, removed or moved while running: `from[new] = Some(old)`
     /// keeps a source's textures (and its picture until the next frame
-    /// arrives); new ones start empty at `sizes[new]`. Looks follow with
-    /// `set_looks`.
-    pub fn set_lineup(&mut self, from: &[Option<usize>], sizes: &[(u32, u32)]) {
+    /// arrives); new ones start empty at `sizes[new]`, except those that are
+    /// a source restarting (`restarting[new] = Some(old)`): they show its
+    /// last picture meanwhile, for a while. Looks follow with `set_looks`.
+    pub fn set_lineup(&mut self, from: &[Option<usize>], restarting: &[Option<usize>], sizes: &[(u32, u32)]) {
         let mut old: Vec<Option<SourceGpu>> = std::mem::take(&mut self.sources).into_iter().map(Some).collect();
         let mut fresh = Vec::with_capacity(from.len());
         for (i, f) in from.iter().enumerate() {
-            match f.and_then(|j| old.get_mut(j)).and_then(Option::take) {
-                Some(s) => fresh.push(s),
-                None => {
+            let last = f.or(restarting.get(i).copied().flatten());
+            match last.and_then(|j| old.get_mut(j)).and_then(Option::take) {
+                Some(s) if f.is_some() => fresh.push(s),
+                Some(s) if s.serial.is_some() => fresh.push(SourceGpu { held_until: Some(Instant::now() + HOLD), ..s }),
+                _ => {
                     let (w, h) = sizes.get(i).copied().unwrap_or((1920, 1080));
                     fresh.push(self.make_source(w, h, None, None));
                 }
@@ -1044,7 +1053,7 @@ impl Compositor {
         let thumb = Target::new(&self.device, "thumb", tw, th, wgpu::TextureFormat::Rgba8Unorm, 4);
         let (taps, spread) = shrink([width as f32, height as f32], [tw as f32, th as f32]);
         let (tbuf, tbind) = self.bind(Quad::full(1.0, taps, [spread / tw as f32, spread / th as f32]), &yv, &uvv);
-        SourceGpu { width, height, y, uv, slots, thumb: Some((thumb, tbuf, tbind)), serial: None, thumb_serial: None, mask: None, mask_pts: None, lut, bg }
+        SourceGpu { width, height, y, uv, slots, thumb: Some((thumb, tbuf, tbind)), serial: None, held_until: None, thumb_serial: None, mask: None, mask_pts: None, lut, bg }
     }
 
     /// A person mask for source `index` (from a picture captured at `pts`):
@@ -1452,7 +1461,8 @@ impl Compositor {
     /// Upload a source's newest frame (skipped if it's already there).
     pub fn upload(&mut self, index: usize, frame: &VideoFrame) {
         let Some(s) = self.sources.get(index) else { return };
-        if s.serial == Some(frame.serial) || frame.width < 2 || frame.height < 2 {
+        // (A source that restarted counts its pictures from one again.)
+        if (s.serial == Some(frame.serial) && s.held_until.is_none()) || frame.width < 2 || frame.height < 2 {
             return;
         }
         if frame.width & !1 != s.width || frame.height & !1 != s.height {
@@ -1463,6 +1473,7 @@ impl Compositor {
         }
         let s = &mut self.sources[index];
         s.serial = Some(frame.serial);
+        s.held_until = None;
         Self::write_frame(&self.queue, s, frame);
     }
 
@@ -1612,6 +1623,10 @@ impl Compositor {
     /// Draw the program (and the preview bus) and produce what's wanted.
     pub fn render(&mut self, layout: &Layout, preview_bus: Option<&[PadState]>, graphics: &[GraphicLayer], pts: Ns, serial: u64, wants: &Wants) -> Result<Rendered> {
         crate::media::trim_readback_buffers();
+        // Sources that didn't come back in time have no picture any more.
+        for s in self.sources.iter_mut().filter(|s| s.held_until.is_some_and(|t| t <= Instant::now())) {
+            (s.serial, s.thumb_serial, s.held_until) = (None, None, None);
+        }
         let canvas = (self.canvas.width, self.canvas.height);
         if let Some((w, h)) = wants.stream {
             let fits = self.stream_out.as_ref().is_some_and(|o| o.y.width == w && o.y.height == h);
@@ -2377,6 +2392,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A source that restarts shows its last picture until its first new one
+    /// (whatever number that has), or until it has been gone too long.
+    #[test]
+    fn a_restarting_source_holds_its_picture_for_a_while() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (320, 180), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        let full = PadState { x: 0, y: 0, w: 320, h: 180, alpha: 1.0, zorder: 1, crop: PadState::WHOLE };
+        let luma = |c: &mut Compositor| {
+            let r = c.render(&Layout::One(vec![full]), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+            r.program.unwrap().pixels.with_planes(|p| p.y[90 * p.y_stride + 160] as i32)
+        };
+        let (white, grey) = (rgb_to_yuv(1.0, 1.0, 1.0).0 as i32, rgb_to_yuv(0.5, 0.5, 0.5).0 as i32);
+        c.add_source(64, 36);
+        // (It hadn't shown anything yet: nothing to hold.)
+        c.set_lineup(&[None], &[Some(0)], &[(64, 36)]);
+        assert!(luma(&mut c) <= 17);
+        c.upload(0, &solid(64, 36, (1.0, 1.0, 1.0), 1));
+        c.set_lineup(&[None], &[Some(0)], &[(128, 72)]);
+        assert!((luma(&mut c) - white).abs() <= 3, "its last picture");
+        c.upload(0, &solid(128, 72, (0.5, 0.5, 0.5), 1));
+        assert!((luma(&mut c) - grey).abs() <= 3, "its first new one, though it's number 1 as well");
+        // The same size, too.
+        c.set_lineup(&[None], &[Some(0)], &[(128, 72)]);
+        c.upload(0, &solid(128, 72, (1.0, 1.0, 1.0), 1));
+        assert!((luma(&mut c) - white).abs() <= 3);
+        // It never comes back.
+        c.set_lineup(&[None], &[Some(0)], &[(128, 72)]);
+        c.sources[0].held_until = Some(Instant::now());
+        assert!(luma(&mut c) <= 17, "the background after a while");
+        // One that was lost already, or a new one, starts empty.
+        c.upload(0, &solid(128, 72, (1.0, 1.0, 1.0), 2));
+        c.set_lineup(&[None], &[None], &[(128, 72)]);
+        assert!(luma(&mut c) <= 17);
+    }
+
     /// Sources moved, removed and added while it runs keep their pictures.
     #[test]
     fn keeps_pictures_when_sources_move() {
@@ -2396,7 +2453,7 @@ mod tests {
         c.upload(1, &solid(64, 36, (0.0, 1.0, 0.0), 1));
         c.upload(2, &solid(64, 36, (0.0, 0.0, 1.0), 1));
         // The first goes, the others move up, a new one joins at the end.
-        c.set_lineup(&[Some(1), Some(2), None], &[(64, 36), (64, 36), (128, 72)]);
+        c.set_lineup(&[Some(1), Some(2), None], &[Some(1), Some(2), None], &[(64, 36), (64, 36), (128, 72)]);
         let full = PadState { x: 0, y: 0, w: 320, h: 180, alpha: 1.0, zorder: 1, crop: PadState::WHOLE };
         let draw = |c: &mut Compositor, which: usize| {
             let mut states = vec![PadState::HIDDEN; 3];

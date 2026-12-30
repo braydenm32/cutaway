@@ -454,6 +454,8 @@ struct CompLineup {
     from: Vec<Option<usize>>,
     /// The same, for the scenes: a source that restarts keeps its place in them.
     same: Vec<Option<usize>>,
+    /// Those that restart and were showing a picture: it stays up meanwhile.
+    restarting: Vec<Option<usize>>,
     sizes: Vec<(u32, u32)>,
     slots: Vec<Arc<SourceSlot>>,
     thumbs: Vec<Arc<FrameSlot>>,
@@ -1480,6 +1482,8 @@ impl Engine {
             })
             .collect();
         let same: Vec<Option<usize>> = new.sources.iter().map(|sc| self.sources.iter().position(|h| h.uid == sc.uid)).collect();
+        // (One that was lost already has no picture worth keeping up.)
+        let restarting: Vec<Option<usize>> = same.iter().map(|j| j.filter(|&j| !self.sources[j].slot.stale(2.0))).collect();
         // A close-up or virtual camera follows its wide source when that's remade.
         loop {
             let mut again = false;
@@ -1605,6 +1609,7 @@ impl Engine {
             generation,
             from: keep.clone(),
             same,
+            restarting,
             sizes: new.sources.iter().map(|s| (s.width, s.height)).collect(),
             slots: self.sources.iter().map(|s| s.slot.clone()).collect(),
             thumbs: self.sources.iter().map(|s| s.preview.clone()).collect(),
@@ -2229,7 +2234,7 @@ impl CompositorLoop {
                 // between frames.
                 let lineup = self.lineup.lock_ok().take();
                 if let Some(l) = lineup {
-                    self.comp.set_lineup(&l.from, &l.sizes);
+                    self.comp.set_lineup(&l.from, &l.restarting, &l.sizes);
                     self.comp.set_looks(&l.looks, &l.style);
                     self.switcher.remap_sources(&l.same, l.aspects, l.uids);
                     self.slots = l.slots;
@@ -2782,11 +2787,15 @@ mod tests {
             e.apply_lineup(&now);
             e.update_config(&now).unwrap();
             assert!(!Arc::ptr_eq(&before, &e.sources[0].input), "{what}: it restarts");
+            // (From the last picture on air to the first new one, with nothing
+            // of the background in between.)
+            let _ = rx.try_iter().count();
             let shows = |s: &crate::scene::Scene| s.layers.iter().map(|l| l.source).collect::<Vec<_>>();
             assert_eq!(shows(&e.switcher.live()), vec![0], "{what}: still on air");
             assert_eq!(shows(&e.switcher.preview().unwrap()), vec![0], "{what}: still in preview");
-            let back = program_luma(&rx, 1200);
-            assert!(back > 40.0, "{what}: its picture is back by itself: {on_air} then {back}");
+            std::thread::sleep(Duration::from_millis(1200));
+            let seen: Vec<f64> = rx.try_iter().map(|f| mean_luma(&f)).collect();
+            assert!(!seen.is_empty() && seen.iter().all(|l| *l > 40.0), "{what}: its last picture stays up until it's back: {on_air} then {seen:?}");
         }
         if e.start_recording().is_ok() {
             let before = e.sources[0].input.clone();
