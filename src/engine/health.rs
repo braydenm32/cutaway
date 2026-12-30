@@ -829,7 +829,7 @@ impl HealthMonitor {
         let mut warnings = Vec::new();
         if let Some(t) = take.as_mut() {
             health.on_backup = t.on_backup;
-            health.stopped = t.drives.stopped_files();
+            health.stopped = t.drives.still_stopped();
             health.no_sound = t.sound.as_ref().is_some_and(|s| s.silent.load(Ordering::Relaxed));
             // (The files that stop say so themselves, and the last one
             // stops the recording: unless what's left has nothing to write.)
@@ -1101,6 +1101,11 @@ mod tests {
         let said = vec!["Program isn't being recorded any more: it couldn't be saved on either drive".to_string()];
         assert_eq!(tick(), (said.clone(), None));
         assert_eq!(tick(), (said.clone(), None), "still there");
+        // Until it's recorded again, in another file.
+        drives.file_starts("Program, from 00-01-00");
+        assert_eq!(tick(), (vec![], None));
+        drives.file_stopped("Program");
+        assert_eq!(tick(), (said.clone(), None));
         drives.all_idle();
         assert!(tick().1.is_some_and(|f| f.contains("nothing more was reaching either drive")));
         // Not once Stop was pressed: the files close one after another.

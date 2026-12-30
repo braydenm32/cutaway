@@ -528,15 +528,12 @@ fn mend(path: &std::path::Path, chapters: &[(Ns, String)], beat: &AtomicU64) -> 
     })
 }
 
-/// The longest a drive may go without getting on with mending a file.
-const MEND_STALLED: Duration = Duration::from_secs(300);
-
 /// `mend` for one copy of a take's file, on the main drive or the backup's
 /// (which may have stopped answering). One that couldn't be mended yet is
 /// noted, for the next start to try again.
 fn mend_copy(opts: &FileOpts, path: &std::path::Path, chapters: &[(Ns, String)], backup: bool) -> Option<f64> {
     let (p, chapters) = (path.to_path_buf(), chapters.to_vec());
-    let limit = MEND_STALLED.min(opts.drives.patience * 5);
+    let limit = opts.drives.last_patience();
     match opts.drives.ask_long(backup, limit, move |beat| p.exists().then(|| mend(&p, &chapters, beat)))?? {
         Ok(plays) => plays,
         Err(_) => {

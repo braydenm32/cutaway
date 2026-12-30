@@ -53,8 +53,12 @@ pub struct Drives {
     /// The files being written.
     going: Mutex<Vec<Arc<Going>>>,
     /// Files (as they're called on screen) that stopped before the recording
-    /// did, with nowhere left to be written.
-    stopped: Mutex<Vec<String>>,
+    /// did, with nowhere left to be written, and whether the same picture is
+    /// recorded again since, in another file.
+    stopped: Mutex<Vec<(String, bool)>>,
+    /// Stop was pressed: nothing more is coming, so waiting for the only copy
+    /// costs nothing.
+    ending: AtomicBool,
     /// Called once, when the main drive stops.
     on_main_stopped: Mutex<Option<Box<dyn Fn(&MainStopped) + Send>>>,
     /// A drive didn't answer for PATIENCE: nothing waits for it again.
@@ -79,8 +83,38 @@ struct Going {
     backed: AtomicBool,
     /// When something was last written to it (host time); MAX meanwhile.
     at: AtomicI64,
-    /// Bytes its backup copy still has to write.
-    behind: Mutex<Option<Arc<AtomicU64>>>,
+    /// How its backup copy is getting on.
+    copy: Mutex<Option<Progress>>,
+}
+
+/// How a backup copy is getting on: bytes it still has to write, bytes it
+/// has written, and changes done so far (still going up: the drive answers).
+struct Progress {
+    behind: Arc<AtomicU64>,
+    written: Arc<Written>,
+    done: Arc<AtomicU64>,
+}
+
+/// Bytes written to a file, and how many of them are surely on its drive (the
+/// computer keeps the others until then).
+#[derive(Default)]
+struct Written {
+    all: AtomicU64,
+    safe: AtomicU64,
+}
+
+impl Written {
+    fn not_safe_yet(&self) -> u64 {
+        self.all.load(Ordering::Relaxed).saturating_sub(self.safe.load(Ordering::Relaxed))
+    }
+
+    /// `sync` puts what's written so far on the drive.
+    fn sync(&self, sync: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        let n = self.all.load(Ordering::Relaxed);
+        sync()?;
+        self.safe.fetch_max(n, Ordering::Relaxed);
+        Ok(())
+    }
 }
 
 impl Going {
@@ -113,6 +147,7 @@ impl Default for Drives {
             both_stopped: Default::default(),
             going: Default::default(),
             stopped: Default::default(),
+            ending: Default::default(),
             on_main_stopped: Default::default(),
             backup_silent: Default::default(),
             main_silent: Default::default(),
@@ -185,6 +220,11 @@ impl Drives {
     }
 
     #[cfg(test)]
+    pub fn set_main_silent(&self) {
+        self.main_silent.store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
     pub fn set_main_lost(&self) {
         self.main_lost.store(true, Ordering::Relaxed);
     }
@@ -202,26 +242,46 @@ impl Drives {
 
     /// Files stopped, and none of the rest has anything to write any more
     /// (both drives went, and only an input that went with them is left).
+    /// With no file open at all, a video encoder is being started again (they
+    /// all fail when the graphics driver is reset): new files are coming.
     pub fn nothing_goes_on(&self) -> bool {
         let now = super::clock::now();
-        !self.stopped.lock_ok().is_empty() && !self.going.lock_ok().iter().any(|g| g.goes_on(now))
+        let going = self.going.lock_ok();
+        !self.stopped.lock_ok().is_empty() && going.iter().any(|g| g.open.load(Ordering::Relaxed)) && !going.iter().any(|g| g.goes_on(now))
     }
 
     /// The file called `label` on screen stopped for good, before the
     /// recording did.
     pub fn file_stopped(&self, label: &str) {
         let mut l = self.stopped.lock_ok();
-        if !l.iter().any(|s| s == label) {
-            l.push(label.to_string());
+        match l.iter_mut().find(|s| s.0 == label) {
+            Some(s) => s.1 = false,
+            None => l.push((label.to_string(), false)),
         }
     }
 
+    /// The file called `label` is being made: a picture whose file stopped
+    /// (its camera was restarted since, say) is recorded again.
+    pub fn file_starts(&self, label: &str) {
+        self.stopped.lock_ok().iter_mut().filter(|s| picture_of(&s.0) == picture_of(label)).for_each(|s| s.1 = true);
+    }
+
     pub fn stopped_files(&self) -> Vec<String> {
-        self.stopped.lock_ok().clone()
+        self.stopped.lock_ok().iter().map(|s| s.0.clone()).collect()
+    }
+
+    /// Those that aren't being recorded now.
+    pub fn still_stopped(&self) -> Vec<String> {
+        self.stopped.lock_ok().iter().filter(|s| !s.1).map(|s| s.0.clone()).collect()
+    }
+
+    /// Stop was pressed.
+    pub fn recording_ends(&self) {
+        self.ending.store(true, Ordering::Relaxed);
     }
 
     fn add_file(&self) -> Arc<Going> {
-        let g = Arc::new(Going { open: AtomicBool::new(true), backed: AtomicBool::new(false), at: AtomicI64::new(super::clock::now()), behind: Default::default() });
+        let g = Arc::new(Going { open: AtomicBool::new(true), backed: AtomicBool::new(false), at: AtomicI64::new(super::clock::now()), copy: Default::default() });
         let mut l = self.going.lock_ok();
         l.retain(|g| g.open.load(Ordering::Relaxed));
         l.push(g.clone());
@@ -230,13 +290,27 @@ impl Drives {
 
     /// Bytes handed over for the backup drive that it hasn't taken yet: what
     /// saving waits for when it's slow. (Nothing, once it isn't waited for.)
+    /// When it has the only copy, what the computer still keeps for it counts
+    /// too: that's waited for as each file closes.
     pub fn left_to_write(&self) -> u64 {
         if self.backup_silent() {
             return 0;
         }
-        let going = self.going.lock_ok();
-        let behind = |g: &Arc<Going>| g.behind.lock_ok().as_ref().map_or(0, |b| b.load(Ordering::Relaxed));
-        going.iter().map(behind).sum()
+        let only = self.main_stopped().is_some();
+        let left = |p: &Progress| p.behind.load(Ordering::Relaxed) + if only { p.written.not_safe_yet() } else { 0 };
+        self.going.lock_ok().iter().filter_map(|g| g.copy.lock_ok().as_ref().map(left)).sum()
+    }
+
+    /// Everything the backup drive has done so far, for any of the files.
+    /// (They all end at once: a slow drive gets to them one after another.)
+    fn backup_did(&self) -> u64 {
+        self.going.lock_ok().iter().filter_map(|g| g.copy.lock_ok().as_ref().map(|p| p.done.load(Ordering::Relaxed))).sum()
+    }
+
+    /// How long a drive may go without getting on with anything as the
+    /// recording's only copy is finished, or a file is mended (5 minutes).
+    pub fn last_patience(&self) -> Duration {
+        self.patience * 5
     }
 
     /// As if nothing had been written for a while (an input that went away).
@@ -285,9 +359,11 @@ impl Drives {
     }
 
     /// Work on one of the drives, which may never answer: None once it
-    /// hasn't for `patience`, and at once from then on.
+    /// hasn't for `patience`, and at once from then on. (Longer for a backup
+    /// drive with the only copy, which may still be busy taking it all.)
     pub fn ask<T: Send + 'static>(&self, backup: bool, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-        self.ask_long(backup, self.patience, move |_| f())
+        let limit = if backup && self.main_stopped().is_some() { self.last_patience() } else { self.patience };
+        self.ask_long(backup, limit, move |_| f())
     }
 
     /// The same for long work, which adds to its counter as it goes: given
@@ -321,6 +397,13 @@ impl Drives {
             }
         }
     }
+}
+
+/// Whose file `label` is ("ISO 2 (Cam)", or "ISO 2 (Cam, from 00-12-03)" for
+/// a later one), and whether it's the proxy.
+fn picture_of(label: &str) -> (&str, bool) {
+    let (l, proxy) = label.strip_suffix(" proxy").map_or((label, false), |l| (l, true));
+    (l.split(", from ").next().unwrap_or(l).trim_end_matches(')'), proxy)
 }
 
 fn add_once(list: &Mutex<Vec<PathBuf>>, path: &Path) {
@@ -437,6 +520,7 @@ struct Backup {
     /// Bytes waiting to be written, and the most there may be.
     behind: Arc<AtomicU64>,
     max_behind: u64,
+    written: Arc<Written>,
     /// Changes done so far (still going up: the drive answers).
     done: Arc<AtomicU64>,
     /// Why it stopped (a write failed).
@@ -450,9 +534,10 @@ impl Backup {
     fn start<S: Sink + 'static>(open: impl FnOnce() -> io::Result<(S, Option<Arc<syncer::Twin>>)> + Send + 'static, path: PathBuf, max_behind: u64) -> (Backup, Receiver<Result<(), String>>, Receiver<()>) {
         let (tx, rx) = bounded::<Op>(BACKUP_QUEUE);
         let behind = Arc::new(AtomicU64::new(0));
+        let written = Arc::new(Written::default());
         let done = Arc::new(AtomicU64::new(0));
         let failed = Arc::new(Mutex::new(None));
-        let (b2, d2, f2) = (behind.clone(), done.clone(), failed.clone());
+        let (b2, w2, d2, f2) = (behind.clone(), written.clone(), done.clone(), failed.clone());
         let (opened, open_said) = bounded(1);
         let (running, over) = bounded::<()>(1);
         let _ = std::thread::Builder::new().name("write backup".into()).spawn(move || {
@@ -467,11 +552,15 @@ impl Backup {
                     return;
                 }
             };
+            if let Some(t) = &twin {
+                let _ = t.written.set(w2.clone());
+            }
             let _ = opened.send(Ok(()));
             for op in rx {
                 let r = match op {
                     Op::Write(d) => {
                         let r = file.write_all(&d);
+                        w2.all.fetch_add(d.len() as u64, Ordering::Relaxed);
                         b2.fetch_sub(d.len() as u64, Ordering::Relaxed);
                         r
                     }
@@ -479,9 +568,9 @@ impl Backup {
                     Op::SetLen(n) => file.set_len(n),
                     Op::FreeBoxes(at) => free_boxes(&mut file, &at),
                     Op::Flush => file.flush(),
-                    Op::SyncData => can_skip(file.sync_data()),
+                    Op::SyncData => w2.sync(|| can_skip(file.sync_data())),
                     Op::SyncAll(done) => {
-                        let mut r = can_skip(file.sync_all());
+                        let mut r = w2.sync(|| can_skip(file.sync_all()));
                         // (A drive says that it lost something only once.)
                         if let (Ok(()), Some(e)) = (&r, lost(&twin)) {
                             r = Err(io::Error::other(e));
@@ -495,12 +584,14 @@ impl Backup {
                 if let Some(e) = why {
                     *f2.lock_ok() = Some(e);
                     b2.store(0, Ordering::Relaxed);
+                    w2.safe.store(u64::MAX, Ordering::Relaxed);
                     // (The rest is dropped; whoever waits is let go.)
                     return;
                 }
             }
+            w2.safe.store(u64::MAX, Ordering::Relaxed); // (nobody waits for it any more)
         });
-        (Backup { path, tx, behind, max_behind, done, failed }, open_said, over)
+        (Backup { path, tx, behind, max_behind, written, done, failed }, open_said, over)
     }
 
     /// Why it stopped, if a write failed.
@@ -529,6 +620,8 @@ mod syncer {
     pub struct Twin {
         file: File,
         pub lost: OnceLock<String>,
+        /// The backup's count of what's written, and what's on its drive.
+        pub(super) written: OnceLock<Arc<Written>>,
         #[cfg(test)]
         path: PathBuf,
         #[cfg(test)]
@@ -563,7 +656,10 @@ mod syncer {
                 f.iter().filter_map(|w| w.upgrade()).collect()
             };
             for f in live {
-                let r = put_on_drive(&f.file, false);
+                let r = match f.written.get() {
+                    Some(w) => w.sync(|| put_on_drive(&f.file, false)),
+                    None => put_on_drive(&f.file, false),
+                };
                 #[cfg(test)]
                 let r = if matches!(f.bad, Some(bad_drive::Bad::LosesIt)) { Err(io::Error::from(io::ErrorKind::StorageFull)) } else { r };
                 if let Err(e) = r {
@@ -576,7 +672,7 @@ mod syncer {
 
         /// Keep `file` (at `path`) synced while the returned handle lives.
         pub fn watch(&'static self, file: &File, #[allow(unused)] path: &Path) -> Option<Arc<Twin>> {
-            let twin = Arc::new(Twin { file: file.try_clone().ok()?, lost: OnceLock::new(), #[cfg(test)] path: path.to_path_buf(), #[cfg(test)] bad: bad_drive::at(path) });
+            let twin = Arc::new(Twin { file: file.try_clone().ok()?, lost: OnceLock::new(), written: OnceLock::new(), #[cfg(test)] path: path.to_path_buf(), #[cfg(test)] bad: bad_drive::at(path) });
             self.list().lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&twin));
             Some(twin)
         }
@@ -701,7 +797,7 @@ impl MirrorFile {
             g.backed.store(on, Ordering::Relaxed);
             // (Off, what it was given already is still to be written.)
             if let (true, Some(b)) = (on, &self.backup) {
-                *g.behind.lock_ok() = Some(b.behind.clone());
+                *g.copy.lock_ok() = Some(Progress { behind: b.behind.clone(), written: b.written.clone(), done: b.done.clone() });
             }
         }
     }
@@ -730,8 +826,12 @@ impl MirrorFile {
         let Some(b) = &self.backup else {
             return if alone { Err(io::Error::other("the backup drive stopped too")) } else { Ok(()) };
         };
-        let patience = self.patience();
-        let mut answered = (Instant::now(), b.done.load(Ordering::Relaxed));
+        // (Once Stop was pressed: as in `sync_all`. While recording, what
+        // comes meanwhile piles up in memory.)
+        let ending = self.drives.as_ref().is_some_and(|d| d.ending.load(Ordering::Relaxed));
+        let patience = if ending { self.last_patience() } else { self.patience() };
+        let did = || if ending { self.did() } else { b.done.load(Ordering::Relaxed) };
+        let mut answered = (Instant::now(), did());
         let problem = loop {
             if let Some(e) = b.failure() {
                 break e;
@@ -754,7 +854,7 @@ impl MirrorFile {
             if !alone {
                 break too_slow(&b.path);
             }
-            let done = b.done.load(Ordering::Relaxed);
+            let done = did();
             if done != answered.1 {
                 answered = (Instant::now(), done);
             } else if answered.0.elapsed() >= patience {
@@ -803,6 +903,20 @@ impl MirrorFile {
         }
     }
 
+    /// The same once nothing more is coming: the only copy gets longer, as its
+    /// drive may have a lot to take yet, and can't say how it's getting on.
+    fn last_patience(&self) -> Duration {
+        match &self.drives {
+            Some(d) if self.main.is_none() && !d.backup_silent() => d.last_patience(),
+            _ => self.patience(),
+        }
+    }
+
+    /// What the backup's drive has done so far: still going up, it answers.
+    fn did(&self) -> u64 {
+        self.drives.as_ref().map_or(0, |d| d.backup_did())
+    }
+
     fn backup_is_silent(&self) {
         if let Some(d) = &self.drives {
             d.backup_silent.store(true, Ordering::Relaxed);
@@ -815,12 +929,12 @@ impl MirrorFile {
     /// more, so the file can be mended; a problem on the way is kept for
     /// `take_backup_error`.
     pub fn end_backup(&mut self) -> bool {
-        let live = self.take_backup().map(|b| (b.path, b.failed, b.done)); // (its queue closes)
+        let live = self.take_backup().map(|b| (b.path, b.failed)); // (its queue closes)
         let since = *self.let_go.get_or_insert_with(Instant::now);
         let Some(over) = &self.backup_over else { return true };
         // (The only copy: for as long as it gets on, as in `sync_all`.)
-        let done = || live.as_ref().filter(|_| self.main.is_none()).map_or(0, |l| l.2.load(Ordering::Relaxed));
-        let (mut wait, mut seen) = (self.patience().saturating_sub(since.elapsed()), done());
+        let done = || if live.is_some() && self.main.is_none() { self.did() } else { 0 };
+        let (mut wait, mut seen) = (self.last_patience().saturating_sub(since.elapsed()), done());
         let ended = loop {
             if over.recv_timeout(wait) == Err(RecvTimeoutError::Disconnected) {
                 break true;
@@ -829,12 +943,12 @@ impl MirrorFile {
             if now == seen {
                 break false;
             }
-            (wait, seen) = (self.patience(), now);
+            (wait, seen) = (self.last_patience(), now);
         };
         if !ended {
             self.backup_is_silent();
         }
-        if let Some((path, failed, _)) = live {
+        if let Some((path, failed)) = live {
             let failed = failed.lock_ok().take();
             let why = failed.map(|e| stopped(&path, &e)).or_else(|| (!ended).then(|| unfinished(&path)));
             if why.is_some() && self.main.is_some() {
@@ -886,15 +1000,15 @@ impl MirrorFile {
         // (A thread that stops leaves the question unanswered in its
         // queue, so its end is waited for too.)
         let over = self.backup_over.clone().unwrap_or_else(crossbeam_channel::never);
-        let mut done = b.done.load(Ordering::Relaxed);
+        let mut done = self.did();
         let answer = loop {
             crossbeam_channel::select! {
                 recv(rx) -> r => break r.ok(),
                 recv(over) -> _ => break None,
-                default(self.patience()) => {
-                    // (The only copy is waited for as long as it gets on,
-                    // here too.)
-                    let now = b.done.load(Ordering::Relaxed);
+                default(self.last_patience()) => {
+                    // (The only copy is waited for as long as its drive gets
+                    // on, here too.)
+                    let now = self.did();
                     if self.main.is_some() || now == done {
                         break None;
                     }
@@ -1549,49 +1663,164 @@ mod tests {
         assert!(drives.nothing_goes_on());
         idle.write_all(b"back").unwrap();
         assert!(drives.others_go_on() && !drives.nothing_goes_on());
+        // No file is open at all: the encoders are being started again, and
+        // new files follow.
         drop(idle);
-        assert!(!drives.others_go_on() && drives.nothing_goes_on());
+        assert!(!drives.others_go_on() && !drives.nothing_goes_on());
         let _ = std::fs::remove_dir_all(a.parent().unwrap());
+    }
+
+    /// A slow drive: how long each write takes it, and putting a file on it
+    /// (one file at a time).
+    struct Slow {
+        file: File,
+        write: Duration,
+        sync: Duration,
+        turn: Arc<Mutex<()>>,
+    }
+
+    impl Write for Slow {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            std::thread::sleep(self.write);
+            self.file.write(b)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Seek for Slow {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.file.seek(to)
+        }
+    }
+
+    impl Sink for Slow {
+        fn set_len(&mut self, n: u64) -> io::Result<()> {
+            self.file.set_len(n)
+        }
+        fn sync_data(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+        fn sync_all(&mut self) -> io::Result<()> {
+            let _turn = self.turn.lock().unwrap();
+            std::thread::sleep(self.sync);
+            Ok(())
+        }
+    }
+
+    /// `m`'s backup copy, at `b`, goes to a slow drive, and is the only one.
+    fn only_on(m: &mut MirrorFile, b: &Path, write: Duration, sync: Duration, turn: &Arc<Mutex<()>>) {
+        let slow = Slow { file: File::create(b).unwrap(), write, sync, turn: turn.clone() };
+        let (slow, _, over) = Backup::start(move || Ok((slow, None)), b.to_path_buf(), BACKUP_BEHIND);
+        (m.backup, m.backup_over) = (Some(slow), Some(over));
+        m.is_backed(true);
+        m.carry_on_alone(io::Error::other("gone")).unwrap();
+    }
+
+    /// Everything a slow drive still has to take can be waiting in one
+    /// request, which can't say how it's getting on: the only copy gets the
+    /// time for that, and the window says how much is left.
+    #[test]
+    fn the_last_flush_of_the_only_copy_gets_its_time() {
+        let patience = Duration::from_millis(500);
+        let (a, b, mut m, drives) = on_drives("last-flush", None, None, patience);
+        only_on(&mut m, &b, Duration::ZERO, patience * 3, &Default::default());
+        m.write_all(&[1; 5000]).unwrap();
+        let ended = std::thread::spawn(move || {
+            let r = m.sync_all().map_err(|e| e.to_string());
+            (r, m.end_backup(), m.take_backup_error())
+        });
+        let started = Instant::now();
+        while !ended.is_finished() {
+            // (All of it is written: only the drive has to catch up.)
+            if started.elapsed() > patience && started.elapsed() < patience * 2 {
+                assert_eq!(drives.left_to_write(), 5000);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(ended.join().unwrap(), (Ok(()), true, None));
+        assert!(started.elapsed() > patience * 2, "it was still busy");
+        assert!(!drives.backup_silent() && !drives.both_stopped());
+        assert_eq!(drives.left_to_write(), 0);
+        // Other work there gets as long, and no longer.
+        assert_eq!(drives.ask(true, move || std::thread::sleep(patience * 2)), Some(()));
+        assert_eq!(drives.ask(true, || loop { std::thread::park() }), None::<()>);
+        assert!(drives.backup_silent());
+        let _ = std::fs::remove_dir_all(a.parent().unwrap());
+    }
+
+    /// All files end at once, and a slow drive gets to one after another:
+    /// the last isn't given up on while the others are finished.
+    #[test]
+    fn a_drive_busy_with_the_other_files_still_answers() {
+        let patience = Duration::from_millis(400);
+        let (a, _, _, drives) = on_drives("in-turn", None, None, patience);
+        let turn: Arc<Mutex<()>> = Default::default();
+        let started = Instant::now();
+        let files: Vec<_> = (0..5)
+            .map(|i| {
+                let (p, b) = (a.with_file_name(format!("{i}.bin")), a.with_file_name(format!("{i}-copy.bin")));
+                let mut m = MirrorFile::create_on(&p, Some(&b), Some(drives.clone())).unwrap();
+                only_on(&mut m, &b, Duration::ZERO, patience * 2, &turn);
+                m.write_all(b"hello").unwrap();
+                std::thread::spawn(move || m.sync_all().map_err(|e| e.to_string()))
+            })
+            .collect();
+        for f in files {
+            assert_eq!(f.join().unwrap(), Ok(()));
+        }
+        assert!(started.elapsed() > drives.last_patience(), "longer than any one is waited for");
+        assert!(!drives.backup_silent());
+        let _ = std::fs::remove_dir_all(a.parent().unwrap());
+    }
+
+    /// Once Stop was pressed nothing more is coming, so the only copy gets
+    /// that time for what was still waiting to be written, too.
+    #[test]
+    fn the_only_copy_gets_longer_once_stop_was_pressed() {
+        let patience = Duration::from_millis(400);
+        for ending in [true, false] {
+            let (a, b, mut m, drives) = on_drives(&format!("ending-{ending}"), None, None, patience);
+            only_on(&mut m, &b, patience * 3, Duration::ZERO, &Default::default());
+            m.backup.as_mut().unwrap().max_behind = 10;
+            if ending {
+                drives.recording_ends();
+            }
+            m.write_all(b"one").unwrap();
+            assert_eq!(m.write_all(b"two, longer").is_ok(), ending);
+            assert_eq!(drives.backup_silent(), !ending);
+            let _ = std::fs::remove_dir_all(a.parent().unwrap());
+        }
+    }
+
+    /// A picture's later file, by what it's called, ends the trouble of the
+    /// one before it, and nobody else's.
+    #[test]
+    fn a_file_that_starts_again_isnt_stopped() {
+        let drives = Drives::default();
+        for l in ["ISO 2 (Cam (left))", "ISO 2 (Cam (left)) proxy", "ISO 3 (Cam)", "Program"] {
+            drives.file_stopped(l);
+        }
+        drives.file_starts("ISO 2 (Cam (left), from 00-12-03)");
+        assert_eq!(drives.still_stopped(), ["ISO 2 (Cam (left)) proxy", "ISO 3 (Cam)", "Program"]);
+        drives.file_starts("ISO 2 (Cam (left), from 00-12-03), from 00-13-00 proxy");
+        drives.file_starts("Program, from 00-14-00");
+        assert_eq!(drives.still_stopped(), ["ISO 3 (Cam)"]);
+        drives.file_stopped("Program");
+        assert_eq!(drives.still_stopped(), ["ISO 3 (Cam)", "Program"], "and stopped again");
+        assert_eq!(drives.stopped_files().len(), 4, "for the notes, all of them");
     }
 
     /// The end of a file whose only copy is on a slow drive waits for as
     /// long as that gets on, not once.
     #[test]
     fn the_end_of_the_only_copy_waits_while_it_gets_on() {
-        struct Slow(File);
-        impl Write for Slow {
-            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-                std::thread::sleep(Duration::from_millis(100));
-                self.0.write(b)
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        impl Seek for Slow {
-            fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-                self.0.seek(to)
-            }
-        }
-        impl Sink for Slow {
-            fn set_len(&mut self, n: u64) -> io::Result<()> {
-                self.0.set_len(n)
-            }
-            fn sync_data(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-            fn sync_all(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
         for asked in [true, false] {
-            // (Thirty writes take three seconds: well over one patience.)
-            let (a, b, mut m, drives) = on_drives(&format!("gets-on-{asked}"), None, None, Duration::from_millis(2000));
-            let to = File::create(&b).unwrap();
-            let (slow, _, over) = Backup::start(move || Ok((Slow(to), None)), b.clone(), BACKUP_BEHIND);
-            (m.backup, m.backup_over) = (Some(slow), Some(over));
-            m.is_backed(true);
-            m.carry_on_alone(io::Error::other("gone")).unwrap();
+            // (Thirty writes take three seconds: well over one patience, and
+            // over the longer one at the end.)
+            let (a, b, mut m, drives) = on_drives(&format!("gets-on-{asked}"), None, None, Duration::from_millis(400));
+            only_on(&mut m, &b, Duration::from_millis(100), Duration::ZERO, &Default::default());
             for i in 0..30u8 {
                 m.write_all(&[i; 1000]).unwrap();
             }

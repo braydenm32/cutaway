@@ -232,7 +232,8 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   slow one.
 - **A file that can't be saved on either drive** stops on its own while the
   others carry on. A message says which, and the status light stays amber
-  and names it until you stop. If nothing is being saved any more, the
+  and names it until you stop, or until it's recorded again in a new file (after
+  you restart that camera, say). If nothing is being saved any more, the
   recording stops and says so.
 - **Timecode:** every file is stamped with time-of-day timecode (and the WAVs
   with Broadcast WAV timestamps), so editors line them up automatically.
@@ -318,7 +319,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   done (the button says **then records**); press it again to call that off.
   Switching to another show calls it off too, and says so. If a slow drive has
   the only copy (the other one stopped), saving waits for it, and the top bar
-  says how many megabytes are still to go.
+  says how many megabytes are still to go. A drive that does nothing at all
+  for 5 minutes isn't waited for any longer: connect it and open Cutaway
+  again, and it finishes the recording.
 - **Recording saved:** once it's done, a card under the Record button says how
   long the recording is, how big (the files it recorded), how many markers it has
   (click them to see them in **Record & stream › Recordings**), and either ✓ All files

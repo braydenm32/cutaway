@@ -726,6 +726,7 @@ impl Engine {
         }
         let folder = take.folder.clone();
         let drives = take.opts.drives.clone();
+        drives.recording_ends();
         // (Where it's really being saved, if the main drive stopped.)
         let saving_to = take.opts.backup_folder.clone().filter(|_| drives.main_stopped().is_some()).unwrap_or_else(|| folder.clone());
         self.status.lock_ok().rec = RecState::Finalizing { folder: saving_to, step: "Catching the last frames".into(), done: 0.0, left_mb: 0 };

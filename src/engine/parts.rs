@@ -313,6 +313,7 @@ impl TakeFiles {
         let writer = recorder::spawn_mp4(path, self.brand, pic.fps, pic.audio.clone(), pic.tracks.clone(), rx, self.status.clone(), label.clone(), opts);
         self.inner.lock_ok().writers.push(((pic.order, at, p.proxy), label, writer));
         if pic.audio.is_some() {
+        self.opts.drives.file_starts(&label);
             self.sound.join(tx.clone(), !pic.tracks.is_empty(), at);
         }
         tx
