@@ -350,7 +350,7 @@ impl Action {
             "gain" | "fader" => {
                 let r = need(rest, &verb)?;
                 let (target, db) = r.rsplit_once(':').ok_or("gain needs an input and a level, e.g. gain:Mic:-6")?;
-                let db: f64 = db.trim().trim_end_matches("dB").trim().parse().map_err(|_| format!("\"{db}\" isn't a level in dB"))?;
+                let db: f64 = db.trim().trim_end_matches("dB").trim().parse().ok().filter(|v: &f64| !v.is_nan()).ok_or_else(|| format!("\"{db}\" isn't a level in dB"))?;
                 Action::Gain(Target::parse(target), db.clamp(-60.0, 12.0))
             }
             "media" | "player" => {
@@ -417,7 +417,7 @@ impl Action {
                 let num = |s: Option<&&str>| -> Result<f32, String> {
                     match s {
                         None => Ok(1.0),
-                        Some(v) => v.parse::<f32>().map(|x| x.clamp(0.05, 1.0)).map_err(|_| format!("\"{v}\" isn't a speed (0.1 to 1)")),
+                        Some(v) => v.parse::<f32>().ok().filter(|x| !x.is_nan()).map(|x| x.clamp(0.05, 1.0)).ok_or_else(|| format!("\"{v}\" isn't a speed (0.1 to 1)")),
                     }
                 };
                 // The camera can have colons in its name: find the command word.
@@ -450,9 +450,9 @@ impl Action {
                         "slow" | "slowmo" | "slow-mo" => slow = true,
                         "play" | "normal" => {}
                         n => match n.trim_end_matches('s').parse::<f32>() {
-                            Ok(v) => seconds = Some(v.clamp(1.0, 60.0)),
+                            Ok(v) if !v.is_nan() => seconds = Some(v.clamp(1.0, 60.0)),
                             // Anything else is the angle: a source's name, or "quad".
-                            Err(_) => angle = Some(ReplayAngle::parse(part)),
+                            _ => angle = Some(ReplayAngle::parse(part)),
                         },
                     }
                 }
@@ -1024,6 +1024,20 @@ mod tests {
         assert!((fader_db(1.0) - 12.0).abs() < 1e-9);
         assert!(Action::parse("scene:").is_err());
         assert_eq!(Target::Name("host".into()).find(&["Wide".into(), "Host".into()]), Some(1));
+    }
+
+    /// What a script or a controller sends when its sum goes wrong. Minus
+    /// infinity is a fader all the way down.
+    #[test]
+    fn refuses_what_isnt_a_number() {
+        for c in ["gain:Room:nan", "gain:Room:NaN dB", "fader:Room:-nan", "ptz:4:left:nan", "ptz:4:in:NaN"] {
+            assert!(Action::parse(c).is_err(), "{c}");
+        }
+        assert_eq!(Action::parse("gain:Room:nan").unwrap_err(), "\"nan\" isn't a level in dB");
+        assert_eq!(Action::parse("gain:Room:-inf"), Ok(Action::Gain(Target::Name("Room".into()), -60.0)));
+        assert_eq!(Action::parse("gain:Room:inf"), Ok(Action::Gain(Target::Name("Room".into()), 12.0)));
+        // Not a number of seconds either: a camera could be called that.
+        assert_eq!(Action::parse("replay:Nan"), Ok(Action::Replay(ReplayCmd::Play { seconds: None, slow: false, angle: Some(ReplayAngle::Source(Target::Name("Nan".into()))) })));
     }
 
     #[test]

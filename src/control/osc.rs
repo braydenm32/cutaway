@@ -414,6 +414,11 @@ mod tests {
         assert_eq!(cmd("/cutaway/transition/wipe", vec![]), Some(Action::Transition(crate::config::TransitionMode::Wipe)));
         assert_eq!(cmd("/scene/2", vec![]), Some(Action::Scene(Target::Index(1))));
         assert!(command_for(&m("/cutaway/explode", vec![])).unwrap().is_err());
+        // Not a number: refused. Minus infinity is all the way down.
+        for a in ["/cutaway/gain/Room", "/cutaway/fader/Room"] {
+            assert!(command_for(&m(a, vec![Arg::Float(f64::NAN)])).unwrap().is_err(), "{a}");
+            assert_eq!(cmd(a, vec![Arg::Float(f64::NEG_INFINITY)]), Some(Action::Gain(Target::Name("Room".into()), -60.0)));
+        }
     }
 
     #[test]

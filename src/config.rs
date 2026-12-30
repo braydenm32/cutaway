@@ -2744,12 +2744,21 @@ impl Config {
         Ok(())
     }
 
+    /// A level saved as "not a number" (a controller could send one once) is
+    /// 0 dB: it would silence the whole mix.
+    fn mend_levels(&mut self) {
+        for a in self.audio.iter_mut().filter(|a| a.gain_db.is_nan()) {
+            a.gain_db = 0.0;
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading {}", path.display()))?;
         let mut cfg: Config =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         cfg.validate()?;
+        cfg.mend_levels();
         cfg.adopt_clock_format();
         // (An older file: keep what OSC did then, and from now on only what's chosen.)
         cfg.osc.from_network = Some(cfg.osc.from_other_devices());
@@ -2769,6 +2778,7 @@ impl Config {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let mut cfg: Config = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         cfg.validate()?;
+        cfg.mend_levels();
         cfg.adopt_clock_format();
         cfg.osc.from_network = Some(cfg.osc.from_other_devices());
         for (_, v) in cfg.secrets_mut() {
@@ -3609,6 +3619,17 @@ mod tests {
         let mut cfg = Config::default();
         cfg.audio.push(AudioConfig { channels: 2, program_left: 3, ..Default::default() });
         assert!(cfg.validate().is_err());
+    }
+
+    /// A file saved with a level that isn't a number (from before they were
+    /// refused) plays at 0 dB again.
+    #[test]
+    fn a_saved_level_that_isnt_a_number_is_mended() {
+        let path = std::env::temp_dir().join(format!("cutaway-nan-{}.toml", std::process::id()));
+        std::fs::write(&path, "[[audio]]\nname = \"Room\"\ngain_db = nan\n[[audio]]\nname = \"Desk\"\ngain_db = -inf\n").unwrap();
+        let levels = [Config::load(&path).unwrap(), Config::load_import(&path).unwrap().0].map(|c| c.audio.iter().map(|a| a.gain_db).collect::<Vec<_>>());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(levels, [[0.0, f64::NEG_INFINITY], [0.0, f64::NEG_INFINITY]]);
     }
 
     #[test]

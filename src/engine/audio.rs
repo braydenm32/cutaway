@@ -334,6 +334,8 @@ impl InputShared {
         self.raw_tap.lock_ok().take().map_or(0, |t| t.dropped)
     }
     pub fn set_gain_db(&self, db: f64) {
+        // (Not a number would silence every mix it's in.)
+        let db = if db.is_nan() { 0.0 } else { db };
         self.gain.store((10f64.powf(db / 20.0) as f32).to_bits(), Ordering::Relaxed);
     }
     /// Turn on or off now (with a short fade so it doesn't click).
@@ -1558,6 +1560,15 @@ mod tests {
         assert!(step < 0.002, "the biggest step between two samples: {step}");
         let end = *ride.last().unwrap();
         assert!((end - at(-60.0)).abs() < 1e-4, "and ends where the fader is: {end}");
+    }
+
+    /// A level that isn't a number plays as 0 dB rather than silencing the
+    /// whole mix. Minus infinity is still all the way down.
+    #[test]
+    fn a_level_that_isnt_a_number_doesnt_silence_the_mix() {
+        let level = |db: f64| crate::config::AudioConfig { gain_db: db, ..Default::default() };
+        let out = mix(&[0.1, 0.2, 0.4], vec![input(false), level(f64::NAN), level(f64::NEG_INFINITY)], vec![MixKind::Recording], |_| {});
+        assert!((out[0][100] - 0.3).abs() < 0.01, "{}", out[0][100]);
     }
 
     #[test]
