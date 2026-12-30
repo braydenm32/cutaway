@@ -9,7 +9,7 @@
    input of the same name, so it can go in scenes, be recorded and be mixed
    like any camera and mic. Press **Apply** on the bar at the bottom.
 2. **Send the link:** the guests panel (and the settings) show each spot's
-   link — **Copy link** and send it by message or email. The first time,
+   link: press **Copy link** and send it by message or email. The first time,
    Cutaway downloads Cloudflare's small tunnel program (or uses `cloudflared`
    if it's installed); the address is new each time Cutaway starts, so send
    links on the day. For links you can send days ahead, use Tailscale Funnel
@@ -44,7 +44,7 @@
 - **When a guest leaves:** they press **Leave** on their page. Their spot goes
   back to waiting in the guests panel, and the Log notes it, with no message on
   the Show screen. If they were on air, it counts as a source that dropped: a
-  message and a red chip on the program say so.
+  message and an orange red label on the program say so.
 - **If a guest's connection drops,** a message says so ("Getting Maya back:
   their connection dropped"), as a warning on the status light too if they're
   on air. Their page says **Reconnecting…** and

@@ -58,7 +58,7 @@
   `~/Library/Application Support/Cutaway/config.toml` (on Windows,
   `%APPDATA%\Cutaway\config.toml`).
   Change anything in the areas down the left of the window, or edit the
-  file directly. `cutaway.example.toml` explains every option.
+  file directly. [`cutaway.example.toml`](../../cutaway.example.toml) explains every option.
 - **Frame rate:** a new show runs at 25 frames a second where mains power is
   50 Hz (Australia, the UK, Europe, India, China…) and at 30 where it's 60 Hz
   (the USA, Canada, Brazil, Korea…), so lights are less likely to flicker in

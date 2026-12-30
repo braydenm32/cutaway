@@ -6008,7 +6008,7 @@ impl App {
                 })
                 .response;
             if d.congested {
-                ui.label(RichText::new("   ⚠ connection too slow — dropping frames").size(TEXT_BODY).color(AMBER()));
+                ui.label(RichText::new("   ⚠ connection too slow: dropping frames").size(TEXT_BODY).color(AMBER()));
             }
             if let Some(m) = &d.message {
                 // The encoder's own failure is already said once above.
@@ -6019,7 +6019,7 @@ impl App {
                 if d.state == DestState::Failed && m.contains("Record & stream › Streaming") && ui.small_button("Open streaming settings").clicked() {
                     open_settings = true;
                 }
-                resp.on_hover_text(format!("{whole}{} — {m}", d.service.label()));
+                resp.on_hover_text(format!("{whole}{}: {m}", d.service.label()));
             } else {
                 resp.on_hover_text(format!("{whole}{}", d.service.label()));
             }
@@ -7062,7 +7062,7 @@ impl App {
         let mut actual_full = None;
         let multiview = self.cfg.display.output == DisplayOutput::Multiview;
         let prompter = (self.cfg.display.output == DisplayOutput::Prompter).then(|| (self.cfg.prompter.clone(), self.prompter.script.clone(), self.prompter.pos));
-        let mut builder = egui::ViewportBuilder::default().with_title("Cutaway — Output").with_icon(app_icon()).with_inner_size([960.0, 540.0]).with_fullscreen(self.display_open_full);
+        let mut builder = egui::ViewportBuilder::default().with_title("Cutaway: Output").with_icon(app_icon()).with_inner_size([960.0, 540.0]).with_fullscreen(self.display_open_full);
         // (How it opens stays the same while it's open: after that, full
         // screen goes on and off by command, following the window's real
         // state.)
@@ -9199,7 +9199,8 @@ mod small_tests {
     }
 
     /// What people read says what happened in their words, not the code's
-    /// (audit L18): no "engine" or "compositor" in a message.
+    /// (audit L18): no "engine" or "compositor" in a message, and an
+    /// encoder that fails is told as what it was making.
     #[test]
     fn messages_dont_use_names_from_inside_the_code() {
         let files = [
@@ -9211,6 +9212,10 @@ mod small_tests {
             ("engine/mod.rs", include_str!("engine/mod.rs")),
             ("engine/health.rs", include_str!("engine/health.rs")),
             ("engine/precheck.rs", include_str!("engine/precheck.rs")),
+            ("engine/parts.rs", include_str!("engine/parts.rs")),
+            ("engine/recorder.rs", include_str!("engine/recorder.rs")),
+            ("engine/streamer.rs", include_str!("engine/streamer.rs")),
+            ("engine/take.rs", include_str!("engine/take.rs")),
         ];
         let mut found = Vec::new();
         for (file, text) in files {
@@ -9219,7 +9224,7 @@ mod small_tests {
                 // (The odd pieces are inside quotes; a single word there is a name, not a message.)
                 for said in line.split('"').skip(1).step_by(2).filter(|s| s.trim().contains(' ')) {
                     let low = said.to_lowercase().replace("{compositor_name}", ""); // (the graphics card's name)
-                    if ["engine", "compositor", "encoder can't", "encoder crashed"].iter().any(|w| low.contains(w)) {
+                    if ["engine", "composit", "encoder can't", "encoder crashed", "encoder stopped", "encoder keeps", "its encoder"].iter().any(|w| low.contains(w)) {
                         found.push(format!("{file}:{}: {said}", n + 1));
                     }
                 }

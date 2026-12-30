@@ -68,9 +68,9 @@ right) are the places to start.
    Settings → Privacy & security → Camera** (and **Microphone**) → **Let
    desktop apps access…**.
 5. **Firewall:** the first time you turn on the phone remote, a network
-   source, the stream server or guests, Windows Defender Firewall asks
-   whether Cutaway may accept connections. Tick **Private networks** and
-   choose **Allow access**. If you pressed Cancel, the phone can't connect:
+   source, the stream server or guests, Windows asks whether to let Cutaway
+   accept connections. Say yes for **private** networks (they may be under
+   **Show more**). If you said no, the phone can't connect:
    go to **Windows Security → Firewall & network protection → Allow an app
    through firewall**, find Cutaway and tick **Private**.
 
@@ -97,8 +97,8 @@ arrive that way, tick **download it by itself, and put it in when I quit**
 in **More › App › General**, beside **Updates**.
 
 - **It's checked first.** The download has to match the release's
-  fingerprints (and, once updates are signed, those have to be signed by
-  Cutaway's maker), and the new version has to start. The old one is kept
+  fingerprints, those have to be signed by Cutaway's maker, and the new
+  version has to start. The old one is kept
   until the new one has run for a few seconds, and comes back by itself if it
   doesn't start.
 - **If Cutaway can't change its own folder,** the notice takes you to the
@@ -111,6 +111,8 @@ in **More › App › General**, beside **Updates**.
 - **On Windows, an update that changes the virtual camera** asks you to
   reinstall it (**Record & stream › Other ▾ › Screens & virtual camera**),
   which needs administrator rights once.
+- **The Stream Deck plugin doesn't update with Cutaway.** If What's new says
+  its keys have changed, [install it again](control.md#stream-deck).
 - **Doing it by hand** works too: quit Cutaway, download the new version as
   above, and replace the old app or folder with it.
 
@@ -159,7 +161,7 @@ NDI® is a registered trademark of Vizrt NDI AB.
 | Screen | ScreenCaptureKit | Windows Graphics Capture, scaled and converted on the graphics card, or on the processor if the card can't (set `CUTAWAY_CPU_SCREEN_CONVERT=1` to always use the processor) |
 | Encoding | VideoToolbox: H.264, HEVC, ProRes | The graphics card's H.264/HEVC encoder (NVIDIA, AMD, Intel), or Microsoft's software H.264. No ProRes |
 | Decoding (players, network sources, replays, MJPEG webcams) | VideoToolbox | Media Foundation on the graphics card, or in software if the card can't (set `CUTAWAY_SOFTWARE_DECODE=1` to always use software) |
-| Audio | CoreAudio | Windows audio (WASAPI) and **ASIO** (interfaces show as "ASIO: …", every channel) |
+| Audio | CoreAudio | Windows audio (WASAPI). In a copy you [build yourself](#building-it-on-windows), **ASIO** too (interfaces show as "ASIO: …", every channel) |
 | Live captions | Apple's speech recognition | **Whisper**, on the PC: the speech model downloads once from Graphics › Other ▾ › Captions (57 MB Fast, 181 MB Accurate) |
 | Close-ups that follow people, background removal | Apple's Vision | Open models (YuNet, PP-HumanSeg) on the graphics card through ONNX Runtime and DirectML |
 | Virtual camera | A camera extension: **Record & stream › Other ▾ › Screens & virtual camera › Install…** once, with Cutaway in Applications (not in builds you make yourself unless you sign them) | Windows 11's virtual camera: **Record & stream › Other ▾ › Screens & virtual camera › Install…** asks for administrator rights once |
@@ -177,9 +179,9 @@ This part is for programmers. The download above is the same app, ready to
 use. How the code works is in [DEVELOPING.md](../DEVELOPING.md).
 
 Builds of every change are also kept on GitHub, under **Actions → macOS** (or
-**Windows**) **→** a run **→ Artifacts**. Those, and ones you make yourself,
-aren't signed. A Mac refuses them the first time: **System Settings → Privacy
-& Security → Open Anyway** lets them in.
+**Windows**) **→** a run **→ Artifacts**. Those aren't signed, so a Mac refuses
+them the first time: **System Settings → Privacy & Security → Open Anyway**
+lets them in.
 
 ### Building it on a Mac
 

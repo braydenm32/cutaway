@@ -825,7 +825,7 @@ impl Encoding {
             return;
         }
         if self.made.len() >= MOST_FILES || self.short >= MOST_SHORT {
-            self.files.alert(format!("{label} has stopped recording: its encoder keeps failing ({why}). To try again, stop the recording and start a new one."));
+            self.files.alert(format!("{label} has stopped recording: making its video keeps failing ({why}). To try again, stop the recording and start a new one."));
             self.over = Some(e);
             return;
         }
@@ -834,7 +834,7 @@ impl Encoding {
         self.next_try = Some(Instant::now() + if others { Duration::ZERO } else { wait_before(self.tries) });
         self.tries += 1;
         if self.tries > SAY_AFTER && !others && !std::mem::replace(&mut self.said, true) {
-            self.files.alert(format!("{label} isn't being recorded: its encoder stopped ({why}) and won't start again yet. Cutaway keeps trying."));
+            self.files.alert(format!("{label} isn't being recorded: making its video stopped ({why}) and won't start again yet. Cutaway keeps trying."));
         }
     }
 
@@ -850,10 +850,10 @@ impl Encoding {
         if self.said {
             self.files.log(LogLevel::Info, format!("{label}: recording again, in {file}"));
         } else if !slower {
-            self.files.alert_once(format!("The video encoder stopped ({label}), and recording carried on by itself in a new file: {file}"));
+            self.files.alert_once(format!("{label}: making its video stopped for a moment, and recording carried on by itself in a new file: {file}"));
         }
         if slower {
-            self.files.alert_slower(format!("{label}: the graphics card's encoder stopped and wouldn't start again, so the processor makes this video now, in a new file: {file}. It may not keep up with several files or 4K. To use the graphics card again, stop the recording and start a new one."));
+            self.files.alert_slower(format!("{label}: the graphics card stopped making this video and wouldn't start again, so the processor makes it now, in a new file: {file}. It may not keep up with several files or 4K. To use the graphics card again, stop the recording and start a new one."));
         }
     }
 
@@ -881,7 +881,7 @@ impl Encoding {
         if let (Some((at, why)), true) = (&self.first_stop, self.made.len() > 1 || gap) {
             let times = if self.stops > 1 { format!("{} times, first ", self.stops) } else { String::new() };
             let missing = secs(self.missing).max(1.0);
-            let stopped = format!("{label}: its encoder stopped {times}{} into the recording ({why})", clock_time(*at));
+            let stopped = format!("{label}: making its video stopped {times}{} into the recording ({why})", clock_time(*at));
             self.files.problem(match &self.made[..] {
                 // (It never got going until then.)
                 [one] => format!("{stopped}. The first {missing:.0} s weren't recorded, so its file starts after them: {one}"),
@@ -892,7 +892,7 @@ impl Encoding {
         let stopped = self.over.take().or_else(|| self.outage.take().map(|o| anyhow!("{}", o.why)));
         match (stopped, self.made.is_empty()) {
             (Some(e), true) => Err(anyhow!("{e:#}. No file was written")),
-            (Some(e), false) => Err(anyhow!("its encoder stopped before the end ({e:#}). The last file plays up to there")),
+            (Some(e), false) => Err(anyhow!("making its video stopped before the end ({e:#}). The last file plays up to there")),
             (None, true) if result.is_ok() => {
                 self.files.problem(format!("{label}: no video arrived, so no file was written"));
                 Ok(())
@@ -1205,7 +1205,7 @@ mod tests {
             assert!(said[0].contains(&format!("recording carried on by itself in a new file: {second}")), "{said:?}");
             let notes = rig.files.take_problems();
             assert_eq!(notes.len(), 1, "{notes:?}");
-            assert!(notes[0].starts_with(&format!("Program: its encoder stopped {} into the recording", clock_time(slot(n as i64)))) && notes[0].ends_with(&format!("so it's in 2 files: Program.mp4, {second}")), "{notes:?}");
+            assert!(notes[0].starts_with(&format!("Program: making its video stopped {} into the recording", clock_time(slot(n as i64)))) && notes[0].ends_with(&format!("so it's in 2 files: Program.mp4, {second}")), "{notes:?}");
             // Each click is in the file for its moment, where the picture is.
             for (file, frames, click) in [("Program.mp4", n, 0.6), (&second, 100 - n, 3.0 - n as f64 / 25.0)] {
                 let p = rig.dir.join("take").join(file);
@@ -1280,7 +1280,7 @@ mod tests {
             }
             assert!(stats.failed.load(Ordering::Relaxed), "the health panel says so");
             let err = format!("{:#}", e.finish(None).unwrap_err());
-            assert!(err.contains("its encoder stopped before the end (the driver was reset)"), "{err}");
+            assert!(err.contains("making its video stopped before the end (the driver was reset)"), "{err}");
             let got = rig.close();
             assert_eq!(got.len(), MOST_SHORT as usize, "{got:?}");
             assert!(got.iter().all(|f| f.1 >= 3), "{got:?}");
@@ -1361,7 +1361,7 @@ mod tests {
         assert_eq!(numbers(&x[1].path), (k - got[1].1 as i64..k).map(|k| k % 1024).collect::<Vec<_>>());
         let said = rig.alerts();
         assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].starts_with("Program isn't being recorded: its encoder stopped") && said[0].ends_with("Cutaway keeps trying."), "{said:?}");
+        assert!(said[0].starts_with("Program isn't being recorded: making its video stopped") && said[0].ends_with("Cutaway keeps trying."), "{said:?}");
         let notes = rig.files.take_problems();
         assert!(notes[0].contains("s in between weren't recorded"), "{notes:?}");
     }
@@ -1481,7 +1481,7 @@ mod tests {
         let notes = rig.files.take_problems();
         assert_eq!(notes.len(), 1, "{notes:?}");
         let gap = secs(slot(start)).round();
-        assert!(notes[0].starts_with("Program: its encoder stopped 00:00:00 into the recording (no encoder is free)") && notes[0].contains(&format!("{gap:.0} s")) && notes[0].contains(&file), "{notes:?}");
+        assert!(notes[0].starts_with("Program: making its video stopped 00:00:00 into the recording (no encoder is free)") && notes[0].contains(&format!("{gap:.0} s")) && notes[0].contains(&file), "{notes:?}");
     }
 
     /// Stop has been pressed: the last pictures don't start another file.
@@ -1690,7 +1690,7 @@ mod tests {
         ] {
             let (m, got, notes, said) = made(kbps, Some(bad));
             assert_eq!(m, n, "the same number of sound frames");
-            assert_eq!(notes, [format!("The mix: its encoder stopped {stopped}, and nothing was lost")]);
+            assert_eq!(notes, [format!("The mix: making the sound stopped {stopped}, and nothing was lost")]);
             assert!(said.is_empty(), "nothing to do about it: {said:?}");
             let (Some(good), Some(got)) = (&good, got) else { continue };
             assert_eq!(got.len(), good.len());

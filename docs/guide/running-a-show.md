@@ -44,12 +44,12 @@
 | Virtual camera | **⋯** beside CUT / MIX › **Virtual camera** (ticked while it's on, after **Record & stream › Other ▾ › Screens & virtual camera › Install…** once); while it's on, clicking the **VIRTUAL CAMERA** chip on the program turns it off. Also the Stream Deck's **Virtual Camera** key, **Virtual camera** on the phone remote's More tab, the `vcam` command, and a key of your own (**More › Remote control › Shortcuts**; none to start with) |
 | Switch show | The show's name at the top of the rail, under the logo |
 | Time left on the drive | Top right, beside the clock: **2 h 40 min left**, with **412 GB free** under it (hover for the drive and whether the time is from this recording's real write rate or estimated). It turns amber under 30 minutes, the same limit as the status light and the pre-show check. A window too narrow for it leaves it out: hover the status light instead |
-| A narrow window, or a bigger interface size | The bar at the top gives things up in a set order, so nothing ever covers anything else: the clock first, then the space on the drive (hover the status light for both), then the words on **Marker** and **Clip**, then the status light's words (**OK**, or how many things need a look), and last **Marker**, **Clip** and Search go under one **⋯**. The status light, **● Record** (or **REC** and its time) and **Go live** always stay. A window too small for the interface size you picked (**More › App › General**) gets the biggest one that fits, and the rest when you make the window bigger |
+| A narrow window, or a bigger interface size | The bar at the top gives things up in a set order, so nothing ever covers anything else: the clock first, then the space on the drive (hover the status light for both), then the words on **Marker** and **Clip**, then the status light's words (**OK**, or how many things need a look) while the **Switch** and **Edit layout** tabs share one menu, then **Marker**, **Clip** and Search go under one **⋯**, and last **REC** and **LIVE** show only their times. The status light, the record button and **Go live** always stay. A window too small for the interface size you picked (**More › App › General**) gets the biggest one that fits, and the rest when you make the window bigger |
 | Time of day | The clock at the top right (when the window is wide enough). Choose 24-hour or 12-hour time in **More › App › General** or in **Graphics › Other ▾ › Clocks & timers** (clicking the clock does nothing, so a slip can't change it); each show remembers which, and clock graphics, the second screen and scheduled times follow it |
 | Areas | ⌘1–⌘7 (Ctrl+1–7 on Windows): Show, Sources, Scenes, Sound, Graphics, Record & stream (shown as Record on the rail), More. **Esc** goes back to the Show screen (not while typing) |
 | Settings pages | ⌘, opens the area you last had open (Sources the first time) |
 | Search | ⌘K (Ctrl+K on Windows), or the magnifier in the top bar: settings, pages and the Show screen's buttons by name. ↑ ↓ and Enter to go, Esc to close |
-| Tab | Moves an outline from button to button. On the Show screen the show keys go on working while it's there: the number keys and Space never press the outlined button, and neither does Enter while Preview is on (it cuts; Shift+Enter then does nothing). With Preview off, Enter presses it. On the other pages the keys are for the page while the outline is on something: Space and Enter press it, or tick the box it's on, and number and letter keys do nothing, so a number typed one box too far can't change the scene. A click elsewhere takes the outline away, and the show keys work again; so does Esc, which goes back to the Show screen from a page |
+| Tab | Moves an outline from button to button. On the Show screen the show keys go on working while it's there: the number keys and Space never press the outlined button, and neither does Enter while Preview is on (it cuts; Shift+Enter then does nothing). With Preview off, Enter presses it. On the other pages the keys are for the page while the outline is on something: Space and Enter press it, or tick the box it's on, and number and letter keys do nothing, so a number typed one box too far can't change the scene. A click elsewhere takes the outline away, and the show keys work again; so does Esc, which goes back to the Show screen from a page. In Edit layout, Tab picks the next frame instead |
 | Menus and lists | While a menu, a list or a question is open, the keys are for it and never for the show: ↑ ↓ and Enter choose, Esc closes it |
 | Every key | **More › App › Help** lists them all as they're set now |
 
@@ -106,12 +106,14 @@ TALK, Undo, the graphics) always show the key as it's set now.
      recording** (Record & stream › Streaming), so a stream that drops still leaves a
      full copy here. Untick it if you'd rather not.
    - If a service refuses the stream key before the destination has been live,
-     retrying won't help, so Cutaway stops after three tries and says so in red
+     retrying won't help, so Cutaway stops after three tries and says so in orange red
      ("YouTube didn't accept the stream key. Copy a fresh key from YouTube
      Studio…"), with a button to the streaming settings. Once it has been live,
-     it keeps trying.
+     it keeps trying, in amber. If the service hasn't taken the stream back,
+     Cutaway says so: if you ended it there, or changed its settings there,
+     stop streaming and go live again.
    - If the computer stops making the stream's picture, every destination it feeds turns
-     red with the reason, instead of sitting on "Connecting…" or "Live" with
+     orange red with the reason, instead of sitting on "Connecting…" or "Live" with
      no picture. A destination that connects but gets no picture for 20
      seconds says so too.
 4. **End the stream:** press the button again. By default it asks first

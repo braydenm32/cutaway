@@ -749,13 +749,13 @@ impl App {
                 return Some((e.clone(), ERROR()));
             }
             if live == 0 && connecting.is_empty() && total > 0 {
-                return Some(("The stream isn't reaching anyone — see the Stream panel".into(), ERROR()));
+                return Some(("The stream isn't reaching anyone: see the Stream panel".into(), ERROR()));
             }
             if live == 0 && !connecting.is_empty() {
                 return Some((format!("Connecting to {}", connecting.join(", ")), LIVE_SOFT()));
             }
             if live < total {
-                return Some((format!("{live} of {total} destinations live — see the Stream panel"), AMBER()));
+                return Some((format!("{live} of {total} destinations live: see the Stream panel"), AMBER()));
             }
             return None;
         }
@@ -1906,6 +1906,28 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "text still names the old Settings window:\n{}", bad.join("\n"));
+    }
+
+    /// Nothing people read joins its parts with a dash: a colon, brackets or
+    /// a new sentence does it. (A "—" alone, where there's nothing to say, is
+    /// fine, and so is a manual line that shows one.)
+    #[test]
+    fn no_dashes_as_punctuation() {
+        // (Written as a number, or this test would find itself.)
+        let dash = "\u{2014}";
+        let (joins, ends, cell, shown) = (format!(" {dash} "), format!(" {dash}"), format!("| {dash} |"), format!("shows {dash} until"));
+        // (Other programs' windows, in tests and stand-ins.)
+        let titles = [format!("Run of show {dash} Google Docs"), format!("Budget 2026.xlsx {dash} Edited")];
+        let mut bad = Vec::new();
+        for (file, lines) in user_text() {
+            for (n, l) in lines.iter().enumerate() {
+                let text = titles.iter().fold(l.trim().replace(&cell, "").replace(&shown, ""), |t, w| t.replace(w, ""));
+                if text.contains(&joins) || text.ends_with(&ends) {
+                    bad.push(format!("{file}:{}: {}", n + 1, l.trim()));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "dashes as punctuation:\n{}", bad.join("\n"));
     }
 
     /// The top bar at every interface size: what goes, in its order, and

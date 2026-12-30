@@ -138,12 +138,12 @@ impl CapturePicker {
                 // A remembered window that isn't open right now still shows.
                 if let ScreenTarget::Window { app, title } = &current {
                     if kind == TargetKind::Window && !items.iter().any(|t| t.device == device) {
-                        ui.label(RichText::new(format!("Capturing \"{title}\" ({}) — not open right now, or its title changed. A window with a similar title is used if there is one. If not, there's no picture.", crate::platform::capture::short_app(app))).color(AMBER()).size(TEXT_BODY));
+                        ui.label(RichText::new(format!("Capturing \"{title}\" ({}). It isn't open right now, or its title changed. A window with a similar title is used if there is one. If not, there's no picture.", crate::platform::capture::short_app(app))).color(AMBER()).size(TEXT_BODY));
                     }
                 }
                 if let ScreenTarget::App(app) = &current {
                     if kind == TargetKind::App && !items.iter().any(|t| t.device == device) {
-                        ui.label(RichText::new(format!("Capturing {} — not open right now.", crate::platform::capture::short_app(app))).color(AMBER()).size(TEXT_BODY));
+                        ui.label(RichText::new(format!("Capturing {}. It isn't open right now.", crate::platform::capture::short_app(app))).color(AMBER()).size(TEXT_BODY));
                     }
                 }
                 if let Some(d) = self.cards(ui, &items, device) {

@@ -7,12 +7,14 @@ dials and the Stream Deck app's virtual decks).
 
 1. In Cutaway: **More › Remote control**, turn on **Remote control** and
    note the port (8790) and PIN.
-2. Double-click **Cutaway.streamDeckPlugin** (or press **Install the Stream
-   Deck plugin…** on that settings page). The Stream Deck app asks to
-   install it. Needs Stream Deck 6.5 or later, on macOS 12+ or Windows 10+.
+2. Press **Install the Stream Deck plugin…** in **More › Remote control ›
+   Stream Deck**, or double-click **Cutaway.streamDeckPlugin** (on the Releases
+   page, and in the `streamdeck` folder of the Windows download). The Stream
+   Deck app asks to install it. Do it again after an update of Cutaway that
+   changes the plugin: it doesn't update by itself. Needs Stream Deck 6.5 or later, on macOS 12+ or Windows 10+.
 3. Drag a Cutaway action onto a key. In its settings, enter the address
-   (`127.0.0.1:8790` when Cutaway runs on the same computer) and the PIN —
-   once; every key shares them.
+   (`127.0.0.1:8790` when Cutaway runs on the same computer) and the PIN,
+   once: every key shares them.
 
 ## Actions
 

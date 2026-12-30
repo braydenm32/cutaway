@@ -1076,7 +1076,7 @@ impl GuestHub {
         if fresh {
             if let Some(at) = at_ms {
                 let note = format!(
-                    "{} — {}'s own recording, uploaded from their browser.\nIt starts {:.2} s after the main recording (line them up by the sound if it matters).\n",
+                    "{}: {}'s own recording, uploaded from their browser.\nIt starts {:.2} s after the main recording (line them up by the sound if it matters).\n",
                     path.file_name().unwrap_or_default().to_string_lossy(),
                     source,
                     at / 1000.0
@@ -2166,7 +2166,7 @@ pub fn start_source(cfg: &SourceConfig, slot: Arc<SourceSlot>, audio: Arc<AudioH
                             None => "Waiting for the guest to share their screen".to_string(),
                         }
                     }
-                    Some(g) if g.connected && camera => "Connected — waiting for the picture".to_string(),
+                    Some(g) if g.connected && camera => "Connected: waiting for the picture".to_string(),
                     Some(g) if g.connected && (g.voice || named.is_some_and(|t| t.elapsed() < NAME_STAYS)) => {
                         voice = true;
                         if g.voice {
@@ -2177,7 +2177,7 @@ pub fn start_source(cfg: &SourceConfig, slot: Arc<SourceSlot>, audio: Arc<AudioH
                         }
                         "Voice only".to_string()
                     }
-                    Some(g) if g.connected => format!("{} — waiting for their camera", if g.guest_name.is_empty() { "Connected" } else { &g.guest_name }),
+                    Some(g) if g.connected => format!("{}: waiting for their camera", if g.guest_name.is_empty() { "Connected" } else { &g.guest_name }),
                     Some(g) if g.connecting => "Joining…".to_string(),
                     _ if camera => "Scan the QR code with a phone to connect it".to_string(),
                     _ => "Waiting for the guest to join".to_string(),

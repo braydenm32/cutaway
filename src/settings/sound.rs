@@ -120,7 +120,7 @@ impl SettingsUi {
             ui.end_row();
             label(ui, "Your Syrinscape key");
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut s.token).password(true).desired_width(300.0).hint_text("paste your token"));
+                ui.add(egui::TextEdit::singleline(&mut s.token).password(true).desired_width(300.0).hint_text("paste your key"));
                 ui.hyperlink_to("Get yours", "https://syrinscape.com/account/auth-token/");
             });
             ui.end_row();
@@ -328,7 +328,7 @@ impl SettingsUi {
         }
         ui.add_space(14.0);
         subtitle(ui, "Hearing it");
-        hint(ui, "Syrinscape plays on the computer running its player. To get it into Cutaway, either add an audio input set to \"Sound from an app\" and pick the player (your browser or the Syrinscape app) — Mac and Windows — or route the player to a virtual cable (BlackHole, VB-CABLE) and add that as an input. Tick \"Duck under voices\" on that input to keep it below the talking.");
+        hint(ui, "Syrinscape plays on the computer running its player. To get it into Cutaway, either add an audio input set to \"Sound from an app\" and pick the player (your browser or the Syrinscape app, on Mac and Windows), or route the player to a virtual cable (BlackHole, VB-CABLE) and add that as an input. Tick \"Duck under voices\" on that input to keep it below the talking.");
         hint(ui, "Commands (Stream Deck, MIDI, OSC, macros): syrinscape:2, syrinscape:Tavern, syrinscape:stop, syrinscape:volume:0.8. Scenes and rundown segments can start them too.");
     }
 }
