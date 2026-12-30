@@ -5037,14 +5037,13 @@ impl App {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui.add(egui::Button::new(RichText::new(button).color(Color32::WHITE)).fill(ERROR)).clicked() {
-                    if let Some(e) = &self.engine {
-                        match &which {
-                            Confirm::EndStream => e.stop_stream(),
-                            Confirm::StopRecording => e.stop_recording(),
-                            Confirm::SwitchShow(n) => switch_to = Some(n.clone()),
-                            Confirm::Quit => {}
-                            Confirm::DeleteScene(n) => delete_scene = Some(n.clone()),
-                        }
+                    match (&which, &self.engine) {
+                        (Confirm::EndStream, Some(e)) => e.stop_stream(),
+                        (Confirm::StopRecording, Some(e)) => e.stop_recording(),
+                        // (Another show is the way out when the engine can't start with this one.)
+                        (Confirm::SwitchShow(n), _) => switch_to = Some(n.clone()),
+                        (Confirm::DeleteScene(n), _) => delete_scene = Some(n.clone()),
+                        (Confirm::EndStream | Confirm::StopRecording | Confirm::Quit, _) => {}
                     }
                     if which == Confirm::Quit {
                         self.quit_ok = true;
