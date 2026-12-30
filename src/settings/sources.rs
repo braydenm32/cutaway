@@ -428,6 +428,9 @@ impl SettingsUi {
             }
         }
         let can_split = self.draft.sources.get(self.sel_source).is_some_and(|s| s.framed_from().is_none() && s.virtual_ptz_of().is_none());
+        // (On a line of its own: after the arrows it would stretch the list, and
+        // take that much from the settings beside it.)
+        ui.end_row();
         ui.add_enabled_ui(can_split, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             let sel = self.draft.sources.get(self.sel_source).map(|s| s.name.clone()).unwrap_or_default();
@@ -784,26 +787,38 @@ impl SettingsUi {
         egui::Grid::new("source_detail").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Name");
             if running {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&src.name).color(Color32::WHITE));
+                {
                     let who = match (src.person.trim(), src.role.trim()) {
                         ("", _) if src.guest_id().is_some() => "the name the guest types".to_string(),
                         ("", _) => "nobody named".to_string(),
                         (p, "") => p.to_string(),
                         (p, r) => format!("{p}, {r}"),
                     };
-                    ui.label(RichText::new(format!("· {who}")).color(TEXT_DIM));
-                    if ui.add(egui::Button::new(RichText::new("Rename or name people ›").size(TEXT_SMALL).color(ACCENT)).frame(false)).on_hover_text("Names are changed in one place: Sources › People & names").clicked() {
-                        go_people = true;
+                    let link = "Rename or name people ›";
+                    // On one line when they fit, else one under another.
+                    let wide = |ui: &egui::Ui, t: &str, font: egui::FontId| ui.painter().layout_no_wrap(t.to_string(), font, Color32::WHITE).size().x;
+                    let body = egui::TextStyle::Body.resolve(ui.style());
+                    let one_line = wide(ui, &format!("{}· {who}", src.name), body) + wide(ui, link, egui::FontId::proportional(TEXT_SMALL)) + ui.spacing().item_spacing.x * 2.0 + ui.spacing().button_padding.x * 2.0 < ui.available_width();
+                    let rows = |ui: &mut egui::Ui| {
+                        ui.add(egui::Label::new(RichText::new(&src.name).color(Color32::WHITE)).truncate());
+                        ui.add(egui::Label::new(RichText::new(if one_line { format!("· {who}") } else { who }).color(TEXT_DIM)).truncate());
+                        if ui.add(egui::Button::new(RichText::new(link).size(TEXT_SMALL).color(ACCENT)).frame(false)).on_hover_text("Names are changed in one place: Sources › People & names").clicked() {
+                            go_people = true;
+                        }
+                    };
+                    if one_line {
+                        ui.horizontal(|ui| rows(ui));
+                    } else {
+                        ui.vertical(|ui| rows(ui));
                     }
-                });
+                }
             } else {
                 name_focused = ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut src.name)).has_focus();
             }
             ui.end_row();
             if let Some(note) = &rename_note {
                 ui.label("");
-                ui.label(RichText::new(format!("⚠ {note}")).color(AMBER));
+                ui.add(egui::Label::new(RichText::new(format!("⚠ {note}")).color(AMBER)).wrap());
                 ui.end_row();
             }
 
@@ -922,7 +937,7 @@ impl SettingsUi {
                     if let Some(NetSpec::SrtListen { passphrase: Some(p), .. }) = netsrc::parse_spec(&src.device) {
                         if let Err(e) = crate::net::srt::check_passphrase(&p) {
                             ui.label("");
-                            ui.label(RichText::new(format!("⚠ {e}")).color(AMBER));
+                            ui.add(egui::Label::new(RichText::new(format!("⚠ {e}")).color(AMBER)).wrap());
                             ui.end_row();
                         }
                     }
@@ -1774,7 +1789,7 @@ fn look_editor(ui: &mut egui::Ui, l: &mut SourceLook, uid: u64, lut_check: &mut 
             ui.label("");
             match crate::platform::vision::problem() {
                 Some(p) => {
-                    ui.label(RichText::new(format!("⚠ Not available here: {p}.")).color(AMBER));
+                    ui.add(egui::Label::new(RichText::new(format!("⚠ Not available here: {p}.")).color(AMBER)).wrap());
                 }
                 None => {
                     if !cfg!(target_os = "macos") {

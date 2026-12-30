@@ -875,7 +875,10 @@ impl SettingsUi {
         self.forget_derived();
         let top = ui.cursor().top();
         ui.separator();
-        if let Some(a) = self.live_bar(ui, info) {
+        // (As wide as the window, not the page: a page that's too wide for the
+        // window can't take Apply out of it.)
+        let bar = egui::Rect::from_min_size(ui.cursor().min, vec2(size.x, ui.available_height().max(1.0)));
+        if let Some(a) = ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| self.live_bar(ui, info)).inner {
             action = a;
         }
         if matches!(action, SettingsAction::None) {
@@ -3300,6 +3303,86 @@ mod tests {
         // The finer ones say so.
         let shown = |v: f32| format!("{}%", (v as f64 * 1000.0).round() / 10.0);
         assert_eq!((shown(0.85), shown(0.125), shown(1.0)), ("85%".into(), "12.5%".into(), "100%".into()));
+    }
+
+    /// A show with everything named at length.
+    fn long_names() -> Config {
+        const NAME: &str = "The whole of the panel from the left of the stage, by the door";
+        let source = |n: &str, device: String| SourceConfig { name: format!("{n}: {NAME}"), device, person: "Bartholomew Featherstonehaugh-Cholmondeley".into(), role: "Senior presenter and executive producer of the show".into(), ..Default::default() };
+        let mut cfg = Config::default();
+        cfg.sources = vec![source("1", "test".into()), source("2", format!("vptz:1: {NAME}")), source("3", format!("frame:1: {NAME}")), source("4", "media".into()), source("5", "srt-in:9000".into()), source("6", "phone:abc".into())];
+        for (i, s) in cfg.sources.iter_mut().enumerate() {
+            s.uid = i as u64 + 1;
+            s.look.lut = Some(format!("/looks/{NAME}.cube").into());
+            s.media.files = vec![format!("/films/{NAME}.mp4").into(), "/films/a.mp4".into()];
+        }
+        cfg.audio = (1..=3).map(|i| AudioConfig { name: format!("{i}: {NAME}"), device: "test".into(), uid: i, automix: true, duck: true, ..Default::default() }).collect();
+        cfg.scenes = (1..=3).map(|i| crate::scene::Scene { name: format!("Scene {i}: {NAME}"), layers: vec![crate::scene::Layer::at(0, 0.0, 0.0, 1.0, 1.0), crate::scene::Layer::at(1, 0.6, 0.6, 0.3, 0.3)], ..Default::default() }).collect();
+        cfg.mix.automix = true;
+        cfg.mix.ducking = true;
+        cfg.mix.outputs = vec![crate::config::AudioOutput { name: format!("Headphones: {NAME}"), ..Default::default() }];
+        cfg.auto_switch.rules = (1..=3).map(|i| crate::config::AutoRule { input: format!("{i}: {NAME}"), channel: 0, scene: format!("Scene {i}: {NAME}") }).collect();
+        cfg.graphics = vec![crate::config::Graphic::title(NAME, NAME, NAME), crate::config::Graphic::ticker(&format!("Ticker: {NAME}"), NAME, NAME)];
+        cfg.rotations = vec![crate::config::Rotation { name: NAME.into(), graphics: vec![NAME.into(), format!("Ticker: {NAME}"), format!("Gone: {NAME}")], ..Default::default() }];
+        cfg.macros = vec![crate::config::Macro { name: NAME.into(), commands: vec![format!("scene:Scene 1: {NAME}"), format!("graphic:{NAME}:on"), format!("not a command: {NAME}")], ..Default::default() }];
+        cfg.rundown.segments = vec![crate::config::Segment { name: NAME.into(), scene: format!("Scene 1: {NAME}"), cues: vec![format!("graphic:{NAME}:on")], ..Default::default() }];
+        cfg.keys.custom = vec![crate::config::CustomKey { key: "G".into(), command: format!("graphic:{NAME}:toggle") }];
+        cfg.midi.enabled = true;
+        cfg.midi.mappings = vec![crate::config::MidiMapping { message: "note 36".into(), action: format!("scene:Scene 1: {NAME}") }];
+        cfg.streaming.destinations = [Service::Youtube, Service::Twitch].map(|service| StreamDestination { name: NAME.into(), service, ..Default::default() }).to_vec();
+        cfg.vertical.enabled = true;
+        cfg.vertical.layouts = vec![crate::config::VerticalLayout { scene: format!("Scene 1: {NAME}"), mode: crate::config::VerticalMode::One, source: format!("1: {NAME}") }];
+        cfg
+    }
+
+    /// No page is wider than the smallest window, whatever things are
+    /// called: a page can't be scrolled sideways, so what's past the edge
+    /// can't be read or pressed.
+    #[test]
+    fn long_names_fit_every_page_in_the_smallest_window() {
+        let cfg = long_names();
+        let info = SettingsContext {
+            engine_facts: vec![("Wide angle of the whole panel, stage left, by the door".into(), "whole picture of Wide angle of the whole panel, stage left (couldn't load the library that finds people from its usual place)".into())],
+            config_path: Some("/Users/somebody/Library/Application Support/Cutaway/shows for the whole of the season/settings.toml".into()),
+            ..ctx(false)
+        };
+        // What the page gets in a window as small as it goes: less the rail and the margins.
+        const ROOM: f32 = 908.0;
+        let mut bad = Vec::new();
+        for s in Section::ALL {
+            let egui = egui::Context::default();
+            egui.global_style_mut(|st| st.text_styles.values_mut().for_each(|f| f.size *= TEXT_SCALE));
+            // (Every fold open.)
+            egui.memory_mut(|m| m.set_everything_is_visible(true));
+            let mut win = SettingsUi::new(cfg.clone()).open_at(s);
+            let mut views: Vec<(String, Box<dyn Fn(&mut SettingsUi)>)> = vec![(String::new(), Box::new(|_| {}))];
+            if s == Section::Sources {
+                views = (0..cfg.sources.len()).map(|i| (cfg.sources[i].name.clone(), Box::new(move |w: &mut SettingsUi| w.sel_source = i) as Box<dyn Fn(&mut SettingsUi)>)).collect();
+            }
+            if s == Section::Mixing {
+                views = vec![("mixer".into(), Box::new(|w| w.set_mix_view(MixView::Mixer))), ("phones".into(), Box::new(|w| w.set_mix_view(MixView::Phones)))];
+            }
+            if s == Section::Graphics {
+                views = (0..cfg.graphics.len()).map(|i| (cfg.graphics[i].name.clone(), Box::new(move |w: &mut SettingsUi| w.sel_graphic = i) as Box<dyn Fn(&mut SettingsUi)>)).collect();
+                views.push(("turns".into(), Box::new(|w| w.set_graphics_view(GraphicsView::Turns))));
+            }
+            for (name, set) in views {
+                set(&mut win);
+                let w = drawn(&egui, ROOM, vec![], |ui| {
+                    ui.scope(|ui| {
+                        ui.set_max_width(ROOM);
+                        win.page(ui, &info)
+                    })
+                    .response
+                    .rect
+                    .width()
+                });
+                if w > ROOM + 0.5 {
+                    bad.push(format!("{s:?} {name}: {w}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "wider than the window:\n{}", bad.join("\n"));
     }
 
     /// Apply hands over the settings it was opened on with the edit, so the
