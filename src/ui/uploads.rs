@@ -626,7 +626,7 @@ impl App {
             let mut skip = false;
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Not this one").clicked() {
+                    if ui.button("Not this one").clicked() {
                         skip = true;
                     }
                     let to: Vec<&str> = [(self.cfg.upload.youtube, "YouTube"), (self.cfg.upload.drive, "Drive")].iter().filter(|x| x.0).map(|x| x.1).collect();

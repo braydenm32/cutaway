@@ -5799,10 +5799,26 @@ impl App {
                     }),
                     None => (*on, false, shown),
                 };
+                let label = shown.clone();
                 let text = RichText::new(shown).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if over { ERROR() } else { TEXT_STRONG() });
                 let mut b = egui::Button::new(text).fill(if lit { AMBER_BRIGHT() } else { RAISED() }).min_size(vec2(64.0, 28.0));
                 if armed {
                     b = b.stroke(egui::Stroke::new(1.5, AMBER()));
+                }
+                // A title and its ✎ (a timer and its ▶ ⇤, a page and its ⟳) go
+                // to the next line together.
+                let kind = self.cfg.graphics.get(i).map(|g| g.kind);
+                let is_timer = self.cfg.graphics.get(i).is_some_and(|g| g.kind == crate::config::GraphicKind::Clock && g.clock.is_timer());
+                let is_title = matches!(kind, Some(crate::config::GraphicKind::Title | crate::config::GraphicKind::Ticker)) && self.cfg.graphics.get(i).is_some_and(|g| !g.follow);
+                let is_web = kind == Some(crate::config::GraphicKind::Web);
+                let beside: &[&str] = if is_timer { &["⏸", "⇤"] } else if is_title { &["✎"] } else if is_web { &["⟳"] } else { &[] };
+                if !beside.is_empty() {
+                    let (pad, gap) = (ui.spacing().button_padding.x * 2.0, ui.spacing().item_spacing.x);
+                    let wide = |ui: &egui::Ui, t: &str| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(TEXT_BODY), Color32::WHITE).size().x + pad;
+                    let all = wide(ui, &label).max(64.0) + beside.iter().map(|t| wide(ui, t) + gap).sum::<f32>();
+                    if ui.cursor().left() > ui.max_rect().left() + 1.0 && all > ui.available_size_before_wrap().x {
+                        ui.end_row();
+                    }
                 }
                 let mut r = ui.add(b);
                 if let Some((visible, wanted, who)) = &follow {
@@ -5816,7 +5832,6 @@ impl App {
                     };
                     r = r.on_hover_text(state);
                 }
-                let is_timer = self.cfg.graphics.get(i).is_some_and(|g| g.kind == crate::config::GraphicKind::Clock && g.clock.is_timer());
                 let shown = on_air.iter().find(|o| o.name == *name).zip(since).map(|(o, (_, when))| {
                     let n = o.showings.len();
                     format!("\nOn screen {n} time{} ({}) {when}", if n == 1 { "" } else { "s" }, crate::engine::fmt_duration(Duration::from_secs_f64(o.seconds())))
@@ -5844,11 +5859,9 @@ impl App {
                     }
                     ui.spacing_mut().item_spacing.x = gap;
                 }
-                let is_title = self.cfg.graphics.get(i).is_some_and(|g| matches!(g.kind, crate::config::GraphicKind::Title | crate::config::GraphicKind::Ticker) && !g.follow);
                 if is_title && ui.small_button("✎").on_hover_text("Change the text now").clicked() {
                     edit = Some(i);
                 }
-                let is_web = self.cfg.graphics.get(i).is_some_and(|g| g.kind == crate::config::GraphicKind::Web);
                 if is_web && ui.small_button("⟳").on_hover_text("Load the page again (restarts its animations)").clicked() {
                     if let Some(e) = &self.engine {
                         e.graphics.reload(i);
