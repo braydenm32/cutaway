@@ -499,7 +499,7 @@ mod tests {
         assert_eq!(ev.len(), 1);
         assert_eq!(ev[0].mode, TransitionMode::Stinger);
         // A plain take asking for a stinger mixes instead.
-        sw.take(a, TransitionMode::Stinger, 100);
+        sw.take(a, TransitionMode::Stinger, 60_000);
         assert!(matches!(sw.layout(), Layout::Two { mode: TransitionMode::Mix, .. }));
     }
 

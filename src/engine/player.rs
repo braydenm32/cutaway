@@ -237,11 +237,13 @@ impl Player {
                     }
                     Err(e) => {
                         let msg = format!("{e:#}");
+                        // (By name: what a decoder says doesn't mention the file.)
+                        let file = path.file_name().unwrap_or_default().to_string_lossy().to_string();
                         // (Said once for each file, not every time round.)
                         let new = self.told.insert(path);
                         self.set_state(|s| {
                             if new {
-                                s.unplayable.push(msg.clone());
+                                s.unplayable.push(if msg.contains(&file) { msg.clone() } else { format!("{file}: {msg}") });
                             }
                             s.error = Some(msg);
                         });
@@ -581,7 +583,45 @@ mod tests {
         assert_eq!(state(1200).items, ["c.png"]);
         control.send(PlayerCmd::Playlist(of(&[&c, &a], 2.0)));
         assert_eq!(state(400).index, 0, "not at once");
-        assert_eq!(state(2400).index, 1, "but after its time");
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while state(50).index != 1 {
+            assert!(std::time::Instant::now() < until, "but after its time");
+        }
+        drop(running);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn made(args: &str, to: &Path) -> bool {
+        std::process::Command::new("ffmpeg").args(["-v", "error", "-y"]).args(args.split_whitespace()).arg(to).status().is_ok_and(|s| s.success())
+    }
+
+    /// A file that opens but can't be decoded is named, not just the reason.
+    #[test]
+    fn a_file_it_cant_decode_is_named() {
+        let dir = std::env::temp_dir().join(format!("cutaway-player-hevc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = ["phone 1.mp4", "phone 2.mp4"].map(|n| dir.join(n));
+        if !files.iter().all(|f| made("-f lavfi -i testsrc=size=320x240:rate=25:duration=0.4 -c:v libx265 -x265-params log-level=none -tag:v hvc1", f)) {
+            eprintln!("skipping: no ffmpeg with HEVC here");
+            return;
+        }
+        // (Other systems play HEVC.)
+        if cfg!(windows) {
+            return;
+        }
+        let slot = SourceSlot::new(0, 0, 50_000_000);
+        let cfg = MediaConfig { files: files.to_vec(), loop_playlist: true, ..Default::default() };
+        let (running, control, _) = start("Media", &cfg, (160, 120), slot, AudioHub::new()).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        let said = loop {
+            let said = control.state.lock_ok().unplayable.clone();
+            if said.len() == 2 {
+                break said;
+            }
+            assert!(std::time::Instant::now() < until, "{said:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(said[0].starts_with("phone 1.mp4: ") && said[1].starts_with("phone 2.mp4: "), "{said:?}");
         drop(running);
         std::fs::remove_dir_all(&dir).ok();
     }

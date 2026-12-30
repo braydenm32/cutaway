@@ -1203,8 +1203,8 @@ impl SettingsUi {
             if !check.on_air.is_empty() {
                 ui.add_space(4.0);
                 let on = list_names(&check.on_air);
-                let is = if check.on_air.len() == 1 { "is" } else { "are" };
-                ui.label(RichText::new(format!("⚠ {on} {is} on the program right now: take another scene first, or that part of the picture goes empty.")).color(AMBER()));
+                let (is, its) = if check.on_air.len() == 1 { ("is", "its") } else { ("are", "their") };
+                ui.label(RichText::new(format!("⚠ {on} {is} on the program right now: take another scene first. Otherwise {its} part of the picture goes empty, or, if nothing else is in the scene, the program cuts to the first scene that shows something.")).color(AMBER()));
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {

@@ -1515,7 +1515,8 @@ impl App {
     fn back_to_last_scene(&mut self) -> Result<String, String> {
         let e = self.engine.as_ref().ok_or("the engine isn't running")?;
         let last = e.switcher.previous().ok_or("nothing else has been on air yet")?;
-        let scene = self.scenes.iter().find(|s| s.name == last.name).cloned().unwrap_or(last);
+        let name = last.name.clone();
+        let scene = crate::scene::to_go_back_to(last, &self.scenes).ok_or(format!("{name} has nothing left to show"))?;
         self.take_scene(&scene, false);
         Ok(scene.name)
     }
@@ -4899,7 +4900,7 @@ impl App {
             }
         }
         // Back to the scene on air before this one (was Backspace only).
-        let last = self.engine.as_ref().and_then(|e| e.switcher.previous()).map(|s| s.name);
+        let last = self.engine.as_ref().and_then(|e| e.switcher.previous()).and_then(|s| crate::scene::to_go_back_to(s, &self.scenes)).map(|s| s.name);
         let back = ui.add_enabled(last.is_some(), egui::Button::new("⟲ Back"));
         let back = match &last {
             Some(name) => back.on_hover_text(format!("Back to {name}, with the transition{}", self.key_hint(Builtin::Back))),

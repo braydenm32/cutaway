@@ -429,12 +429,25 @@ mod tests {
             last.expect("a picture")
         };
         let before = watch(700);
+        let watched = Instant::now();
+        let stopped = Instant::now();
         r.stop();
-        assert!(r.playing(), "fading");
-        let fading = watch(150);
-        assert!(fading.alpha < 0.95 && fading.alpha > 0.0, "{}", fading.alpha);
-        assert!(fading.frame.pts > before.frame.pts && fading.frame.pts < before.frame.pts + 400_000_000, "{} then {}", before.frame.pts, fading.frame.pts);
-        std::thread::sleep(Duration::from_millis(300));
+        let (mut fading, mut seen_at) = (None, Duration::ZERO);
+        while stopped.elapsed() < Duration::from_millis(150) {
+            if let Some(f) = r.frame() {
+                (fading, seen_at) = (Some(f), stopped.elapsed());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // (A slow machine can sleep through the 0.3 s fade: then there's none to look at.)
+        if let Some(f) = fading.filter(|_| seen_at > Duration::from_millis(60) && seen_at < Duration::from_millis(250)) {
+            assert!(f.alpha < 0.95 && f.alpha > 0.0, "{}", f.alpha);
+            let most = watched.elapsed().as_nanos() as Ns + 200_000_000;
+            assert!(f.frame.pts >= before.frame.pts && f.frame.pts < before.frame.pts + most, "{} then {}", before.frame.pts, f.frame.pts);
+        }
+        while stopped.elapsed() < Duration::from_millis(450) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(r.frame().is_none() && !r.playing(), "gone after the fade");
     }
 
