@@ -32,7 +32,11 @@ impl RundownCmd {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RundownStatus {
     pub index: Option<usize>,
+    /// The one running was taken out of the list: `index` is where it was
+    /// (the next one's place, or the end).
+    pub removed: bool,
     pub name: String,
+    pub notes: String,
     pub next: Option<String>,
     /// Seconds into this segment.
     pub elapsed: f64,
@@ -52,6 +56,11 @@ pub struct Rundown {
     show_started: Option<Instant>,
     /// Finished segments and how long they really ran.
     done: Vec<(usize, Duration)>,
+    /// The segment running, once it's been taken out of the list: the show
+    /// is still in it until the next one. `current` is then where it was.
+    removed: Option<Segment>,
+    /// Finished ones taken out of the list, and how long they ran.
+    done_removed: Vec<(Segment, Duration)>,
 }
 
 impl Rundown {
@@ -66,6 +75,8 @@ impl Rundown {
             RundownCmd::Start => Some(Some(0)),
             RundownCmd::Next => match self.current {
                 None => Some(Some(0)),
+                // (Taken out of the list: on to the one that came after it.)
+                Some(i) if self.removed.is_some() => (i < n).then_some(Some(i)),
                 Some(i) if i + 1 < n => Some(Some(i + 1)),
                 Some(_) => None,
             },
@@ -86,7 +97,10 @@ impl Rundown {
     pub fn go(&mut self, to: Option<usize>) {
         let now = Instant::now();
         if let (Some(i), Some(s)) = (self.current, self.started) {
-            self.done.push((i, now - s));
+            match self.removed.take() {
+                Some(seg) => self.done_removed.push((seg, now - s)),
+                None => self.done.push((i, now - s)),
+            }
         }
         match to {
             Some(i) => {
@@ -94,6 +108,7 @@ impl Rundown {
                     // Not running: a fresh show.
                     self.show_started = Some(now);
                     self.done.clear();
+                    self.done_removed.clear();
                 }
                 self.current = Some(i);
                 self.started = Some(now);
@@ -103,6 +118,45 @@ impl Rundown {
                 self.started = None;
             }
         }
+    }
+
+    /// The list was edited (`old` into `new`: added to, removed from, moved,
+    /// undone…): the segment running, and those finished, stay the same ones
+    /// wherever they are now. One taken out while it runs stays "now" until
+    /// the next; put back (Undo), it's in the list again.
+    pub fn follow(&mut self, old: &[Segment], new: &[Segment]) {
+        let find = |uid: u64| new.iter().position(|s| s.uid == uid && uid != 0);
+        if let Some(i) = self.current {
+            let running = self.removed.take().or_else(|| old.get(i).cloned());
+            match running.as_ref().and_then(|s| find(s.uid)) {
+                Some(at) => self.current = Some(at),
+                None => {
+                    // Where it was: before the first after it that's still there.
+                    self.current = Some(old.iter().skip(i).find_map(|s| find(s.uid)).unwrap_or(new.len()));
+                    self.removed = running;
+                }
+            }
+        }
+        for (i, d) in std::mem::take(&mut self.done) {
+            if let Some(s) = old.get(i) {
+                self.done_removed.push((s.clone(), d));
+            }
+        }
+        for (s, d) in std::mem::take(&mut self.done_removed) {
+            match find(s.uid) {
+                Some(at) => self.done.push((at, d)),
+                None => self.done_removed.push((s, d)),
+            }
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        self.current.is_some()
+    }
+
+    /// Whether `new` is another show's list: none of these segments is in it.
+    pub fn is_another(&self, old: &[Segment], new: &[Segment]) -> bool {
+        !self.removed.iter().chain(old).any(|s| new.iter().any(|n| n.uid == s.uid))
     }
 
     pub fn status(&self, segments: &[Segment]) -> RundownStatus {
@@ -119,21 +173,37 @@ impl Rundown {
                 None => ran.push((*i, d.as_secs_f64())),
             }
         }
-        let mut drift = 0.0;
+        // (Those taken out of the list since took as long as they took. One
+        // running that was taken out isn't at its place in the list.)
+        let mut gone: Vec<(&Segment, f64)> = Vec::new();
+        for (s, d) in &self.done_removed {
+            match gone.iter_mut().find(|(o, _)| o.uid == s.uid) {
+                Some((_, t)) => *t += d.as_secs_f64(),
+                None => gone.push((s, d.as_secs_f64())),
+            }
+        }
+        let current = self.current.filter(|_| self.removed.is_none());
+        let running = self.removed.as_ref().map(|s| s.uid);
+        let mut drift: f64 = gone.iter().filter(|(s, _)| s.seconds > 0 && Some(s.uid) != running).map(|(s, t)| t - s.seconds as f64).sum();
         for (i, t) in &ran {
             let planned = segments.get(*i).map(|s| s.seconds).unwrap_or(0);
-            if planned > 0 && Some(*i) != self.current {
+            if planned > 0 && Some(*i) != current {
                 drift += t - planned as f64;
             }
         }
         if let (Some(i), Some(s)) = (self.current, self.started) {
-            let seg = segments.get(i);
+            let seg = self.removed.as_ref().or(segments.get(i));
             st.index = Some(i);
+            st.removed = self.removed.is_some();
             st.name = seg.map(|s| s.name.clone()).unwrap_or_default();
-            st.next = segments.get(i + 1).map(|s| s.name.clone());
+            st.notes = seg.map(|s| s.notes.clone()).unwrap_or_default();
+            st.next = segments.get(if st.removed { i } else { i + 1 }).map(|s| s.name.clone());
             st.elapsed = (now - s).as_secs_f64();
             st.planned = seg.map(|s| s.seconds as f64).unwrap_or(0.0);
-            let before = ran.iter().find(|(j, _)| *j == i).map_or(0.0, |(_, t)| *t);
+            let before = match running {
+                Some(uid) => gone.iter().find(|(s, _)| s.uid == uid).map_or(0.0, |(_, t)| *t),
+                None => ran.iter().find(|(j, _)| *j == i).map_or(0.0, |(_, t)| *t),
+            };
             if st.planned > 0.0 && before + st.elapsed > st.planned {
                 drift += before + st.elapsed - st.planned;
             }
@@ -198,6 +268,75 @@ mod tests {
         assert_eq!(r.status(&s).show, 0.0);
         assert_eq!(planned_total(&s), 660);
         assert_eq!(Rundown::default().target(&RundownCmd::Next, &[]), None);
+    }
+
+    /// "Now" stays on the segment that's running however the list is edited
+    /// (settings audit I7): one before it removed, it moved, others added,
+    /// even with two of the same name.
+    #[test]
+    fn now_stays_on_its_segment_as_the_list_is_edited() {
+        let mut s = segs();
+        s.push(Segment { name: "Outro".into(), seconds: 0, ..Default::default() });
+        s.iter_mut().enumerate().for_each(|(i, s)| s.uid = i as u64 + 1);
+        let mut r = Rundown::default();
+        r.go(Some(0));
+        r.started = Some(Instant::now() - Duration::from_secs(75));
+        r.go(Some(1));
+        r.go(Some(2));
+        // The first Outro runs. The finished Intro (15 s over) is removed…
+        let mut new = s.clone();
+        new.remove(0);
+        r.follow(&s, &new);
+        let st = r.status(&new);
+        assert_eq!((st.index, st.next.as_deref(), st.count, st.removed), (Some(1), Some("Outro"), 3, false));
+        assert!((st.drift - (15.0 - 600.0)).abs() < 0.5, "what it ran over still counts: {}", st.drift);
+        // …a new one goes in above, and the two Outros swap.
+        let old = new.clone();
+        new.insert(0, Segment { uid: 9, ..Default::default() });
+        new.swap(2, 3);
+        r.follow(&old, &new);
+        assert_eq!((r.current, r.target(&RundownCmd::Next, &new)), (Some(3), None));
+        assert_eq!(r.done.iter().map(|d| d.0).collect::<Vec<_>>(), [1], "the Interview's place among those finished");
+        // Undo: everything where it was.
+        r.follow(&new, &s);
+        assert_eq!(r.current, Some(2));
+        assert_eq!(r.done.iter().map(|d| d.0).collect::<std::collections::BTreeSet<_>>(), [0, 1].into());
+        assert!(!r.is_another(&s, &new) && r.is_another(&s, &[Segment { uid: 77, ..Default::default() }]));
+    }
+
+    /// The segment that's running is removed: the show is still in it (its
+    /// name, its time), and Next goes to the one that came after it.
+    #[test]
+    fn removing_the_running_segment_leaves_it_running() {
+        let mut s = segs();
+        s.iter_mut().enumerate().for_each(|(i, s)| s.uid = i as u64 + 1);
+        let mut r = Rundown::default();
+        r.go(Some(0));
+        r.go(Some(1));
+        r.started = Some(Instant::now() - Duration::from_secs(620));
+        let mut new = s.clone();
+        new.remove(1);
+        r.follow(&s, &new);
+        let st = r.status(&new);
+        assert_eq!((st.removed, st.name.as_str(), st.planned, st.next.as_deref()), (true, "Interview", 600.0, Some("Outro")));
+        assert!((st.drift - (20.0 - 60.0)).abs() < 0.5 && st.elapsed > 619.0, "drift {}", st.drift);
+        assert_eq!(r.target(&RundownCmd::Next, &new), Some(Some(1)));
+        assert_eq!(r.target(&RundownCmd::Previous, &new), Some(Some(0)));
+        // Put back, it's in the list again, at its time.
+        r.follow(&new, &s);
+        let st = r.status(&s);
+        assert_eq!((st.index, st.removed, st.next.as_deref()), (Some(1), false, Some("Outro")));
+        assert!(st.elapsed > 619.0);
+        // Gone for good, then on: what it took still counts.
+        r.follow(&s, &new);
+        r.go(Some(1));
+        let st = r.status(&new);
+        assert_eq!((st.index, st.name.as_str(), st.removed), (Some(1), "Outro", false));
+        assert!((st.drift - (20.0 - 60.0)).abs() < 0.5, "drift {}", st.drift);
+        // The last one removed while it runs: nowhere further to go.
+        r.follow(&new, &new[..1]);
+        assert_eq!((r.status(&new[..1]).name.as_str(), r.target(&RundownCmd::Next, &new[..1])), ("Outro", None));
+        assert_eq!(r.target(&RundownCmd::Stop, &new[..1]), Some(None));
     }
 
     /// Going back to a segment and on again counts it once (numbers audit #10).

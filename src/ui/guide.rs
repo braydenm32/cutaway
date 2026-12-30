@@ -228,14 +228,19 @@ impl App {
                 let (asking_cam, asking_mic) = crate::platform::still_asking();
                 let cam_text = match (cams, cams_alive) {
                     (c, 0) if c > 0 && asking_cam => "Waiting for you to allow the camera in macOS's question (choose Allow).".to_string(),
-                    (0, _) if tests > 0 => format!("No camera found yet: test pictures stand in for now. Plug one in and add it here (a capture card, a USB camera or a phone). If it's plugged in, check that no other app is using it and that Cutaway may use the camera ({CAMERA_PRIVACY})."),
+                    (0, _) if tests > 0 => format!("No camera found yet: test pictures stand in for now. Plug one in and add it here (a capture card, a USB camera or a phone). If it's plugged in, press Rescan devices there, and check that no other app is using it and that Cutaway may use the camera ({CAMERA_PRIVACY})."),
                     (0, _) => "No cameras yet. Plug one in, then add it here (a capture card, a USB camera or a phone).".to_string(),
                     (1, 1) => "1 camera with a picture. Name it so scenes and titles make sense. Want your screen too? ＋ Add → Screen, window or app.".to_string(),
                     (c, a) if a == c => format!("{c} cameras with a picture. Name them so scenes and titles make sense. Want your screen too? ＋ Add → Screen, window or app."),
                     (c, 0) => format!("{} Check the cable, that no other app is using {}, and that Cutaway may use the camera ({CAMERA_PRIVACY}).", if c == 1 { "The camera has no picture." } else { "None of the cameras has a picture." }, if c == 1 { "it" } else { "them" }),
                     (c, a) => format!("{a} of {c} cameras have a picture. Check the cable, or that no other app is using {}.", if c - a == 1 { "the one without" } else { "them" }),
                 };
-                if step(ui, cam_state, "Cameras", cam_text, Some("Cameras…"), None) {
+                // The frame rate it chose (or the show has), and where to change it.
+                let rate = crate::region::about_rate(self.cfg.program.fps, crate::region::mains_hz());
+                let mut rate = |ui: &mut egui::Ui| {
+                    ui.add(egui::Label::new(RichText::new(&rate).color(TEXT_DIM())).wrap());
+                };
+                if step(ui, cam_state, "Cameras", cam_text, Some("Cameras…"), Some(&mut rate)) {
                     go_place = Some("sources/cameras/list");
                 }
 

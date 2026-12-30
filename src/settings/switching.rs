@@ -104,9 +104,10 @@ impl SettingsUi {
                     let shown = st.file.as_ref().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "none".into());
                     file_text(ui, shown);
                     if ui.button("Choose…").clicked() {
-                        if let Some(f) = rfd::FileDialog::new().add_filter("Video", &["mp4", "mov", "m4v"]).pick_file() {
-                            st.file = Some(f);
-                        }
+                        super::picks::start(ui.ctx(), "stinger-video", super::picks::What::File, Some(("Video", &["mp4", "mov", "m4v"])));
+                    }
+                    if let Some(f) = super::picks::take_one("stinger-video") {
+                        st.file = Some(f);
                     }
                     if st.file.is_some() && ui.button("Clear").clicked() {
                         st.file = None;

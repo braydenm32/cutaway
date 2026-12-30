@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 mod panels;
 mod column;
+mod deskkeys;
 mod frames;
 mod guide;
 mod people;
@@ -323,6 +324,8 @@ enum Confirm {
     /// Edit layout's Delete (forensics edit #1: it asks, like Scenes ›
     /// Remove).
     DeleteScene(String),
+    /// The first camera joined the two test pictures: put it in their place?
+    ReplaceTests(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -425,6 +428,10 @@ pub struct App {
     /// A box was being typed in at the end of the last frame. (Esc has
     /// taken the keyboard from it by the time the keys are looked at.)
     was_typing: bool,
+    /// What had the keyboard at the last look (see `deskkeys::focus`).
+    focus_seen: Option<egui::Id>,
+    /// Takes by mouse and keys: a double press counts once.
+    double_press: deskkeys::DoublePress,
     /// Edit layout's Move picture tool: a drag moves the picture inside
     /// its frame (as Alt/Option-drag does).
     pan_tool: bool,
@@ -734,6 +741,8 @@ impl App {
             quiet_save: false,
             drag: None,
             was_typing: false,
+            focus_seen: None,
+            double_press: Default::default(),
             pan_tool: false,
             drop_says: None,
             settings: None,
@@ -1605,6 +1614,21 @@ impl App {
         Ok(scene.name)
     }
 
+    /// TAKE or CUT by mouse or key: the second press of a double one doesn't
+    /// put the old scene back.
+    fn press_take(&mut self, cut: bool) {
+        if self.double_press.counts("take", Instant::now()) {
+            self.take_preview(cut);
+        }
+    }
+
+    /// A scene's button or number key, by hand: a double-click takes it once.
+    fn hand_press_scene(&mut self, idx: usize, cut: bool) {
+        if self.double_press.counts(&format!("scene {idx} {cut}"), Instant::now()) {
+            self.press_scene(idx, cut);
+        }
+    }
+
     /// Preview to program; the old program goes to preview, as the bank
     /// has it now.
     fn take_preview(&mut self, cut: bool) {
@@ -2472,7 +2496,7 @@ impl App {
                 let st = self.rundown.status(&self.cfg.rundown.segments);
                 let (left, over) = if st.index.is_some() { panels::left_text(st.elapsed, st.planned) } else { (String::new(), false) };
                 show::RundownState {
-                    number: st.index.map(|i| i + 1).unwrap_or(0),
+                    number: st.index.map(|i| (i + 1).min(st.count)).unwrap_or(0),
                     count: st.count,
                     name: st.name.clone(),
                     next: st.next.clone(),
@@ -2603,35 +2627,50 @@ impl App {
         }
         // ⌘K works even while typing; the search box keeps the rest.
         self.search_key(ctx);
-        if ctx.egui_wants_keyboard_input() || self.search_open() || self.settings.as_ref().is_some_and(|s| s.busy()) || self.title_edit.is_some() || self.marker_name.is_some() || self.confirm.is_some() || self.precheck.is_some() || self.sync.is_some() {
+        // (Tab onto a button isn't typing: the show keys carry on.)
+        let focus = deskkeys::focus(ctx, &mut self.focus_seen);
+        if focus == deskkeys::Focus::Typing || self.search_open() || self.settings.as_ref().is_some_and(|s| s.busy()) || self.title_edit.is_some() || self.marker_name.is_some() || self.confirm.is_some() || self.precheck.is_some() || self.sync.is_some() {
             return;
         }
         // Edit layout: Tab picks the next frame, the arrow keys move and size
-        // the one that's picked.
-        self.edit_tab(ctx, &mut from_output);
-        self.edit_nudge(ctx, &mut from_output);
+        // the one that's picked, and Backspace or Delete takes it out.
+        let on_control = focus == deskkeys::Focus::Control;
+        self.edit_remove(ctx, &mut from_output);
+        if !on_control {
+            self.edit_tab(ctx, &mut from_output);
+            self.edit_nudge(ctx, &mut from_output);
+        }
         // (Esc out of a box only stops the typing: it isn't a show key too.)
         let was_typing = self.was_typing;
         let ends_typing = |e: &egui::Event| was_typing && matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, modifiers, .. } if modifiers.is_none());
-        let downs: Vec<(KeyCombo, Option<Key>, bool)> = ctx.input(|i| {
+        let downs: Vec<(KeyCombo, Option<Key>, bool, bool)> = ctx.input(|i| {
             i.events
                 .iter()
                 .filter(|e| !ends_typing(e))
-                .chain(&from_output)
-                .filter_map(|e| match e {
+                .map(|e| (e, true))
+                .chain(from_output.iter().map(|e| (e, false)))
+                .filter_map(|(e, here)| match e {
                     // (Control on a Mac isn't ⌘, so it's left to the system.)
-                    egui::Event::Key { key, physical_key, pressed: true, repeat, modifiers } if !(modifiers.ctrl && !modifiers.command) => Some((KeyCombo::new(*key, *modifiers), *physical_key, *repeat)),
+                    egui::Event::Key { key, physical_key, pressed: true, repeat, modifiers } if !(modifiers.ctrl && !modifiers.command) => Some((KeyCombo::new(*key, *modifiers), *physical_key, *repeat, here)),
                     _ => None,
                 })
                 .collect()
         });
-        for (combo, physical, repeat) in downs {
+        for (combo, physical, repeat, here) in downs {
             // Shift held with a plain key that has nothing of its own on
             // Shift does what the key does (as it always has: Shift+Space
             // still takes).
             let binding = self.keymap.as_ref().and_then(|(_, m)| {
                 m.find(combo).or_else(|| (combo.shift && !combo.command && !combo.alt && !combo.is_numbered()).then(|| m.find(KeyCombo { shift: false, ..combo })).flatten()).cloned()
             });
+            if on_control && here {
+                let own = self.keymap.as_ref().is_some_and(|(_, m)| m.find(combo).is_some());
+                if deskkeys::is_the_controls(combo, (binding.as_ref(), own), self.on_show(), self.preview_mode()) {
+                    continue;
+                }
+                // (Taken here, or the button would be pressed as well.)
+                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key, pressed: true, .. } if *key == combo.key)));
+            }
             match binding {
                 // Only undo and redo repeat while the key is held.
                 Some(Binding::Builtin(b)) if !repeat || matches!(b, Builtin::Undo | Builtin::Redo) => self.run_builtin(ctx, b, shortcuts::held_place(combo.key, physical)),
@@ -2683,6 +2722,36 @@ impl App {
         }
         // (egui saw the key first, and would go to the next button with it.)
         ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        ctx.request_repaint();
+    }
+
+    /// Edit layout: Backspace or Delete takes the picked frame out of the
+    /// scene, as the Remove button does. With none picked, Backspace doesn't
+    /// put the last scene on air either: a second press mustn't switch the show.
+    fn edit_remove(&mut self, ctx: &egui::Context, from_output: &mut Vec<egui::Event>) {
+        if !self.edit_mode || !self.on_show() {
+            return;
+        }
+        let picked = self.edit_target().and_then(|s| Some((self.selected_layer.filter(|&i| i < s.layers.len())?, s)));
+        let goes_back = |e: &egui::Event| match (e, &self.keymap) {
+            (egui::Event::Key { key, .. }, Some((_, m))) => m.find(KeyCombo::plain(*key)) == Some(&Binding::Builtin(Builtin::Back)),
+            _ => false,
+        };
+        let mut pressed = false;
+        let mut take = |e: &egui::Event| {
+            let ours = deskkeys::removes_a_frame(e) && (picked.is_some() || goes_back(e));
+            pressed |= ours && matches!(e, egui::Event::Key { repeat: false, .. });
+            !ours
+        };
+        ctx.input_mut(|inp| inp.events.retain(&mut take));
+        from_output.retain(&mut take);
+        let Some((i, mut scene)) = picked.filter(|_| pressed) else { return };
+        let gone = scene.layers.remove(i);
+        let name = self.engine.as_ref().and_then(|e| e.sources.get(gone.source)).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {}", gone.source + 1));
+        self.remember_edit(format!("Remove {name} from {}", scene.name));
+        self.selected_layer = None;
+        self.drag = None;
+        self.apply_edit(scene);
         ctx.request_repaint();
     }
 
@@ -2746,7 +2815,7 @@ impl App {
             return;
         }
         // (Presses close together are one step to undo.)
-        self.remember(undo::Kind::Scenes, format!("{what} {name}"));
+        self.remember_edit(format!("{what} {name}"));
         self.apply_edit(scene);
         ctx.request_repaint();
     }
@@ -2771,6 +2840,9 @@ impl App {
                     self.toggle_stream();
                 }
             }
+            // (A double press takes once, as on Space.)
+            Action::Take | Action::Cut if !self.double_press.counts("take", Instant::now()) => {}
+            Action::Scene(_) | Action::CutTo(_) | Action::Press(_) if !self.double_press.counts(&format!("{a:?}"), Instant::now()) => {}
             _ => self.act(a),
         }
     }
@@ -2804,7 +2876,7 @@ impl App {
         let digit = shortcuts::DIGITS.iter().position(|k| *k == combo.key).or((combo.key == shortcuts::TENTH).then_some(9));
         if let Some(i) = digit {
             match (combo.shift, combo.alt) {
-                (_, false) => self.press_scene(i, combo.shift),
+                (_, false) => self.hand_press_scene(i, combo.shift),
                 (false, true) => self.toggle_graphic(i, None),
                 (true, true) => {}
             }
@@ -2859,7 +2931,7 @@ impl App {
             }
             Builtin::Take | Builtin::CutPreview => {
                 if self.preview_mode() {
-                    self.take_preview(b == Builtin::CutPreview);
+                    self.press_take(b == Builtin::CutPreview);
                 }
             }
             Builtin::Captions => {
@@ -3658,8 +3730,7 @@ impl App {
     }
 
     /// The same report as More › App › Diagnostics, for when the engine won't start.
-    fn save_problem_report(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("Zip", &["zip"]).set_file_name(crate::report::file_name()).save_file() else { return };
+    fn save_problem_report(&mut self, path: PathBuf) {
         let facts = self.settings_context(true).engine_facts;
         let devices: Vec<String> = crate::devices::list(crate::devices::Kind::Video)
             .iter()
@@ -3719,7 +3790,10 @@ impl App {
                     self.start_engine();
                 }
                 if ui.button("Save a problem report…").on_hover_text("One .zip with the log, your settings and devices, to send when asking for help").clicked() {
-                    self.save_problem_report();
+                    crate::settings::picks::start_save(ui.ctx(), DESK_REPORT, ("Zip", &["zip"]), crate::report::file_name());
+                }
+                if let Some(path) = crate::settings::picks::take_one(DESK_REPORT) {
+                    self.save_problem_report(path);
                 }
                 if let (Some(saved), Some(to)) = (self.report_saved.clone(), crate::crash::support_address()) {
                     ui.add_space(6.0);
@@ -3842,10 +3916,10 @@ impl App {
         painter.rect_filled(cut, 6.0, if rc.hovered() { NEUTRAL_HOVER() } else { RAISED() });
         painter.text(cut.center(), Align2::CENTER_CENTER, "CUT", FontId::proportional(TEXT_STATE), TEXT_STRONG());
         if rt.on_hover_text(format!("{} to program{}", self.cfg.transition.mode.label(), self.key_hint(Builtin::Take))).clicked() {
-            self.take_preview(false);
+            self.press_take(false);
         }
         if rc.on_hover_text(format!("Straight to program{}", self.key_hint(Builtin::CutPreview))).clicked() {
-            self.take_preview(true);
+            self.press_take(true);
         }
     }
 
@@ -4032,7 +4106,7 @@ impl App {
                 let zoom = (scene.layers[i].zoom * (scroll * 0.004).exp()).clamp(1.0, crate::scene::MAX_ZOOM);
                 // (As far out or in as it goes already: nothing to undo.)
                 if zoom != scene.layers[i].zoom {
-                    self.remember(undo::Kind::Scenes, format!("Zoom {}", names.get(scene.layers[i].source).map(String::as_str).unwrap_or("frame")));
+                    self.remember_edit(format!("Zoom {}", names.get(scene.layers[i].source).map(String::as_str).unwrap_or("frame")));
                     scene.layers[i].zoom = zoom;
                     self.apply_edit(scene.clone());
                 }
@@ -4041,7 +4115,7 @@ impl App {
         if resp.double_clicked() {
             if let Some(i) = pointer.and_then(|p| hit_at(&scene.layers, p)) {
                 let name = names.get(scene.layers[i].source).cloned().unwrap_or_default();
-                self.remember(undo::Kind::Scenes, if scene.layers[i].fill { format!("Fit {name}") } else { format!("Fill with {name}") });
+                self.remember_edit(if scene.layers[i].fill { format!("Fit {name}") } else { format!("Fill with {name}") });
                 scene.layers[i].fill = !scene.layers[i].fill;
                 self.selected_layer = Some(i);
                 self.apply_edit(scene.clone());
@@ -4067,7 +4141,7 @@ impl App {
             }
             if let Some(to) = to {
                 let from = names.get(current).cloned().unwrap_or_default();
-                self.remember(undo::Kind::Scenes, format!("Swap {from} for {}", names.get(to).cloned().unwrap_or_default()));
+                self.remember_edit(format!("Swap {from} for {}", names.get(to).cloned().unwrap_or_default()));
                 if scene.set_source(i, to) {
                     self.apply_edit(scene.clone());
                 }
@@ -4079,7 +4153,7 @@ impl App {
         let drop_on = resp.dnd_hover_payload::<SourceDrag>().and_then(|d| Some((over?, d.0))).filter(|(at, s)| *s < names.len() && scene.layers[*at].source != *s);
         if resp.dnd_release_payload::<SourceDrag>().is_some() {
             if let Some((at, to)) = drop_on {
-                self.remember(undo::Kind::Scenes, format!("Swap {} for {}", names.get(scene.layers[at].source).cloned().unwrap_or_default(), names[to]));
+                self.remember_edit(format!("Swap {} for {}", names.get(scene.layers[at].source).cloned().unwrap_or_default(), names[to]));
                 scene.set_source(at, to);
                 self.selected_layer = Some(at);
                 self.apply_edit(scene.clone());
@@ -4105,7 +4179,7 @@ impl App {
                     if let Some(d) = &self.drag {
                         let name = scene.layers.get(d.layer).and_then(|l| names.get(l.source)).cloned().unwrap_or_default();
                         let label = if d.pan { format!("Move the picture of {name}") } else if d.resize { format!("Resize {name}") } else { format!("Move {name}") };
-                        self.remember(undo::Kind::Scenes, label);
+                        self.remember_edit(label);
                     }
                 }
             }
@@ -4255,6 +4329,20 @@ impl App {
                 e.switcher.set_live(scene);
             }
         }
+    }
+
+    /// Remember how things are before a change in Edit layout. A source put
+    /// full screen by itself isn't a scene, so there'd be nowhere to keep
+    /// the change: it becomes one first, at the end of the scenes (a step
+    /// of its own to undo).
+    fn remember_edit(&mut self, label: impl Into<String>) {
+        if let Some(shot) = self.edit_target().filter(|t| !self.scenes.iter().any(|s| s.name == t.name)) {
+            self.remember(undo::Kind::Scenes, format!("New scene {}", shot.name));
+            self.toast(format!("{} is a scene of its own now, at the end of the scenes", shot.name), false);
+            self.scenes.push(shot);
+            self.scenes_dirty = true;
+        }
+        self.remember(undo::Kind::Scenes, label);
     }
 
     fn apply_edit(&mut self, scene: Scene) {
@@ -4441,7 +4529,8 @@ impl App {
                     s.name = unique_name(&self.scenes, &format!("{} copy", scene.name));
                     new_scene = Some(s);
                 }
-                if ui.add_enabled(self.scenes.len() > 1, egui::Button::new("Remove")).on_hover_text("Remove this scene: Undo brings it back (it asks first if something uses it or it's on air)").on_disabled_hover_text("The last scene can't go").clicked() {
+                let kept = self.scenes.iter().any(|s| s.name == old_name);
+                if ui.add_enabled(kept && self.scenes.len() > 1, egui::Button::new("Remove")).on_hover_text("Remove this scene: Undo brings it back (it asks first if something uses it or it's on air)").on_disabled_hover_text(if kept { "The last scene can't go" } else { "This isn't one of your scenes: it's a source by itself. Change something and it becomes a scene, at the end." }).clicked() {
                     delete = true;
                 }
             });
@@ -4454,7 +4543,7 @@ impl App {
         let hint = if self.pan_tool {
             "✥ Move picture is on: drag inside a frame or use the arrow keys to move its picture · scroll to zoom · click ✥ again to move frames".to_string()
         } else {
-            format!("Drag a frame to move it, or arrow keys for a pixel (Shift: 10) · corner to resize (Shift keeps shape), or {cmd}arrows · Tab for the next frame · {cmd}drag doesn't snap · scroll to zoom · double-click to fit or fill · right-click, or drag a source onto it, to swap the source · ✥ or {alt}-drag moves the picture · Esc when done")
+            format!("Drag a frame to move it, or arrow keys for a pixel (Shift: 10) · corner to resize (Shift keeps shape), or {cmd}arrows · Tab for the next frame · Backspace or Delete to remove it · {cmd}drag doesn't snap · scroll to zoom · double-click to fit or fill · right-click, or drag a source onto it, to swap the source · ✥ or {alt}-drag moves the picture · Esc when done")
         };
         // One line, always as tall: FRAME with Add source, and beside it
         // Remove and the rest when a frame is selected, then what the mouse
@@ -4477,7 +4566,7 @@ impl App {
             .response
             .on_hover_text("A new frame in this scene, showing the source you pick");
             if let Some(i) = sel {
-                if ui.button("Remove").on_hover_text("Take this frame (and its source) out of the scene").clicked() {
+                if ui.button("Remove").on_hover_text("Take this frame (and its source) out of the scene (Backspace or Delete)").clicked() {
                     scene.layers.remove(i);
                     self.selected_layer = None;
                     changed = true;
@@ -4499,7 +4588,7 @@ impl App {
                     if let Some(to) = swap_menu(ui, &scene, at, &names) {
                         let from = names.get(scene.layers[at].source).cloned().unwrap_or_default();
                         if scene.set_source(at, to) {
-                            self.remember(undo::Kind::Scenes, format!("Swap {from} for {}", names.get(to).cloned().unwrap_or_default()));
+                            self.remember_edit(format!("Swap {from} for {}", names.get(to).cloned().unwrap_or_default()));
                             swapped = true;
                         }
                     }
@@ -4582,7 +4671,11 @@ impl App {
             } else {
                 format!("Edit scene {old_name}")
             };
-            self.remember(undo::Kind::Scenes, label);
+            if changed {
+                self.remember_edit(label);
+            } else {
+                self.remember(undo::Kind::Scenes, label);
+            }
         }
         let before = self.scene_names();
         if changed || swapped {
@@ -4603,7 +4696,7 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         if let Some(cut) = take_clicked {
-            self.take_preview(cut);
+            self.press_take(cut);
         }
         if undo_clicked {
             self.undo(&ctx);
@@ -4774,17 +4867,17 @@ impl App {
             let person = self.cfg.sources.get(i).map(|c| c.person.trim().to_string()).unwrap_or_default();
             let mut job = egui::text::LayoutJob::default();
             let body = FontId::proportional(TEXT_BODY);
-            if person.is_empty() {
-                job.append(name, 0.0, egui::TextFormat::simple(body, bar_text));
-            } else if person.to_lowercase().starts_with(&name.to_lowercase()) {
-                // "Maya" showing Maya Chen: the full name says both.
-                job.append(&person, 0.0, egui::TextFormat::simple(body, bar_text));
+            // (No room beside a player's buttons on a small tile: its tip says it.)
+            let room = right - bar.left() - 12.0;
+            // "Maya" showing Maya Chen: the full name says both.
+            let main = if person.to_lowercase().starts_with(&name.to_lowercase()) { &person } else { name };
+            let short = crate::settings::shorten(ui, main, body.clone(), room);
+            if person.is_empty() || main == &person || short != *main {
+                job.append(&short, 0.0, egui::TextFormat::simple(body, bar_text));
             } else {
                 job.append(name, 0.0, egui::TextFormat::simple(body.clone(), bar_text));
                 job.append(&format!("  ·  {person}"), 0.0, egui::TextFormat::simple(body, if on_air { Color32::from_white_alpha(220) } else if in_preview { DIM_ON_PREVIEW() } else { TEXT_DIM() }));
             }
-            // (No room beside a player's buttons on a small tile: its tip says it.)
-            let room = right - bar.left() - 12.0;
             if room >= 14.0 {
                 job.wrap = egui::text::TextWrapping::truncate_at_width(room);
                 let galley = ui.fonts_mut(|f| f.layout_job(job));
@@ -5037,7 +5130,7 @@ impl App {
             }
         });
         if let Some((i, cut)) = press {
-            self.press_scene(i, cut);
+            self.hand_press_scene(i, cut);
         }
         if let Some((from, to)) = self.bank_move.take() {
             self.move_scene(from, to);
@@ -5326,11 +5419,10 @@ impl App {
             name_right = right - 2.0;
             name_y = f32::NAN;
         }
-        // The name, cut short with "…" when it's long (the whole of it is in the hover text).
-        let mut job = egui::text::LayoutJob::simple_singleline(s.name.clone(), FontId::proportional(TEXT_BODY), name_color);
-        job.wrap = egui::text::TextWrapping::truncate_at_width((name_right - name_left).max(10.0));
-        let galley = ui.fonts_mut(|f| f.layout_job(job));
-        let elided = galley.elided;
+        // The name, its middle cut with "…" when it's long (the whole of it is in the hover text).
+        let shown = crate::settings::shorten(ui, &s.name, FontId::proportional(TEXT_BODY), (name_right - name_left).max(10.0));
+        let elided = shown != s.name;
+        let galley = painter.layout_no_wrap(shown, FontId::proportional(TEXT_BODY), name_color);
         let top = if name_y.is_nan() { rect.center().y - galley.size().y / 2.0 } else { name_y - galley.size().y };
         painter.galley(pos2(name_left, top), galley, name_color);
         let press = resp.clicked().then(|| (i, ui.input(|inp| inp.modifiers.shift)));
@@ -5403,7 +5495,16 @@ impl App {
                 let air = if on_air { format!("It's on air: {next} goes on air in its place. ") } else { String::new() };
                 (format!("Remove {n}?"), format!("{air}{used}Undo ({}) brings it back.", self.key_label_or(Builtin::Undo, "⌘Z")), "Remove")
             }
+            Confirm::ReplaceTests(camera) => (
+                "Replace the two test pictures?".to_string(),
+                format!("Test 1 and Test 2 stood in until you had a camera. {camera} can take their place in your sources and scenes. Layouts for two cameras go until you add another: they're under ＋ New scene. Undo ({}) brings it all back.", self.key_label_or(Builtin::Undo, "⌘Z")),
+                "Replace them",
+            ),
         };
+        // (The one question here with nothing to lose: its button isn't red.)
+        let friendly = matches!(which, Confirm::ReplaceTests(_));
+        let fill = if friendly { theme::legacy(ACCENT().gamma_multiply(0.6), theme::ACCENT_FILL()) } else { ERROR() };
+        let mut replace_tests = false;
         let mut delete_scene = None;
         let mut close = false;
         let mut switch_to = None;
@@ -5413,13 +5514,14 @@ impl App {
             ui.label(body);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new(button).color(Color32::WHITE)).fill(ERROR())).clicked() {
+                if ui.add(egui::Button::new(RichText::new(button).color(Color32::WHITE)).fill(fill)).clicked() {
                     match (&which, &self.engine) {
                         (Confirm::EndStream, Some(e)) => e.stop_stream(),
                         (Confirm::StopRecording, Some(e)) => e.stop_recording(),
                         // (Another show is the way out when the engine can't start with this one.)
                         (Confirm::SwitchShow(n), _) => switch_to = Some(n.clone()),
                         (Confirm::DeleteScene(n), _) => delete_scene = Some(n.clone()),
+                        (Confirm::ReplaceTests(_), _) => replace_tests = true,
                         (Confirm::EndStream | Confirm::StopRecording | Confirm::Quit, _) => {}
                     }
                     if which == Confirm::Quit {
@@ -5428,13 +5530,16 @@ impl App {
                     }
                     close = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(if friendly { "Keep them" } else { "Cancel" }).clicked() {
                     close = true;
                 }
             });
         });
         if close || r.should_close() {
             self.confirm = None;
+        }
+        if replace_tests {
+            self.replace_tests(ctx);
         }
         if let Some(n) = switch_to {
             self.switch_show(&n, ctx);
@@ -7170,7 +7275,35 @@ impl App {
         new.ui.panel_order = self.cfg.ui.panel_order.clone();
         new.ui.folded = self.cfg.ui.folded.clone();
         new.ui.opened = self.cfg.ui.opened.clone();
-        self.apply_settings_as(new, ctx, false)
+        let waiting = crate::standins::waiting(&self.cfg);
+        self.apply_settings_as(new, ctx, false)?;
+        // The first camera, with the test pictures still there: ask, once.
+        let on_air = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
+        if waiting && !on_air && self.confirm.is_none() {
+            self.confirm = crate::standins::first_camera(&self.cfg).map(Confirm::ReplaceTests);
+        }
+        Ok(())
+    }
+
+    /// The camera (or two) in the test pictures' places, as one Undo step.
+    fn replace_tests(&mut self, ctx: &egui::Context) {
+        if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
+            self.toast("Stop recording and streaming first: this takes the test pictures out of the show".into(), true);
+            return;
+        }
+        let before = self.snapshot(undo::Kind::Settings, "Replace the test pictures");
+        let new = crate::standins::replace(&self.live_settings());
+        match self.apply_settings_as(new, ctx, true) {
+            Ok(()) => {
+                self.history.record(before);
+                self.toast("The test pictures are gone: your camera has their place".into(), false);
+            }
+            Err(e) => self.toast(format!("Couldn't replace the test pictures: {e}"), true),
+        }
+        let now = self.live_settings();
+        if let Some(win) = self.settings.as_mut() {
+            win.restored(&now);
+        }
     }
 
     /// `own_scenes`: the scenes in `new` already go with its sources (a
@@ -7253,6 +7386,19 @@ impl App {
         if own_scenes && new.ui.column_width != self.cfg.ui.column_width {
             // Another show's right-hand column: at the width it's kept with.
             self.column.resets += 1;
+        }
+        // The segment running stays "now" wherever it is in the list; another
+        // show's list isn't this one's.
+        let (segs_were, segs) = (&self.cfg.rundown.segments, &new.rundown.segments);
+        if own_scenes && self.rundown.is_another(segs_were, segs) {
+            if self.rundown.running() {
+                self.rundown.go(None);
+                if let Some(e) = &self.engine {
+                    e.graphics.timers.set_segment(None);
+                }
+            }
+        } else {
+            self.rundown.follow(segs_were, segs);
         }
         self.cfg = new;
         self.scenes = if self.cfg.scenes.is_empty() { self.cfg.effective_scenes() } else { self.cfg.scenes.clone() };
@@ -7399,6 +7545,10 @@ impl App {
         self.offer_centre();
         self.guest_notes();
         self.was_typing = ctx.text_edit_focused();
+        // (Soon looked at again: see `deskkeys::focus`.)
+        if ctx.memory(|m| m.focused()) != self.focus_seen {
+            ctx.request_repaint();
+        }
         // (Last in the frame: whatever it changed in the bank.)
         self.sync_engine_scenes();
     }
@@ -8123,6 +8273,9 @@ fn cut_after_drop(dropped: &[String], sources: &[crate::config::SourceConfig], s
     let blind = scene.sources().iter().any(|i| offline.get(*i).copied().unwrap_or(false));
     (scene.name != live && !blind).then(|| scene.clone())
 }
+
+/// Where to save a problem report, asked on the desk (see `settings::picks`).
+const DESK_REPORT: &str = "desk-problem-report";
 
 /// How long after a tile is picked its Put on air starts taking clicks
 /// (a double-click's second click lands well inside this).

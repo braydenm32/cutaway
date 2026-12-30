@@ -114,8 +114,9 @@ whole list, and what to tell the people you record.
 
 ## The first hour's common problems
 
-1. **A camera isn't listed.** Check the permission above, then **More ›
-   App › Diagnostics → List devices again**. A camera another app is using
+1. **A camera isn't listed.** Check the permission above, then press
+   **Rescan devices** at the top of **Sources › All sources**, the page where
+   you add cameras. A camera another app is using
    (Zoom, FaceTime, OBS) may not open until that app lets go of it.
 2. **A source says "no signal".** It's unplugged, asleep, or in use by
    another app. Cutaway reconnects by itself when it comes back. The status
@@ -127,7 +128,8 @@ whole list, and what to tell the people you record.
 4. **A screen source is black (Mac).** Turn Cutaway on in **Screen
    Recording** (above), then quit and reopen Cutaway.
 5. **Keys do nothing.** If the top bar says **⌨ Typing**, a box has the
-   keyboard: press Esc. On a MacBook, F1–F12 change brightness and volume
+   keyboard: press Esc. (An outline on a button, from the Tab key, doesn't
+   stop them.) On a MacBook, F1–F12 change brightness and volume
    unless you hold **Fn**.
 6. **The phone remote won't connect.** The phone must be on the same Wi-Fi.
    Allow Local Network and the firewall (above), and type the PIN shown in
