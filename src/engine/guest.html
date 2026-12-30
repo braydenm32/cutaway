@@ -752,6 +752,8 @@ async function followShow() {
 // microphone capture you, before the internet gets at it) and uploads it to
 // the show in pieces as it goes.
 let bk = null, sending = false, sent = 0, left = false;
+// The show didn't take a piece, so some of the recording is missing there.
+let notTaken = false;
 const queue = [];
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -862,8 +864,11 @@ async function upload() {
     const url = base + '/backup?take=' + p.b.take + '&part=' + p.b.part + '&seq=' + p.seq + '&ext=' + p.b.ext + (p.seq === 0 ? '&at=' + Math.round(p.b.at) : '') + (p.last ? '&last=1' : '');
     try {
       const r = await fetch(url, { method: 'POST', body: p.blob, headers: { 'Content-Type': 'application/octet-stream' } });
-      if (r.ok) { queue.shift(); sent += p.blob.size; }
-      else if (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429) { queue.shift(); }
+      if (r.ok) { queue.shift(); sent += p.blob.size; p.b.tries = 0; }
+      // (Their spot is missing for a moment while the show's settings change.
+      // Without this piece the rest of the part is no use: it's tried for a minute.)
+      else if (r.status === 404 && (p.b.tries = (p.b.tries || 0) + 1) < 30) await sleep(2000);
+      else if (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429) { queue.shift(); notTaken = true; }
       else await sleep(2000);
     } catch (e) { await sleep(2000); }
     showBackup();
@@ -879,10 +884,11 @@ function showBackup(problem) {
   let t = problem || '';
   if (!t && bk) t = '● Recording a backup of you for the show' + (sent ? ' (' + mb(sent) + ' sent)' : '') + '.';
   else if (!t && waiting > 0) t = 'Sending your backup recording: ' + mb(waiting) + ' to go. Keep this page open until it\'s done.';
+  else if (!t && notTaken) t = 'The show didn\'t get all of your backup recording: some of it is missing. Let the host know.';
   else if (!t && sent > 0) t = '✓ Your backup recording is with the show.';
   el.textContent = t;
   el.hidden = !t;
-  el.className = 'note' + (waiting > 2e7 && !bk ? ' warn' : '');
+  el.className = 'note' + ((waiting > 2e7 || notTaken) && !bk ? ' warn' : '');
   if (left) {
     $('subtitle').textContent = waiting > 0 || bk ? (lostTouch ? goodbye + ' ' : '') + 'Sending your backup recording (' + mb(waiting) + ' to go): keep this page open until it\'s done.' : goodbye;
   }

@@ -80,6 +80,7 @@ async function open(file, show, opts = {}) {
       if (show.silent && show.silent(what)) return; // never answers
       const [status, j] = what === "info" ? [200, { show: "Test", slot: "Guest 1", returnVideo: true, backup: true, iceServers: [] }]
         : what === "offer" ? show.offer(body)
+        : what === "backup" && show.backup ? [show.backup(new URL(url, "http://x").searchParams), {}]
         : what === "state" ? [200, { you: show.you, onAir: false, recording: show.recording, backup: true, take: "t1", elapsedMs: 60000, seen: String(b.now), waitedMs: 1000 }]
         : [200, { quality: "good" }];
       resolve({ ok: status === 200, status, json: async () => j, text: async () => "" });
@@ -297,6 +298,40 @@ const tests = {
     }
   },
 
+  async "a backup recording is whole when the show was away for a moment"() {
+    // Settings applied (or another show opened) as the last of it comes in:
+    // their link isn't there for some seconds, then it is. The show takes
+    // the pieces of a part in order, and nothing after one it missed.
+    const show = aShow(), next = {}, had = [];
+    let away = false;
+    show.backup = (q) => {
+      const part = q.get("part"), seq = Number(q.get("seq"));
+      if (away) return 404;
+      if (seq !== (next[part] || 0)) return 409;
+      next[part] = seq + 1;
+      had.push(seq);
+      return 200;
+    };
+    const b = await onTheShow(show);
+    away = true;
+    show.recording = false;
+    await b.run(20000);
+    is("still sending", /^Sending your backup recording/.test(b.els.bkstat.textContent), true);
+    away = false;
+    await b.run(5000);
+    const pieces = new Set(b.posts.filter((p) => p.what === "backup").map((p) => p.url));
+    is("all of it, and it says so", [had.length, b.els.bkstat.textContent], [pieces.size, "✓ Your backup recording is with the show."]);
+    // The recording has gone for good (Cutaway was started again): it says
+    // that some of it is missing, and doesn't go on asking for ever.
+    show.recording = true;
+    await b.run(10000);
+    away = true;
+    show.recording = false;
+    await b.run(3 * 60000);
+    is("it says what's true", [/some of it is missing/.test(b.els.bkstat.textContent), b.els.bkstat.className], [true, "note warn"]);
+    b.posts = [];
+    await b.run(60000);
+    is("and has stopped asking", b.count("backup"), 0);
   },
 
   async "with the camera off nothing's said about a slow upload"() {
