@@ -16,6 +16,7 @@ impl SettingsUi {
             ui.horizontal(|ui| {
                 ui.add_sized([150.0, 22.0], egui::TextEdit::singleline(&mut s.name));
                 let (text, color) = match info.guest_status.iter().find(|x| x.id == id) {
+                    Some(st) if st.dropped => ("reconnecting…".to_string(), AMBER()),
                     Some(st) if st.connected => ("● connected".to_string(), GREEN()),
                     Some(st) if st.connecting => ("connecting…".to_string(), AMBER()),
                     Some(_) => ("waiting for a phone".to_string(), TEXT_DIM()),
@@ -133,6 +134,7 @@ impl SettingsUi {
                 }
                 let status = info.guest_status.iter().find(|x| x.id == id);
                 let (text, color) = match status {
+                    Some(st) if st.dropped => ("reconnecting…".to_string(), AMBER()),
                     Some(st) if st.connected => (format!("● {}", if st.guest_name.is_empty() { "on".to_string() } else { st.guest_name.clone() }), GREEN()),
                     Some(st) if st.connecting => ("joining…".to_string(), AMBER()),
                     Some(_) => ("waiting".to_string(), TEXT_DIM()),

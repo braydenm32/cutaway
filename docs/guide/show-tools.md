@@ -103,7 +103,8 @@
   records one, still has everything said on it. Add the presenters' headphones under **More outputs** (tick
   **Talkback**). Hold **TALK** or `B` to speak to them. Remote guests don't
   hear it until you tick **remote guests too** (beside **Guests hear it**),
-  best done before they join: a guest who's already on has to reload their page.
+  best done before they join: a guest who's already on has to reload their page
+  and press **Join** again.
 - **Callers:** **More outputs → ＋ Caller's own mix** (a mix-minus, so they don't hear
   themselves): pick the output channels that go to the phone hybrid or call app, and tick
   the caller's input under **Leave out**.

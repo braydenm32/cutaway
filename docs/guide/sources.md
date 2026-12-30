@@ -42,6 +42,10 @@ raise it for Wi-Fi or the internet.
    lens or to 720p on the phone), keeps its screen on, and reconnects by
    itself if the Wi-Fi drops.
 
+Each code is for one phone at a time. If a second phone scans it, that one
+takes over and the first says so and stops, with a **Use this phone instead**
+button. For two phones, add two phone cameras.
+
 The picture goes straight over your network (the tunnel only carries the
 page), so keep the phone on the same Wi-Fi for the best picture. It needs
 Safari on iPhone or Chrome on Android (they send H.264, which Cutaway takes).

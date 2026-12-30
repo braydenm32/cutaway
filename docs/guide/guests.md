@@ -34,12 +34,36 @@
    - **Seeing the program:** in **Sources › Other ▾ › Guests**, tick
      **the program** (beside **Guests see**).
 
-   Set these before they join. A guest who's already on gets the change when
-   they reload their page.
+   Set these before you send the link. A guest who already has the page open
+   gets the change when they reload it and press **Join** again (if they're
+   on, they drop out of the show for a moment).
 4. **During the show:** take their spot like any camera; their level is on
    their audio strip; hold **✕** for a second to disconnect them (a quick
    click only says so, so a slip beside **Copy link** can't drop their call).
-   If they reload the page they simply rejoin.
+   Their page then says the show has ended their call, and they come back
+   only if they press **Join again**.
+
+- **If a guest's connection drops,** their page says **Reconnecting…** and
+  gets back by itself, with the same name, camera and mic, in the same spot,
+  so your scenes and keys still point at them. The guests panel says
+  "reconnecting…" beside their name, and their spot shows it too until
+  they're back. After two minutes without them the spot goes back to waiting,
+  but their page keeps trying. A screen they were sharing comes back too. If
+  they reload the page instead, they press **Join** again.
+- **One device at a time:** each link is for one guest on one device. If they
+  join on another (their phone instead of the laptop, say), the newer one
+  takes over, and the first page says so and stops, with a button to use it
+  instead.
+- **Changing camera or mic:** guests press **Camera & mic** on their page to
+  pick another camera, microphone or speaker without leaving the show. If a
+  headset is unplugged, their page tells them and carries on with the
+  computer's usual microphone (or says that you can't hear them, if there
+  isn't one).
+- **No working camera:** the page says why (none found, not allowed, or busy
+  in another app such as Zoom), with a **Try again** button, or they can
+  press **Join with voice only**. Their spot then shows their name in place of
+  a picture, in scenes and in their own recorded file. If they find a camera
+  later, they pick it under **Camera & mic**.
 
 - **Their ON AIR light:** a guest's page says **ON THE SHOW** in green while
   they're connected, and a big red **ON AIR**, with a red frame round their

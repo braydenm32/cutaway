@@ -23,7 +23,9 @@
 //! While they're on, the page keeps asking how things are ("/state", which
 //! answers as soon as something changes): whether their picture is in the
 //! program (their ON AIR light), the note you last wrote them, and whether
-//! the show is recording.
+//! the show is recording. The answer also says if this page's own connection
+//! has gone (it joins again by itself, and keeps its place), if the link is
+//! in use on another device since, or if you hung up on it (it stays off).
 //!
 //! Backup recordings: while the show records, each guest's browser also
 //! records them as captured and uploads it in pieces into the take's
@@ -79,6 +81,9 @@ pub const NOTE_MAX: usize = 200;
 /// (and asked again), and how often it's looked at meanwhile.
 const STATE_WAIT: Duration = Duration::from_secs(10);
 const STATE_STEP: Duration = Duration::from_millis(100);
+/// How long the place of someone whose connection dropped is kept (their
+/// name, notes and time on), while their page tries to get back.
+const KEEP_PLACE: Duration = Duration::from_secs(120);
 
 /// What the window shows about a guest.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -90,6 +95,11 @@ pub struct GuestInfo {
     pub connected: bool,
     /// Connecting or reconnecting.
     pub connecting: bool,
+    /// They were on and their connection dropped: their page is trying to
+    /// get back (`connecting` is true too).
+    pub dropped: bool,
+    /// On without a camera: they're heard, and their tile shows their name.
+    pub voice: bool,
     /// The name the guest typed.
     pub guest_name: String,
     pub since: Option<Instant>,
@@ -288,7 +298,71 @@ struct Conn {
     link: Option<LinkState>,
     /// The last note written to them, and its number.
     note: Option<(u64, String)>,
+    /// The page it was made by, as that page calls itself (empty: a page
+    /// from before Cutaway asked).
+    page: String,
+    /// They have no camera on.
+    voice: bool,
+    /// Since when they've been trying to get back.
+    lost: Option<Instant>,
+    /// The connection is closed and only their place is kept.
+    dead: bool,
+    /// The desk has been told they dropped out.
+    told: bool,
 }
+
+impl Conn {
+    /// Stop sending and hang up.
+    fn close(&self, rt: &tokio::runtime::Runtime) {
+        self.stop.store(true, Ordering::Relaxed);
+        let pc = self.pc.clone();
+        rt.spawn(async move {
+            let _ = pc.close().await;
+        });
+    }
+}
+
+/// Who's asking to join.
+#[derive(Clone, Debug, Default)]
+struct Joiner {
+    name: String,
+    /// What their page calls itself: made up anew each time it's opened.
+    page: String,
+    /// The page is getting back by itself, rather than someone pressing Join.
+    again: bool,
+    voice: bool,
+}
+
+/// Why a page that tries to get back by itself is turned away. (Someone
+/// pressing Join always gets in.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refused {
+    /// The link is in use on another device since. (Without this, the two
+    /// would push each other off for ever.)
+    Taken,
+    /// They were disconnected from the desk.
+    HungUp,
+}
+
+impl Refused {
+    fn word(self) -> &'static str {
+        match self {
+            Refused::Taken => "taken",
+            Refused::HungUp => "hungup",
+        }
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Refused::Taken => "this link is in use on another device",
+            Refused::HungUp => "the show disconnected this page",
+        })
+    }
+}
+
+impl std::error::Error for Refused {}
 
 struct Server {
     port: u16,
@@ -317,6 +391,9 @@ struct Inner {
     talkback: bool,
     slots: HashMap<String, Slot>,
     conns: HashMap<String, Conn>,
+    /// The page last disconnected from the desk, by link id: it doesn't get
+    /// back by itself.
+    hung_up: HashMap<String, String>,
     engine: Option<EngineLink>,
     server: Option<Server>,
     server_problem: Option<String>,
@@ -486,6 +563,31 @@ fn rand_u32() -> u32 {
     let mut b = [0u8; 4];
     let _ = getrandom::fill(&mut b);
     u32::from_le_bytes(b)
+}
+
+impl Inner {
+    /// Whether `page` may get back to a spot by itself.
+    fn refuses(&self, id: &str, page: &str) -> Option<Refused> {
+        match self.conns.get(id) {
+            Some(c) => (c.page != page).then_some(Refused::Taken),
+            None => self.hung_up.get(id).is_some_and(|p| p == page).then_some(Refused::HungUp),
+        }
+    }
+
+    /// How a page's own connection (its number, and what the page calls
+    /// itself) stands, for that page.
+    fn place_of(&self, id: &str, gen: u64, page: &str) -> &'static str {
+        match self.conns.get(id) {
+            Some(c) if c.gen == gen || (!page.is_empty() && c.page == page) => {
+                if c.dead {
+                    "gone"
+                } else {
+                    "on"
+                }
+            }
+            _ => self.refuses(id, page).map_or("gone", Refused::word),
+        }
+    }
 }
 
 impl GuestHub {
@@ -659,6 +761,8 @@ impl GuestHub {
                     source: s.source.clone(),
                     connected: c.is_some_and(|c| c.connected),
                     connecting: c.is_some_and(|c| !c.connected),
+                    dropped: c.is_some_and(|c| !c.connected && c.since.is_some()),
+                    voice: c.is_some_and(|c| c.voice),
                     guest_name: c.map(|c| c.guest_name.clone()).unwrap_or_default(),
                     since: c.and_then(|c| c.since),
                     camera: s.camera,
@@ -678,7 +782,7 @@ impl GuestHub {
         let reported = c.link.as_ref().and_then(|l| l.current(now));
         let since_video = s.last_video.lock_ok().map(|t| now.duration_since(t));
         let started = c.since.is_some_and(|t| now.duration_since(t) > Duration::from_secs(5));
-        let camera_on = c.link.as_ref().is_none_or(|l| l.camera_on);
+        let camera_on = !c.voice && c.link.as_ref().is_none_or(|l| l.camera_on);
         match since_video {
             Some(d) if started && camera_on && d > Duration::from_secs(3) => Some((LinkQuality::Poor, format!("no picture for {} s", d.as_secs()))),
             _ => reported,
@@ -686,12 +790,15 @@ impl GuestHub {
     }
 
     /// A guest's browser reporting on its connection; what it should show them.
-    fn link_report(&self, id: &str, report: &LinkReport) -> Option<(LinkQuality, String)> {
+    /// (`voice`: whether they're on without a camera, if it says.)
+    fn link_report(&self, id: &str, report: &LinkReport, voice: Option<bool>) -> Option<(LinkQuality, String)> {
         let mut inner = self.inner.lock_ok();
         let c = inner.conns.get_mut(id)?;
         let now = Instant::now();
         let next = LinkState::update(c.link.as_ref(), judge(report), report.camera_on, now);
-        let changed = c.link.as_ref().map(|l| l.shown) != Some(next.shown);
+        let voice = voice.unwrap_or(c.voice);
+        let changed = c.link.as_ref().map(|l| l.shown) != Some(next.shown) || c.voice != voice;
+        c.voice = voice;
         let out = next.current(now);
         c.link = Some(next);
         drop(inner);
@@ -759,8 +866,9 @@ impl GuestHub {
     /// picture (or the screen they're sharing) is in the program, the last
     /// note to them, and whether the show is recording (and so whether to
     /// record a backup). With it, a mark that changes when any of it does,
-    /// and whether they've joined.
-    fn state_of(&self, id: &str) -> Option<(serde_json::Value, String, bool)> {
+    /// and whether they've joined. `who`: the number of the asking page's
+    /// connection and what the page calls itself, to hear how that stands.
+    fn state_of(&self, id: &str, who: Option<(u64, &str)>) -> Option<(serde_json::Value, String, bool)> {
         // (Asked with the hub let go: it takes the switcher's lock.)
         let ask = self.inner.lock_ok().engine.as_ref().map(|e| e.on_air.clone());
         let seen = ask.map(|f| f()).unwrap_or_default();
@@ -777,12 +885,16 @@ impl GuestHub {
         let note = inner.conns.get(id).and_then(|c| c.note.clone());
         let backup = inner.cfg.backup && !camera;
         let rec = if backup { Self::recording(&mut inner) } else { None };
-        let mark = format!("{}.{}.{}", on_air as u8, note.as_ref().map_or(0, |n| n.0), rec.as_ref().map_or("", |r| r.0.as_str()));
+        let you = who.map(|(gen, page)| inner.place_of(id, gen, page));
+        let mark = format!("{}.{}.{}.{}", on_air as u8, note.as_ref().map_or(0, |n| n.0), rec.as_ref().map_or("", |r| r.0.as_str()), you.unwrap_or(""));
         let mut v = match rec {
             Some((take, _, elapsed)) => serde_json::json!({ "backup": true, "recording": true, "take": take, "elapsedMs": elapsed.as_millis() as u64 }),
             None => serde_json::json!({ "backup": backup, "recording": false }),
         };
         v["onAir"] = on_air.into();
+        if let Some(you) = you {
+            v["you"] = you.into();
+        }
         if let Some((n, text)) = note {
             v["note"] = serde_json::json!({ "n": n, "text": text });
         }
@@ -792,10 +904,10 @@ impl GuestHub {
     /// The answer to a page asking how things are. A page that says what it
     /// has `seen` hears back as soon as that changes, so a light turns red
     /// or a note appears at once without it asking many times a second.
-    fn state_json(&self, id: &str, seen: Option<&str>) -> Option<String> {
+    fn state_json(&self, id: &str, seen: Option<&str>, who: Option<(u64, &str)>) -> Option<String> {
         let asked = Instant::now();
         loop {
-            let (mut v, mark, joined) = self.state_of(id)?;
+            let (mut v, mark, joined) = self.state_of(id, who)?;
             if seen != Some(mark.as_str()) || !joined || asked.elapsed() >= STATE_WAIT {
                 v["seen"] = mark.into();
                 v["waitedMs"] = (asked.elapsed().as_millis() as u64).into();
@@ -918,19 +1030,36 @@ impl GuestHub {
         Ok(())
     }
 
-    /// A guest's page says they left. `gen`: the number its connection was
-    /// given. If the link has a newer one by now (they joined again on
-    /// another device, then closed the old page), that one stays on.
-    fn leave(&self, id: &str, gen: Option<u64>) {
-        if gen.is_some_and(|g| self.inner.lock_ok().conns.get(id).is_some_and(|c| c.gen != g)) {
-            return;
-        }
-        self.kick(&screen_key(id));
-        self.kick(id);
+    /// Whether a page asking to hang up would hang up on somebody else.
+    /// `gen`: the number its connection was given (none: a page from before
+    /// there were numbers). If the link has a newer one by now (they joined
+    /// again on another device, then closed the old page), that one stays on.
+    fn is_anothers(&self, id: &str, gen: Option<u64>, page: &str) -> bool {
+        let asks = gen.is_some() || !page.is_empty();
+        asks && self.inner.lock_ok().conns.get(id).is_some_and(|c| gen != Some(c.gen) && (page.is_empty() || c.page != page))
     }
 
-    /// Disconnect a guest (or they left).
+    /// A guest's page says they left.
+    fn leave(&self, id: &str, gen: Option<u64>, page: &str) {
+        if self.is_anothers(id, gen, page) {
+            return;
+        }
+        self.hang_up(&screen_key(id));
+        self.hang_up(id);
+    }
+
+    /// Disconnect a guest from the desk: their page doesn't get back by
+    /// itself (they can still press Join again).
     pub fn kick(&self, id: &str) {
+        let mut inner = self.inner.lock_ok();
+        if let Some(page) = inner.conns.get(id).map(|c| c.page.clone()).filter(|p| !p.is_empty()) {
+            inner.hung_up.insert(id.to_string(), page);
+        }
+        drop(inner);
+        self.hang_up(id);
+    }
+
+    fn hang_up(&self, id: &str) {
         let mut inner = self.inner.lock_ok();
         let source = inner.slots.get(id).map(|s| s.source.clone()).unwrap_or_default();
         let camera = inner.slots.get(id).is_some_and(|s| s.camera);
@@ -949,11 +1078,26 @@ impl GuestHub {
     }
 
     fn close_conn(&self, c: Conn) {
-        c.stop.store(true, Ordering::Relaxed);
-        let pc = c.pc.clone();
-        self.rt().spawn(async move {
-            let _ = pc.close().await;
-        });
+        c.close(self.rt());
+    }
+
+    /// Someone who dropped out hasn't got back for a good while: their spot
+    /// is free again. (Their page keeps trying, and is let in if it gets
+    /// through.)
+    fn give_up_on(&self, id: &str, after: Duration) {
+        let mut inner = self.inner.lock_ok();
+        if !inner.conns.get(id).is_some_and(|c| !c.connected && c.lost.is_some_and(|t| t.elapsed() > after)) {
+            return;
+        }
+        let c = inner.conns.remove(id).unwrap();
+        let slot = inner.slots.get(id);
+        let source = slot.map(|s| s.source.clone()).unwrap_or_default();
+        let (camera, screen) = (slot.is_some_and(|s| s.camera), slot.is_some_and(|s| s.screen));
+        drop(inner);
+        let who = if camera { "The phone" } else if c.guest_name.is_empty() { "The guest" } else { c.guest_name.as_str() };
+        self.note(if screen { format!("{who}'s screen hasn't come back ({source})") } else { format!("{who} hasn't come back ({source})") }, &source, false);
+        self.close_conn(c);
+        self.wake();
     }
 
     pub fn attach_engine(&self, link: EngineLink) {
@@ -1070,19 +1214,17 @@ impl GuestHub {
 
     /// A guest's offer in, Cutaway's answer out, with the number of this
     /// connection (for `leave`).
-    async fn negotiate(self: Arc<Self>, id: String, offer: String, guest_name: String) -> Result<(String, u64)> {
+    async fn negotiate(self: Arc<Self>, id: String, offer: String, who: Joiner) -> Result<(String, u64)> {
         let (return_video, camera) = {
             let inner = self.inner.lock_ok();
             let Some(slot) = inner.slots.get(&id).filter(|_| inner.cfg.enabled) else {
                 bail!("this link isn't active");
             };
+            if let Some(why) = inner.refuses(&id, &who.page).filter(|_| who.again) {
+                return Err(why.into());
+            }
             (inner.cfg.return_video && !slot.camera && !slot.screen, slot.camera || slot.screen)
         };
-        // A guest joining again (reloading the page) replaces their old connection.
-        let old = self.inner.lock_ok().conns.remove(&id);
-        if let Some(c) = old {
-            self.close_conn(c);
-        }
         let gen = self.gens.fetch_add(1, Ordering::Relaxed);
 
         let mut me = MediaEngine::default();
@@ -1172,8 +1314,32 @@ impl GuestHub {
             self.rt().spawn(write_samples(track, sender, vrx, Duration::from_nanos((NS_PER_SEC / RETURN_FPS as i64) as u64)));
             vtx
         });
-        let name = guest_name.trim().chars().take(40).collect::<String>();
-        self.inner.lock_ok().conns.insert(id, Conn { gen, pc, guest_name: name, connected: false, since: None, video_out, stop, link: None, note: None });
+        let name = who.name.trim().chars().take(40).collect::<String>();
+        let mut new = Conn { gen, pc, guest_name: name, connected: false, since: None, video_out, stop, link: None, note: None, page: who.page, voice: who.voice, lost: None, dead: false, told: false };
+        // Joining (or joining again) replaces the connection there was: only
+        // now that this one's ready, so a page whose own has gone never finds
+        // the spot empty while another device is on its way in.
+        let mut inner = self.inner.lock_ok();
+        if let Some(why) = inner.refuses(&id, &new.page).filter(|_| who.again) {
+            drop(inner);
+            self.close_conn(new);
+            return Err(why.into());
+        }
+        let old = inner.conns.remove(&id);
+        if let Some(c) = old.as_ref().filter(|c| !new.page.is_empty() && c.page == new.page && c.since.is_some()) {
+            // The same page, back after its connection dropped: the same
+            // person in the same place.
+            new.since = c.since;
+            new.note = c.note.clone();
+            new.lost = c.lost.or_else(|| Some(Instant::now()));
+            new.told = c.told;
+        }
+        inner.hung_up.remove(&id);
+        inner.conns.insert(id, new);
+        drop(inner);
+        if let Some(c) = old {
+            self.close_conn(c);
+        }
         if return_video {
             self.ensure_program_feed();
         }
@@ -1223,6 +1389,8 @@ impl GuestHub {
                 // drops for a moment and comes back isn't a second join.
                 let first = c.since.is_none();
                 c.connected = true;
+                c.lost = None;
+                let back = std::mem::take(&mut c.told);
                 c.since.get_or_insert_with(Instant::now);
                 let who = if c.guest_name.is_empty() { "A guest".to_string() } else { c.guest_name.clone() };
                 let camera = inner.slots.get(id).is_some_and(|s| s.camera);
@@ -1244,11 +1412,35 @@ impl GuestHub {
                         &source,
                         false,
                     );
+                } else if back {
+                    self.note(if screen { format!("{who}'s screen is back ({source})") } else if camera { format!("The phone is back ({source})") } else { format!("{who} is back ({source})") }, &source, false);
                 }
             }
             RTCPeerConnectionState::Disconnected => {
                 c.connected = false;
                 drop(inner);
+            }
+            // Their page gets back by itself: until it does (or they've been
+            // gone a good while), their place is kept.
+            RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed if !c.page.is_empty() && c.since.is_some() => {
+                c.connected = false;
+                c.link = None;
+                c.video_out = None;
+                c.lost.get_or_insert_with(Instant::now);
+                let closed = std::mem::replace(&mut c.dead, true);
+                let told = std::mem::replace(&mut c.told, true);
+                if !closed {
+                    c.close(self.rt());
+                }
+                let who = c.guest_name.clone();
+                let slot = inner.slots.get(id);
+                let (camera, screen) = (slot.is_some_and(|s| s.camera), slot.is_some_and(|s| s.screen));
+                drop(inner);
+                if !told {
+                    let who = if camera { "the phone" } else if who.is_empty() { "the guest" } else { who.as_str() };
+                    let (s, its) = if screen { ("'s screen", "its") } else { ("", if camera { "its" } else { "their" }) };
+                    self.note(format!("Getting {who}{s} back: {its} connection dropped ({source})"), &source, true);
+                }
             }
             RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => {
                 let c = inner.conns.remove(id).unwrap();
@@ -1643,6 +1835,11 @@ fn refuse(conn: &mut TcpStream, left: usize, status: &str, msg: &[u8]) -> std::i
     Ok(())
 }
 
+/// What a page calls itself, as sent: letters and digits, not too many.
+fn page_name(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric()).take(32).collect()
+}
+
 fn handle(mut conn: TcpStream, hub: &Arc<GuestHub>) -> std::io::Result<()> {
     conn.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut buf = Vec::with_capacity(8192);
@@ -1673,12 +1870,15 @@ fn handle(mut conn: TcpStream, hub: &Arc<GuestHub>) -> std::io::Result<()> {
         return respond(&mut conn, "404 Not Found", "text/plain", b"not found");
     }
     let id = parts[1].to_string();
+    // The number of the asking page's connection, and what the page calls itself.
+    let number: Option<u64> = query.get("conn").and_then(|n| n.parse().ok());
+    let page = page_name(query.get("page").copied().unwrap_or(""));
     match (method.as_str(), parts.get(2).copied()) {
         ("GET", None) => {
             let camera = hub.with_slot(&id, |s| s.camera).unwrap_or(false);
             respond(&mut conn, "200 OK", "text/html; charset=utf-8", if camera { PHONE_PAGE } else { PAGE }.as_bytes())
         }
-        ("GET", Some("state")) => match hub.state_json(&id, query.get("seen").copied()) {
+        ("GET", Some("state")) => match hub.state_json(&id, query.get("seen").copied(), number.map(|n| (n, page.as_str()))) {
             Some(j) => respond(&mut conn, "200 OK", "application/json", j.as_bytes()),
             None => respond(&mut conn, "404 Not Found", "text/plain", b"this link isn't active"),
         },
@@ -1730,20 +1930,20 @@ fn handle(mut conn: TcpStream, hub: &Arc<GuestHub>) -> std::io::Result<()> {
             }
             let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
             let sdp = v["sdp"].as_str().unwrap_or("").to_string();
-            let name = v["name"].as_str().unwrap_or("").to_string();
+            let who = Joiner { name: v["name"].as_str().unwrap_or("").to_string(), page: page_name(v["page"].as_str().unwrap_or("")), again: v["again"] == true, voice: v["voice"] == true };
             if sdp.is_empty() {
                 return respond(&mut conn, "400 Bad Request", "application/json", br#"{"error":"no offer"}"#);
             }
             let h = hub.clone();
-            let r = hub.rt().block_on(async move { tokio::time::timeout(Duration::from_secs(15), h.negotiate(id, sdp, name)).await });
+            let r = hub.rt().block_on(async move { tokio::time::timeout(Duration::from_secs(15), h.negotiate(id, sdp, who)).await });
             match r {
                 Ok(Ok((answer, gen))) => respond(&mut conn, "200 OK", "application/json", serde_json::json!({ "sdp": answer, "conn": gen }).to_string().as_bytes()),
-                Ok(Err(e)) => respond(&mut conn, "409 Conflict", "application/json", serde_json::json!({ "error": format!("{e:#}") }).to_string().as_bytes()),
+                Ok(Err(e)) => respond(&mut conn, "409 Conflict", "application/json", serde_json::json!({ "error": format!("{e:#}"), "why": e.downcast_ref::<Refused>().map(|r| r.word()) }).to_string().as_bytes()),
                 Err(_) => respond(&mut conn, "504 Timeout", "application/json", br#"{"error":"the show took too long to answer"}"#),
             }
         }
         ("POST", Some("leave")) => {
-            hub.leave(&id, query.get("conn").and_then(|n| n.parse().ok()));
+            hub.leave(&id, number, &page);
             respond(&mut conn, "204 No Content", "text/plain", b"")
         }
         ("POST", Some("stats")) => {
@@ -1760,13 +1960,16 @@ fn handle(mut conn: TcpStream, hub: &Arc<GuestHub>) -> std::io::Result<()> {
             }
             body.truncate(length);
             let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-            match hub.link_report(&key, &LinkReport::from_json(&v)) {
+            match hub.link_report(&key, &LinkReport::from_json(&v), v["voice"].as_bool()) {
                 Some((q, note)) => respond(&mut conn, "200 OK", "application/json", serde_json::json!({ "quality": q.word(), "note": note }).to_string().as_bytes()),
                 None => respond(&mut conn, "404 Not Found", "application/json", br#"{"quality":"unknown"}"#),
             }
         }
         ("POST", Some("screen-stop")) => {
-            hub.kick(&screen_key(&id));
+            // (Only this page's own share, like leaving.)
+            if !hub.is_anothers(&screen_key(&id), number, &page) {
+                hub.hang_up(&screen_key(&id));
+            }
             respond(&mut conn, "204 No Content", "text/plain", b"")
         }
         _ => respond(&mut conn, "404 Not Found", "text/plain", b"not found"),
@@ -1800,16 +2003,19 @@ impl Drop for GuestRunning {
     }
 }
 
-/// The picture while nobody's there.
-fn slate(cfg: &SourceConfig, line: &str) -> VideoFrame {
+/// The picture while nobody's there (or of someone who's there by voice
+/// only): `title` large, and a line under it.
+fn slate(cfg: &SourceConfig, title: &str, line: &str) -> VideoFrame {
     use super::text::{draw_text, fonts, text_width};
     let (w, h) = (cfg.width.max(160), cfg.height.max(90));
     let mut img = image::RgbaImage::from_pixel(w, h, image::Rgba([18, 22, 30, 255]));
     let (bold, regular) = fonts(std::path::Path::new(""));
     let big = h as f32 * 0.09;
     let small = h as f32 * 0.05;
-    let tw = text_width(&bold, big, &cfg.name);
-    draw_text(&mut img, &bold, big, (w as f32 - tw) / 2.0, h as f32 * 0.47, &cfg.name, [235, 238, 245]);
+    // (A long name gets smaller letters rather than running off the sides.)
+    let big = big.min(big * w as f32 * 0.9 / text_width(&bold, big, title).max(1.0));
+    let tw = text_width(&bold, big, title);
+    draw_text(&mut img, &bold, big, (w as f32 - tw) / 2.0, h as f32 * 0.47, title, [235, 238, 245]);
     let lw = text_width(&regular, small, line);
     draw_text(&mut img, &regular, small, (w as f32 - lw) / 2.0, h as f32 * 0.60, line, [140, 147, 160]);
     super::player::image_frame(&img, (w, h), clock::now())
@@ -1834,13 +2040,19 @@ pub fn start_source(cfg: &SourceConfig, slot: Arc<SourceSlot>, audio: Arc<AudioH
     // The slate, until (and whenever) no pictures come.
     let (c2, s2, id2) = (cfg.clone(), stop.clone(), id.clone());
     let thread = std::thread::Builder::new().name(format!("guest {}", cfg.name)).spawn(move || {
-        let mut shown: Option<(String, VideoFrame)> = None;
+        let mut shown: Option<((String, String), VideoFrame)> = None;
         while !s2.load(Ordering::Relaxed) {
+            let h = hub();
+            h.give_up_on(&id2, KEEP_PLACE);
             let fresh = last_video.lock_ok().is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+            let mut next = None;
             if !fresh {
-                let h = hub();
                 let state = h.guests().into_iter().find(|g| g.id == id2);
+                let mut title = c2.name.clone();
+                let mut voice = false;
                 let line = match state {
+                    Some(g) if g.dropped && !screen && !camera && !g.guest_name.is_empty() => format!("{} is reconnecting…", g.guest_name),
+                    Some(g) if g.dropped => "Reconnecting…".to_string(),
                     Some(g) if screen && (g.connected || g.connecting) => "Their screen is on its way…".to_string(),
                     _ if screen => {
                         // Who it belongs to, if they're on.
@@ -1852,20 +2064,45 @@ pub fn start_source(cfg: &SourceConfig, slot: Arc<SourceSlot>, audio: Arc<AudioH
                         }
                     }
                     Some(g) if g.connected && camera => "Connected — waiting for the picture".to_string(),
+                    Some(g) if g.connected && g.voice => {
+                        voice = true;
+                        if !g.guest_name.is_empty() {
+                            title = g.guest_name;
+                        }
+                        "Voice only".to_string()
+                    }
                     Some(g) if g.connected => format!("{} — waiting for their camera", if g.guest_name.is_empty() { "Connected" } else { &g.guest_name }),
                     Some(g) if g.connecting => "Joining…".to_string(),
                     _ if camera => "Scan the QR code with a phone to connect it".to_string(),
                     _ => "Waiting for the guest to join".to_string(),
                 };
-                if shown.as_ref().is_none_or(|(l, _)| *l != line) {
-                    shown = Some((line.clone(), slate(&c2, &line)));
+                let now = (title, line);
+                let new = shown.as_ref().is_none_or(|(l, _)| *l != now);
+                if new {
+                    let picture = slate(&c2, &now.0, &now.1);
+                    shown = Some((now, picture));
                 }
-                let mut f = shown.as_ref().unwrap().1.detached();
+                let mut f = shown.as_ref().unwrap().1.clone();
                 f.pts = clock::now();
-                // (The slate alone leaves the source offline.)
-                slot.push_standin(f);
+                if voice {
+                    // Someone who's on without a camera is on: this is their
+                    // picture, at the rate a camera's would come.
+                    if new {
+                        slot.push(f);
+                    } else {
+                        slot.push_repeat(f);
+                    }
+                    let fps = c2.fps.max(1);
+                    next = Some(super::grid_time(super::grid_index(clock::now() + 1, fps), fps));
+                } else {
+                    // (The slate alone leaves the source offline.)
+                    slot.push_standin(f);
+                }
             }
-            std::thread::sleep(Duration::from_millis(400));
+            match next {
+                Some(t) => clock::sleep_until(t),
+                None => std::thread::sleep(Duration::from_millis(400)),
+            }
         }
     })?;
     Ok(Box::new(GuestRunning { id, mine, stop, thread: Some(thread) }))
@@ -2326,7 +2563,7 @@ mod tests {
     fn joined(h: &GuestHub, rt: &tokio::runtime::Runtime, key: &str, name: &str) {
         let pc: Arc<dyn PeerConnection> = Arc::new(rt.block_on(PeerConnectionBuilder::new().with_handler(Arc::new(Quiet)).with_udp_addrs(vec!["127.0.0.1:0"]).build()).unwrap());
         let gen = h.gens.fetch_add(1, Ordering::Relaxed);
-        h.inner.lock_ok().conns.insert(key.to_string(), Conn { gen, pc, guest_name: name.into(), connected: false, since: None, video_out: None, stop: Arc::new(AtomicBool::new(false)), link: None, note: None });
+        h.inner.lock_ok().conns.insert(key.to_string(), Conn { gen, pc, guest_name: name.into(), connected: false, since: None, video_out: None, stop: Arc::new(AtomicBool::new(false)), link: None, note: None, page: String::new(), voice: false, lost: None, dead: false, told: false });
         h.connection_changed(key, gen, RTCPeerConnectionState::Connected);
     }
 
@@ -2497,7 +2734,7 @@ mod tests {
         let pc: Arc<dyn PeerConnection> = Arc::new(rt.block_on(PeerConnectionBuilder::new().with_handler(Arc::new(Quiet)).with_udp_addrs(vec!["127.0.0.1:0"]).build()).unwrap());
         let gen = h.gens.fetch_add(1, Ordering::Relaxed);
         let stop = Arc::new(AtomicBool::new(false));
-        h.inner.lock_ok().conns.insert(id.to_string(), Conn { gen, pc, guest_name: "Dana".into(), connected: false, since: None, video_out: None, stop, link: None, note: None });
+        h.inner.lock_ok().conns.insert(id.to_string(), Conn { gen, pc, guest_name: "Dana".into(), connected: false, since: None, video_out: None, stop, link: None, note: None, page: String::new(), voice: false, lost: None, dead: false, told: false });
 
         // Each change on its own thread: one that never finishes is the freeze.
         let change = |state: RTCPeerConnectionState| {
@@ -2519,6 +2756,194 @@ mod tests {
         assert!(!h.inner.lock_ok().conns.contains_key(id));
         assert_eq!((notes(false), notes(true)), (1, 1), "and left once: {:?}", status.lock_ok().guest_notes);
         h.detach_engine();
+        drop(running);
+    }
+
+    /// A page's offer to join, as a browser would make it.
+    fn an_offer(rt: &tokio::runtime::Runtime) -> String {
+        rt.block_on(async {
+            let mut me = MediaEngine::default();
+            let h264 = RTCRtpCodec { mime_type: MIME_TYPE_H264.to_owned(), clock_rate: 90_000, channels: 0, sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f".into(), rtcp_feedback: vec![] };
+            me.register_codec(RTCRtpCodecParameters { rtp_codec: h264.clone(), payload_type: 102 }, RtpCodecKind::Video).unwrap();
+            let pc = PeerConnectionBuilder::new().with_media_engine(me).with_handler(Arc::new(Quiet)).with_udp_addrs(vec!["127.0.0.1:0"]).build().await.unwrap();
+            let track = TrackLocalStaticSample::new(
+                Instant::now(),
+                MediaStreamTrack::new("guest".into(), "guest-video".into(), "guest".into(), RtpCodecKind::Video, vec![RTCRtpEncodingParameters { rtp_coding_parameters: RTCRtpCodingParameters { ssrc: Some(rand_u32()), ..Default::default() }, codec: h264, ..Default::default() }]),
+            );
+            pc.add_track(Arc::new(track.unwrap()) as Arc<dyn TrackLocal>).await.unwrap();
+            let sdp = pc.create_offer(None).await.unwrap().sdp;
+            let _ = pc.close().await;
+            sdp
+        })
+    }
+
+    /// A page called `page` asks to join (`again`: by itself, after its
+    /// connection dropped): its connection's number, or why not.
+    fn ask_to_join(port: u16, id: &str, offer: &str, page: &str, again: bool) -> std::result::Result<u64, String> {
+        let body = serde_json::json!({ "sdp": offer, "name": "Maya", "page": page, "again": again }).to_string();
+        let r = post(port, &format!("/g/{id}/offer"), body.as_bytes());
+        let v: serde_json::Value = serde_json::from_str(r.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        v["conn"].as_u64().ok_or_else(|| v["why"].as_str().unwrap_or("").to_string())
+    }
+
+    /// How a page's own connection stands, as it's told.
+    fn told_you(port: u16, id: &str, page: &str, conn: u64) -> String {
+        let r = get(port, &format!("/g/{id}/state?page={page}&conn={conn}"));
+        let v: serde_json::Value = serde_json::from_str(r.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        v["you"].as_str().unwrap().to_string()
+    }
+
+    /// Two devices on one link: the newer has it, and the older is told so
+    /// and can't take it back by itself. They used to push each other off
+    /// every few seconds, for ever. The same for one disconnected here.
+    #[test]
+    fn two_devices_on_one_link_dont_fight_over_it() {
+        let _turn = turn();
+        let port = crate::util::free_tcp_port();
+        let src = |name: &str, device: &str| SourceConfig { name: name.into(), device: device.into(), width: 320, height: 180, fps: 30, ..Default::default() };
+        let running: Vec<_> = [src("Phone F", "phone:fightp"), src("Guest F", "guest:fightg"), src("Guest F's screen", "guest-screen:fightg")].iter().map(|s| start_source(s, SourceSlot::new(0, 0, 0), AudioHub::new()).unwrap()).collect();
+        let mut cfg = guests_on(port, false);
+        let h = hub();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let offer = an_offer(&rt);
+        let number = |id: &str| h.inner.lock_ok().conns.get(id).map(|c| c.gen);
+        for id in ["fightp", "fightg"] {
+            let first = ask_to_join(port, id, &offer, "first", false).unwrap();
+            assert_eq!(told_you(port, id, "first", first), "on");
+            // Its own connection dropped: it gets back by itself.
+            let first = ask_to_join(port, id, &offer, "first", true).unwrap();
+            let second = ask_to_join(port, id, &offer, "second", false).unwrap();
+            assert_eq!(told_you(port, id, "first", first), "taken");
+            assert_eq!(ask_to_join(port, id, &offer, "first", true), Err("taken".into()));
+            assert_eq!(number(id), Some(second), "the second is still on");
+            assert_eq!(told_you(port, id, "second", second), "on");
+            // Someone pressing the button on the first gets it back.
+            let first = ask_to_join(port, id, &offer, "first", false).unwrap();
+            assert_eq!((number(id), told_you(port, id, "second", second).as_str()), (Some(first), "taken"));
+            // Disconnected from the desk: it stays off until it's pressed again.
+            h.kick(id);
+            assert_eq!(told_you(port, id, "first", first), "hungup");
+            assert_eq!(ask_to_join(port, id, &offer, "first", true), Err("hungup".into()));
+            assert_eq!(number(id), None);
+            assert!(ask_to_join(port, id, &offer, "first", false).is_ok());
+            assert!(ask_to_join(port, id, &offer, "first", true).is_ok());
+        }
+        // An old page ends its own screen share, not the one they've started
+        // on another device since.
+        let screen = || h.inner.lock_ok().conns.contains_key(&screen_key("fightg"));
+        joined(&h, &rt, &screen_key("fightg"), "Maya");
+        let old = number(&screen_key("fightg")).unwrap();
+        joined(&h, &rt, &screen_key("fightg"), "Maya");
+        post(port, &format!("/g/fightg/screen-stop?page=first&conn={old}"), b"");
+        assert!(screen(), "the newer share stays on");
+        post(port, &format!("/g/fightg/screen-stop?page=first&conn={}", old + 1), b"");
+        assert!(!screen());
+        // A page from before pages had names ends whatever is shared.
+        joined(&h, &rt, &screen_key("fightg"), "Maya");
+        post(port, "/g/fightg/screen-stop", b"");
+        assert!(!screen());
+        cfg.guests.enabled = false;
+        h.apply(&cfg, Arc::new(|| {}));
+        drop(running);
+    }
+
+    /// Someone whose connection drops keeps their place while their page
+    /// gets back: their name, their time on and the last note. The desk
+    /// hears once that they dropped out and once that they're back.
+    #[test]
+    fn a_guest_whose_connection_drops_gets_back_to_their_place() {
+        let _turn = turn();
+        let port = crate::util::free_tcp_port();
+        let id = "backagain";
+        let src = SourceConfig { name: "Guest R".into(), device: format!("guest:{id}"), width: 320, height: 180, fps: 30, ..Default::default() };
+        let running = start_source(&src, SourceSlot::new(0, 0, 0), AudioHub::new()).unwrap();
+        let mut cfg = guests_on(port, false);
+        let h = hub();
+        let status = Arc::new(Mutex::new(Status::default()));
+        h.attach_engine(EngineLink { mix_taps: Arc::new(Mutex::new(Vec::new())), video_taps: Arc::new(Mutex::new(VideoTaps::default())), inputs: Vec::new(), status: status.clone(), waker: Arc::new(|| {}), on_air: Arc::new(HashSet::new) });
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let offer = an_offer(&rt);
+        let me = || h.guests().into_iter().find(|g| g.id == id).unwrap();
+        let notes = || status.lock_ok().guest_notes.iter().map(|n| (n.text.clone(), n.left)).collect::<Vec<_>>();
+
+        let first = ask_to_join(port, id, &offer, "maya", false).unwrap();
+        h.connection_changed(id, first, RTCPeerConnectionState::Connected);
+        assert!(me().connected && !me().dropped);
+        let since = me().since;
+        assert!(h.send_note(id, "Two minutes"));
+        let note = page_state(port, id, "")["note"].clone();
+
+        h.connection_changed(id, first, RTCPeerConnectionState::Disconnected);
+        h.connection_changed(id, first, RTCPeerConnectionState::Failed);
+        assert_eq!((me().connected, me().dropped, me().guest_name.as_str(), me().since), (false, true, "Maya", since), "their place is kept");
+        assert_eq!(told_you(port, id, "maya", first), "gone", "so their page gets back at once");
+        // A try that doesn't get through either changes nothing.
+        let second = ask_to_join(port, id, &offer, "maya", true).unwrap();
+        h.connection_changed(id, second, RTCPeerConnectionState::Failed);
+        assert!(me().dropped);
+        let third = ask_to_join(port, id, &offer, "maya", true).unwrap();
+        assert_eq!(told_you(port, id, "maya", third), "on");
+        h.connection_changed(id, third, RTCPeerConnectionState::Connected);
+        assert_eq!((me().connected, me().dropped, me().since), (true, false, since));
+        assert_eq!(page_state(port, id, "")["note"], note, "the same note, not a new one");
+        assert_eq!(notes(), [("Maya joined as Guest R".to_string(), false), ("Getting Maya back: their connection dropped (Guest R)".into(), true), ("Maya is back (Guest R)".into(), false)]);
+
+        // Not back for a good while: the spot is free again.
+        h.connection_changed(id, third, RTCPeerConnectionState::Failed);
+        h.give_up_on(id, KEEP_PLACE);
+        assert!(me().dropped, "not yet");
+        h.give_up_on(id, Duration::ZERO);
+        assert!(!me().dropped && !me().connecting && me().guest_name.is_empty());
+        assert_eq!(notes().last().unwrap(), &("Maya hasn't come back (Guest R)".to_string(), false));
+        // (Their page still gets in if it gets through after all.)
+        assert!(ask_to_join(port, id, &offer, "maya", true).is_ok());
+        h.detach_engine();
+        cfg.guests.enabled = false;
+        h.apply(&cfg, Arc::new(|| {}));
+        drop(running);
+    }
+
+    /// Someone on by voice only has a picture (their name) at a camera's
+    /// rate, so nothing says their source has no signal, a scene set to cut
+    /// away when it drops stays on them, and their own file is recorded.
+    #[test]
+    fn a_guest_without_a_camera_is_a_picture_of_their_name() {
+        let _turn = turn();
+        let port = crate::util::free_tcp_port();
+        let id = "voiceonly";
+        let slot = SourceSlot::new(0, 0, 0);
+        let src = SourceConfig { name: "Guest V".into(), device: format!("guest:{id}"), width: 320, height: 180, fps: 30, ..Default::default() };
+        let running = start_source(&src, slot.clone(), AudioHub::new()).unwrap();
+        let mut cfg = guests_on(port, false);
+        let h = hub();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        joined(&h, &rt, id, "Maya");
+        std::thread::sleep(Duration::from_millis(900));
+        assert_eq!(slot.frames(), 0, "waiting for a camera isn't a picture");
+        let (tx, rx) = crossbeam_channel::unbounded();
+        slot.add_watcher(1, tx);
+        // Their page says they've no camera.
+        post(port, &format!("/g/{id}/stats"), br#"{"camera":false,"voice":true,"rtt":20}"#);
+        let until = Instant::now() + Duration::from_secs(20);
+        while slot.frames() < 20 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(slot.frames() >= 20 && !slot.stale(3.0), "{} pictures", slot.frames());
+        slot.remove_watcher(1);
+        let pictures: Vec<VideoFrame> = rx.try_iter().collect();
+        assert!(pictures.windows(2).all(|w| w[1].pts > w[0].pts), "in order");
+        let last = pictures.last().unwrap();
+        assert_eq!((last.width, last.height), (320, 180));
+        let bright = last.pixels.with_planes(|p| p.y.iter().filter(|y| **y > 180).count());
+        assert!(bright > 50, "their name is on it ({bright})");
+        let g = h.guests().into_iter().find(|g| g.id == id).unwrap();
+        assert!(g.voice && g.connected);
+        assert_eq!(g.link.map(|l| l.0), Some(LinkQuality::Good), "no picture isn't a poor connection");
+        // A camera after all: back to waiting for its pictures.
+        post(port, &format!("/g/{id}/stats"), br#"{"camera":true,"voice":false}"#);
+        assert!(h.guests().into_iter().find(|g| g.id == id).is_some_and(|g| !g.voice));
+        cfg.guests.enabled = false;
+        h.apply(&cfg, Arc::new(|| {}));
         drop(running);
     }
 
