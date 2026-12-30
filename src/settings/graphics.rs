@@ -662,6 +662,8 @@ impl SettingsUi {
                     };
                     match img {
                         Some(img) => {
+                            // (A logo's comes multiplied already.)
+                            let img = if g.kind == GraphicKind::Image { img } else { crate::engine::graphics::multiply(img) };
                             let ci = preview_picture(&img);
                             let tex = ui.ctx().load_texture(&key, ci, egui::TextureOptions::LINEAR);
                             self.previews.insert(key.clone(), (fp, tex, img.dimensions()));
@@ -748,15 +750,13 @@ fn bottom_corner(height: Option<f32>) -> f32 {
 
 /// A graphic's picture for its preview: at most 960 pixels on a side,
 /// which is plenty for how small it's shown. (The window closes the app
-/// when it's given one over 8,192.)
+/// when it's given one over 8,192.) Its colours are multiplied by its alpha.
 fn preview_picture(img: &image::RgbaImage) -> egui::ColorImage {
-    let full = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
     let (w, h) = crate::engine::graphics::fit_within(img.dimensions(), 960);
     if (w, h) == img.dimensions() {
-        return full;
+        return egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], img.as_raw());
     }
-    let Some(full) = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(img.width(), img.height(), full.as_raw()) else { return full };
-    let small = image::imageops::resize(&full, w, h, image::imageops::FilterType::Triangle);
+    let small = image::imageops::resize(img, w, h, image::imageops::FilterType::Triangle);
     egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], small.as_raw())
 }
 

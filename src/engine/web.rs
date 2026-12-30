@@ -11,6 +11,7 @@
 //! a job object closes it with Cutaway.
 
 use crate::util::LockExt;
+use super::graphics::multiply;
 use anyhow::{anyhow, bail, Context, Result};
 use image::RgbaImage;
 use serde_json::{json, Value};
@@ -478,7 +479,8 @@ impl WebPage {
         page
     }
 
-    /// The newest picture: (a number that changes with it, the picture).
+    /// The newest picture: (a number that changes with it, the picture, its
+    /// colours multiplied by its alpha as in a `GraphicLayer`).
     pub fn picture(&self) -> Option<(u64, Arc<RgbaImage>)> {
         self.picture.lock_ok().clone()
     }
@@ -578,8 +580,8 @@ fn run_page(
                 let Some(data) = p["data"].as_str() else { continue };
                 let Some(png) = crate::util::unbase64(data) else { continue };
                 let Ok(img) = image::load_from_memory_with_format(&png, image::ImageFormat::Png) else { continue };
-                let mut img = img.into_rgba8();
-                unpremultiply(&mut img);
+                let img = img.into_rgba8();
+                let img = if is_multiplied(&img) { img } else { multiply(img) };
                 *picture.lock_ok() = Some((VERSIONS.fetch_add(1, Ordering::Relaxed), Arc::new(img)));
                 changed();
             }
@@ -590,23 +592,14 @@ fn run_page(
     Ok(())
 }
 
-/// Chromium's screencast pictures come with their colours already
-/// multiplied by their transparency (checked in the test below: a
-/// rgba(40,80,200,0.5) box arrives as [20,40,100,128]); the compositor
-/// wants them as they are. (A premultiplied colour is never brighter than
-/// its opacity, so a picture with one wasn't multiplied, and is left alone.)
-fn unpremultiply(img: &mut RgbaImage) {
-    if img.pixels().any(|p| p[0] > p[3] || p[1] > p[3] || p[2] > p[3]) {
-        return;
-    }
-    for p in img.pixels_mut() {
-        let a = p[3] as u32;
-        if a > 0 && a < 255 {
-            for c in 0..3 {
-                p[c] = ((p[c] as u32 * 255 + a / 2) / a).min(255) as u8;
-            }
-        }
-    }
+/// Whether a picture's colours are already multiplied by their
+/// transparency. Chromium's screencast pictures are (checked in the test
+/// below: a rgba(40,80,200,0.5) box arrives as [20,40,100,128]), which is
+/// how the compositor wants them, so a new picture of a page, which can
+/// come every frame, costs the program nothing but sending it to the
+/// graphics card. (A multiplied colour is never brighter than its opacity.)
+fn is_multiplied(img: &RgbaImage) -> bool {
+    !img.pixels().any(|p| p[0] > p[3] || p[1] > p[3] || p[2] > p[3])
 }
 
 #[cfg(test)]
@@ -633,15 +626,13 @@ mod tests {
     }
 
     #[test]
-    fn colours_come_back_from_premultiplied() {
+    fn multiplied_colours_are_told_apart() {
         let mut img = RgbaImage::from_pixel(2, 1, image::Rgba([64, 64, 64, 64]));
         img.put_pixel(1, 0, image::Rgba([0, 0, 0, 0]));
-        unpremultiply(&mut img);
-        assert_eq!(img.get_pixel(0, 0).0, [255, 255, 255, 64]);
-        // Not premultiplied: left as it is.
-        let mut img = RgbaImage::from_pixel(1, 1, image::Rgba([200, 10, 10, 64]));
-        unpremultiply(&mut img);
-        assert_eq!(img.get_pixel(0, 0).0, [200, 10, 10, 64]);
+        assert!(is_multiplied(&img), "white, a quarter solid");
+        img.put_pixel(1, 0, image::Rgba([200, 10, 10, 64]));
+        assert!(!is_multiplied(&img));
+        assert_eq!(multiply(img).get_pixel(1, 0).0, [50, 3, 3, 64]);
     }
 
     /// A real browser draws a page with a see-through background. (Skipped
@@ -671,10 +662,9 @@ mod tests {
         assert_eq!(img.dimensions(), (200, 100));
         assert_eq!(img.get_pixel(5, 5)[3], 0, "see-through where the page is empty");
         let box_px = img.get_pixel(60, 30).0;
-        // (Chromium sends it premultiplied, [20, 40, 100, 128]; it comes out
-        // as the page's own colour.)
+        // (Its colours multiplied by its alpha, as Chromium sends it.)
         let near = |a: u8, b: i32| (a as i32 - b).abs() <= 4;
-        assert!(near(box_px[3], 128) && near(box_px[0], 40) && near(box_px[1], 80) && near(box_px[2], 200), "the half-see-through blue box: {box_px:?}");
+        assert!(near(box_px[3], 128) && near(box_px[0], 20) && near(box_px[1], 40) && near(box_px[2], 100), "the half-see-through blue box: {box_px:?}");
         drop(page);
     }
 

@@ -412,6 +412,15 @@ mod tests {
                     let (_, middle, _) = at(name, "Hosts", 0.32, 0.36);
                     assert!((middle[0] + middle[2] / 2.0 - 0.5).abs() < 0.002, "{what}: {middle:?}");
                 }
+                // Set low, a long one stays on the picture; a short one is
+                // where it was.
+                let low = |name: &str| {
+                    let g = Graphic { x: 0.05, y: 0.9, width: 0.36, ..title(look, name, "Hosts") };
+                    placed(&g, render_title(&g, canvas).dimensions(), canvas)
+                };
+                let (one, both) = (low("Maya Chen"), low("Alexandra Papadopoulos & Christopher Montgomery"));
+                assert!(both[2] > 0.37 && both[1] + both[3] <= 1.0001, "{what}: {both:?}");
+                assert!(look != TitleLook::Box || one[1] == 0.9, "{what}: {one:?}");
                 // A long second line widens it too.
                 assert_eq!(at("Maya Chen", "Professor of comparative literature, York", 0.05, 0.36).0, h, "{what}");
                 // Set narrow, it's a small title, the same for everyone.

@@ -1316,6 +1316,8 @@ impl GuestHub {
             vtx
         });
         let name = who.name.trim().chars().take(40).collect::<String>();
+        // (Fonts for it are found now, not as they come on air.)
+        super::shaping::get_ready(vec![name.clone()]);
         let mut new = Conn { gen, pc, guest_name: name, connected: false, since: None, video_out, stop, link: None, note: None, page: who.page, voice: who.voice, lost: None, dead: false, told: false };
         // Joining (or joining again) replaces the connection there was: only
         // now that this one's ready, so a page whose own has gone never finds
