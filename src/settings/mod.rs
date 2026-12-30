@@ -3599,6 +3599,11 @@ mod tests {
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
+    fn settings_look(ui: &mut egui::Ui) {
+        let style = page_style(ui.ctx(), &egui::Style { spacing: egui::style::Spacing { item_spacing: vec2(8.0, 6.0), button_padding: vec2(10.0, 5.0), ..Default::default() }, ..Default::default() });
+        ui.set_style(style);
+    }
+
     /// The words drawn by `body` in a window `size` big, in Settings' look:
     /// each with where it is.
     pub(super) fn words(ctx: &egui::Context, size: egui::Vec2, mut body: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Rect)> {
@@ -3613,8 +3618,7 @@ mod tests {
         for _ in 0..5 {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
-                let style = page_style(ui.ctx(), &egui::Style { spacing: egui::style::Spacing { item_spacing: vec2(8.0, 6.0), button_padding: vec2(10.0, 5.0), ..Default::default() }, ..Default::default() });
-                ui.set_style(style);
+                settings_look(ui);
                 body(ui)
             });
             out.textures_delta.clear();
@@ -3622,6 +3626,31 @@ mod tests {
             out.shapes.iter().for_each(|s| gather(&s.shape, &mut found));
         }
         found
+    }
+
+    /// "A real PTZ camera ›" goes to a camera that can be one, with its PTZ
+    /// part open. (With close-ups in the show it went to the first of those.)
+    #[test]
+    fn a_real_ptz_camera_opens_its_ptz_part() {
+        let ctx = egui::Context::default();
+        let source = |name: &str, device: &str| SourceConfig { name: name.into(), device: device.into(), ..Default::default() };
+        let mut cfg = Config::default();
+        cfg.sources = vec![source("Bars", "test:smpte"), source("Close", "vptz:Bars"), source("Stage", "srt-in:9000")];
+        let info = self::ctx(false);
+        let mut win = SettingsUi::new(cfg).open_at(Section::Sources);
+        win.view = SourcesView::CloseUps;
+        let size = vec2(900.0, 4000.0);
+        let button = words(&ctx, size, |ui| win.sources(ui, &info)).into_iter().find(|(t, _)| t.starts_with("A real PTZ camera")).expect("its button").1;
+        type_over(&ctx, button.center(), "", |ui| {
+            settings_look(ui);
+            win.sources(ui, &info);
+        });
+        assert!(matches!(win.pending, Some(SettingsAction::Go("sources/cameras/list"))));
+        assert_eq!(win.sel_source, 2);
+        win.pending = None;
+        win.view = SourcesView::Cameras;
+        let page = words(&ctx, size, |ui| win.sources(ui, &info));
+        assert!(page.iter().any(|(t, _)| t == "Controlled by"), "{page:?}");
     }
 
     /// Everything in a row is on one line: its name, the sliders' numbers,

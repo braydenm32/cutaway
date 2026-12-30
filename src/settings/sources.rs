@@ -291,7 +291,8 @@ impl SettingsUi {
             self.sel_source = n.saturating_sub(1);
         }
         let shown: Vec<usize> = (0..n).filter(|&i| view.shows(&self.draft.sources[i])).collect();
-        if !shown.contains(&self.sel_source) {
+        // (Not on the way to another page, which is to show the one picked here.)
+        if !shown.contains(&self.sel_source) && self.pending.is_none() {
             if let Some(&first) = shown.first() {
                 self.sel_source = first;
             }
