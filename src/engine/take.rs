@@ -1331,8 +1331,10 @@ impl SideFiles {
                 files.push((p, size));
             }
             // (One that can't be put right yet doesn't say how far it goes:
-            // further, if it's the one that carried on.)
-            let to_mend = there.is_none() && unmended.contains(&other.join(rel)) && (here.is_none() || short.contains(&e.path) == use_backup);
+            // further, if it's the one that carried on, or the one here
+            // can't be used at all.)
+            let lost = here.is_none() && !unmended.contains(&home.join(rel));
+            let to_mend = there.is_none() && unmended.contains(&other.join(rel)) && (lost || short.contains(&e.path) == use_backup);
             if there.unwrap_or(0.0) > here.unwrap_or(0.0) + 2.0 || (there.is_some() && here.is_none()) || to_mend {
                 further.push(format!("{}{}", rel.display(), if to_mend { " (still to be repaired: open Cutaway again once that drive has some space)" } else { "" }));
             }
@@ -2115,6 +2117,23 @@ mod tests {
         k.save(Some(k.stopped(30, "the drive is full")));
         assert!(k.report.problems.len() == 1 && k.report.problems[0].contains("complete recording"), "{:?}", k.report.problems);
         assert_eq!(k.keep, Some(k.main.clone()));
+
+        // Neither drive has room to mend its copy: only one whose backup had
+        // stopped first goes further on the main drive.
+        let mut k = Kit::new("both-to-mend");
+        k.side.drives.leave_main("the drive is full".into());
+        k.side.drives.set_both_stopped();
+        k.side.drives.backup_short(&k.main.join("ISO_01_Wide.mp4"));
+        for f in ["Program.mp4", "ISO_01_Wide.mp4"] {
+            k.side.drives.couldnt_mend(&k.main.join(f));
+            k.side.drives.couldnt_mend(&k.backup.join(f));
+            k.side.drives.file_ended(&k.main.join(f), None, None);
+        }
+        k.side.drives.file_ended(&k.main.join("Audio_01_Desk.wav"), Some(30.0), Some(60.0));
+        assert!(!k.save(Some(k.stopped(30, "the drive is full"))), "nothing is finished in the folder that's used");
+        assert_eq!(k.report.folder, k.backup);
+        let said = k.report.problems.iter().find(|p| p.contains("Some files go further")).expect("said");
+        assert!(said.contains("ISO_01_Wide.mp4") && !said.contains("Program.mp4"), "{said}");
     }
 
     /// The same the other way round: both drives filled, the main copy is
