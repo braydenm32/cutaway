@@ -1403,7 +1403,9 @@ impl Engine {
                 }
             }
         }
-        *self.cfg.lock_ok() = new.clone();
+        // (Close-ups at their camera's rate, as `apply_lineup` compares them:
+        // or one saved with another rate restarts at the next change.)
+        *self.cfg.lock_ok() = new.with_framed_rates();
         Ok(())
     }
 
@@ -2638,6 +2640,31 @@ mod tests {
         }
         e.shutdown();
         let _ = std::fs::remove_dir_all(&cfg.output.folder);
+    }
+
+    /// A close-up saved with another frame rate than its camera's runs at
+    /// the camera's, and isn't restarted when something unrelated changes.
+    #[test]
+    fn a_close_up_carries_on_when_something_else_changes() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let Some((cfg, mut e, rx)) = small_engine(vec![small("Wide", "test:smpte"), small("Close", "vptz:Wide"), small("Other", "test:snow")]) else { return };
+        // The camera's rate changes; the close-up's settings still say 15.
+        let mut now = cfg.clone();
+        now.sources[0].fps = 30;
+        e.apply_lineup(&now);
+        e.update_config(&now).unwrap();
+        let close = cfg.effective_scenes()[1].clone();
+        e.take_scene(&close, TransitionMode::Cut, 0);
+        let on_air = program_luma(&rx, 1000);
+        assert!(on_air > 40.0, "the close-up of the bars: {on_air}");
+        let running = e.sources[1].input.clone();
+        now.sources[2].delay_ms = 40;
+        e.apply_lineup(&now);
+        e.update_config(&now).unwrap();
+        assert!(Arc::ptr_eq(&running, &e.sources[1].input), "the close-up is untouched");
+        assert!(program_luma(&rx, 400) > 40.0);
+        e.shutdown();
     }
 
     }
