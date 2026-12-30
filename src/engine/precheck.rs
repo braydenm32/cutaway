@@ -110,7 +110,9 @@ impl Engine {
             },
             None => out.push(item(Level::Warn, "Recording drive", format!("can't read the free space of {}", cfg.output.folder.display()))),
         }
-        if let Some(b) = cfg.output.backup_folder.as_ref().filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(problem) = take::backup_folder_problem(&cfg.output) {
+            out.push(item(Level::Fail, "Backup drive", format!("{problem}, so recording won't start: choose it again in Record & stream › Quality and files")));
+        } else if let Some(b) = cfg.output.backup_folder.as_ref().filter(|p| !p.as_os_str().is_empty()) {
             let probe = b.join(".cutaway-write-test");
             let writable = std::fs::create_dir_all(b).and_then(|_| std::fs::write(&probe, b"ok")).is_ok();
             let _ = std::fs::remove_file(&probe);

@@ -180,7 +180,17 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   drive as it records. If the backup drive fails, the main recording carries
   on. A slow backup drive (a USB stick, an SD card) never holds up the main
   recording: if it falls too far behind, that file's backup stops and the
-  Log says so.
+  Log says so. If the **main** drive fails, is unplugged or is about to fill,
+  recording carries on to the backup drive by itself, with nothing missing
+  from the files there. A message says so at once, and the status light
+  stays amber until you stop. From then on the backup's copy is the
+  recording: the timelines, the podcast copy, uploads and **Record & stream ›
+  Recordings** all use it. A note in its folder (`USE THIS COPY.txt`) says so,
+  and the main folder gets `MAIN COPY INCOMPLETE.txt` if its drive can still
+  be written to. Nothing goes back to the main drive during that recording,
+  even if you plug it in again. Starting a recording still needs the main
+  drive to be there, and a main drive that hangs without giving an error
+  can't be told from a slow one.
 - **Timecode:** every file is stamped with time-of-day timecode (and the WAVs
   with Broadcast WAV timestamps), so editors line them up automatically.
 - **Markers:** press `M` (or the Marker button, the remote, MIDI) to mark a
@@ -207,7 +217,11 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   with its date and length. After a normal Stop the note is removed. A
   file that hit a problem while recording (a drive hiccup, the disk
   filling at the very end) is repaired when the recording stops, so it still
-  plays; the recording card says which file and why.
+  plays; the recording card says which file and why. If the drive is too full
+  to repair it or to write the notes, free up some space and open Cutaway
+  again with the same recording folder: it finishes the job then. The rescue
+  message also says that Cutaway isn't recording (or live) any more, until
+  you press Record or Go live again.
 - **FAT32 drives:** starting a recording on a drive formatted as FAT32 (common on
   older USB sticks and SD cards) warns straight away, and so does Run checks:
   no file there can be bigger than 4 GB, so a long take would stop. The
@@ -247,7 +261,9 @@ Everything Cutaway can do, area by area. For the steps of a first show, see [Get
   own in the same project, with its own live-edit timeline. It asks only
   when the open project is the same show on the same day.
 - **Saving files** after you stop shows what it's finishing (each video, the
-  sound, the timeline) and how far along it is, on the Record button.
+  sound, the timeline) and how far along it is, on the Record button. Press
+  Record while it's saving and the next recording starts as soon as that's
+  done (the button says **then records**); press it again to call that off.
 - **Recording saved:** once it's done, a card under the Record button says how
   long the recording is, how big (the files it recorded), how many markers it has
   (click them to see them in **Record & stream › Recordings**), and either ✓ All files

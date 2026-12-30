@@ -454,7 +454,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Recording, "Audio in video files") => "The quality of the sound inside the video files (AAC). 192–256 kbps is plenty.",
         (Recording, "Program audio in source files") => "Puts the recording mix in every source's own file too, so editors line the angles up by sound automatically.",
         (Recording, "WAV files") => "The bit depth of the WAV files. 24-bit suits most; 32-bit float can't clip, even if a level was too hot.",
-        (Recording, "Backup copy") => "Records a second copy of every file into another folder as you go. Pick one on a different drive, so a full or failing drive can't lose the show. A backup drive too slow to keep up is dropped (the Log says so) rather than slowing the main recording.",
+        (Recording, "Backup copy") => "Records a second copy of every file into another folder as you go. Pick one on a different drive: if the main drive fails or fills while you record, recording carries on to this one, and its copy is the one to use (a message and a note in the folder say so). A backup drive too slow to keep up is dropped (the Log says so) rather than slowing the main recording.",
         (Recording, "Instant clips") => "The Clip button (or K) saves the last few seconds of the program into the recording's Clips folder, to share straight away.",
         (Recording, "Timecode") => "Stamps every file with the time of day as timecode, so editors can line the files up by it.",
         (Recording, "Editor timelines") => "Saves the live edit as a timeline for Final Cut Pro, DaVinci Resolve and Premiere Pro: your cuts, with every angle full length on its own track (or lane) above, in sync, and the markers. Open in Resolve (on the Recording saved card and in Record & stream › Recordings) builds a Resolve project from it. The switches and markers are noted in the recording folder as you go, so a recording rescued after a crash gets its timeline back too.",
@@ -517,7 +517,7 @@ pub(super) fn for_page(page: Section, name: &str) -> Option<&'static str> {
         (Upload, "Google Drive") => "Uploads files from each recording to Google Drive. Cutaway only sees the Drive files it makes.",
         (Upload, "What") => "Which files: the program; the program, the vertical version and the mix (and the podcast, when one's made); or every file in the recording.",
         (Upload, "Folder") => "A folder in My Drive; each recording gets its own folder inside it.",
-        (Upload, "When") => "Upload as each recording is saved, or wait for you to press Upload. Uploads go one at a time in the background, and pick up again if the connection drops.",
+        (Upload, "When") => "Upload as each recording is saved, or wait for you to press Upload. Uploads go one at a time in the background, pause while you're live, and pick up again if the connection drops.",
 
         // ---- Screens & virtual camera
         (Outputs, "Show") => "What the second-screen window shows: the program, the multiview or the teleprompter. It opens on the screen chosen below. Double-click it (or press F) to fill the screen; Esc leaves full screen, and Esc again (or its ✕) closes it. Your other keys work there as on the Show screen (a number takes a scene, Space takes). To turn it on and off from the Show screen: ⋯ beside CUT / MIX, then Second screen (ticked while it's on), or click the SCREEN chip on the program to turn it off. The screen command does the same from a key of your own, the Stream Deck, MIDI or OSC.",

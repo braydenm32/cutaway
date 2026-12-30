@@ -123,16 +123,22 @@ pub(super) fn recent_takes(output: &Path, n: usize) -> Vec<RecentTake> {
 }
 
 /// The newest `n` takes in these folders, newest first. A take found in
-/// more than one (its backup copy) is listed once, from the first folder.
+/// more than one (its backup copy) is listed once, from the first folder; or
+/// from the backup, when the main drive stopped and only that has it all.
 pub(super) fn recent_takes_in(folders: &[PathBuf], n: usize) -> Vec<RecentTake> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::HashMap::new();
     let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     for output in folders {
         let Ok(rd) = std::fs::read_dir(output) else { continue };
         for e in rd.flatten() {
             let Ok(m) = std::fs::metadata(e.path().join("Take.txt")).and_then(|m| m.modified()) else { continue };
-            if seen.insert(e.file_name()) {
-                found.push((m, e.path()));
+            match seen.get(&e.file_name()) {
+                None => {
+                    seen.insert(e.file_name(), found.len());
+                    found.push((m, e.path()));
+                }
+                Some(&i) if e.path().join(crate::engine::take::FULL_COPY_NOTE).exists() => found[i] = (m, e.path()),
+                Some(_) => {}
             }
         }
     }
@@ -642,6 +648,28 @@ mod tests {
         let note = "Cutaway take\nLength: 00:42:10\n\nMarkers:\n  00:02:00  News  (on air: Wide)\n\nClips:\n  00:02:05  Clip 1  (on air: Wide)\n";
         let (t, _) = read_note(Path::new("/x"), note);
         assert_eq!(t.markers, vec![(120.0, "News".to_string())]);
+    }
+
+    /// A recording whose main drive stopped is listed from the backup, which
+    /// has all of it; any other, from the recording folder.
+    #[test]
+    fn the_whole_copy_of_a_recording_is_the_one_listed() {
+        let root = std::env::temp_dir().join(format!("cutaway-whole-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (main, backup) = (root.join("main"), root.join("backup"));
+        for (d, length) in [(&main, "00:00:30"), (&backup, "00:42:10")] {
+            for take in ["Moved", "Fine"] {
+                std::fs::create_dir_all(d.join(take)).unwrap();
+                std::fs::write(d.join(take).join("Take.txt"), format!("Cutaway take\nLength: {length}\n")).unwrap();
+            }
+        }
+        std::fs::write(backup.join("Moved").join(crate::engine::take::FULL_COPY_NOTE), "x").unwrap();
+        let takes = recent_takes_in(&[main.clone(), backup.clone()], 9);
+        let folder = |n: &str| takes.iter().filter(|t| t.folder.ends_with(n)).map(|t| t.folder.clone()).collect::<Vec<_>>();
+        assert_eq!((folder("Moved"), folder("Fine")), (vec![backup.join("Moved")], vec![main.join("Fine")]));
+        let moved = takes.iter().find(|t| t.folder.ends_with("Moved")).unwrap();
+        assert_eq!(moved.length, Some(Duration::from_secs(42 * 60 + 10)), "read from there too");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

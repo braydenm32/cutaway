@@ -3,11 +3,12 @@
 //! about an hour). The header is refreshed every second, so a crash leaves
 //! a playable file.
 
-use super::mirror::MirrorFile;
+use super::mirror::{Drives, MirrorFile};
 use anyhow::Result;
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Broadcast WAV time stamp, so DAWs and editors place the file at the
 /// time of day it was recorded.
@@ -110,13 +111,14 @@ fn fmt_chunk(format: SampleFormat, channels: u16, rate: u32) -> Vec<u8> {
 impl WavWriter {
     #[cfg(test)]
     pub fn create(path: &Path, format: SampleFormat, channels: u16, rate: u32) -> Result<Self> {
-        Self::create_with(path, None, format, channels, rate, None)
+        Self::create_with(path, None, None, format, channels, rate, None)
     }
 
     /// Write `path` (plus a backup copy if given), with an optional
-    /// broadcast-WAV time stamp.
-    pub fn create_with(path: &Path, backup: Option<&Path>, format: SampleFormat, channels: u16, rate: u32, bext: Option<&Bext>) -> Result<Self> {
-        let file = MirrorFile::create(path, backup)?;
+    /// broadcast-WAV time stamp. `drives`: the recording's, for a file that
+    /// may carry on in its backup alone.
+    pub fn create_with(path: &Path, backup: Option<&Path>, drives: Option<Arc<Drives>>, format: SampleFormat, channels: u16, rate: u32, bext: Option<&Bext>) -> Result<Self> {
+        let file = MirrorFile::create_on(path, backup, drives)?;
         let mut out = BufWriter::with_capacity(1 << 20, file);
         let fmt = fmt_chunk(format, channels, rate);
         let mut h = Vec::new();
@@ -218,16 +220,23 @@ impl WavWriter {
         Ok(())
     }
 
+    /// How long what's been written plays.
+    pub fn seconds(&self) -> f64 {
+        self.data_len as f64 / (self.rate as f64 * self.channels as f64 * self.format.bytes() as f64).max(1.0)
+    }
+
     #[cfg(test)]
     pub fn finish(self) -> Result<u64> {
         self.finish_with_backup().0
     }
 
     /// Finish the file: its size, and what went wrong with the backup copy
-    /// as it ended.
-    pub fn finish_with_backup(mut self) -> (Result<u64>, Option<String>) {
+    /// as it ended. The last part: whether the backup is the only copy that
+    /// carried on (the main drive stopped).
+    pub fn finish_with_backup(mut self) -> (Result<u64>, Option<String>, bool) {
         let size = self.close();
-        (size, self.take_backup_error())
+        let alone = self.out.get_ref().main_stopped();
+        (size, self.take_backup_error(), alone)
     }
 
     fn close(&mut self) -> Result<u64> {
@@ -238,7 +247,7 @@ impl WavWriter {
         self.update_header()?;
         let f = self.out.get_mut(); // (nothing is waiting: the header's flush wrote it)
         f.sync_all()?;
-        Ok(f.metadata()?.len())
+        Ok(f.len())
     }
 }
 
@@ -462,7 +471,7 @@ mod tests {
         for fmt in [SampleFormat::I16, SampleFormat::I24, SampleFormat::F32] {
             let p = tmp(&format!("rt{fmt:?}.wav"));
             let b = Bext { description: "x".into(), date: "2026-10-18".into(), time: "09:00:00".into(), time_reference: 0 };
-            let mut w = WavWriter::create_with(&p, None, fmt, 2, 48000, Some(&b)).unwrap();
+            let mut w = WavWriter::create_with(&p, None, None, fmt, 2, 48000, Some(&b)).unwrap();
             let block: Vec<f32> = (0..9600).map(|i| ((i / 2) as f32 * 0.01).sin() * 0.5).collect();
             w.write(&block).unwrap();
             w.finish().unwrap();
@@ -514,7 +523,7 @@ mod tests {
     fn broadcast_wav_time_stamp() {
         let p = tmp("bext.wav");
         let b = Bext { description: "Cutaway take".into(), date: "2026-10-17".into(), time: "21:30:05".into(), time_reference: 77_405 * 48_000 };
-        let mut w = WavWriter::create_with(&p, None, SampleFormat::I24, 2, 48000, Some(&b)).unwrap();
+        let mut w = WavWriter::create_with(&p, None, None, SampleFormat::I24, 2, 48000, Some(&b)).unwrap();
         w.write(&vec![0.1; 9600]).unwrap();
         w.finish().unwrap();
         if let Ok(o) = std::process::Command::new("ffprobe").args(["-v", "error", "-show_entries", "format_tags:stream=duration", "-of", "compact"]).arg(&p).output() {

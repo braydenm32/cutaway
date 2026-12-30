@@ -241,6 +241,13 @@ pub struct Status {
     pub auto_cues: Vec<Vec<String>>,
     pub rec: RecState,
     pub last_take: Option<recorder::TakeReport>,
+    /// Recordings that are saved, their podcast included, for the automatic
+    /// upload (taken by the desk). Each one, also when the next recording
+    /// was quicker than the podcast.
+    pub saved_takes: Vec<recorder::TakeReport>,
+    /// Record was pressed while the last recording is still being saved: the
+    /// next one starts as soon as it is.
+    pub rec_next: bool,
     /// Names of sources/inputs that aren't delivering.
     pub offline: HashSet<String>,
     /// Why a source couldn't open, when it's something to do (the camera
@@ -856,6 +863,7 @@ impl Engine {
                 last_frames: Vec::new(),
                 seen: 0,
                 silence: Default::default(),
+                backup_space: Default::default(),
             };
             let w = watchdog::Watchdog {
                 lineup: lineup.clone(),
@@ -1845,7 +1853,7 @@ impl Engine {
         self.status.lock_ok().push(LogLevel::Info, format!("Going live to {} ({})", names.join(", "), session.encoder));
         *self.stream.lock_ok() = Some(session);
         if cfg.streaming.record_when_live && !self.is_recording() {
-            if let Err(e) = self.start_recording() {
+            if let Err(e) = self.record_when_saved() {
                 self.status.lock_ok().push(LogLevel::Error, format!("Couldn't start recording: {e:#}"));
             }
         }
@@ -3104,6 +3112,82 @@ mod tests {
         assert!(flat > 1.0 && flat < bars - 0.5, "Flat {flat:.2} s, Bars {bars:.2} s");
         e.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The main drive goes during a recording: it carries on, on the backup
+    /// drive, with every second in its files, and that copy is the recording
+    /// from then on. Then Record, pressed while that's being saved, waits.
+    #[test]
+    fn a_recording_carries_on_when_its_main_drive_goes() {
+        use crate::config::AudioConfig;
+        let root = std::env::temp_dir().join(format!("cutaway-failover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = Config::default();
+        (cfg.output.folder, cfg.output.backup_folder) = (root.join("main"), Some(root.join("backup")));
+        cfg.podcast.enabled = false;
+        cfg.sources = vec![crate::config::SourceConfig { name: "Bars".into(), device: "test:smpte".into(), width: 320, height: 180, fps: 15, ..Default::default() }];
+        cfg.audio = vec![AudioConfig { name: "Tone".into(), device: "test".into(), ..Default::default() }];
+        cfg.assign_uids();
+        let mut e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return;
+            }
+        };
+        let main = match e.start_recording() {
+            Ok(f) => f,
+            Err(err) => {
+                eprintln!("skipping: {err:#}");
+                return;
+            }
+        };
+        let backup = root.join("backup").join(main.file_name().unwrap());
+        std::thread::sleep(Duration::from_millis(3000));
+        crate::media::mirror::bad_drive::pull(&main);
+        let t0 = Instant::now();
+        let folder = |e: &Engine| match &e.status.lock_ok().rec {
+            RecState::Recording { folder, .. } => folder.clone(),
+            other => panic!("still recording: {other:?}"),
+        };
+        while folder(&e) != backup {
+            assert!(t0.elapsed() < Duration::from_secs(30), "it never moved");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(3000));
+        {
+            let st = e.status.lock_ok();
+            assert!(st.rec_failed.is_none(), "{:?}", st.rec_failed);
+            let said: Vec<_> = st.alerts.iter().filter(|a| a.contains("carries on to the backup drive")).collect();
+            assert_eq!(said.len(), 1, "said once: {:?}", st.alerts);
+        }
+        e.stop_recording();
+        // Pressed at once: it waits for the saving, once.
+        let waits = e.record_when_saved().unwrap();
+        assert!(waits && e.status.lock_ok().rec_next && !e.is_recording());
+        e.wait_finalized();
+        assert!(e.record_now_saved() && !e.record_now_saved(), "time to start, said once");
+
+        let report = e.status.lock_ok().last_take.clone().expect("a recording");
+        assert_eq!(report.folder, backup, "{:?}", report.problems);
+        assert_eq!(e.status.lock_ok().saved_takes.iter().map(|t| t.folder.clone()).collect::<Vec<_>>(), vec![backup.clone()], "the upload gets this copy, once");
+        assert!(report.problems[0].contains("complete recording is on the backup drive"), "{:?}", report.problems);
+        let seconds = |p: &std::path::Path| match p.extension().and_then(|e| e.to_str()) {
+            Some("wav") => crate::media::wav::WavReader::open(p).map(|r| r.frames as f64 / r.rate as f64).unwrap_or(0.0),
+            _ => crate::media::mp4::duration_secs(p).unwrap_or(0.0),
+        };
+        let length = report.duration.as_secs_f64();
+        assert!(length > 5.5 && report.files.len() >= 3, "{length} {:?}", report.files);
+        for (p, size) in &report.files {
+            assert!(p.starts_with(&backup) && *size > 0, "{}", p.display());
+            assert!((seconds(p) - length).abs() < 0.5, "{} is {:.2} s of {length:.2}", p.display(), seconds(p));
+            // The main drive's copy plays too, up to when it went.
+            let left = main.join(p.strip_prefix(&backup).unwrap());
+            assert!((1.0..length - 2.0).contains(&seconds(&left)), "{} is {:.2} s", left.display(), seconds(&left));
+        }
+        assert!(crate::recovery::folders(&cfg).iter().all(|f| crate::recovery::find_unfinished(f, crate::recovery::Care::Holding).is_empty()));
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A camera that's only renamed (between recordings) keeps running, and

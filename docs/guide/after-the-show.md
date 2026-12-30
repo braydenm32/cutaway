@@ -21,8 +21,10 @@ the card at the top of that page (see
   still streaming, or recording again, they wait until the show ends, so they
   never take the stream's connection). They go on in the
   background, one at a time, with their progress, and pick up again if the
-  connection drops.
-- **Quitting doesn't lose them.** The queue is kept in `uploads.json` beside
+  connection drops. Go live while one is running and it pauses, then
+  carries on from the same place when the stream ends.
+- **Quitting doesn't lose them**, even the ones still waiting for the show to
+  end. The queue is kept in `uploads.json` beside
   the settings (what to send and where, and Google's upload session; never
   your sign-in, which stays in the Keychain / Credential Manager). Next time
   Cutaway opens, the Uploads panel says "2 uploads didn't finish": **Carry

@@ -193,6 +193,8 @@ impl App {
         }
         let t = r.since.elapsed().as_secs_f32();
         let line = RESCUE_LINES[r.line];
+        // (Nobody should think the show is still going out.)
+        let stopped = self.engine.as_ref().map(|e| (e.is_recording(), e.is_streaming())).or(Some((false, false))).and_then(|(rec, live)| stopped_line(rec, live, self.cfg.streaming.destinations.iter().any(|d| d.enabled)));
         let mut close = false;
         let mut to_takes = false;
         egui::Area::new(egui::Id::unique("rescue")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, 90.0)).show(ctx, |ui| {
@@ -209,6 +211,10 @@ impl App {
                     let (strip, _) = ui.allocate_exact_size(vec2(440.0, 58.0), egui::Sense::hover());
                     film_strip(ui.painter(), strip, if st.finished { 0.0 } else { t }, st.finished);
                     ui.add_space(12.0);
+                    if let Some(l) = stopped {
+                        ui.add(egui::Label::new(RichText::new(l).strong().color(AMBER())).wrap());
+                        ui.add_space(8.0);
+                    }
                     if !st.finished {
                         ui.label(RichText::new(format!("{line}{}", ellipsis(t))).size(TEXT_TITLE).color(TEXT_STRONG()));
                         ui.add_space(2.0);
@@ -236,7 +242,7 @@ impl App {
                         ui.label(RichText::new(title).size(TEXT_TITLE).color(TEXT_STRONG()));
                         ui.add_space(2.0);
                         let body = if saved == 0 {
-                            "Cutaway couldn't write to its folder. The files are still there as they were left."
+                            "Cutaway couldn't write to its folder. The files are still there as they were left. If the drive is full, free up some space and open Cutaway again: it tries once more."
                         } else if saved == 1 {
                             "It plays up to about the last second before Cutaway stopped, with its switches, markers and timelines. A note in the folder (Take.txt) says what was saved from each file."
                         } else {
@@ -275,6 +281,17 @@ impl App {
         } else if !st.finished {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
+    }
+}
+
+/// What the rescue card says has stopped, until it's going again.
+/// (`streams`: this show has somewhere to stream to.)
+fn stopped_line(recording: bool, live: bool, streams: bool) -> Option<&'static str> {
+    match (recording, live) {
+        (false, false) if streams => Some("Cutaway isn't recording or live now. Press Record to carry on, and Go live if you were streaming."),
+        (false, _) => Some("Cutaway isn't recording now. Press Record to carry on."),
+        (true, false) if streams => Some("Cutaway isn't live now. Press Go live if you were streaming."),
+        (true, _) => None,
     }
 }
 
@@ -520,6 +537,17 @@ fn film_strip(painter: &egui::Painter, area: Rect, t: f32, done: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rescue card says what has stopped, until it's going again.
+    #[test]
+    fn the_rescue_card_says_nothing_is_recording() {
+        assert!(stopped_line(false, false, false).unwrap().starts_with("Cutaway isn't recording now"));
+        assert!(stopped_line(false, false, true).unwrap().contains("isn't recording or live"));
+        assert!(!stopped_line(false, true, true).unwrap().contains("live"), "it's live again");
+        assert!(stopped_line(true, false, true).unwrap().starts_with("Cutaway isn't live"));
+        assert_eq!(stopped_line(true, false, false), None);
+        assert_eq!(stopped_line(true, true, true), None);
+    }
 
     #[test]
     fn the_crash_card_never_covers_a_show() {

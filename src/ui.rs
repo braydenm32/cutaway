@@ -1535,6 +1535,9 @@ impl App {
     }
 
     fn toggle_record(&mut self) {
+        if self.change_waiting_record(&Toggle::Toggle).is_some() {
+            return;
+        }
         let Some(e) = &self.engine else { return };
         if e.is_recording() {
             // Keys always ask (the REC button is held instead), so a stray
@@ -1547,6 +1550,24 @@ impl App {
         } else {
             self.start_recording_now();
         }
+    }
+
+    /// While a recording waits for the last one to be saved: Record again,
+    /// or Stop, calls it off. None when nothing is waiting; else whether it
+    /// still is.
+    fn change_waiting_record(&mut self, t: &Toggle) -> Option<bool> {
+        let e = self.engine.as_ref()?;
+        let mut st = e.status.lock_ok();
+        if !st.rec_next {
+            return None;
+        }
+        st.rec_next = matches!(t, Toggle::On);
+        let waiting = st.rec_next;
+        drop(st);
+        if !waiting {
+            self.toast("The next recording won't start by itself now".into(), false);
+        }
+        Some(waiting)
     }
 
     /// Work that quitting would cut short, after recording and streaming
@@ -1582,12 +1603,17 @@ impl App {
 
     fn start_recording_now(&mut self) {
         let Some(e) = &self.engine else { return };
-        if let Err(err) = e.start_recording() {
-            let msg = format!("Couldn't start recording: {err:#}");
-            self.toast(msg, true);
-        } else {
-            self.guide_recorded = true;
-            self.warn_fat_drive();
+        match e.record_when_saved() {
+            Err(err) => {
+                let msg = format!("Couldn't start recording: {err:#}");
+                self.toast(msg, true);
+            }
+            // (The REC button says it's waiting.)
+            Ok(true) => {}
+            Ok(false) => {
+                self.guide_recorded = true;
+                self.warn_fat_drive();
+            }
         }
     }
 
@@ -1830,6 +1856,9 @@ impl App {
                 Ok(format!("Transition: {}", m.label()))
             }
             Action::Record(t) => {
+                if let Some(waiting) = self.change_waiting_record(&t) {
+                    return Ok(if waiting { "Recording starts when the last one is saved".into() } else { "Recording won't start".into() });
+                }
                 let now = self.engine.as_ref().is_some_and(|e| e.is_recording());
                 let want = toggle(&t, now);
                 if want && !now && self.cfg.ui.check_before_start {
@@ -1842,7 +1871,9 @@ impl App {
                 if want != now {
                     let e = self.engine.as_ref().ok_or("the engine isn't running")?;
                     if want {
-                        e.start_recording().map_err(|e| format!("{e:#}"))?;
+                        if e.record_when_saved().map_err(|e| format!("{e:#}"))? {
+                            return Ok("Recording starts when the last one is saved".into());
+                        }
                         self.warn_fat_drive();
                     } else {
                         e.stop_recording();
@@ -2153,7 +2184,7 @@ impl App {
             _ => 0.0,
         };
         let saving = match &st.rec {
-            RecState::Finalizing { step, done, .. } => Some(crate::control::state::SavingState { step: step.clone(), percent: (done * 100.0).round().clamp(0.0, 100.0) as u32 }),
+            RecState::Finalizing { step, done, .. } => Some(crate::control::state::SavingState { step: if st.rec_next { NEXT_RECORDS.into() } else { step.clone() }, percent: (done * 100.0).round().clamp(0.0, 100.0) as u32 }),
             _ => None,
         };
         // The same LIVE time as the desk's: from the first destination really live.
@@ -2630,7 +2661,8 @@ impl App {
         };
         match &a {
             Action::Record(t) => {
-                if flip(t, self.engine.as_ref().is_some_and(|e| e.is_recording())) {
+                // (On while one is already waiting leaves it waiting.)
+                if self.change_waiting_record(t).is_none() && flip(t, self.engine.as_ref().is_some_and(|e| e.is_recording())) {
                     self.toggle_record();
                 }
             }
@@ -3173,6 +3205,11 @@ impl App {
             self.take_rate_estimate = Some(crate::engine::health::estimate_for(&self.cfg));
         }
         self.was_recording = recording;
+        // Record was pressed while the last one was still being saved.
+        if e.record_now_saved() {
+            self.start_recording_now();
+        }
+        let Some(e) = &self.engine else { return };
         let failed = e.status.lock_ok().rec_failed.take();
         if let Some(f) = failed {
             if e.is_recording() {
@@ -7303,6 +7340,10 @@ impl eframe::App for App {
                 e.stop_podcast();
             }
             e.shutdown();
+            // What was still to go up is kept for the next start.
+            if !crate::forget::wanted() {
+                self.uploads.keep_saved(&self.cfg, &e);
+            }
         }
         if let Some(h) = crate::engine::guests::started_hub() {
             h.shutdown();
@@ -7336,6 +7377,10 @@ impl Toast {
         (self.error || self.kept) && self.text != text
     }
 }
+
+/// What the top bar and the remotes say while Record waits for the last
+/// recording to be saved.
+const NEXT_RECORDS: &str = "Recording starts when the last one is saved";
 
 /// What the switch-show question says becomes of this show: one that isn't
 /// saved yet is first saved as `unnamed`; what's `waiting` for Apply is lost.

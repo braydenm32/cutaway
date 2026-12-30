@@ -1652,6 +1652,11 @@ impl SettingsUi {
                 }
             });
             ui.end_row();
+            if let Some(p) = crate::engine::take::backup_folder_problem(o) {
+                ui.label("");
+                ui.add(egui::Label::new(RichText::new(format!("⚠ Recording won't start: {p}.")).color(AMBER())).wrap());
+                ui.end_row();
+            }
             label(ui, "Instant clips");
             ui.horizontal(|ui| {
                 ui.label("the Clip button saves the last");
