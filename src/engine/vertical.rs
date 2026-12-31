@@ -4,8 +4,9 @@
 //! A source fills its tall frame (cropped, not letterboxed): its framing
 //! says which part of the picture shows, and how close.
 
+use super::graphics::clear_of;
 use crate::config::{VerticalConfig, VerticalMode};
-use crate::scene::Scene;
+use crate::scene::{mix_order, Scene};
 
 /// One source in the tall picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,9 +64,31 @@ fn stacked(sources: &[usize]) -> Vec<(usize, [f32; 4])> {
         .collect()
 }
 
+/// Insets in a column down one side of the top of the tall picture: on the
+/// right, or on the left when a logo or a clock has that corner. With both
+/// taken, on the right, below what's there.
+fn insets(n: usize, tall_aspect: f32, taken: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    let w = 0.46;
+    let h = w * 9.0 / 16.0 * tall_aspect;
+    let column = |x: f32| (0..n).map(|k| [x, 0.06 + k as f32 * (h + 0.02), w, h]).collect::<Vec<_>>();
+    let (right, left) = (column(1.0 - w - 0.04), column(0.04));
+    let clear = |c: &[[f32; 4]]| c.iter().all(|r| clear_of(*r, taken, false) == *r);
+    if clear(&right) {
+        return right;
+    }
+    if clear(&left) {
+        return left;
+    }
+    let down = right.first().map_or(0.0, |r| clear_of(*r, taken, false)[1] - r[1]);
+    // (Not into the bottom quarter: captions and app buttons.)
+    let down = if right.last().is_some_and(|r| r[1] + r[3] + down < 0.75) { down } else { 0.0 };
+    right.into_iter().map(|r| [r[0], r[1] + down, r[2], r[3]]).collect()
+}
+
 /// Where each source goes in the tall picture for `scene`, bottom first.
-/// `tall_aspect`: width / height of the tall canvas.
-pub fn arrange(scene: &Scene, mode: VerticalMode, one: Option<usize>, tall_aspect: f32) -> Vec<(usize, [f32; 4])> {
+/// `tall_aspect`: width / height of the tall canvas. `taken`: where the
+/// tall picture's logos and clocks are.
+pub fn arrange(scene: &Scene, mode: VerticalMode, one: Option<usize>, tall_aspect: f32, taken: &[[f32; 4]]) -> Vec<(usize, [f32; 4])> {
     // The scene's sources, top to bottom then left to right.
     let mut order: Vec<&crate::scene::Layer> = scene.layers.iter().collect();
     order.sort_by(|a, b| (a.y + a.h / 2.0).total_cmp(&(b.y + b.h / 2.0)).then((a.x + a.w / 2.0).total_cmp(&(b.x + b.w / 2.0))));
@@ -86,16 +109,12 @@ pub fn arrange(scene: &Scene, mode: VerticalMode, one: Option<usize>, tall_aspec
                 return vec![(s, FULL)];
             }
             // Picture in picture: the full-screen source, with the others as
-            // insets down the top right (clear of the captions and app
-            // buttons at the bottom).
+            // insets at the top (clear of the captions and app buttons at
+            // the bottom).
             if let Some(main) = scene.layers.first().filter(|l| covers(l)) {
-                let mut out = vec![(main.source, FULL)];
-                let w = 0.46;
-                let h = w * 9.0 / 16.0 * tall_aspect;
-                for (k, l) in scene.layers.iter().skip(1).filter(|l| l.source != main.source).enumerate() {
-                    out.push((l.source, [1.0 - w - 0.04, 0.06 + k as f32 * (h + 0.02), w, h]));
-                }
-                return out;
+                let others: Vec<usize> = scene.layers.iter().skip(1).filter(|l| l.source != main.source).map(|l| l.source).collect();
+                let places = insets(others.len(), tall_aspect, if scene.no_graphics { &[] } else { taken });
+                return std::iter::once((main.source, FULL)).chain(others.into_iter().zip(places)).collect();
             }
             stacked(&by_place)
         }
@@ -103,8 +122,8 @@ pub fn arrange(scene: &Scene, mode: VerticalMode, one: Option<usize>, tall_aspec
 }
 
 /// The tall frames for one scene, with framing.
-pub fn frames(scene: &Scene, mode: VerticalMode, one: Option<usize>, tall_aspect: f32, framing: &Framing) -> Vec<TallFrame> {
-    arrange(scene, mode, one, tall_aspect)
+pub fn frames(scene: &Scene, mode: VerticalMode, one: Option<usize>, tall_aspect: f32, framing: &Framing, taken: &[[f32; 4]]) -> Vec<TallFrame> {
+    arrange(scene, mode, one, tall_aspect, taken)
         .into_iter()
         .enumerate()
         .map(|(k, (source, rect))| {
@@ -112,6 +131,22 @@ pub fn frames(scene: &Scene, mode: VerticalMode, one: Option<usize>, tall_aspect
             TallFrame { source, rect, focus, zoom, alpha: 1.0, z: 100 + k as u32 }
         })
         .collect()
+}
+
+/// `frames`, with small pictures clear of the logos and clocks that show
+/// (`taken`: where, and how far on each is): they glide out of the way as
+/// one comes on, and back as it goes.
+pub fn frames_clear_of(scene: &Scene, mode: VerticalMode, one: Option<usize>, tall_aspect: f32, framing: &Framing, taken: &[([f32; 4], f32)]) -> Vec<TallFrame> {
+    let clear_of = |least: f32| {
+        let taken: Vec<[f32; 4]> = taken.iter().filter(|(_, on)| *on >= least).map(|t| t.0).collect();
+        frames(scene, mode, one, tall_aspect, framing, &taken)
+    };
+    let on = taken.iter().map(|t| t.1).fold(1.0, f32::min);
+    let all = clear_of(0.0);
+    if on >= 1.0 {
+        return all;
+    }
+    compose(Some(&clear_of(1.0)), &all, on)
 }
 
 fn ease(t: f32) -> f32 {
@@ -124,22 +159,27 @@ fn ease(t: f32) -> f32 {
 pub fn compose(from: Option<&[TallFrame]>, to: &[TallFrame], t: f32) -> Vec<TallFrame> {
     let Some(from) = from.filter(|_| t < 1.0) else { return to.to_vec() };
     let e = ease(t);
+    let placed = |all: &[TallFrame]| all.iter().map(|f| (f.source, f.rect)).collect::<Vec<_>>();
+    let (was, now) = (placed(from), placed(to));
+    let order = |source: usize| mix_order(&was, &now, source);
     let mut out = Vec::new();
-    for (k, a) in from.iter().enumerate() {
+    for a in from {
         if !to.iter().any(|b| b.source == a.source) {
-            out.push(TallFrame { alpha: a.alpha * (1.0 - e), z: 10 + k as u32, ..*a });
+            out.push(TallFrame { alpha: a.alpha * (1.0 - e), z: order(a.source), ..*a });
         }
     }
-    for (k, b) in to.iter().enumerate() {
+    for b in to {
         match from.iter().find(|a| a.source == b.source) {
             Some(a) => {
                 let mut rect = [0.0; 4];
                 for i in 0..4 {
                     rect[i] = a.rect[i] + (b.rect[i] - a.rect[i]) * e;
                 }
-                out.push(TallFrame { rect, z: 100 + k as u32, ..*b });
+                // (Half there already, when it's from a transition cut short.)
+                let alpha = a.alpha + (b.alpha - a.alpha) * e;
+                out.push(TallFrame { rect, alpha, z: order(b.source), ..*b });
             }
-            None => out.push(TallFrame { alpha: b.alpha * e, z: 200 + k as u32, ..*b }),
+            None => out.push(TallFrame { alpha: b.alpha * e, z: order(b.source), ..*b }),
         }
     }
     out.sort_by_key(|f| f.z);
@@ -185,13 +225,13 @@ mod tests {
     fn scenes_become_tall_layouts() {
         let p = presets(&names(4));
         // A full-screen camera fills it.
-        assert_eq!(arrange(&p[1], VerticalMode::Auto, None, TALL), vec![(1, FULL)]);
+        assert_eq!(arrange(&p[1], VerticalMode::Auto, None, TALL, &[]), vec![(1, FULL)]);
         // Side by side: one above the other, left one on top.
         let sbs = p.iter().find(|s| s.name == "2 cameras").unwrap();
-        assert_eq!(arrange(sbs, VerticalMode::Auto, None, TALL), vec![(0, [0.0, 0.0, 1.0, 0.5]), (1, [0.0, 0.5, 1.0, 0.5])]);
+        assert_eq!(arrange(sbs, VerticalMode::Auto, None, TALL, &[]), vec![(0, [0.0, 0.0, 1.0, 0.5]), (1, [0.0, 0.5, 1.0, 0.5])]);
         // Picture in picture keeps its inset, at the top right.
         let pip = p.iter().find(|s| s.name == "Picture in picture").unwrap();
-        let a = arrange(pip, VerticalMode::Auto, None, TALL);
+        let a = arrange(pip, VerticalMode::Auto, None, TALL, &[]);
         assert_eq!(a[0], (0, FULL));
         assert_eq!(a[1].0, 1);
         assert!(a[1].1[0] > 0.4 && a[1].1[1] < 0.2, "{:?}", a[1]);
@@ -200,23 +240,79 @@ mod tests {
         assert!((px.0 / px.1 - 16.0 / 9.0).abs() < 0.01);
         // Four sources: a two-by-two grid; five: the last row is one wide frame.
         let grid = p.iter().find(|s| s.name == "4 cameras").unwrap();
-        let g = arrange(grid, VerticalMode::Auto, None, TALL);
+        let g = arrange(grid, VerticalMode::Auto, None, TALL, &[]);
         assert_eq!(g.len(), 4);
         assert!(g.iter().all(|(_, r)| r[2] == 0.5 && r[3] == 0.5));
         let g5 = stacked(&[0, 1, 2, 3, 4]);
         assert_eq!(g5[4].1, [0.0, 2.0 / 3.0, 1.0, 1.0 / 3.0]);
         // Chosen: stacked even for one camera; one source even for a split.
-        assert_eq!(arrange(&p[0], VerticalMode::Stack, None, TALL), vec![(0, FULL)]);
-        assert_eq!(arrange(sbs, VerticalMode::One, Some(1), TALL), vec![(1, FULL)]);
-        assert_eq!(arrange(sbs, VerticalMode::One, None, TALL), vec![(0, FULL)], "no choice: the first");
-        assert!(arrange(&Scene::default(), VerticalMode::Auto, None, TALL).is_empty());
+        assert_eq!(arrange(&p[0], VerticalMode::Stack, None, TALL, &[]), vec![(0, FULL)]);
+        assert_eq!(arrange(sbs, VerticalMode::One, Some(1), TALL, &[]), vec![(1, FULL)]);
+        assert_eq!(arrange(sbs, VerticalMode::One, None, TALL, &[]), vec![(0, FULL)], "no choice: the first");
+        assert!(arrange(&Scene::default(), VerticalMode::Auto, None, TALL, &[]).is_empty());
         // Every frame stays on the canvas.
         for s in &p {
-            for (_, r) in arrange(s, VerticalMode::Auto, None, TALL) {
+            for (_, r) in arrange(s, VerticalMode::Auto, None, TALL, &[]) {
                 assert!(r[0] >= 0.0 && r[1] >= 0.0 && r[0] + r[2] <= 1.0001 && r[1] + r[3] <= 1.0001, "{} {r:?}", s.name);
             }
         }
         let _ = Layer::at(0, 0.0, 0.0, 1.0, 1.0);
+    }
+
+    /// The usual top-right logo doesn't cover the face in the small picture
+    /// (audit B16).
+    #[test]
+    fn insets_keep_clear_of_logos_and_clocks() {
+        let p = presets(&names(2));
+        let pip = p.iter().find(|s| s.name == "Picture in picture").unwrap();
+        let tall = |r: [f32; 4]| graphic_rect(r, 16.0 / 9.0, TALL);
+        let (right, left) = (tall([0.85, 0.063, 0.11, 0.196]), tall([0.04, 0.063, 0.2, 0.1]));
+        let inset = |taken: &[[f32; 4]]| arrange(pip, VerticalMode::Auto, None, TALL, taken)[1].1;
+        let over = |a: [f32; 4], b: [f32; 4]| a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+        let usual = inset(&[]);
+        assert!(over(usual, right), "it did");
+        let i = inset(&[right]);
+        assert!((i[0] - 0.04).abs() < 1e-6 && i[1..] == usual[1..], "on the left, as high and as big: {i:?}");
+        assert_eq!(inset(&[left]), usual, "nothing on the right: where it always was");
+        assert_eq!(inset(&[tall([0.05, 0.75, 0.5, 0.15])]), usual, "a title is lower down");
+        let i = inset(&[left, right]);
+        assert!(i[0] == usual[0] && i[1] > right[1] + right[3] && i[1] < 0.3, "both corners taken: below: {i:?}");
+        // A scene without graphics has nothing to keep clear of.
+        let plain = Scene { no_graphics: true, ..pip.clone() };
+        assert_eq!(arrange(&plain, VerticalMode::Auto, None, TALL, &[right])[1].1, usual);
+        // Something as big as the picture can't be avoided.
+        assert_eq!(inset(&[[0.0, 0.0, 1.0, 0.7]]), usual);
+    }
+
+    /// A logo that comes on during the show: the small picture glides out of
+    /// its way, and back when it goes.
+    #[test]
+    fn insets_glide_out_of_a_logos_way() {
+        let p = presets(&names(2));
+        let pip = p.iter().find(|s| s.name == "Picture in picture").unwrap();
+        let logo = graphic_rect([0.85, 0.063, 0.11, 0.196], 16.0 / 9.0, TALL);
+        let f = vec![([0.5, 0.5], 1.0); 2];
+        let x = |taken: &[([f32; 4], f32)]| frames_clear_of(pip, VerticalMode::Auto, None, TALL, &f, taken).iter().find(|f| f.source == 1).unwrap().rect[0];
+        let (off, on) = (x(&[]), x(&[(logo, 1.0)]));
+        assert!(off > 0.4 && on < 0.1);
+        let half = x(&[(logo, 0.5)]);
+        assert!((half - (off + on) / 2.0).abs() < 0.01, "{half}");
+        assert!((x(&[(logo, 0.01)]) - off).abs() < 0.01 && (x(&[(logo, 0.99)]) - on).abs() < 0.01);
+    }
+
+    /// Cut short halfway, the next change starts from what was there.
+    #[test]
+    fn a_change_cut_short_carries_on_from_there() {
+        let frame = |source: usize| TallFrame { source, rect: FULL, focus: [0.5, 0.5], zoom: 1.0, alpha: 1.0, z: 100 };
+        let half = compose(Some(&[frame(0)]), &[frame(1)], 0.5);
+        for to in [1, 2] {
+            let next = compose(Some(&half), &[frame(to)], 0.0);
+            for f in &half {
+                let n = next.iter().find(|n| n.source == f.source).unwrap();
+                assert!((n.alpha - f.alpha).abs() < 1e-6, "to {to}: {} was {}, then {}", f.source, f.alpha, n.alpha);
+            }
+        }
+        assert_eq!(compose(Some(&half), &[frame(1)], 1.0)[0].alpha, 1.0);
     }
 
     #[test]
@@ -240,8 +336,8 @@ mod tests {
     fn layouts_glide_and_fade() {
         let p = presets(&names(2));
         let f = vec![([0.5, 0.5], 1.0); 2];
-        let full = frames(&p[0], VerticalMode::Auto, None, TALL, &f);
-        let sbs = frames(p.iter().find(|s| s.name == "2 cameras").unwrap(), VerticalMode::Auto, None, TALL, &f);
+        let full = frames(&p[0], VerticalMode::Auto, None, TALL, &f, &[]);
+        let sbs = frames(p.iter().find(|s| s.name == "2 cameras").unwrap(), VerticalMode::Auto, None, TALL, &f, &[]);
         let mid = compose(Some(&full), &sbs, 0.5);
         let s0 = mid.iter().find(|x| x.source == 0).unwrap();
         let s1 = mid.iter().find(|x| x.source == 1).unwrap();
@@ -254,6 +350,22 @@ mod tests {
         let back = compose(Some(&sbs), &full, 0.25);
         let gone = back.iter().find(|x| x.source == 1).unwrap();
         assert!(gone.alpha < 1.0 && gone.alpha > 0.0 && gone.z < back.iter().find(|x| x.source == 0).unwrap().z);
+    }
+
+    /// As the program: an inset stays over the big picture for the whole mix.
+    #[test]
+    fn an_inset_stays_on_top_through_a_mix() {
+        let p = presets(&names(2));
+        let f = vec![([0.5, 0.5], 1.0); 2];
+        let tall = |s: &Scene| frames(s, VerticalMode::Auto, None, TALL, &f, &[]);
+        let pip = tall(p.iter().find(|s| s.name == "Picture in picture").unwrap());
+        let z = |v: &[TallFrame], s: usize| v.iter().find(|x| x.source == s).unwrap().z;
+        for t in [0.02, 0.5, 0.98] {
+            let leaving = compose(Some(&pip), &tall(&p[0]), t);
+            assert!(z(&leaving, 1) > z(&leaving, 0), "at {t}");
+            let becoming = compose(Some(&tall(&p[1])), &pip, t);
+            assert!(z(&becoming, 1) > z(&becoming, 0), "at {t}");
+        }
     }
 
     #[test]

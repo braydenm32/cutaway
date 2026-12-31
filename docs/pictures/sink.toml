@@ -1,0 +1,22 @@
+# Somewhere for the demo show to go live to: a second Cutaway on this
+# computer that takes its streams in and does nothing with them
+# (docs/pictures/retake.sh runs it).
+
+[program]
+width = 320
+height = 180
+fps = 5
+
+[[sources]]
+name = "One"
+device = "rtmp-in:18935/one"
+width = 320
+height = 180
+fps = 5
+
+[[sources]]
+name = "Two"
+device = "rtmp-in:18936/two"
+width = 320
+height = 180
+fps = 5

@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Debug, Clone)]
 pub struct PodcastReport {
     pub size: u64,
+    /// Its backup copy stopped, or didn't finish.
+    pub backup_problem: Option<String>,
     /// Loudness of the mix as recorded, and the gain applied.
     pub measured_lufs: f64,
     pub gain_db: f64,
@@ -36,6 +38,16 @@ const CHUNK: usize = 48_000;
 /// Make `out` from the mix WAV. `progress` gets 0..1. Setting `stop`
 /// (Cutaway is quitting) ends it part way, with nothing left behind.
 pub fn make(wav: &Path, out: &Path, backup: Option<&Path>, cfg: &PodcastConfig, episode: &Episode, chapters: &[(Ns, String)], progress: &mut dyn FnMut(f32), stop: &AtomicBool) -> Result<PodcastReport> {
+    // A mono copy is mixed to one side first, and measured and limited as
+    // what it is: the same voice on two channels measures 3 LU louder.
+    let to_mono = |block: &mut [f32]| {
+        if cfg.mono {
+            for f in block.chunks_exact_mut(2) {
+                f[0] = (f[0] + f[1]) * 0.5;
+                f[1] = 0.0;
+            }
+        }
+    };
     // Pass 1: how loud is it?
     let mut r = WavReader::open(wav)?;
     if r.rate != 48_000 || r.channels != 2 {
@@ -45,13 +57,14 @@ pub fn make(wav: &Path, out: &Path, backup: Option<&Path>, cfg: &PodcastConfig, 
     let mut meter = LoudnessMeter::new();
     let mut done = 0u64;
     loop {
-        let block = r.read(CHUNK)?;
+        let mut block = r.read(CHUNK)?;
         if block.is_empty() {
             break;
         }
         if stop.load(Ordering::Relaxed) {
             bail!("stopped");
         }
+        to_mono(&mut block);
         meter.push(&block);
         done += (block.len() / 2) as u64;
         progress(done as f32 / total as f32 * 0.3);
@@ -88,7 +101,7 @@ pub fn make(wav: &Path, out: &Path, backup: Option<&Path>, cfg: &PodcastConfig, 
     };
     let shape = |buf: Vec<f32>| -> Vec<f32> {
         if channels == 1 {
-            buf.chunks_exact(2).map(|f| (f[0] + f[1]) * 0.5).collect()
+            buf.chunks_exact(2).map(|f| f[0]).collect()
         } else {
             buf
         }
@@ -110,6 +123,7 @@ pub fn make(wav: &Path, out: &Path, backup: Option<&Path>, cfg: &PodcastConfig, 
             bail!("stopped");
         }
         done += (block.len() / 2) as u64;
+        to_mono(&mut block);
         for s in &mut block {
             *s *= gain;
         }
@@ -122,9 +136,17 @@ pub fn make(wav: &Path, out: &Path, backup: Option<&Path>, cfg: &PodcastConfig, 
     write(&mut w, aac.finish()?)?;
     let seconds = total as f64 / 48_000.0;
     w.set_duration(track, (seconds * NS_PER_SEC as f64) as Ns);
-    let size = w.finish().context("writing the podcast file")?;
+    let closed = w.close();
+    let ended = w.end_backup();
+    let backup_problem = w.take_backup_error();
+    drop(w);
+    let size = closed.context("writing the podcast file")?;
+    // A backup copy that stopped part way still plays that far.
+    if let Some(b) = backup.filter(|b| backup_problem.is_some() && ended && b.exists()) {
+        let _ = crate::media::mp4::recover(b);
+    }
     progress(1.0);
-    Ok(PodcastReport { size, measured_lufs: measured, gain_db, seconds })
+    Ok(PodcastReport { size, backup_problem, measured_lufs: measured, gain_db, seconds })
 }
 
 #[cfg(test)]
@@ -176,5 +198,44 @@ mod tests {
         let r = make(&wav, &out, None, &cfg, &ep, &[], &mut |p| stop.store(p > 0.5, Ordering::Relaxed), &stop);
         assert!(r.is_err() && !out.exists());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The loudness of one channel of a finished copy, and its peak.
+    fn one_channel(path: &Path) -> (f64, f32) {
+        let stereo = crate::media::audiofile::load(path).unwrap();
+        let one: Vec<f32> = stereo.chunks_exact(2).flat_map(|f| [f[0], 0.0]).collect();
+        let mut m = LoudnessMeter::new();
+        m.push(&one);
+        (m.integrated(), one.iter().fold(0f32, |a, s| a.max(s.abs())))
+    }
+
+    /// A mono copy is as loud as asked, measured as what it is: one channel.
+    /// A voice in the middle or on one side only.
+    #[test]
+    fn a_mono_copy_comes_out_as_loud_as_chosen() {
+        let dir = std::env::temp_dir().join(format!("cutaway-podcast-mono-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ep = Episode { title: String::new(), show: String::new(), author: String::new(), date: String::new() };
+        let mut got = Vec::new();
+        for (what, right) in [("middle", 1.0f32), ("left only", 0.0)] {
+            let wav = dir.join("Mix.wav");
+            let mut w = WavWriter::create(&wav, SampleFormat::I24, 2, 48_000).unwrap();
+            let amp = 10f32.powf(-24.0 / 20.0);
+            let tone: Vec<f32> = (0..48_000 * 5).flat_map(|i| {
+                let s = amp * (i as f32 * 2.0 * std::f32::consts::PI * 1000.0 / 48_000.0).sin();
+                [s, s * right]
+            }).collect();
+            w.write(&tone).unwrap();
+            w.finish().unwrap();
+            for target in [-19.0, -16.0] {
+                let out = dir.join("Mono.m4a");
+                let cfg = PodcastConfig { enabled: true, mono: true, target_lufs: target, ..Default::default() };
+                make(&wav, &out, None, &cfg, &ep, &[], &mut |_| (), &AtomicBool::new(false)).unwrap();
+                let (lufs, peak) = one_channel(&out);
+                got.push((what, target, lufs, peak));
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(got.iter().all(|(_, want, lufs, peak)| (lufs - want).abs() < 0.5 && *peak < 0.87), "{got:?}");
     }
 }

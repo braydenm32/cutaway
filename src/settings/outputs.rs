@@ -18,7 +18,7 @@ impl SettingsUi {
         part(ui, "screen2", "Second screen", &state, true, |ui| {
             egui::Grid::new("display").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Show");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     ui.selectable_value(&mut d.output, DisplayOutput::Off, "Nothing");
                     ui.selectable_value(&mut d.output, DisplayOutput::Program, "The program");
                     ui.selectable_value(&mut d.output, DisplayOutput::Multiview, "The multiview");
@@ -26,10 +26,10 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "Full screen");
-                ui.checkbox(&mut d.fullscreen, "fill the screen it's on");
+                ui.tick_box(&mut d.fullscreen, "fill the screen it's on");
                 ui.end_row();
                 label(ui, "Clocks");
-                ui.checkbox(&mut d.clocks, "the time and the segment's time left");
+                ui.tick_box(&mut d.clocks, "the time and the segment's time left");
                 ui.end_row();
             });
             subtitle(ui, "Screen");
@@ -40,7 +40,7 @@ impl SettingsUi {
                 let ours = our_display(ui.ctx(), &displays);
                 let chosen = displays.iter().position(|x| x.name == d.screen);
                 let shown = chosen.or_else(|| crate::platform::displays::pick_output(&displays, "", ours));
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     if ui.selectable_label(d.screen.is_empty(), "Automatic").on_hover_text("Another screen than the one Cutaway is on").clicked() {
                         d.screen.clear();
                     }
@@ -74,13 +74,13 @@ impl SettingsUi {
         part(ui, "ndi_out", "NDI output", &state, n.program || n.sources, |ui| {
             egui::Grid::new("ndi_out_grid").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Program");
-                ui.checkbox(&mut n.program, "send it, with the recording mix");
+                ui.tick_box(&mut n.program, "send it, with the recording mix");
                 ui.end_row();
                 label(ui, "Name");
                 ui.add(egui::TextEdit::singleline(&mut n.name).desired_width(200.0));
                 ui.end_row();
                 label(ui, "Sources");
-                ui.checkbox(&mut n.sources, format!("send every source too, as \"{name} - Cam 1\"…"));
+                ui.tick_box(&mut n.sources, format!("send every source too, as \"{name} - Cam 1\"…"));
                 ui.end_row();
             });
             if n.program || n.sources {
@@ -112,7 +112,7 @@ impl SettingsUi {
             "not installed"
         };
         part(ui, "vcam", "Virtual camera", state, true, |ui| {
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 let (text, color) = if info.vcam_on {
                     ("On: video apps can choose the \"Cutaway\" camera", GREEN())
                 } else if installed {
@@ -122,7 +122,7 @@ impl SettingsUi {
                 };
                 ui.label(RichText::new(text).color(color));
             });
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 if installed {
                     let label_text = if info.vcam_on { "Turn off" } else { "Turn on" };
                     if ui.button(label_text).clicked() {
@@ -137,13 +137,13 @@ impl SettingsUi {
                     self.start_vcam_job(true);
                 }
                 if busy {
-                    ui.spinner();
+                    ui.add(egui::Spinner::new().size(20.0));
                     hint(ui, if cfg!(windows) { "waiting for Windows (allow it when asked)…" } else { "waiting for macOS (approve it in System Settings if asked)…" });
                 }
             });
             egui::Grid::new("vcam_grid").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "When Cutaway starts");
-                ui.checkbox(&mut self.draft.display.virtual_camera, "turn it on");
+                ui.tick_box(&mut self.draft.display.virtual_camera, "turn it on");
                 ui.end_row();
             });
             hint(ui, "It shows the program (1920×1080, 30 fps). In the call app, pick your audio interface (or a virtual audio device such as BlackHole) as the microphone.");

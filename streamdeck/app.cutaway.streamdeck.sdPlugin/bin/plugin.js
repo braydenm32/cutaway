@@ -216,8 +216,15 @@ process.on("uncaughtException", (e) => log(`unexpected: ${e && e.stack}`));
 /** context → { kind, settings, controller, image, feedback, hold, hint, fetching, fetched, png } */
 const keys = new Map();
 
+/** The keys that turn something on and off, or start and stop it, are in the
+ *  manifest twice. Those from before a Multi Action step had a choice keep
+ *  their name, hidden from the Stream Deck app's list; the ones in the list
+ *  now end in this. Nothing else tells an old step from a new one: the
+ *  Stream Deck app says "the first state" for both. */
+const NEW = ".v2";
+
 function kindOf(actionUUID) {
-  return actionUUID && actionUUID.startsWith(PREFIX) ? actionUUID.slice(PREFIX.length) : "";
+  return actionUUID && actionUUID.startsWith(PREFIX) ? actionUUID.slice(PREFIX.length).replace(/\.v2$/, "") : "";
 }
 
 function onStreamDeck(m) {
@@ -228,15 +235,21 @@ function onStreamDeck(m) {
       break;
     case "willAppear": {
       const p = m.payload || {};
-      keys.set(ctx, { kind: kindOf(m.action), action: m.action, settings: p.settings || {}, controller: p.controller || "Keypad" });
+      keys.set(ctx, { kind: kindOf(m.action), action: m.action, settings: p.settings || {}, controller: p.controller || "Keypad", multi: !!p.isInMultiAction });
       const k = keys.get(ctx);
       if (k.controller === "Encoder") sdSend({ event: "setFeedbackLayout", context: ctx, payload: { layout: "$B1" } });
       render(ctx, true);
       break;
     }
-    case "willDisappear":
+    case "willDisappear": {
+      // The page or profile changed: a key still held is let go (its "up"
+      // may never come), and one held to confirm does nothing.
+      const k = keys.get(ctx);
+      if (k && k.down) sendRelease(k.down);
+      if (k && k.hold) clearTimeout(k.hold.timer);
       keys.delete(ctx);
       break;
+    }
     case "didReceiveSettings": {
       const k = keys.get(ctx);
       if (k) {
@@ -468,6 +481,35 @@ function indexIn(list, v) {
   return (list || []).findIndex((x) => String(x.name).toLowerCase() === s.toLowerCase());
 }
 
+// ---- guests ------------------------------------------------------------------------------
+
+/** The guest spots, their shared screens and the phone cameras, as Cutaway lists them. */
+function spots() {
+  return (cutaway.state && cutaway.state.guests) || [];
+}
+
+/** The spot a Guest key is for. One whose guest was picked by name keeps to
+ *  them, by the spot's mark (or, in a show that has another spot by that
+ *  name, its name), so nobody moves along when a screen, a phone or a guest
+ *  is added or renamed. One from an older plugin has only a place in the
+ *  list, and goes on by it, in every show, until a name is picked: nobody
+ *  but the user knows who it was meant for. */
+function guestOf(s) {
+  const all = spots();
+  if (byName(s)) {
+    const name = String(s.guestName || "").toLowerCase();
+    return all.find((x) => x.id && x.id === s.guestId) || all.find((x) => name && String(x.name).toLowerCase() === name);
+  }
+  // Nothing picked: the first guest, not a phone.
+  if (!s.guest) return all.find((x) => !x.kind || x.kind === "guest");
+  return all[indexIn(all, s.guest)];
+}
+
+/** Whether a Guest key was given a guest by name (not a place in the list). */
+function byName(s) {
+  return !!(s.guestId || s.guestName);
+}
+
 // ---- pressing ---------------------------------------------------------------------------
 
 const HOLD_MS = 1000;
@@ -497,11 +539,67 @@ function micPress(k, st) {
   return input ? `audio:${t}:${input.on ? "off" : "on"}` : `audio:${t}`;
 }
 
-function press(ctx) {
+/** What each on/off key does as a step of a Multi Action: the Stream Deck
+ *  app offers the manifest's two states by name, and says which was chosen
+ *  (`userDesiredState`, 0 or 1). A step always sends that, never "the other
+ *  way", so pressing "End of show" again can't start the show again. The
+ *  first is what a new step starts at. */
+const STEPS = {
+  record: () => ["record:on", "record:off"],
+  live: () => ["live:on", "live:off"],
+  ftb: () => ["ftb:off", "ftb:on"],
+  audio: (s) => onOff(`audio:${cmdTarget(s.input)}`),
+  talkback: () => onOff("talkback"),
+  graphic: (s) => onOff(`graphic:${cmdTarget(s.graphic)}`),
+  preview: () => onOff("preview"),
+  auto: () => onOff("auto"),
+  captions: () => onOff("captions"),
+  vcam: () => onOff("vcam"),
+};
+
+function onOff(command) {
+  return [`${command}:on`, `${command}:off`];
+}
+
+/** A key pressed as a step of a Multi Action. Nothing can be held there (the
+ *  Stream Deck sends "down" and "up" together), and nothing switches over.
+ *  False: it does what it does as a key of its own. */
+function step(ctx, k, wanted) {
+  const s = k.settings;
+  if (STEPS[k.kind]) {
+    const command = STEPS[k.kind](s)[wanted];
+    if (command) run(ctx, command);
+    else {
+      // (An older Stream Deck app doesn't say which: better nothing than a guess.)
+      log(`${k.kind} in a Multi Action: the Stream Deck app didn't say which way`);
+      sdSend({ event: "showAlert", context: ctx });
+    }
+    return true;
+  }
+  // A key that starts and stops only ever starts here (each has a button, or
+  // a command, that stops).
+  const button = s.button || "toggle";
+  if (k.kind === "pad") run(ctx, `pad:${cmdTarget(s.pad)}:play`);
+  else if (k.kind === "media" && button === "toggle") run(ctx, `media:${cmdTarget(s.player)}:play`);
+  else if (k.kind === "timer" && button === "toggle") run(ctx, `timer:${clockName(s.clock)}:start`);
+  else if (k.kind === "prompter" && button === "toggle" && cutaway.state && cutaway.state.prompter) run(ctx, "prompter:play");
+  else if (k.kind === "comment" && button === "toggle" && cutaway.state && cutaway.state.comments) run(ctx, "comment:next");
+  else if (k.kind === "replay" && cutaway.state && cutaway.state.replaying) log("replay in a Multi Action: one is playing already");
+  else return false;
+  return true;
+}
+
+function press(ctx, m) {
   const k = keys.get(ctx);
   if (!k) return;
   const st = cutaway.state;
   const s = k.settings;
+  const p = (m && m.payload) || {};
+  // In a Multi Action the Stream Deck app says which way a new step goes. One
+  // from an older plugin does what it always did, the same as a key of its
+  // own, until it's given a choice in its settings (`multi`).
+  const isNew = k.action.endsWith(NEW);
+  if (p.isInMultiAction && (isNew || s.multi) && step(ctx, k, isNew ? p.userDesiredState : Number(s.multi))) return;
   if (holdNeeded(k, st)) {
     // Long press: guards against ending a recording or stream by accident.
     k.hold = { at: Date.now(), timer: setTimeout(() => finishHold(ctx), HOLD_MS) };
@@ -599,9 +697,9 @@ function press(ctx) {
       run(ctx, `rundown:${s.button || "next"}`);
       break;
     case "guest": {
-      const g = (st && st.guests || [])[indexIn(st && st.guests, s.guest)];
+      const g = guestOf(s);
       if (!g || !g.source) sdSend({ event: "showAlert", context: ctx });
-      else run(ctx, `${(s.press || "source") === "preview" ? "preview" : "source"}:#${g.source}`);
+      else run(ctx, `${(s.press || "source") === "preview" ? "preview-source" : "source"}:#${g.source}`);
       break;
     }
     case "ftb":
@@ -676,6 +774,12 @@ function finishHold(ctx) {
   const k = keys.get(ctx);
   if (!k || !k.hold) return;
   k.hold = null;
+  runHeld(ctx, k);
+  render(ctx);
+}
+
+/** What a hold is for. */
+function runHeld(ctx, k) {
   const st = cutaway.state;
   if (k.kind === "record") run(ctx, st && st.recording ? "record:off" : "record:on");
   if (k.kind === "live") run(ctx, st && st.live ? "live:off" : "live:on");
@@ -683,7 +787,6 @@ function finishHold(ctx) {
   // toggle would undo it): to black, a mic off.
   if (k.kind === "ftb") run(ctx, "ftb:on");
   if (k.kind === "audio") run(ctx, `audio:${cmdTarget(k.settings.input)}:off`);
-  render(ctx);
 }
 
 function release(ctx) {
@@ -743,6 +846,16 @@ function esc(s) {
 function fit(text, max) {
   const s = String(text || "");
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+/** A name in one line, or in two when it's longer than a key is wide: broken
+ *  at a space, or inside a word too long for a line. */
+function twoLines(text, max) {
+  const s = String(text || "").trim();
+  if (s.length <= max) return [s];
+  const at = s.lastIndexOf(" ", max);
+  const cut = at > 0 ? at : max;
+  return [s.slice(0, cut).trim(), fit(s.slice(cut).trim(), max)];
 }
 
 /** A 144×144 key picture. */
@@ -834,8 +947,9 @@ function draw(k) {
       // A live picture from Cutaway (fetched separately) when allowed.
       if (thumbsOn() && k.png) return { image: k.png, tally };
       const border = tally === "program" ? C.red : tally === "preview" ? C.green : null;
-      const name = fit(item.name, 12);
-      return { image: svg(ICONS.camera(C.dim) + label(name, 112, 19), { border }), tally };
+      const name = twoLines(item.name, 12);
+      const words = name.length > 1 ? label(name[0], 102, 18) + label(name[1], 124, 18) : label(name[0], 112, 19);
+      return { image: svg(ICONS.camera(C.dim) + words, { border }), tally };
     }
     case "take": {
       const ready = !!st.preview;
@@ -997,8 +1111,8 @@ function draw(k) {
       return { image: svg(label(words[btn] || btn, 72, 22, r.number ? C.text : C.dim) + label(r.number ? `${r.number}/${r.count}` : "", 104, 15, C.dim, 400)) };
     }
     case "guest": {
-      const g = (st.guests || [])[indexIn(st.guests, s.guest)];
-      if (!g) return { image: svg(label("Guest", 66, 22, C.dim) + label("no guest spot", 96, 14, C.amber, 400)) };
+      const g = guestOf(s);
+      if (!g) return { image: svg(label(fit(s.guestName || "Guest", 11), 66, 20, C.dim) + label("no guest spot", 96, 14, C.amber, 400)) };
       const src = st.sources[g.source - 1];
       const tally = src ? src.tally : "off";
       const border = tally === "program" ? C.red : tally === "preview" ? C.green : null;
@@ -1163,12 +1277,17 @@ setInterval(() => {
 function sendLists(ctx, action) {
   const st = cutaway.state;
   const { host, port } = hostPort();
+  const key = keys.get(ctx);
+  const mine = key && key.kind === "guest" && st ? guestOf(key.settings) : null;
+  // (`place`: where it is in the whole list, all an older Cutaway tells them apart by.)
+  const spot = (x) => ({ id: x.id || "", name: x.name, place: String(spots().indexOf(x) + 1) });
   sdSend({
     event: "sendToPropertyInspector",
     action,
     context: ctx,
     payload: {
       kind: "lists",
+      multi: !!(key && key.multi),
       connected: cutaway.connected,
       status: cutaway.connected ? `Connected to Cutaway ${(st && st.version) || ""} at ${host}:${port}` : `Not connected: ${cutaway.problem}`,
       global: cutaway.global,
@@ -1180,7 +1299,10 @@ function sendLists(ctx, action) {
       pads: st ? (st.pads || []).map((x) => x.name) : [],
       syrinscape: st ? (st.syrinscape || []).map((x) => x.name) : [],
       clocks: st ? (st.clocks || []).filter((x) => x.timer).map((x) => x.name) : [],
-      guests: st ? (st.guests || []).map((x) => x.name) : [],
+      // Guests only: a screen or a phone has its own Source key. (One that
+      // a key is for stays in that key's list.)
+      guests: spots().filter((x) => !x.kind || x.kind === "guest" || x === mine).map(spot),
+      guest: mine ? spot(mine) : null,
       macros: st ? (st.macros || []).map((x) => x.name) : [],
       ptz: st ? (st.ptz || []).map((x) => x.name) : [],
       markerLabels: st ? st.marker_labels || [] : [],

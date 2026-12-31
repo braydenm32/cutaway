@@ -12,7 +12,7 @@ Cutaway and follow its first-show guide.
 |---|---|
 | [Your first hour](first-hour.md) | What your computer needs, the first launch, permissions, where files go, privacy, and the common first-show problems |
 | [What Cutaway does](features.md) | Every feature, area by area: sources, recording, switching and graphics, audio, outputs, control |
-| [Installing Cutaway](install.md) | Mac and Windows, building it yourself, the virtual camera, NDI |
+| [Installing Cutaway](install.md) | Downloading, opening and updating it on a Mac or Windows, the virtual camera, NDI, and building it yourself |
 | [Getting started](getting-started.md) | The first run, finding your way round the window, and what to do if something goes wrong |
 | [Running a show and going live](running-a-show.md) | The Show screen's controls and keys, streaming to several places, scheduled streams |
 | [Network, phone and PTZ cameras](sources.md) | Network sources, phone cameras, PTZ cameras, close-ups and backgrounds, checking your cameras match |

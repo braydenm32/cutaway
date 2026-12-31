@@ -12,12 +12,12 @@ impl SettingsUi {
         if self.sel_macro >= n {
             self.sel_macro = n.saturating_sub(1);
         }
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(220.0);
+        list_and_settings(ui, |ui| {
+            page_list(ui, |ui| {
+                ui.set_width(list_width());
                 for i in 0..n {
                     let m = &self.draft.macros[i];
-                    let b = egui::Button::selectable(self.sel_macro == i, RichText::new(format!("{}. {}", i + 1, m.name)).size(TEXT_STATE)).min_size(vec2(220.0, 30.0));
+                    let b = egui::Button::selectable(self.sel_macro == i, RichText::new(format!("{}. {}", i + 1, m.name)).size(TEXT_STATE)).min_size(vec2(list_width(), 30.0));
                     if ui.add(b).clicked() {
                         self.sel_macro = i;
                     }
@@ -46,7 +46,7 @@ impl SettingsUi {
                 };
                 egui::Grid::new("macro").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                     label(ui, "Name");
-                    ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut m.name));
+                    ui.add_sized(box_size(ui, 240.0), egui::TextEdit::singleline(&mut m.name));
                     ui.end_row();
                     label(ui, "Colour");
                     color_button(ui, &mut m.color, [106, 79, 201]);

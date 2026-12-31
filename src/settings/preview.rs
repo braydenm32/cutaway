@@ -83,13 +83,13 @@ impl SettingsUi {
         let here = self.sel_source;
         let chosen = |s: &SettingsUi| s.sel_preset.filter(|&(at, i)| at == here && i < src.ptz.presets.len()).map(|(_, i)| i);
         let sel = chosen(self).or((!src.ptz.presets.is_empty()).then_some(0));
-        ui.horizontal_top(|ui| {
+        picture_and_words(ui, |ui| {
             let (r, resp) = draw_picture(ui, pic, WIDE, Sense::click_and_drag());
             let to_screen = |f: Rect| Rect::from_min_max(r.lerp_inside(f.min.to_vec2()), r.lerp_inside(f.max.to_vec2()));
             let painter = ui.painter_at(r);
             // The shot on air now (if it's running).
             if let Some(s) = live {
-                let p = PtzPreset { name: String::new(), x: s.x, y: s.y, zoom: s.zoom };
+                let p = PtzPreset { name: String::new(), x: s.x, y: s.y, zoom: s.zoom, number: 0 };
                 let b = to_screen(preset_rect(&p, pic.size, out));
                 painter.rect_stroke(b, 0.0, Stroke::new(2.0, ON_AIR()), StrokeKind::Inside);
                 painter.text(b.left_bottom() + vec2(4.0, -3.0), egui::Align2::LEFT_BOTTOM, "now", egui::FontId::proportional(TEXT_BODY), ON_AIR());
@@ -97,12 +97,12 @@ impl SettingsUi {
             let boxes: Vec<Rect> = src.ptz.presets.iter().map(|p| to_screen(preset_rect(p, pic.size, out))).collect();
             for (i, b) in boxes.iter().enumerate() {
                 let on = sel == Some(i);
-                let colour = if on { ACCENT() } else { Color32::from_white_alpha(200) };
+                let colour = if on { DARK.accent } else { Color32::from_white_alpha(200) };
                 if on {
-                    painter.rect_filled(*b, 0.0, ACCENT().gamma_multiply(0.12));
+                    painter.rect_filled(*b, 0.0, DARK.accent.gamma_multiply(0.12));
                 }
                 dashed_rect(&painter, *b, Stroke::new(if on { 2.0 } else { 1.2 }, colour));
-                painter.text(b.left_top() + vec2(4.0, 2.0), egui::Align2::LEFT_TOP, format!("{}", i + 1), egui::FontId::proportional(TEXT_BODY), colour);
+                painter.text(b.left_top() + vec2(4.0, 2.0), egui::Align2::LEFT_TOP, src.ptz.preset_number(i).to_string(), egui::FontId::proportional(TEXT_BODY), colour);
             }
             // Pick a box (the smallest under the pointer: a close-up inside a wider one).
             if resp.drag_started() || resp.clicked() {
@@ -141,15 +141,15 @@ impl SettingsUi {
             }
             // What the chosen preset sends out.
             ui.vertical(|ui| {
-                let shown = sel.map(|i| (format!("{}. {}", i + 1, presets[i].name), preset_rect(&presets[i], pic.size, out)));
+                let shown = sel.map(|i| (format!("{}. {}", src.ptz.preset_number(i), presets[i].name), preset_rect(&presets[i], pic.size, out)));
                 let (what, uv) = match (shown, live) {
                     (Some((name, uv)), _) => (name, uv),
-                    (None, Some(s)) => ("Now".to_string(), preset_rect(&PtzPreset { name: String::new(), x: s.x, y: s.y, zoom: s.zoom }, pic.size, out)),
+                    (None, Some(s)) => ("Now".to_string(), preset_rect(&PtzPreset { name: String::new(), x: s.x, y: s.y, zoom: s.zoom, number: 0 }, pic.size, out)),
                     (None, None) => ("The whole picture".to_string(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
                 };
                 let w = 190.0;
                 let (r, _) = ui.allocate_exact_size(vec2(w, w * out.1 as f32 / out.0 as f32), Sense::hover());
-                ui.painter().rect_filled(r, 2.0, Color32::BLACK);
+                ui.painter().rect_filled(r, CORNER_SMALL, Color32::BLACK);
                 ui.painter().image(pic.tex, r, uv, Color32::WHITE);
                 ui.label(RichText::new(what).size(TEXT_BODY));
                 if let Some(i) = sel {
@@ -174,7 +174,7 @@ fn look_picture(ui: &mut egui::Ui, pic: &Picture, look: &SourceLook) {
         ui.add_space(8.0);
         return;
     }
-    ui.horizontal_top(|ui| {
+    picture_and_words(ui, |ui| {
         let (r, _) = draw_picture(ui, pic, 300.0, Sense::hover());
         let keep = Rect::from_min_max(r.lerp_inside(vec2(c[0], c[1])), r.lerp_inside(vec2(c[2], c[3])));
         let painter = ui.painter_at(r);
@@ -187,7 +187,7 @@ fn look_picture(ui: &mut egui::Ui, pic: &Picture, look: &SourceLook) {
         ] {
             painter.rect_filled(part, 0.0, shade);
         }
-        painter.rect_stroke(keep, 0.0, Stroke::new(1.5, ACCENT()), StrokeKind::Inside);
+        painter.rect_stroke(keep, 0.0, Stroke::new(1.5, DARK.accent), StrokeKind::Inside);
         ui.vertical(|ui| {
             let mut uv = Rect::from_min_max(pos2(c[0], c[1]), pos2(c[2], c[3]));
             if look.mirror {
@@ -196,7 +196,7 @@ fn look_picture(ui: &mut egui::Ui, pic: &Picture, look: &SourceLook) {
             let aspect = (pic.size[0] as f32 * (c[2] - c[0])) / (pic.size[1] as f32 * (c[3] - c[1])).max(1.0);
             let w = 220.0_f32.min(150.0 * aspect);
             let (r, _) = ui.allocate_exact_size(vec2(w, w / aspect.max(0.1)), Sense::hover());
-            ui.painter().rect_filled(r, 2.0, Color32::BLACK);
+            ui.painter().rect_filled(r, CORNER_SMALL, Color32::BLACK);
             ui.painter().image(pic.tex, r, uv, Color32::WHITE);
             ui.label(RichText::new("What it'll look like").size(TEXT_BODY));
             ui.label(RichText::new("Colour changes show on air (Program and Preview) as you make them. The multiview tiles show the camera's own picture.").size(TEXT_BODY).color(TEXT_DIM()));
@@ -205,12 +205,22 @@ fn look_picture(ui: &mut egui::Ui, pic: &Picture, look: &SourceLook) {
     ui.add_space(8.0);
 }
 
+/// A picture and what's said about it: side by side, or the words under it
+/// where they'd be squeezed.
+fn picture_and_words(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    if ui.available_width() < 640.0 {
+        ui.vertical(add);
+    } else {
+        ui.horizontal_top(add);
+    }
+}
+
 /// Draw a picture `width` wide (its own shape); returns where.
 pub(super) fn draw_picture(ui: &mut egui::Ui, pic: &Picture, width: f32, sense: Sense) -> (Rect, egui::Response) {
     let w = width.min(ui.available_width()).max(120.0);
     let aspect = pic.size[1].max(1) as f32 / pic.size[0].max(1) as f32;
     let (r, resp) = ui.allocate_exact_size(vec2(w, w * aspect), sense);
-    ui.painter().rect_filled(r, 2.0, Color32::BLACK);
+    ui.painter().rect_filled(r, CORNER_SMALL, Color32::BLACK);
     ui.painter().image(pic.tex, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     // The pictures change as they arrive.
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(66));
@@ -226,9 +236,10 @@ fn caption(ui: &mut egui::Ui, _r: Rect, text: &str) {
 pub(super) fn placeholder(ui: &mut egui::Ui, text: &str) {
     let w = WIDE.min(ui.available_width());
     let (r, _) = ui.allocate_exact_size(vec2(w, w * 9.0 / 16.0 * 0.5), Sense::hover());
-    ui.painter().rect_filled(r, 4.0, Color32::from_rgb(18, 20, 25));
+    ui.painter().rect_filled(r, CORNER_SMALL, PICTURE_BACK());
     dashed_rect(ui.painter(), r.shrink(1.0), Stroke::new(1.0, LINE()));
-    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(TEXT_BODY), TEXT_DIM());
+    let words = ui.painter().layout(text.to_string(), egui::FontId::proportional(TEXT_BODY), DARK.text_dim, w - 24.0);
+    ui.painter().galley(r.center() - words.size() / 2.0, words, DARK.text_dim);
     ui.add_space(8.0);
 }
 
@@ -245,7 +256,7 @@ mod tests {
     #[test]
     fn preset_boxes() {
         let wide = [1920, 1080];
-        let mut p = PtzPreset { name: "Alex".into(), x: 0.25, y: 0.5, zoom: 2.0 };
+        let mut p = PtzPreset { name: "Alex".into(), x: 0.25, y: 0.5, zoom: 2.0, number: 0 };
         let r = preset_rect(&p, wide, (1920, 1080));
         assert!((r.width() - 0.5).abs() < 1e-4 && (r.height() - 0.5).abs() < 1e-4, "{r:?}");
         assert!((r.center().x - 0.25).abs() < 1e-4);

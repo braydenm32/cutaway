@@ -15,27 +15,25 @@ pub(super) fn commands_editor(ui: &mut egui::Ui, id: &str, cues: &mut Vec<String
     let mut row_edit = None;
     let n = cues.len();
     for (i, c) in cues.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             ui.add(egui::TextEdit::singleline(c).desired_width(200.0).font(egui::TextStyle::Monospace));
-            let parsed = crate::control::Action::parse(c);
-            match parsed {
-                Ok(_) => {
-                    ui.label(RichText::new(label_of(c)).color(TEXT_DIM()).size(TEXT_BODY));
-                }
-                Err(e) => {
-                    ui.label(RichText::new(format!("⚠ {e}")).color(AMBER()).size(TEXT_BODY));
-                }
-            }
+            // (The buttons before what it does, so a long description can't
+            // push them out of the window.)
             if let Some(e) = row_buttons(ui, i, n, scenes) {
                 row_edit = Some((i, e));
             }
+            let what = match crate::control::Action::parse(c) {
+                Ok(_) => RichText::new(label_of(c)).color(TEXT_DIM()),
+                Err(e) => RichText::new(format!("⚠ {e}")).color(AMBER()),
+            };
+            ui.add(egui::Label::new(what.size(TEXT_BODY)).truncate());
         });
     }
     if let Some((i, e)) = row_edit {
         apply_row_edit(cues, i, e);
     }
     let add = if scenes { "＋ Add a step…" } else { "＋ Add a cue…" };
-    egui::ComboBox::from_id_salt(("add_cue", id)).selected_text(add).width(240.0).height(360.0).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(("add_cue", id)).selected_text(add).width(fit(ui, 240.0)).height(360.0).show_ui(ui, |ui| {
         let skip = |c: &str| !scenes && (["scene:", "cut:", "preview:", "source:", "rundown:"].iter().any(|p| c.starts_with(p)) || c == "take" || c == "cut");
         for (secs, l) in [("0.5", "Wait half a second"), ("1", "Wait 1 second"), ("2", "Wait 2 seconds"), ("5", "Wait 5 seconds")] {
             if ui.selectable_label(false, l).on_hover_text(format!("wait:{secs}")).clicked() {
@@ -70,12 +68,12 @@ impl SettingsUi {
             self.sel_segment = n.saturating_sub(1);
         }
         let total = crate::control::rundown::planned_total(&self.draft.rundown.segments);
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(240.0);
+        list_and_settings(ui, |ui| {
+            page_list(ui, |ui| {
+                ui.set_width(list_width());
                 for i in 0..n {
                     let s = &self.draft.rundown.segments[i];
-                    let b = egui::Button::selectable(self.sel_segment == i, RichText::new(format!("{}. {}\n{}", i + 1, s.name, fmt_len(s.seconds))).size(TEXT_STATE)).min_size(vec2(240.0, 40.0));
+                    let b = egui::Button::selectable(self.sel_segment == i, RichText::new(format!("{}. {}\n{}", i + 1, s.name, fmt_len(s.seconds))).size(TEXT_STATE)).min_size(vec2(list_width(), 40.0));
                     if ui.add(b).clicked() {
                         self.sel_segment = i;
                     }
@@ -88,8 +86,10 @@ impl SettingsUi {
                             &mut self.sel_segment,
                             edit,
                             true,
-                            |list| Some(Segment { name: unique(list.iter().map(|s| s.name.clone()).collect(), if list.is_empty() { "Intro" } else { "Segment" }), ..Default::default() }),
-                            |s, list| Segment { name: unique(list.iter().map(|s| s.name.clone()).collect(), &format!("{} copy", s.name)), ..s.clone() },
+                            // (Its identity from the start: this page saves as you go, so
+                            // one given later would look like another segment.)
+                            |list| Some(Segment { name: unique(list.iter().map(|s| s.name.clone()).collect(), if list.is_empty() { "Intro" } else { "Segment" }), uid: crate::config::next_uid(), ..Default::default() }),
+                            |s, list| Segment { name: unique(list.iter().map(|s| s.name.clone()).collect(), &format!("{} copy", s.name)), uid: crate::config::next_uid(), ..s.clone() },
                         );
                     }
                 });
@@ -103,15 +103,15 @@ impl SettingsUi {
                 let scenes: Vec<String> = self.draft.effective_scenes().iter().map(|s| s.name.clone()).collect();
                 let suggestions = crate::control::suggestions(&self.draft);
                 let Some(s) = self.draft.rundown.segments.get_mut(self.sel_segment) else {
-                    hint(ui, "No segments yet. Add one for each part of the show — intro, interview, ad break, outro…");
+                    hint(ui, "No segments yet. Add one for each part of the show: intro, interview, ad break, outro…");
                     return;
                 };
                 egui::Grid::new("segment").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                     label(ui, "Name");
-                    ui.add_sized([260.0, 22.0], egui::TextEdit::singleline(&mut s.name));
+                    ui.add_sized(box_size(ui, 260.0), egui::TextEdit::singleline(&mut s.name));
                     ui.end_row();
                     label(ui, "Length");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         let mut m = s.seconds / 60;
                         let mut sec = s.seconds % 60;
                         let a = ui.add(egui::DragValue::new(&mut m).range(0..=600).suffix(" min"));
@@ -124,7 +124,7 @@ impl SettingsUi {
                     ui.end_row();
                     label(ui, "Scene");
                     let shown = if s.scene.is_empty() { "stay on the current scene".to_string() } else { s.scene.clone() };
-                    egui::ComboBox::from_id_salt("seg_scene").selected_text(shown).width(260.0).show_ui(ui, |ui| {
+                    dropdown(ui, "seg_scene", &shown, 260.0, 420.0, |ui| {
                         ui.selectable_value(&mut s.scene, String::new(), "stay on the current scene");
                         for name in &scenes {
                             ui.selectable_value(&mut s.scene, name.clone(), name);
@@ -143,7 +143,7 @@ impl SettingsUi {
         ui.add_space(12.0);
         egui::Grid::new("rundown_marks").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Chapters");
-            ui.checkbox(&mut self.draft.rundown.markers, "mark each segment in the recording");
+            ui.tick_box(&mut self.draft.rundown.markers, "mark each segment in the recording");
             ui.end_row();
         });
         hint(ui, "For a countdown on the program, add a clock graphic showing \"Rundown segment time left\"; for the presenters only, turn on clocks on the second screen.");

@@ -12,7 +12,9 @@
   a phone or Stream Deck**. Each step has a button to
   the right page and ticks itself off when it's done. The cameras step counts
   real cameras only: test pictures standing in when none was found don't
-  tick it, and it says where to let Cutaway use the camera. The microphone
+  tick it, and it says where to let Cutaway use the camera. It also says how
+  many frames a second your show runs at and why (see **Frame rate** below).
+  The microphone
   step names the mic it listens to and ticks only when that mic hears you
   (sound on another input doesn't count; it says which one does, so you can
   pick it in Sound › Inputs). Naming
@@ -56,7 +58,19 @@
   `~/Library/Application Support/Cutaway/config.toml` (on Windows,
   `%APPDATA%\Cutaway\config.toml`).
   Change anything in the areas down the left of the window, or edit the
-  file directly. `cutaway.example.toml` explains every option.
+  file directly. [`cutaway.example.toml`](../../cutaway.example.toml) explains every option.
+- **Frame rate:** a new show runs at 25 frames a second where mains power is
+  50 Hz (Australia, the UK, Europe, India, China…) and at 30 where it's 60 Hz
+  (the USA, Canada, Brazil, Korea…), so lights are less likely to flicker in
+  the picture. Cutaway goes by the computer's time zone, or its region if the
+  time zone doesn't say, without asking the internet; when it can't tell, it's
+  30. Japan has both, and gets 30, as its TV does. Change it in **Scenes ›
+  Other ▾ › Program picture**, and set your cameras to match (25 or 50, or 30
+  or 60). A show you already have keeps the rate it has.
+- **Test pictures:** started with no camera, Cutaway puts two test pictures in
+  their place. When you add your first camera it asks once whether to replace
+  them: **Replace them** gives the camera their place in your sources and
+  scenes (Undo brings them back), **Keep them** changes nothing.
 - **The rail down the left** has the areas: **Show** (the Show screen, where you run the show),
   **Sources**, **Scenes**, **Sound**, **Graphics**, **Record & stream** (it shows as **Record** on the rail), and **More**
   at the bottom (⌘1–⌘7, or Ctrl+1–7 on Windows; **Esc** goes back to the Show screen
@@ -70,7 +84,9 @@
 - **The settings pages** open inside the window, in the area they belong to
   (Video sources is Sources › All sources, Recording is Record & stream › Quality and files, and
   so on); less-used parts fold away, showing how they're set. Hover a
-  setting's name, or its ⓘ, for what it does.
+  setting's name, or its ⓘ, for what it does. In a small window, or at a big
+  interface size, rows go on to a second line, a page's list goes above its
+  settings, and wide tables scroll sideways.
 - **Search (⌘K, Ctrl+K on Windows, or the magnifier in the top bar)** opens
   one box over whatever's open. It finds any setting by its name or by what
   its help says, any area, tab or page (the old Settings page names like
@@ -82,14 +98,16 @@
   (or ⌘K again) closes it, and what you typed is still there next time.
 - **Changes save as you go** on every page: what you change applies
   straight away and is saved, a box when you press Enter or click elsewhere,
-  a port or the interface size when you let go of it. There's no OK, Apply or
+  a port or the interface size when you let go of it. There's no OK or
   Cancel. **↶ Undo** and **↷ Redo** at the bottom of the page (or ⌘Z when
-  you're not typing in a box) take it back one step at a time, and **Undo
+  you're not typing in a box) take it back one step at a time, starting with what
+  you've just typed, and **Undo
   changes on this page** puts the whole page back as it was when you opened
   it. Changes that would add, remove or restart a source or a sound input, or
   the program's size or frame rate, wait in an amber line at the bottom
   ("Waiting: restarts Couch · adds Couch left") with **Apply (restarts
-  cameras)** (or **Apply (restarts inputs)**) and **Undo these**, and an
+  cameras)** (or **Apply (restarts inputs)**, or just **Apply** when nothing
+  that's running has to restart) and **Undo these**, and an
   amber dot on the area in the rail; going back to the Show screen asks before dropping
   them. A change saved on a page puts on only what you changed there, so a
   fader, ON/OFF, transition or anything else changed on the Show screen meanwhile
@@ -98,15 +116,15 @@
 - **More** (the last area on the rail) holds the rest, in four tabs:
   **Remote control** (Phone remote, Stream Deck, OSC and MIDI, Shortcuts), **Show
   tools** (Rundown, Macros, Teleprompter, Viewer comments), **Shows** (switch
-  show, save as a show, reset) and
+  show, save as a show, export, import, reset) and
   **App** (Help & first-show guide, General, Diagnostics, Updates & about). Viewer comments is always there, so you can set them up before
   streaming. The rundown segment and macro you had picked are picked again
   when you come back.
 - **Starting up:** the window opens straight away; while the cameras come up,
   the monitors show a clapperboard with a line from the studio floor.
 - **Check your hardware:** **More › App › Diagnostics → Check formats**
-  (or `cutaway --probe-encoders`) shows the encoders (including whether
-  ProRes is available), NDI and the GPU Cutaway will use; **List devices
+  (or `cutaway --probe-encoders`) shows the kinds of video and sound file this computer can make (and
+  whether ProRes is one), NDI and the graphics card Cutaway will use; **List devices
   again** there (or `cutaway --list-devices`) lists the cameras, capture
   cards and audio inputs it can see, with **Copy**. Where the settings file
   is: **Diagnostics → Settings file → Show**.
@@ -116,7 +134,7 @@
 ## If something goes wrong
 
 - **The log:** everything Cutaway reports, including the full details of any
-  internal error, goes to `~/Library/Logs/Cutaway/Cutaway.log`. Find it under
+  crash, goes to `~/Library/Logs/Cutaway/Cutaway.log`. Find it under
   **More › App › Diagnostics → Show**, or in Console.app under Log Reports.
 - **The status light** at the top right says **All good**, or **2 to check**
   in amber: problems now (a source with no signal or below its frame rate, a
@@ -127,7 +145,7 @@
   **Checks** has the two things to run before a show, each one click away:
   **Check cameras…** (each camera's colour, brightness, focus and flicker, so
   they match; it opens on **Sources › All sources**) and **Pre-show check**
-  (every source, the sound, the drive, the encoder and the stream servers;
+  (every source, the sound, the drive, the recording and the stream servers;
   it runs straight away). The tick under it, **Run it by itself before
   recording or going live**, is off unless you turn it on. Search (⌘K) finds
   both by name.
@@ -153,12 +171,12 @@
   ("measuring…" for the first second after the cameras start, rather than a
   false 0), each file being recorded (frames written, repeated, dropped,
   queued: Repeated and Dropped turn amber for trouble in the last minute, not
-  for one bad moment hours ago), each input's re-syncs and the drives.
+  for one bad moment hours ago), how often each input had to be put back in time (re-syncs) and the drives.
 - **A device that misbehaves** doesn't stop the app. It's marked offline (the
   same meaning everywhere: the Show screen, the phone remote, OSC and the pre-show
   check), the reason is in the Log, and it's reopened when it comes back.
 - **A source that drops while it's on air** (a camera unplugged, a network
-  feed gone) puts a red chip on the program monitor ("Cam 2: no signal,
+  feed gone) puts an orange red label on the program monitor ("Cam 2: no signal,
   reconnecting…"), one error message at the bottom, and a ⚠ on every scene
   button that uses it, until it's back. To have Cutaway cut away by itself,
   set **Sources › All sources → If it drops while on air** (on each source's page, under its Name, Type and Device) to a scene

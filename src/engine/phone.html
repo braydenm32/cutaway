@@ -50,8 +50,23 @@
 const id = location.pathname.split('/').filter(Boolean)[1];
 const base = '/g/' + id;
 const $ = (x) => document.getElementById(x);
-let info = { iceServers: [] }, stream = null, pc = null, wanted = true, retry = null, lock = null, facing = 'environment';
+// `connNo`: the number Cutaway gave this page's connection; `page`: what this
+// page calls itself. With them leaving only ever hangs up this phone (not
+// another that has scanned the code since), and Cutaway knows it when it comes
+// back. `been`: it got through, so from now on it's getting back by itself.
+const page = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
+let been = false;
+let info = { iceServers: [] }, stream = null, pc = null, connNo = null, wanted = true, retry = null, lock = null, facing = 'environment';
 
+// `heard`: when it was last known to be sending, by the clock on the wall,
+// which goes on while a phone sleeps. After ten minutes without, it stops
+// trying: a phone left in a drawer mustn't join a later show by itself.
+let heard = 0;
+const GIVE_UP = 10 * 60 * 1000;
+const tooLong = () => Date.now() - heard > GIVE_UP;
+
+const me = () => '?page=' + page + (connNo === null ? '' : '&conn=' + connNo);
+const leaveUrl = () => base + '/leave' + me();
 function say(t) { $('msg').textContent = t || ''; }
 function pill(t, cls) { $('state').textContent = t; $('state').className = 'pill' + (cls ? ' ' + cls : ''); }
 
@@ -68,15 +83,25 @@ async function load() {
   $('name').textContent = info.slot || 'Phone camera';
   document.title = (info.slot || 'Phone camera') + ' · Cutaway';
   try { $('quality').value = localStorage.getItem('cutaway_phone_quality') || '1080'; } catch (e) {}
+  // (Without https, a browser hides the camera altogether.)
+  if (!window.isSecureContext) { pill('Can\'t send', 'warn'); say('This link has to start with https:// before a browser lets it use the camera. Check the address in Cutaway\'s guest settings, then scan the code again.'); notYet(); $('go').hidden = true; return; }
   if (!navigator.mediaDevices || !window.RTCPeerConnection) { pill('Can\'t send', 'warn'); say('This browser can\'t send video. Use Safari on iPhone or Chrome on Android.'); return; }
+  // It was put off before the page reloaded (phones do that to old pages by
+  // themselves): it stays off, camera and all, until the button's pressed.
+  const why = wasPutOff();
+  if (why) { putOff(why); notYet(); return; }
   try { await openCamera(); } catch (e) { pill('No camera', 'warn'); say('Allow the camera to use this phone (' + e.message + ').'); return; }
   await listCameras();
   // Cutaway takes H.264 (Safari, and Chrome on phones, send it).
   let h264 = true;
   try { h264 = RTCRtpSender.getCapabilities('video').codecs.some(c => c.mimeType.toLowerCase() === 'video/h264'); } catch (e) {}
   if (!h264) { cantSend(); return; }
+  heard = Date.now();
   connect();
 }
+
+// The camera hasn't been opened, so there's nothing to choose from.
+function notYet() { $('cam').hidden = $('flip').hidden = $('quality').hidden = true; }
 
 function cantSend() {
   wanted = false;
@@ -113,6 +138,7 @@ async function listCameras() {
   if (cur) sel.value = cur;
   sel.hidden = devs.length < 2;
   $('flip').hidden = devs.length < 2;
+  $('quality').hidden = false;
 }
 
 function tune(sender) {
@@ -130,9 +156,16 @@ function tune(sender) {
 async function connect() {
   clearTimeout(retry);
   if (!wanted || !stream) return;
+  if (tooLong()) { giveUp(); return; }
   if (pc) { try { pc.close(); } catch (e) {} pc = null; }
-  pill('Connecting…');
-  const mine = new RTCPeerConnection({ iceServers: info.iceServers });
+  connNo = null;
+  pill(been ? 'Reconnecting…' : 'Connecting…', been ? 'warn' : '');
+  let mine;
+  try { mine = new RTCPeerConnection({ iceServers: info.iceServers }); } catch (e) {
+    pill('Not connected', 'warn');
+    say('Couldn\'t connect (' + e.message + ').');
+    return;
+  }
   pc = mine;
   const t = stream.getVideoTracks()[0];
   const big = $('quality').value !== '720';
@@ -147,9 +180,9 @@ async function connect() {
     if (pc !== mine) return;
     const s = mine.connectionState;
     showAir();
-    if (s === 'connected') { say(''); tune(tr.sender); keepAwake(); }
-    if (s === 'disconnected') { pill('Reconnecting…', 'warn'); retry = setTimeout(() => { if (pc === mine && mine.connectionState !== 'connected') connect(); }, 5000); }
-    if (s === 'failed') { pill('Reconnecting…', 'warn'); retry = setTimeout(connect, 2000); }
+    if (s === 'connected') { heard = Date.now(); say(''); tune(tr.sender); keepAwake(); }
+    if (s === 'disconnected') { pill('Reconnecting…', 'warn'); clearTimeout(retry); retry = setTimeout(() => { if (pc === mine && mine.connectionState !== 'connected') connect(); }, 5000); }
+    if (s === 'failed') { pill('Reconnecting…', 'warn'); clearTimeout(retry); retry = setTimeout(connect, 2000); }
   };
   try {
     const offer = await mine.createOffer();
@@ -159,19 +192,62 @@ async function connect() {
       const tm = setTimeout(done, 2500);
       mine.onicegatheringstatechange = () => { if (mine.iceGatheringState === 'complete') { clearTimeout(tm); done(); } };
     });
-    const r = await fetch(base + '/offer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sdp: mine.localDescription.sdp, name: '' }) });
+    // (Not waited for for ever: the network can go while it's asking.)
+    const ctl = new AbortController(), late = setTimeout(() => ctl.abort(), 25000);
+    const r = await fetch(base + '/offer', { method: 'POST', signal: ctl.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sdp: mine.localDescription.sdp, name: '', page, again: been }) });
     const body = await r.json().catch(() => ({ error: 'no answer from Cutaway' }));
-    if (!r.ok || !body.sdp) throw new Error(body.error || ('HTTP ' + r.status));
+    clearTimeout(late);
     if (pc !== mine) return;
+    if (body.why) { putOff(body.why); return; }
+    if (!r.ok || !body.sdp) throw new Error(body.error || ('HTTP ' + r.status));
+    been = true;
+    if (body.conn !== undefined) connNo = body.conn;
     await mine.setRemoteDescription({ type: 'answer', sdp: body.sdp });
     if (/^m=video 0 /m.test(body.sdp)) { mine.close(); pc = null; cantSend(); }
   } catch (e) {
     if (pc !== mine) return;
-    pill('Not connected', 'warn');
-    say('Couldn\'t reach Cutaway (' + e.message + '). Trying again…');
+    pill(been ? 'Reconnecting…' : 'Not connected', 'warn');
+    say(been ? 'The connection to Cutaway dropped. It comes back by itself, so keep this page open.' : 'Couldn\'t reach Cutaway (' + e.message + '). Trying again…');
     retry = setTimeout(connect, 4000);
   }
 }
+
+// Another phone has scanned the code since ("taken"), or it was disconnected
+// from the desk ("hungup"): this one stops, rather than the two pushing each
+// other off for ever. A press on the button puts it back on.
+function putOff(why) {
+  wanted = been = false;
+  try { sessionStorage.setItem('cutaway_off_' + id, why); } catch (e) {}
+  clearTimeout(retry);
+  if (pc) { pc.close(); pc = null; }
+  connNo = null;
+  // (The button opens the camera again.)
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; $('view').srcObject = null; }
+  notYet();
+  orientation();
+  showAir();
+  pill(why === 'taken' ? 'Not in use' : 'Disconnected', 'warn');
+  say(why === 'taken' ? 'Another phone is using this code now, so this one has stopped.' : 'Cutaway disconnected this phone.');
+  $('go').textContent = why === 'taken' ? 'Use this phone instead' : 'Start'; $('go').className = 'primary';
+  if (lock) { lock.release().catch(() => {}); lock = null; }
+  clearTimeout(hideAt);
+  $('bar').classList.remove('hide'); $('top').classList.remove('hide');
+}
+
+// Nothing from Cutaway for ten minutes: the camera goes off, and it's their
+// press that starts it again.
+function giveUp() {
+  stop();
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; $('view').srcObject = null; }
+  notYet();
+  orientation();
+  pill('Not connected', 'warn');
+  say('This phone couldn\'t get through to Cutaway for 10 minutes, so it has stopped trying and turned its camera off. Press Start to use it again.');
+  clearTimeout(hideAt);
+  $('bar').classList.remove('hide'); $('top').classList.remove('hide');
+}
+
+function wasPutOff() { try { return sessionStorage.getItem('cutaway_off_' + id); } catch (e) { return null; } }
 
 // The red light: whether this phone's picture is in the program. The show
 // answers as soon as that changes (or after a while, and it's asked again).
@@ -184,12 +260,17 @@ function showAir() {
 (async () => {
   for (;;) {
     let rest = 1500;
-    if (pc && pc.connectionState === 'connected') {
+    if (pc && connNo !== null) {
+      const no = connNo;
       const ctl = new AbortController(), late = setTimeout(() => ctl.abort(), 15000);
       try {
-        const r = await fetch(base + '/state?seen=' + airSeen, { cache: 'no-store', signal: ctl.signal });
+        const r = await fetch(base + '/state' + me() + '&seen=' + airSeen, { cache: 'no-store', signal: ctl.signal });
         if (r.ok) {
           const s = await r.json();
+          // (Not about a connection that's been replaced meanwhile.)
+          if (no === connNo && (s.you === 'taken' || s.you === 'hungup')) { putOff(s.you); continue; }
+          if (no === connNo && s.you === 'on') heard = Date.now();
+          if (no === connNo && s.you === 'gone') { pill('Reconnecting…', 'warn'); connect(); continue; }
           if (s.seen !== airSeen || s.waitedMs > 1000) rest = 0;
           airSeen = s.seen;
           onAir = s.onAir;
@@ -207,6 +288,9 @@ let linkPrev = null, linkSaid = false;
 setInterval(async () => {
   const mine = pc;
   if (!mine || mine.connectionState !== 'connected') return;
+  // (After a long sleep it still looks connected for a moment: then only
+  // Cutaway can say that it is, in its answer about the red light.)
+  if (!tooLong()) heard = Date.now();
   try {
     const rep = await mine.getStats();
     let out = null, remote = null, pair = null;
@@ -226,7 +310,7 @@ setInterval(async () => {
       else if (out.nackCount != null && linkPrev.nacks != null && sent > 0) st.loss = Math.min(100, Math.max(0, out.nackCount - linkPrev.nacks) / sent * 100);
     }
     if (out) linkPrev = { pc: mine, at: now, bytes: out.bytesSent, packets: out.packetsSent, lost: remote ? remote.packetsLost : null, nacks: out.nackCount };
-    const r = await fetch(base + '/stats', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(st) });
+    const r = await fetch(base + '/stats?page=' + page, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(st) });
     if (!r.ok) return;
     const q = await r.json();
     if (q.quality === 'weak' || q.quality === 'poor') { say('The Wi-Fi is ' + (q.quality === 'poor' ? 'struggling' : 'a little weak') + ' here (' + q.note + '). Moving closer to the router, or 720p, can help.'); linkSaid = true; }
@@ -235,9 +319,9 @@ setInterval(async () => {
 }, 2000);
 
 function stop() {
-  wanted = false;
+  wanted = been = false;
   clearTimeout(retry);
-  fetch(base + '/leave', { method: 'POST' }).catch(() => {});
+  fetch(leaveUrl(), { method: 'POST' }).catch(() => {});
   if (pc) { pc.close(); pc = null; }
   showAir();
   pill('Stopped');
@@ -253,7 +337,7 @@ function orientation() {
   const t = stream && stream.getVideoTracks()[0];
   const s = t ? t.getSettings() : {};
   const tall = s.width && s.height ? s.height > s.width : innerHeight > innerWidth;
-  $('turn').hidden = !tall;
+  $('turn').hidden = !stream || !tall;
 }
 
 let hideAt = null;
@@ -266,8 +350,9 @@ function showBar() {
 $('view').onclick = showBar;
 $('go').onclick = () => {
   if (wanted) { stop(); return; }
-  wanted = true; $('go').textContent = 'Stop'; $('go').className = 'stop';
-  (stream && stream.getVideoTracks()[0].readyState === 'live' ? Promise.resolve() : openCamera()).then(connect).catch(e => say(e.message));
+  try { sessionStorage.removeItem('cutaway_off_' + id); } catch (e) {}
+  wanted = true; say(''); $('go').textContent = 'Stop'; $('go').className = 'stop';
+  (stream && stream.getVideoTracks()[0].readyState === 'live' ? Promise.resolve() : openCamera().then(listCameras)).then(() => { heard = Date.now(); connect(); }).catch(e => say(e.message));
 };
 $('cam').onchange = () => openCamera().catch(e => say(e.message));
 $('flip').onclick = () => {
@@ -288,7 +373,7 @@ document.addEventListener('visibilitychange', () => {
     if (wanted && stream && stream.getVideoTracks()[0].readyState !== 'live') openCamera().catch(e => say(e.message));
   }
 });
-addEventListener('pagehide', () => { if (pc) navigator.sendBeacon(base + '/leave'); });
+addEventListener('pagehide', () => { if (pc) navigator.sendBeacon(leaveUrl()); });
 showBar();
 load();
 </script>

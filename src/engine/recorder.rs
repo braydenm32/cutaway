@@ -12,13 +12,15 @@
 //! ```
 
 use crate::util::LockExt;
-use super::encode::{self, AudioEncoder, Purpose, VideoSettings};
+use super::encode::{AudioEncoder, Purpose, VideoSettings};
+use super::parts::{Encoding, Picture, SoundFan, TakeFiles};
 use super::{LogLevel, Status};
+use crate::media::mirror::Drives;
 use crate::media::mp4::{Brand, Mp4Writer};
 use crate::media::wav::{Bext, SampleFormat, WavWriter};
 use crate::media::{AudioBlock, AudioConfig, Ns, VideoFrame, VideoPacket, AAC_FRAME, NS_PER_SEC};
 use anyhow::{anyhow, Result};
-use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use crossbeam_channel::{Receiver, RecvTimeoutError};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -70,6 +72,8 @@ pub struct FileOpts {
     /// Where this file starts in the take (0, or later for a camera that
     /// joined or came back mid-take): its chapters count from there.
     pub starts_at: Ns,
+    /// How the take's two drives are doing (which copies stopped).
+    pub drives: Arc<Drives>,
 }
 
 /// A file's chapters from the take's markers (clips aren't chapters): the
@@ -91,7 +95,6 @@ pub struct ProxyJob {
     pub settings: VideoSettings,
     /// Shrink by this whole factor.
     pub factor: u32,
-    pub mux: Sender<MuxMsg>,
 }
 
 /// Whole factor that brings `width` down to at most `target`.
@@ -104,11 +107,17 @@ pub fn tc_frame(seconds: f64, fps: u32) -> u32 {
     (seconds * fps as f64).round() as u32
 }
 
+/// (Pictures and their end are timed from the file's own start, sound from
+/// the start of the take: every file gets the same.)
+#[derive(Clone)]
 pub enum MuxMsg {
     Video(VideoPacket),
     /// The video ended before the take did (its source left the show): the
     /// file ends there, audio included.
     VideoEnd(Ns),
+    /// The same, and the file is finished as soon as it has its sound (its
+    /// encoder failed, and another file carries on from here).
+    Done(Ns),
     Audio(Ns, Arc<Vec<u8>>),
     /// The audio's real length (its last frame is padded).
     AudioEnd(Ns),
@@ -172,12 +181,17 @@ impl EarlySound {
     }
 
     /// Everything kept, oldest first (the file, then memory); the file goes.
-    fn replay(&mut self, mut out: impl FnMut(Option<usize>, Ns, &[u8]) -> Result<()>) -> Result<()> {
+    /// False when the file couldn't be read back (its drive failed): the rest
+    /// is there all the same.
+    fn replay(&mut self, mut out: impl FnMut(Option<usize>, Ns, &[u8]) -> Result<()>) -> Result<bool> {
+        let mut all = true;
         if let Some(mut w) = self.spill.take() {
             use std::io::{Read, Write};
-            w.flush()?;
+            all = w.flush().is_ok();
             drop(w);
-            let mut r = std::io::BufReader::new(std::fs::File::open(&self.path)?);
+            let spilled = std::fs::File::open(&self.path);
+            all &= spilled.is_ok();
+            let mut r = std::io::BufReader::new(spilled.map_or(Box::new(std::io::empty()) as Box<dyn Read>, |f| Box::new(f)));
             let mut head = [0u8; 16];
             // (A record cut short by a failed write ends it.)
             while r.read_exact(&mut head).is_ok() {
@@ -195,7 +209,7 @@ impl EarlySound {
         for (k, t, d) in self.mem.drain(..) {
             out(k, t, &d)?;
         }
-        Ok(())
+        Ok(all)
     }
 }
 
@@ -243,6 +257,9 @@ impl WriteLag {
     }
 }
 
+/// The longest a file that's done waits for the last of its sound.
+const SOUND_WAIT: Duration = Duration::from_secs(10);
+
 /// Writes one MP4/MOV; created when the first video packet arrives (its
 /// decoder configuration is needed for the header).
 #[allow(clippy::too_many_arguments)]
@@ -256,7 +273,6 @@ pub fn spawn_mp4(
     status: Arc<Mutex<Status>>,
     label: String,
     opts: FileOpts,
-    clips: Option<Arc<super::clips::ClipBuffer>>,
 ) -> JoinHandle<Result<Written>> {
     std::thread::Builder::new()
         .name(format!("write {label}"))
@@ -276,11 +292,26 @@ pub fn spawn_mp4(
             let mut video_end: Option<Ns> = None;
             let mut lag = WriteLag::default();
             let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
-            for msg in rx {
-                if let Some(c) = &clips {
-                    c.push(&msg);
-                }
+            // Sound from before the file's start isn't in it. At its end, the
+            // sound comes later than its time by what its encoder adds in
+            // front, so that much more is taken (and trimmed again below).
+            let base = opts.starts_at;
+            let late = |a: &Option<AudioConfig>| a.as_ref().map_or(0, |a| a.priming as i64 * NS_PER_SEC / a.rate.max(1) as i64);
+            let past = |video_end: Option<Ns>, t: Ns| video_end.is_some_and(|end| t >= end + late(&audio));
+            // Once it's done: until when it waits for its sound, and which of
+            // it (the mix, each track) has all come.
+            let mut done: Option<std::time::Instant> = None;
+            let mut heard = vec![false; if audio.is_some() { 1 + tracks.len() } else { 0 }];
+            while done.is_none() || heard.contains(&false) {
+                let msg = match done {
+                    None => rx.recv().ok(),
+                    Some(until) => rx.recv_deadline(until).ok(),
+                };
+                let Some(msg) = msg else { break };
                 if failed.is_some() {
+                    if matches!(msg, MuxMsg::Done(_)) {
+                        break;
+                    }
                     continue; // keep draining so producers never block
                 }
                 // (A bug here fails the file, as a write error does, rather
@@ -289,7 +320,7 @@ pub fn spawn_mp4(
                     match msg {
                         MuxMsg::Video(p) => {
                             if writer.is_none() {
-                                let mut w = Mp4Writer::create_with_backup(&path, backup.as_deref(), brand)?;
+                                let mut w = Mp4Writer::create_on(&path, backup.as_deref(), Some(opts.drives.clone()), brand)?;
                                 report_backup(&mut w);
                                 let v = w.add_video(&p.config, fps);
                                 let a = audio.as_ref().map(|a| w.add_audio(a));
@@ -308,7 +339,7 @@ pub fn spawn_mp4(
                                 writer = Some((w, v, a));
                             }
                             let (w, v, a) = writer.as_mut().unwrap();
-                            early.replay(|k, t, d| {
+                            let kept = early.replay(|k, t, d| {
                                 let id = match k {
                                     None => *a,
                                     Some(k) => track_ids.get(k).copied(),
@@ -318,6 +349,9 @@ pub fn spawn_mp4(
                                     None => Ok(()),
                                 }
                             })?;
+                            if !kept {
+                                status.lock_ok().push(LogLevel::Warning, format!("{label}: the sound from before its first picture couldn't be read back, so this file starts without it"));
+                            }
                             w.write(*v, p.dts, &p.data, p.keyframe)?;
                             if p.keyframe {
                                 report_backup(w);
@@ -332,83 +366,143 @@ pub fn spawn_mp4(
                                 );
                             }
                         }
-                        MuxMsg::Audio(t, _) if video_end.is_some_and(|end| t >= end) => {}
+                        MuxMsg::Audio(t, _) | MuxMsg::Track(_, t, _) if t < base => {}
+                        MuxMsg::Audio(t, _) if past(video_end, t - base) => heard.iter_mut().take(1).for_each(|h| *h = true),
+                        MuxMsg::Track(k, t, _) if past(video_end, t - base) => heard.iter_mut().skip(1 + k).take(1).for_each(|h| *h = true),
                         MuxMsg::Audio(t, d) => match writer.as_mut() {
-                            Some((w, _, Some(a))) => w.write(*a, t, &d, true)?,
+                            Some((w, _, Some(a))) => w.write(*a, t - base, &d, true)?,
                             Some(_) => {}
-                            None if audio.is_some() => early.push(None, t, d),
+                            None if audio.is_some() => early.push(None, t - base, d),
                             None => {}
                         },
-                        MuxMsg::AudioEnd(ns) => audio_end = Some(ns),
+                        MuxMsg::AudioEnd(ns) => {
+                            audio_end = Some(ns - base);
+                            heard.iter_mut().take(1).for_each(|h| *h = true);
+                        }
                         MuxMsg::VideoEnd(ns) => video_end = Some(ns),
+                        MuxMsg::Done(ns) => {
+                            video_end = Some(ns);
+                            done = Some(std::time::Instant::now() + SOUND_WAIT);
+                        }
                         MuxMsg::Track(k, t, d) => match writer.as_mut() {
                             Some((w, ..)) => {
                                 if let Some(&id) = track_ids.get(k) {
-                                    w.write(id, t, &d, true)?;
+                                    w.write(id, t - base, &d, true)?;
                                 }
                             }
-                            None if audio.is_some() && k < tracks.len() => early.push(Some(k), t, d),
+                            None if audio.is_some() && k < tracks.len() => early.push(Some(k), t - base, d),
                             None => {}
                         },
-                        MuxMsg::TrackEnd(k, ns) => track_ends.push((k, ns)),
+                        MuxMsg::TrackEnd(k, ns) => {
+                            track_ends.push((k, ns - base));
+                            heard.iter_mut().skip(1 + k).take(1).for_each(|h| *h = true);
+                        }
                     }
                     Ok(())
                 });
                 if let Err(e) = r {
-                    let msg = format!("{label}: {e:#}");
-                    let mut st = status.lock_ok();
-                    st.push(LogLevel::Error, format!("Recording {msg}"));
-                    st.rec_failed = Some(msg);
+                    if let Some((w, ..)) = &writer {
+                        w.stopped_for_good();
+                    }
+                    writing_failed(&status, &opts, &label, &e);
                     failed = Some(e);
                 }
             }
+            drop(rx);
+            let Some((mut w, _, a)) = writer else {
+                return Err(failed.unwrap_or_else(|| anyhow!("{label}: no video arrived, so no file was written")));
+            };
+            let chapters = file_chapters(&opts.markers.lock_ok(), opts.starts_at);
+            // The backup copy, once its writing has ended: one that isn't
+            // finished like the main file is mended as far as it goes, and
+            // noted if it stopped. `whole`: how long it plays when it is.
+            let end_backup = |mut w: Mp4Writer, whole: Option<f64>| -> Copy {
+                let (ended, alone) = (w.end_backup(), w.main_stopped());
+                if let Some(e) = w.take_backup_error() {
+                    status.lock_ok().push(LogLevel::Warning, format!("{label}: {e}. The backup copy of this file is incomplete."));
+                }
+                drop(w);
+                let Some(b) = &backup else { return Copy { plays: None, short: false } };
+                let short = opts.drives.short_backups().contains(&path);
+                let plays = match whole.filter(|_| !short) {
+                    Some(secs) => Some(secs),
+                    None if ended => mend_copy(&opts, b, &chapters, true),
+                    // (Still being written, by a drive that hangs: left alone.)
+                    None => None,
+                };
+                // (One that carried on alone and waits to be mended isn't short:
+                // it goes further than the main file.)
+                if plays.is_none() && !(alone && opts.drives.unmended().contains(b)) {
+                    opts.drives.backup_short(&path);
+                }
+                Copy { plays, short }
+            };
             if let Some(e) = failed {
-                let Some((w, ..)) = writer else { return Err(e) };
-                // Close the file properly if the drive lets us; else mend it
-                // the way the rescue would, so it isn't left half-written.
-                let backup = opts.backup_for(&path);
-                let finished = crate::util::guard("closing the file", || w.finish()).is_ok() || mend(&path);
-                if let Some(b) = backup.filter(|b| b.exists()) {
-                    mend(&b);
-                }
-                if !finished {
-                    return Err(anyhow!("{label}: {e:#}. The file couldn't be repaired, so it may not open in every editor"));
-                }
-                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                return Ok(Written { path, size, problem: Some(format!("{label}: {e:#}. The file was repaired and plays up to there")) });
+                // A write failed, so what's on the drive isn't what the writer
+                // has in its index: never finish it with that. It's mended from
+                // what did arrive, the way the rescue would.
+                let alone = w.main_stopped();
+                let copy = end_backup(w, None);
+                let main = mend_copy(&opts, &path, &chapters, false);
+                opts.drives.file_ended(&path, main, copy.plays);
+                let size = std::fs::metadata(if main.is_none() && alone { backup.as_deref().unwrap_or(&path) } else { &path }).map(|m| m.len()).unwrap_or(0);
+                return match (main, copy.plays) {
+                    // (The main drive had stopped: which copy to use, and how
+                    // far it goes, is said once for the whole take.)
+                    (Some(_), _) | (_, Some(_)) if alone => Ok(Written { path, size, problem: Some(format!("{label}: {e:#}")) }),
+                    (Some(_), _) => Ok(Written { path, size, problem: Some(format!("{label}: {e:#}. The file was repaired and plays up to there")) }),
+                    (None, _) => Err(anyhow!("{label}: {e:#}. The file couldn't be repaired, so it may not open{}", copy.note())),
+                };
             }
-            match writer {
-                Some((mut w, _, a)) => {
-                    let audio_end = match (audio_end, video_end) {
-                        (Some(a), Some(v)) => Some(a.min(v)),
-                        (a, v) => a.or(v),
-                    };
-                    if let (Some(a), Some(ns)) = (a, audio_end) {
-                        w.set_duration(a, ns);
-                    }
-                    for (k, ns) in track_ends {
-                        if let Some(&id) = track_ids.get(k) {
-                            w.set_duration(id, ns);
-                        }
-                    }
-                    let chapters = file_chapters(&opts.markers.lock_ok(), opts.starts_at);
-                    w.set_chapters(chapters);
-                    report_backup(&mut w);
-                    let slow = (lag.worst >= LAG_WARN).then(|| format!("{label}: the drive couldn't keep up and the file fell up to {:.0} s behind while recording (nothing was lost)", lag.worst));
-                    match w.finish() {
-                        Ok(size) => Ok(Written { path, size, problem: slow }),
-                        // The very end failed (the disk filled?): mend it.
-                        Err(e) if mend(&path) => {
-                            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                            Ok(Written { path, size, problem: Some(format!("{label}: couldn't finish the file ({e:#}); it was repaired instead")) })
-                        }
-                        Err(e) => Err(anyhow!("{label}: couldn't finish the file ({e:#}), and it couldn't be repaired, so it may not open in every editor")),
-                    }
+            let audio_end = match (audio_end, video_end) {
+                (Some(a), Some(v)) => Some(a.min(v)),
+                (a, v) => a.or(v),
+            };
+            if let (Some(a), Some(ns)) = (a, audio_end) {
+                w.set_duration(a, ns);
+            }
+            for (k, &id) in track_ids.iter().enumerate() {
+                let end = track_ends.iter().find(|e| e.0 == k).map(|e| e.1);
+                if let Some(ns) = end.into_iter().chain(video_end).min() {
+                    w.set_duration(id, ns);
                 }
-                None => Err(anyhow!("{label}: no video arrived, so no file was written")),
+            }
+            w.set_chapters(chapters.clone());
+            report_backup(&mut w);
+            let slow = (lag.worst >= LAG_WARN).then(|| format!("{label}: the drive couldn't keep up and the file fell up to {:.0} s behind while recording (nothing was lost)", lag.worst));
+            let closed = w.close();
+            let whole = closed.is_ok().then(|| w.seconds());
+            let alone = w.main_stopped();
+            let copy = end_backup(w, whole);
+            // (The main file as it was when its drive stopped, or when its end
+            // couldn't be written: mended.)
+            let main = whole.filter(|_| !alone).or_else(|| mend_copy(&opts, &path, &chapters, false));
+            opts.drives.file_ended(&path, main, copy.plays);
+            match (closed, main) {
+                (Ok(size), _) => Ok(Written { path, size, problem: slow }),
+                (Err(e), Some(_)) => {
+                    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    Ok(Written { path, size, problem: Some(format!("{label}: couldn't finish the file ({e:#}); it was repaired instead")) })
+                }
+                (Err(e), None) => Err(anyhow!("{label}: couldn't finish the file ({e:#}), and it couldn't be repaired, so it may not open{}", copy.note())),
             }
         })
         .expect("thread")
+}
+
+/// A file can't be written any more, on either drive. That stops the
+/// recording, unless other files are safe on the backup drive (this one's
+/// backup had stopped before): then it's said, and they carry on.
+fn writing_failed(status: &Mutex<Status>, opts: &FileOpts, label: &str, e: &anyhow::Error) {
+    let msg = format!("{label}: {e:#}");
+    let mut st = status.lock_ok();
+    st.push(LogLevel::Error, format!("Recording {msg}"));
+    opts.drives.file_stopped(label);
+    if opts.drives.others_go_on() {
+        st.alerts.push(format!("{label} has stopped recording ({e:#}). The other files carry on."));
+    } else {
+        st.rec_failed = Some(msg);
+    }
 }
 
 /// A video file once its writer is done: where, how big, and what went
@@ -421,9 +515,60 @@ pub struct Written {
 }
 
 /// Turns a file left in its "while recording" form into an ordinary one
-/// (as the rescue does). True when it now plays.
-fn mend(path: &std::path::Path) -> bool {
-    matches!(crate::media::mp4::recover(path), Ok(crate::media::mp4::Recovery::Recovered { .. } | crate::media::mp4::Recovery::AlreadyComplete))
+/// (as the rescue does), with its chapters. How long it plays, once there's
+/// something in it and its index is found again from the drive; None when
+/// there's nothing to play. An error: it couldn't be written (no room?), so
+/// it may still be mended later.
+fn mend(path: &std::path::Path, chapters: &[(Ns, String)], beat: &AtomicU64) -> Result<Option<f64>> {
+    use crate::media::mp4::{duration_secs, recover_counting, Recovery};
+    Ok(match crate::util::guard("mending the file", || recover_counting(path, chapters, beat))? {
+        Recovery::Recovered { seconds } => duration_secs(path).filter(|_| seconds > 0.0),
+        Recovery::AlreadyComplete => duration_secs(path),
+        Recovery::NotRecoverable => None,
+    })
+}
+
+/// `mend` for one copy of a take's file, on the main drive or the backup's
+/// (which may have stopped answering). One that couldn't be mended yet is
+/// noted, for the next start to try again.
+fn mend_copy(opts: &FileOpts, path: &std::path::Path, chapters: &[(Ns, String)], backup: bool) -> Option<f64> {
+    let (p, chapters) = (path.to_path_buf(), chapters.to_vec());
+    let limit = opts.drives.last_patience();
+    match opts.drives.ask_long(backup, limit, move |beat| p.exists().then(|| mend(&p, &chapters, beat)))?? {
+        Ok(plays) => plays,
+        Err(_) => {
+            opts.drives.couldnt_mend(path);
+            None
+        }
+    }
+}
+
+/// How a file's backup copy ended up: how long it plays, and whether it
+/// stopped before the file did.
+struct Copy {
+    plays: Option<f64>,
+    short: bool,
+}
+
+impl Copy {
+    /// For a file that couldn't be repaired: whether this can stand in.
+    fn note(&self) -> &'static str {
+        match self {
+            Copy { plays: Some(_), short: false } => ". Its backup copy plays: use that one",
+            Copy { plays: Some(_), short: true } => ". Its backup copy plays as far as it goes: use that one",
+            Copy { plays: None, .. } => " in every editor",
+        }
+    }
+}
+
+/// How long a WAV of a take plays, once its sizes are put right (its writer
+/// may have stopped part way).
+fn mend_wav(opts: &FileOpts, path: &std::path::Path, backup: bool) -> Option<f64> {
+    let p = path.to_path_buf();
+    opts.drives.ask(backup, move || {
+        let _ = crate::util::guard("mending the file", || crate::media::wav::repair(&p));
+        crate::media::wav::WavReader::open(&p).ok().map(|r| r.frames as f64 / r.rate.max(1) as f64)
+    })?
 }
 
 /// The longest an encoder or WAV writer sleeps with nothing due.
@@ -448,11 +593,31 @@ pub struct Retimer {
     pub repeated: u64,
     /// Pictures that arrived for an already-filled slot.
     pub dropped: u64,
+    /// The first picture may start the file later than T0.
+    late: bool,
 }
 
 impl Retimer {
     pub fn new(t0: Ns, fps: u32, delay: Ns) -> Self {
-        Retimer { t0, fps: fps.max(1), delay, next: 0, last: None, heard: None, repeated: 0, dropped: 0 }
+        Retimer { t0, fps: fps.max(1), delay, next: 0, last: None, heard: None, repeated: 0, dropped: 0, late: false }
+    }
+
+    /// For a source: when its first picture comes well after T0 (it was
+    /// unplugged, or still off), its frames start there. Filling all that
+    /// time with one picture would keep the encoder busy for minutes, with
+    /// live pictures thrown away meanwhile.
+    pub fn from_first_picture(mut self) -> Self {
+        self.late = true;
+        self
+    }
+
+    /// For a source that restarted during the recording: until its first
+    /// picture comes, its new file shows the last one it had (`now` on the
+    /// clock `heard` uses), as the time passes.
+    pub fn holding(mut self, picture: VideoFrame, now: Ns) -> Self {
+        self.last = Some(picture);
+        self.heard(now);
+        self
     }
 
     pub fn slot_time(&self, k: i64) -> Ns {
@@ -472,6 +637,9 @@ impl Retimer {
             }
             self.last = Some(frame);
             return out;
+        }
+        if self.late && self.next == 0 && self.last.is_none() && self.slot_time(k) > super::parts::FILL {
+            self.next = k;
         }
         // Slots the source skipped repeat the previous picture (or this one,
         // at the very start).
@@ -541,91 +709,30 @@ pub struct VideoStats {
     pub failed: AtomicBool,
 }
 
-/// Encodes frames for one file. With a retimer, each slot of the file's
-/// frame grid gets exactly one frame (raw captured frames for a source; the
-/// program's frames, which are on the grid already but can have gaps);
-/// without, frames are written at their own times.
+/// Encodes one picture's frames for its files (see `parts`). With a retimer,
+/// each slot of its frame grid gets exactly one frame (raw captured frames
+/// for a source; the program's frames, which are on the grid already but can
+/// have gaps); without, frames are written at their own times.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_video(
-    label: String,
+    picture: Arc<Picture>,
+    files: Arc<TakeFiles>,
     rx: Receiver<VideoFrame>,
-    mut settings: VideoSettings,
+    settings: VideoSettings,
     mut retimer: Option<Retimer>,
     t0: Ns,
     t1: Arc<AtomicI64>,
-    mux: Sender<MuxMsg>,
-    status: Arc<Mutex<Status>>,
     stats: Arc<VideoStats>,
-    mut proxy: Option<ProxyJob>,
+    proxy: Option<ProxyJob>,
 ) -> JoinHandle<Result<()>> {
     std::thread::Builder::new()
-        .name(format!("encode {label}"))
+        .name(format!("encode {}", picture.label))
         .spawn(move || {
-            let mut enc: Option<Box<dyn encode::VideoEncoder>> = None;
-            let mut proxy_enc: Option<Box<dyn encode::VideoEncoder>> = None;
-            let mut last_good: Option<VideoFrame> = None;
-            let mut warned_size = false;
-            let mut run = |f: &VideoFrame, pts: Ns, enc: &mut Option<Box<dyn encode::VideoEncoder>>| -> Result<()> {
-                if enc.is_none() {
-                    settings.width = f.width;
-                    settings.height = f.height;
-                    let m = mux.clone();
-                    let (e, note) = encode::create_video_noting(&settings, Arc::new(move |p| {
-                        let _ = m.send(MuxMsg::Video(p));
-                    }))?;
-                    if let Some(note) = note {
-                        status.lock_ok().push(LogLevel::Warning, format!("{label}: {note}"));
-                    }
-                    *enc = Some(e);
-                }
-                // A device that came back in a different mode: keep the file
-                // going with the last good picture rather than failing it.
-                let f = if f.width != settings.width || f.height != settings.height {
-                    stats.resized.fetch_add(1, Ordering::Relaxed);
-                    if !warned_size {
-                        warned_size = true;
-                        status.lock_ok().push(
-                            LogLevel::Warning,
-                            format!("{label}: the source changed to {}×{}; its file repeats the last picture until the next recording", f.width, f.height),
-                        );
-                    }
-                    match &last_good {
-                        Some(g) => g.clone(),
-                        None => return Ok(()),
-                    }
-                } else {
-                    last_good = Some(f.clone());
-                    f.clone()
-                };
-                enc.as_mut().unwrap().encode(&f, pts, false)?;
-                stats.encoded.fetch_add(1, Ordering::Relaxed);
-                // The proxy never stops the real file: a problem just ends it.
-                if let Some(p) = proxy.as_mut() {
-                    let small = f.downscaled(p.factor);
-                    let r = (|| -> Result<()> {
-                        if proxy_enc.is_none() {
-                            p.settings.width = small.width;
-                            p.settings.height = small.height;
-                            let m = p.mux.clone();
-                            proxy_enc = Some(encode::create_video_noting(&p.settings, Arc::new(move |pk| {
-                                let _ = m.send(MuxMsg::Video(pk));
-                            }))?.0);
-                        }
-                        proxy_enc.as_mut().unwrap().encode(&small, pts, false)
-                    })();
-                    if let Err(e) = r {
-                        status.lock_ok().push(LogLevel::Warning, format!("{label} proxy stopped: {e:#}"));
-                        proxy = None;
-                        proxy_enc = None;
-                    }
-                }
-                Ok(())
-            };
+            let mut enc = Encoding::new(files, picture, settings, proxy, stats.clone());
             // Frames are encoded once their time has come: a delayed source
             // delivers frames ahead of the program, and a frame past the
             // end of the take (decided when Stop is pressed) must not get in.
             let mut held: VecDeque<(Ns, VideoFrame)> = VecDeque::new();
-            let mut result = Ok(());
             let mut open = true;
             while open || !held.is_empty() {
                 // Asleep until the next frame comes or the held one is due
@@ -656,15 +763,9 @@ pub fn spawn_video(
                         break;
                     }
                     let (pts, f) = held.pop_front().unwrap();
-                    if t0 + pts >= end || result.is_err() {
-                        continue;
-                    }
-                    // A crash in the encoder fails this file now (and shows in
-                    // the health panel), not only when the take stops.
-                    if let Err(e) = crate::util::guard("the encoder", || run(&f, pts, &mut enc)) {
-                        status.lock_ok().push(LogLevel::Error, format!("{label}: {e:#}"));
-                        stats.failed.store(true, Ordering::Relaxed);
-                        result = Err(e);
+                    if t0 + pts < end {
+                        // (Not started again once Stop was pressed.)
+                        enc.frame(&f, pts, open && end == i64::MAX);
                     }
                 }
                 if let Some(r) = &retimer {
@@ -676,29 +777,15 @@ pub fn spawn_video(
             // Frames stopped coming before the take's end was decided: the
             // source left the show, and its file ends here.
             let left = t1.load(Ordering::Relaxed) > crate::media::clock::now();
-            if result.is_ok() {
-                if let Some(r) = retimer.as_mut() {
-                    let end = if left { crate::media::clock::now() } else { t1.load(Ordering::Relaxed) } - t0;
-                    for (pts, f) in r.finish(end) {
-                        crate::util::guard("the encoder", || run(&f, pts, &mut enc))?;
-                    }
+            let mut left_at = None;
+            if let Some(r) = retimer.as_mut() {
+                let end = if left { crate::media::clock::now() } else { t1.load(Ordering::Relaxed) } - t0;
+                for (pts, f) in r.finish(end) {
+                    enc.frame(&f, pts, false);
                 }
+                left_at = left.then(|| r.end());
             }
-            if left {
-                if let Some(r) = &retimer {
-                    let _ = mux.send(MuxMsg::VideoEnd(r.end()));
-                    if let Some(p) = &proxy {
-                        let _ = p.mux.send(MuxMsg::VideoEnd(r.end()));
-                    }
-                }
-            }
-            let finished = enc.map(|mut e| crate::util::guard("the encoder", || e.finish()));
-            // (The proxy is finished even if the main encoder couldn't be.)
-            if let Some(mut e) = proxy_enc {
-                let _ = crate::util::guard("the proxy encoder", || e.finish());
-            }
-            finished.transpose()?;
-            result
+            enc.finish(left_at)
         })
         .expect("thread")
 }
@@ -714,46 +801,276 @@ pub fn trim(block: &AudioBlock, t0: Ns, t1: Ns) -> std::ops::Range<usize> {
 
 /// Encodes a mix once and hands the frames to every file: the program
 /// mix (`track` None), or one input for its own track (stereo blocks in;
-/// `mono` keeps the left channel).
-pub fn spawn_audio(rx: Receiver<AudioBlock>, t0: Ns, t1: Arc<AtomicI64>, mut aac: Box<dyn AudioEncoder>, outs: Vec<Sender<MuxMsg>>, track: Option<usize>, mono: bool) -> JoinHandle<Result<()>> {
+/// `mono`: both sides are the same, so one channel is kept). `make` gives another encoder like `aac`,
+/// for when it fails.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_audio(
+    name: String,
+    rx: Receiver<AudioBlock>,
+    t0: Ns,
+    t1: Arc<AtomicI64>,
+    aac: Box<dyn AudioEncoder>,
+    make: MakeSound,
+    files: Arc<TakeFiles>,
+    track: Option<usize>,
+    mono: bool,
+    status: Arc<Mutex<Status>>,
+) -> JoinHandle<Result<()>> {
     std::thread::Builder::new()
         .name("encode audio".into())
         .spawn(move || {
             let cfg = aac.config();
             let rate = cfg.rate as i64;
+            let fan: Arc<SoundFan> = files.sound.clone();
             let mut cursor = AudioCursor::new(t0, cfg.rate, if mono { 2 } else { cfg.channels as usize });
+            let mut enc = SoundEncoding::new(name, aac, make, status, track.is_none(), fan.clone());
+            let mut one = OneChannel::default();
             let mut n = 0i64;
             let mut send = |frames: Vec<Vec<u8>>| {
                 for f in frames {
                     let t = n * AAC_FRAME as i64 * NS_PER_SEC / rate;
                     let d = Arc::new(f);
-                    for o in &outs {
-                        let _ = o.send(match track {
-                            None => MuxMsg::Audio(t, d.clone()),
-                            Some(k) => MuxMsg::Track(k, t, d.clone()),
-                        });
-                    }
+                    fan.send(t, match track {
+                        None => MuxMsg::Audio(t, d),
+                        Some(k) => MuxMsg::Track(k, t, d),
+                    });
                     n += 1;
                 }
             };
             for b in rx.iter() {
                 let samples = cursor.take(&b, t1.load(Ordering::Relaxed));
                 if !samples.is_empty() {
-                    let samples = if mono { samples.chunks_exact(2).map(|f| f[0]).collect() } else { samples };
-                    send(crate::util::guard("the sound encoder", || aac.push(&samples))?);
+                    let samples = if mono { one.take(&samples) } else { samples };
+                    send(enc.push(samples));
                 }
             }
-            send(crate::util::guard("the sound encoder", || aac.finish())?);
+            let (last, result) = enc.finish();
+            send(last);
             let end = cursor.position_ns();
-            for o in &outs {
-                let _ = o.send(match track {
-                    None => MuxMsg::AudioEnd(end),
-                    Some(k) => MuxMsg::TrackEnd(k, end),
-                });
+            fan.end(match track {
+                None => MuxMsg::AudioEnd(end),
+                Some(k) => MuxMsg::TrackEnd(k, end),
+            });
+            if let (Some(p), Ok(())) = (enc.note(), &result) {
+                files.problem(p);
             }
-            Ok(())
+            result
         })
         .expect("thread")
+}
+
+/// Stereo that was the same on both sides when the recording started, as one
+/// channel. A mic put in the middle can be put back during it (Undo): its
+/// voice is then on one side only, either one. That's the side that's taken,
+/// so the track goes on just as loud.
+#[derive(Default)]
+struct OneChannel {
+    side: usize,
+    /// How much sound each side has had since they differed.
+    heard: [f64; 2],
+}
+
+impl OneChannel {
+    fn take(&mut self, stereo: &[f32]) -> Vec<f32> {
+        let first = self.heard == [0.0; 2];
+        for f in stereo.chunks_exact(2).filter(|f| f[0] != f[1]) {
+            self.heard[0] += (f[0] * f[0]) as f64;
+            self.heard[1] += (f[1] * f[1]) as f64;
+        }
+        // (After that only for one that's clearly louder, so it doesn't go
+        // back and forth.)
+        let other = 1 - self.side;
+        if self.heard[other] > self.heard[self.side] * if first { 1.0 } else { 4.0 } {
+            self.side = other;
+        }
+        stereo.chunks_exact(2).map(|f| f[self.side]).collect()
+    }
+}
+
+/// Makes a sound encoder like the one before.
+pub type MakeSound = Box<dyn Fn() -> Result<Box<dyn AudioEncoder>> + Send>;
+
+/// The most sound kept while its encoder is stopped (seconds). Any longer,
+/// and the oldest is silent in the files once it's back.
+const SOUND_HELD: usize = 30;
+
+/// One sound encoder, started again when it fails. The sound goes on in the
+/// same files, frame after frame, so nothing moves: what the old encoder
+/// hadn't handed over yet is given to the new one.
+struct SoundEncoding {
+    name: String,
+    aac: Option<Box<dyn AudioEncoder>>,
+    cfg: AudioConfig,
+    make: MakeSound,
+    status: Arc<Mutex<Status>>,
+    /// The mix (said on screen when it stops), not one input's track.
+    mix: bool,
+    /// The sound from the next frame's start on, and `back` frames before
+    /// it: an encoder's first few frames are quiet while it gets going, so a
+    /// new one starts that much earlier.
+    held: VecDeque<f32>,
+    back: usize,
+    /// How many of a new encoder's frames the files have already.
+    skip: usize,
+    /// Frames of silence to put in first (more sound came than is held).
+    silent: usize,
+    /// Set while stopped: since when (samples), why, the tries so far, and
+    /// when the next one is.
+    stopped: Option<(u64, String, u32, std::time::Instant)>,
+    /// All the samples so far.
+    given: u64,
+    said: bool,
+    /// The first time it stopped (when, and why), how many times it has
+    /// started again since, and how much is silent for it (seconds).
+    problem: Option<(String, String)>,
+    again: u32,
+    lost: f64,
+    /// Whoever says that the files are getting no sound.
+    fan: Arc<SoundFan>,
+}
+
+impl SoundEncoding {
+    fn new(name: String, aac: Box<dyn AudioEncoder>, make: MakeSound, status: Arc<Mutex<Status>>, mix: bool, fan: Arc<SoundFan>) -> Self {
+        SoundEncoding { name, cfg: aac.config(), aac: Some(aac), make, status, mix, held: VecDeque::new(), back: 0, skip: 0, silent: 0, stopped: None, given: 0, said: false, problem: None, again: 0, lost: 0.0, fan }
+    }
+
+    /// One frame, in samples of every channel.
+    fn frame(&self) -> usize {
+        AAC_FRAME as usize * self.cfg.channels.max(1) as usize
+    }
+
+    fn push(&mut self, samples: Vec<f32>) -> Vec<Vec<u8>> {
+        self.given += samples.len() as u64 / self.cfg.channels.max(1) as u64;
+        self.held.extend(&samples);
+        let Some(aac) = self.aac.as_mut() else { return self.try_again() };
+        match crate::util::guard("the sound encoder", || aac.push(&samples)) {
+            Ok(frames) => self.handed_over(frames),
+            Err(e) => {
+                self.failed(e);
+                self.try_again()
+            }
+        }
+    }
+
+    /// The encoder's next frames: gives those the files haven't got. (Their
+    /// sound needn't be held any longer, but for the last few.)
+    fn handed_over(&mut self, mut frames: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        let had = self.skip.min(frames.len());
+        self.skip -= had;
+        frames.drain(..had);
+        self.back += frames.len();
+        let keep = self.cfg.priming.div_ceil(AAC_FRAME) as usize + 1;
+        let done = self.back.saturating_sub(keep);
+        self.back -= done;
+        self.held.drain(..(done * self.frame()).min(self.held.len()));
+        frames
+    }
+
+    fn failed(&mut self, e: anyhow::Error) {
+        if let Some(aac) = self.aac.take() {
+            let _ = crate::util::guard("the sound encoder", || {
+                drop(aac);
+                Ok(())
+            });
+        }
+        let why = format!("{e:#}");
+        if self.stopped.is_none() {
+            self.status.lock_ok().push(LogLevel::Error, format!("{}: {why}", self.name));
+            let at = super::fmt_duration(Duration::from_secs(self.given / self.cfg.rate.max(1) as u64));
+            self.problem.get_or_insert_with(|| (at, why.clone()));
+        }
+        let (since, tries) = self.stopped.as_ref().map_or((self.given, 0), |s| (s.0, s.2));
+        self.stopped = Some((since, why.clone(), tries + 1, std::time::Instant::now() + super::parts::wait_before(tries)));
+        // (Tried twice, the second time after a second: it isn't just a moment.)
+        if tries == 2 && !std::mem::replace(&mut self.said, true) {
+            let text = if self.mix {
+                self.fan.silent.store(true, Ordering::Relaxed);
+                format!("The video files are getting no sound: making it stopped ({why}) and won't start again yet. Cutaway keeps trying.")
+            } else {
+                format!("{} is getting no sound: making it stopped ({why}) and won't start again yet. Cutaway keeps trying.", self.name)
+            };
+            let mut st = self.status.lock_ok();
+            st.push(LogLevel::Error, text.clone());
+            st.alerts.push(text);
+        }
+    }
+
+    /// Stopped: starts another encoder, when it's time to.
+    fn try_again(&mut self) -> Vec<Vec<u8>> {
+        let frame = self.frame();
+        while self.held.len() > SOUND_HELD * self.cfg.rate as usize * self.cfg.channels.max(1) as usize {
+            self.held.drain(..frame);
+            match self.back {
+                0 => self.silent += 1,
+                _ => self.back -= 1,
+            }
+        }
+        while self.stopped.as_ref().is_some_and(|s| std::time::Instant::now() >= s.3) {
+            let (silent, held) = (self.silent, self.held.make_contiguous());
+            let started = crate::util::guard("the sound encoder", || {
+                let mut aac = (self.make)()?;
+                // (The files say how the sound in them was encoded, once.)
+                anyhow::ensure!(aac.config().asc == self.cfg.asc && aac.config().priming == self.cfg.priming, "another kind of sound encoder started");
+                let mut frames = aac.push(&vec![0.0; silent * frame])?;
+                frames.extend(aac.push(held)?);
+                Ok((aac, frames))
+            });
+            match started {
+                Ok((aac, frames)) => {
+                    self.aac = Some(aac);
+                    let (since, ..) = self.stopped.take().unwrap();
+                    // (The silence is held like any other sound until the
+                    // encoder hands it over.)
+                    for _ in 0..silent * frame {
+                        self.held.push_front(0.0);
+                    }
+                    self.silent = 0;
+                    self.skip = self.back;
+                    let secs = (self.given - since) as f64 / self.cfg.rate.max(1) as f64;
+                    let lost = (silent * AAC_FRAME as usize) as f64 / self.cfg.rate.max(1) as f64;
+                    let how = if lost > 0.0 { format!("started again after {secs:.0} s; the first {:.0} s of that are silent", lost.max(1.0)) } else { "started again, and nothing was lost".to_string() };
+                    self.status.lock_ok().push(LogLevel::Warning, format!("{}: making the sound {how}", self.name));
+                    (self.again, self.lost) = (self.again + 1, self.lost + lost);
+                    if self.mix {
+                        self.fan.silent.store(false, Ordering::Relaxed);
+                    }
+                    return self.handed_over(frames);
+                }
+                Err(e) => self.failed(e),
+            }
+        }
+        Vec::new()
+    }
+
+    /// For the notes, once: when it stopped and started again.
+    fn note(&self) -> Option<String> {
+        let (at, why) = self.problem.as_ref()?;
+        let (times, each) = if self.again > 1 { (format!("{} times, first ", self.again), " each time") } else { (String::new(), "") };
+        let lost = if self.lost > 0.0 { format!("but {:.0} s of the sound is silent", self.lost.max(1.0)) } else { "and nothing was lost".to_string() };
+        Some(format!("{}: making the sound stopped {times}{at} into the recording ({why}). It started again{each}, {lost}", self.name))
+    }
+
+    /// The last frames, and what went wrong if it was still stopped.
+    fn finish(&mut self) -> (Vec<Vec<u8>>, Result<()>) {
+        let mut out = Vec::new();
+        for _ in 0..2 {
+            if let Some(s) = self.stopped.as_mut() {
+                s.3 = std::time::Instant::now();
+                out.extend(self.try_again());
+            }
+            let Some(aac) = self.aac.as_mut() else { break };
+            match crate::util::guard("the sound encoder", || aac.finish()) {
+                Ok(frames) => {
+                    out.extend(self.handed_over(frames));
+                    return (out, Ok(()));
+                }
+                Err(e) => self.failed(e),
+            }
+        }
+        let why = self.stopped.take().map(|s| s.1).unwrap_or_default();
+        let at = super::fmt_duration(Duration::from_secs((self.given + (self.back * AAC_FRAME as usize) as u64).saturating_sub(self.held.len() as u64 / self.cfg.channels.max(1) as u64) / self.cfg.rate.max(1) as u64));
+        (out, Err(anyhow!("the sound stops {at} into the recording, as making it stopped ({why})")))
+    }
 }
 
 /// Turns program-mix blocks into one gapless run of samples from `t0`:
@@ -815,6 +1132,7 @@ pub fn spawn_wav(
         .name("write wav".into())
         .spawn(move || {
             let label = base.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let opts2 = opts.clone();
             let mut w = WavJob { base, format: SampleFormat::from_bits(bits), split, t0, writers: Vec::new(), scratch: Vec::new(), written: 0, fmt: None, opts, easing: false };
             // Blocks are written once their time has come (a delayed input
             // runs ahead of the clock), so nothing past the end gets in.
@@ -838,16 +1156,16 @@ pub fn spawn_wav(
                     let b = held.pop_front().unwrap();
                     if result.is_ok() {
                         result = crate::util::guard("writing the file", || w.write(&b, t1.load(Ordering::Relaxed)));
-                        for (_, wr) in w.writers.iter_mut() {
+                        // (With the main file stopped too, that's said at the end.)
+                        for (_, wr) in w.writers.iter_mut().filter(|_| result.is_ok()) {
                             if let Some(e) = wr.take_backup_error() {
                                 status.lock_ok().push(LogLevel::Warning, format!("{label}: {e}. The main recording continues."));
                             }
                         }
                         if let Err(e) = &result {
-                            let msg = format!("{label}: {e:#}");
-                            let mut st = status.lock_ok();
-                            st.push(LogLevel::Error, format!("Recording {msg}"));
-                            st.rec_failed = Some(msg);
+                            // (Every channel's file, not just the one that failed.)
+                            w.writers.iter().for_each(|(_, wr)| wr.stopped_for_good());
+                            writing_failed(&status, &opts2, &label, e);
                         }
                     }
                 }
@@ -856,7 +1174,19 @@ pub fn spawn_wav(
             let mut out = Vec::new();
             let mut failed = None;
             for (p, w) in w.writers {
-                match w.finish() {
+                let secs = w.seconds();
+                let (size, backup_error, alone) = w.finish_with_backup();
+                if let Some(e) = backup_error {
+                    status.lock_ok().push(LogLevel::Warning, format!("{label}: {e}. The backup copy of this file is incomplete."));
+                }
+                // How far each copy goes (a stopped one plays to its last
+                // header, or further once its sizes are put right).
+                let short = opts2.drives.short_backups().contains(&p);
+                let whole = size.is_ok().then_some(secs);
+                let main = whole.filter(|_| !alone).or_else(|| mend_wav(&opts2, &p, false));
+                let copy = opts2.backup_for(&p).and_then(|b| whole.filter(|_| !short).or_else(|| mend_wav(&opts2, &b, true)));
+                opts2.drives.file_ended(&p, main, copy);
+                match size {
                     Ok(size) => out.push((p, size)),
                     Err(e) => failed = failed.or(Some(e)),
                 }
@@ -1000,7 +1330,7 @@ impl WavJob {
             }
             for (p, channels) in paths {
                 let backup = self.opts.backup_for(&p);
-                let w = WavWriter::create_with(&p, backup.as_deref(), self.format, channels, b.rate, bext.as_ref())?;
+                let w = WavWriter::create_with(&p, backup.as_deref(), Some(self.opts.drives.clone()), self.format, channels, b.rate, bext.as_ref())?;
                 self.writers.push((p, w));
             }
         }
@@ -1067,15 +1397,14 @@ pub struct Take {
     pub audio_job: Option<JoinHandle<Result<()>>>,
     /// One encoder per input track.
     pub track_jobs: Vec<(String, JoinHandle<Result<()>>)>,
-    pub writers: Vec<(String, JoinHandle<Result<Written>>)>,
+    /// The video files: their writers, and what the timelines say of them.
+    pub files: Arc<TakeFiles>,
     pub wavs: Vec<(String, JoinHandle<Result<Vec<(PathBuf, u64)>>>)>,
     pub mix_tap_ids: Vec<u64>,
     /// The tap Mix.wav is written from, if it is.
     pub mix_wav_tap: Option<u64>,
     pub markers: Markers,
     pub opts: FileOpts,
-    /// Every video file, for the editor timelines.
-    pub export_files: Vec<super::export::ExportFile>,
     /// Time of day at the first frame (seconds since midnight).
     pub tc_seconds: f64,
     /// The sources and inputs being recorded, as they were when the take
@@ -1089,6 +1418,8 @@ pub struct Take {
     /// Each recorded source's file number (by identity), so a source that
     /// restarts keeps its number; new ones take the next.
     pub iso_numbers: Vec<(u64, usize)>,
+    /// The last picture of each source that restarted during the take.
+    pub last_pictures: std::collections::HashMap<u64, VideoFrame>,
     /// Close-ups saved as crops: each one's identity, its controls (whose
     /// shot is noted as it moves) and the shots so far (from the start of
     /// the take).
@@ -1119,8 +1450,6 @@ pub type CropLog = (u64, Arc<super::ptz::VirtualPtz>, Arc<std::sync::Mutex<Vec<(
 /// What a file started during the take needs: the take's settings.
 #[derive(Clone)]
 pub struct LateFiles {
-    pub brand: Brand,
-    pub ext: String,
     pub codec: crate::media::VideoCodec,
     pub backend: String,
     /// Proxies too (the H.264 backend for them).
@@ -1137,10 +1466,11 @@ impl Take {
     /// as it goes.
     pub fn collect_with(self, mut step: impl FnMut(String, f32)) -> TakeReport {
         let mut report = TakeReport { folder: self.folder.clone(), duration: self.started.elapsed(), recorded_at: Some(self.wall), ..Default::default() };
-        let total = (self.video_jobs.len() + self.audio_job.is_some() as usize + self.track_jobs.len() + self.writers.len() + self.wavs.len()).max(1);
+        let total = (self.video_jobs.len() * 2 + self.audio_job.is_some() as usize + self.track_jobs.len() + self.wavs.len()).max(1);
         let mut k = 0;
         let mut next = |what: String| {
-            step(what, k as f32 / total as f32);
+            // (A guess: a picture can have more files than one.)
+            step(what, (k as f32 / total as f32).min(1.0));
             k += 1;
         };
         for (label, h) in self.video_jobs {
@@ -1148,7 +1478,7 @@ impl Take {
             match h.join() {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => report.problems.push(format!("{label}: {e:#}")),
-                Err(_) => report.problems.push(format!("{label}: encoder crashed")),
+                Err(_) => report.problems.push(format!("{label}: Cutaway stopped making this file unexpectedly, so it may end early")),
             }
         }
         if let Some(h) = self.audio_job {
@@ -1156,7 +1486,7 @@ impl Take {
             match h.join() {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => report.problems.push(format!("audio: {e:#}")),
-                Err(_) => report.problems.push("audio: the sound encoder crashed".into()),
+                Err(_) => report.problems.push("The sound in the video files stopped unexpectedly, so it may end early".into()),
             }
         }
         for (label, h) in self.track_jobs {
@@ -1164,10 +1494,13 @@ impl Take {
             match h.join() {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => report.problems.push(format!("{label} track: {e:#}")),
-                Err(_) => report.problems.push(format!("{label} track: encoder crashed")),
+                Err(_) => report.problems.push(format!("{label}'s own track stopped unexpectedly, so it may end early")),
             }
         }
-        for (label, h) in self.writers {
+        // (Every file has been started by now, and has all of its sound.)
+        self.files.sound.close();
+        report.problems.extend(self.files.take_problems());
+        for (label, h) in self.files.take_writers() {
             next(format!("Saving {label}"));
             match h.join() {
                 Ok(Ok(f)) => {
@@ -1175,7 +1508,7 @@ impl Take {
                     report.problems.extend(f.problem);
                 }
                 Ok(Err(e)) => report.problems.push(format!("{e:#}")),
-                Err(_) => report.problems.push(format!("{label}: writer crashed")),
+                Err(_) => report.problems.push(format!("{label}: Cutaway stopped saving this file unexpectedly, so it may end early")),
             }
         }
         for (label, h) in self.wavs {
@@ -1183,7 +1516,7 @@ impl Take {
             match h.join() {
                 Ok(Ok(files)) => report.files.extend(files),
                 Ok(Err(e)) => report.problems.push(format!("{label}: {e:#}")),
-                Err(_) => report.problems.push(format!("{label}: writer crashed")),
+                Err(_) => report.problems.push(format!("{label}: Cutaway stopped saving this file unexpectedly, so it may end early")),
             }
         }
         report
@@ -1197,6 +1530,7 @@ pub fn video_settings(codec: crate::media::VideoCodec, fps: u32, bitrate_kbps: u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::mirror::bad_drive::{self, Bad};
 
     /// A file that started mid-take gets chapters from its own start; the
     /// markers before it aren't in it, and clips never are.
@@ -1234,10 +1568,356 @@ mod tests {
             w.write(v, i * NS_PER_SEC / 30, &[0, 0, 0, 1, 0x65], i % 30 == 0).unwrap();
         }
         drop(w);
-        assert!(mend(&p));
+        let beat = AtomicU64::new(0);
+        assert!(mend(&p, &[], &beat).unwrap().is_some_and(|d| d > 1.9));
         assert!(crate::media::mp4::duration_secs(&p).is_some_and(|d| d > 1.9));
-        assert!(mend(&p), "mending a mended file is harmless");
+        assert!(mend(&p, &[], &beat).unwrap().is_some(), "mending a mended file is harmless");
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// The real writer, on drives that misbehave: `secs` pictures a second
+    /// apart (so a block is written for each), all of byte 9.
+    fn write_through(name: &str, secs: i64, bytes: usize, main: Option<Bad>, copy: Option<Bad>) -> (PathBuf, PathBuf, Result<Written>, FileOpts, String) {
+        write_through_on(name, secs, bytes, main, copy, true, Drives::default())
+    }
+
+    /// `write_through`, with or without a backup copy.
+    fn write_through_on(name: &str, secs: i64, bytes: usize, main: Option<Bad>, copy: Option<Bad>, with_backup: bool, drives: Drives) -> (PathBuf, PathBuf, Result<Written>, FileOpts, String) {
+        use crate::media::mp4::tests::fake_video_config;
+        let dir = std::env::temp_dir().join(format!("cutaway-drives-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (take, backup) = (dir.join("take"), dir.join("backup"));
+        for d in [&take, &backup] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let (p, b) = (take.join("Program.mp4"), backup.join("Program.mp4"));
+        for (f, bad) in [(&p, main), (&b, copy)] {
+            if let Some(bad) = bad {
+                bad_drive::set(f, bad);
+            }
+        }
+        let opts = FileOpts { take_folder: take, backup_folder: with_backup.then_some(backup), tc_seconds: Some(3600.0), tc_date: Default::default(), markers: Default::default(), starts_at: 0, drives: Arc::new(drives) };
+        opts.markers.lock_ok().push(Marker { at: 2 * NS_PER_SEC, name: "News".into(), scene: "Wide".into(), clip: false });
+        let status = Arc::new(Mutex::new(Status::default()));
+        let (tx, rx) = crossbeam_channel::bounded(200);
+        let h = spawn_mp4(p.clone(), Brand::Mp4, 25, None, Vec::new(), rx, status.clone(), "Program".into(), opts.clone());
+        let config = Arc::new(fake_video_config());
+        for i in 0..secs {
+            let dts = i * NS_PER_SEC;
+            tx.send(MuxMsg::Video(VideoPacket { pts: dts, dts, keyframe: true, data: Arc::new(vec![9; bytes]), config: config.clone() })).unwrap();
+        }
+        drop(tx);
+        let w = h.join().unwrap();
+        let log = status.lock_ok().log.iter().map(|l| format!("{l:?}")).collect::<Vec<_>>().join("\n");
+        (p, b, w, opts, log)
+    }
+
+    /// How many pictures `p` has, once Cutaway's own reader opens it, every
+    /// one has the bytes it was given, and ffprobe (if installed) counts the same.
+    fn plays(p: &std::path::Path) -> usize {
+        let r = crate::media::demux::Mp4Reader::open(p).unwrap_or_else(|e| panic!("{} won't open: {e:#}", p.display()));
+        let bytes = std::fs::read(p).unwrap();
+        let s = &r.tracks[0].samples;
+        for (i, s) in s.iter().enumerate() {
+            let at = s.offset as usize;
+            assert!(bytes.get(at..at + s.size as usize).is_some_and(|b| b.iter().all(|x| *x == 9)), "{}: picture {i} has the wrong bytes", p.display());
+        }
+        if let Ok(o) = std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"]).arg(p).output() {
+            let n = String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(',').to_string();
+            assert_eq!(n, s.len().to_string(), "{}: {}", p.display(), String::from_utf8_lossy(&o.stderr));
+        }
+        s.len()
+    }
+
+    fn tidy(p: &std::path::Path) {
+        let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
+    }
+
+    /// How long each copy of the one file is, to the nearest second or so.
+    fn lengths(opts: &FileOpts) -> (Option<i64>, Option<i64>) {
+        let ended = opts.drives.ended();
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        let secs = |s: Option<f64>| s.map(|s| s.ceil() as i64);
+        (secs(ended[0].main), secs(ended[0].copy))
+    }
+
+    /// The drive fails part way (full, or a hiccup that then clears), with
+    /// no backup copy: the file keeps everything before that second and
+    /// opens everywhere. Whether the failed write left part of its block
+    /// behind (Linux) or none of it (it can, on a Mac or a PC).
+    #[test]
+    fn a_full_drive_never_reports_a_broken_file_as_repaired() {
+        for part in [true, false] {
+            let bad = Bad::Fails { at: 1_005_000, part, times: 1 };
+            let (p, _, w, opts, _) = write_through_on(&format!("full-{part}"), 20, 100_000, Some(bad), None, false, Drives::default());
+            let w = w.unwrap();
+            assert!(w.problem.as_ref().is_some_and(|p| p.contains("the drive is full") && p.contains("repaired and plays up to there")), "{:?}", w.problem);
+            assert_eq!(plays(&p), 10, "part {part}");
+            assert_eq!(w.size, std::fs::metadata(&p).unwrap().len());
+            assert!(opts.drives.main_stopped().is_none() && opts.drives.unmended().is_empty());
+            tidy(&p);
+        }
+    }
+
+    /// The same with a backup copy: the file carries on there and has every
+    /// second, while the main one keeps what it had and still plays.
+    #[test]
+    fn a_file_whose_main_drive_fails_is_whole_in_the_backup() {
+        for part in [true, false] {
+            let bad = Bad::Fails { at: 1_005_000, part, times: 1 };
+            let (p, b, w, opts, log) = write_through(&format!("over-{part}"), 20, 100_000, Some(bad), None);
+            assert_eq!(w.unwrap().problem, None, "said once, for the whole recording");
+            assert_eq!((plays(&p), plays(&b)), (10, 20), "part {part}");
+            assert_eq!(lengths(&opts), (Some(10), Some(20)));
+            assert!(opts.drives.main_stopped().is_some_and(|m| m.why.contains("the drive is full")));
+            assert!(opts.drives.short_backups().is_empty() && !log.contains("incomplete"), "{log}");
+            tidy(&p);
+        }
+    }
+
+    /// The main drive never takes a byte: the backup has all of it.
+    #[test]
+    fn a_main_drive_that_fails_at_once_leaves_a_whole_backup() {
+        let (p, b, w, opts, _) = write_through("at-once", 20, 100_000, Some(Bad::Fails { at: 0, part: false, times: 99 }), None);
+        assert_eq!(w.unwrap().problem, None);
+        assert_eq!(plays(&b), 20);
+        assert_eq!(lengths(&opts), (None, Some(20)));
+        tidy(&p);
+    }
+
+    /// The backup fills too, later: each copy plays as far as it got, and
+    /// it's said, as the recording can't carry on.
+    #[test]
+    fn when_both_drives_fail_each_copy_plays_as_far_as_it_got() {
+        let bad = |at| Some(Bad::Fails { at, part: true, times: 1 });
+        let (p, b, w, opts, _) = write_through("both", 20, 100_000, bad(1_005_000), bad(1_505_000));
+        let w = w.unwrap();
+        assert!(w.problem.as_ref().is_some_and(|p| p.contains("the drive is full")), "{:?}", w.problem);
+        assert_eq!((plays(&p), plays(&b)), (10, 15));
+        assert_eq!(lengths(&opts), (Some(10), Some(15)));
+        assert!(opts.drives.both_stopped() && opts.drives.unmended().is_empty());
+        tidy(&p);
+    }
+
+    /// The backup carried on alone and then filled to the last byte, so it
+    /// can't be mended yet: it isn't called short, as it has the most.
+    #[test]
+    fn a_backup_that_carried_on_and_waits_to_be_mended_isnt_short() {
+        let full = |name: &str| bad_drive::no_room(&std::env::temp_dir().join(format!("cutaway-drives-{}-{name}", std::process::id())).join("backup").join("Program.mp4"), true);
+        let bad = |at| Some(Bad::Fails { at, part: true, times: 99 });
+        full("ahead");
+        let (p, b, _, opts, _) = write_through("ahead", 20, 100_000, bad(1_005_000), bad(1_505_000));
+        assert_eq!((opts.drives.unmended(), opts.drives.short_backups()), (vec![b.clone()], vec![]));
+        assert_eq!(lengths(&opts), (Some(10), None));
+        bad_drive::no_room(&b, false);
+        assert!(mend(&b, &[], &AtomicU64::new(0)).unwrap().is_some_and(|s| s > 13.0));
+        tidy(&p);
+        // One that stopped first is.
+        full("behind");
+        let (p, b, _, opts, _) = write_through("behind", 20, 100_000, None, bad(1_005_000));
+        assert_eq!((opts.drives.unmended(), opts.drives.short_backups()), (vec![b.clone()], vec![p.clone()]));
+        bad_drive::no_room(&b, false);
+        tidy(&p);
+    }
+
+    /// One file with no copy left doesn't stop the others, which have a
+    /// backup to carry on in; with nothing left for any, it all stops.
+    #[test]
+    fn a_file_with_no_copy_left_stops_the_recording_only_when_nothing_else_is_safe() {
+        use crate::media::mirror::MirrorFile;
+        let dir = std::env::temp_dir().join(format!("cutaway-others-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0, drives: Default::default() };
+        let status = Mutex::new(Status::default());
+        let other = MirrorFile::create_on(&dir.join("a"), Some(&dir.join("b")), Some(opts.drives.clone())).unwrap();
+        writing_failed(&status, &opts, "ISO 2", &anyhow!("full"));
+        assert!(status.lock_ok().rec_failed.is_none() && status.lock_ok().alerts[0].starts_with("ISO 2 has stopped recording"));
+        drop(other);
+        writing_failed(&status, &opts, "ISO 1", &anyhow!("full"));
+        assert_eq!(status.lock_ok().rec_failed.as_deref(), Some("ISO 1: full"));
+        assert_eq!(opts.drives.stopped_files(), ["ISO 2", "ISO 1"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The drives of a dock that was unplugged: every file stops, its backup
+    /// first (just before, so nobody asked yet) or its main one, and with the
+    /// last of them the recording.
+    /// Never "the others carry on" for good.
+    #[test]
+    fn a_recording_stops_once_every_file_has() {
+        use crate::media::mp4::tests::fake_video_config;
+        let dir = std::env::temp_dir().join(format!("cutaway-dock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (take, backup) = (dir.join("take"), dir.join("backup"));
+        for d in [&take, &backup] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let opts = FileOpts { take_folder: take.clone(), backup_folder: Some(backup.clone()), tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0, drives: Default::default() };
+        let status = Arc::new(Mutex::new(Status::default()));
+        let config = Arc::new(fake_video_config());
+        let mut writers = Vec::new();
+        for (k, (main, copy)) in [(1_105_000, 1_005_000), (1_305_000, 1_505_000), (2_105_000, 2_005_000)].into_iter().enumerate() {
+            let name = format!("ISO {k}.mp4");
+            bad_drive::set(&take.join(&name), Bad::Fails { at: main, part: true, times: 99 });
+            bad_drive::set(&backup.join(&name), Bad::Fails { at: copy, part: true, times: 99 });
+            let (tx, rx) = crossbeam_channel::bounded(200);
+            let h = spawn_mp4(take.join(&name), Brand::Mp4, 25, None, Vec::new(), rx, status.clone(), format!("ISO {k}"), opts.clone());
+            // (Kept open, as while recording: the writers stay until Stop.)
+            writers.push((tx, h));
+        }
+        let t0 = std::time::Instant::now();
+        // (The pictures keep coming: a drive says it failed only afterwards.)
+        for i in 0.. {
+            if opts.drives.stopped_files().len() == writers.len() {
+                break;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(60), "{:?}", opts.drives.stopped_files());
+            let dts = i * NS_PER_SEC;
+            for (tx, _) in &writers {
+                tx.send(MuxMsg::Video(VideoPacket { pts: dts, dts, keyframe: true, data: Arc::new(vec![9; 100_000]), config: config.clone() })).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        while status.lock_ok().rec_failed.is_none() {
+            assert!(t0.elapsed() < Duration::from_secs(60), "still recording, with nothing being saved: {:?}", status.lock_ok().alerts);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for (tx, h) in writers {
+            drop(tx);
+            assert!(h.join().unwrap().unwrap().problem.is_some());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One channel's file can't be written: none of that input's are any
+    /// more, so they don't count as others that carry on.
+    #[test]
+    fn an_input_split_into_files_stops_as_one() {
+        let dir = std::env::temp_dir().join(format!("cutaway-split-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (take, backup) = (dir.join("take"), dir.join("backup"));
+        for d in [&take, &backup] {
+            std::fs::create_dir_all(d).unwrap();
+            bad_drive::set(&d.join("Desk_ch2.wav"), Bad::Fails { at: 200_000, part: true, times: 99 });
+        }
+        let opts = FileOpts { take_folder: take.clone(), backup_folder: Some(backup), tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0, drives: Default::default() };
+        let status = Arc::new(Mutex::new(Status::default()));
+        let (tx, rx) = crossbeam_channel::bounded(400);
+        let t0 = crate::media::clock::now() - 20 * NS_PER_SEC;
+        let h = spawn_wav(rx, take.join("Desk"), 24, true, t0, Arc::new(AtomicI64::new(i64::MAX)), status.clone(), opts.clone());
+        for k in 0..100i64 {
+            tx.send(AudioBlock { pts: t0 + k * NS_PER_SEC / 10, rate: 48_000, channels: 2, samples: vec![0.25; 9600] }).unwrap();
+        }
+        let begun = std::time::Instant::now();
+        while opts.drives.stopped_files().is_empty() {
+            assert!(begun.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(tx);
+        assert!(h.join().unwrap().is_err());
+        assert!(status.lock_ok().rec_failed.is_some(), "{:?}", status.lock_ok().alerts);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The drive is still full when the file is put right: it's kept for
+    /// the next start to mend, not given up on.
+    #[test]
+    fn a_file_with_no_room_to_mend_it_is_left_for_the_next_start() {
+        let name = "no-room";
+        let p = std::env::temp_dir().join(format!("cutaway-drives-{}-{name}", std::process::id())).join("take").join("Program.mp4");
+        bad_drive::no_room(&p, true);
+        let (p, _, w, opts, _) = write_through_on(name, 20, 100_000, Some(Bad::Fails { at: 1_005_000, part: true, times: 99 }), None, false, Drives::default());
+        assert!(format!("{:#}", w.unwrap_err()).contains("couldn't be repaired"));
+        assert_eq!(opts.drives.unmended(), vec![p.clone()]);
+        // There's room now.
+        bad_drive::no_room(&p, false);
+        assert!(mend(&p, &[], &AtomicU64::new(0)).unwrap().is_some());
+        assert_eq!(plays(&p), 10);
+        tidy(&p);
+    }
+
+    /// A backup drive that stops answering for good: the main file is whole
+    /// and saving it ends.
+    #[test]
+    fn a_backup_that_never_answers_doesnt_hold_the_file_up() {
+        let mut drives = Drives::default();
+        drives.patience = Duration::from_millis(500);
+        let (p, _, w, opts, _) = write_through_on("hangs", 20, 100_000, None, Some(Bad::Hangs { at: 1_005_000 }), true, drives);
+        assert_eq!(w.unwrap().problem, None);
+        assert_eq!(plays(&p), 20);
+        assert!(opts.drives.backup_silent() && opts.drives.main_stopped().is_none());
+        assert_eq!(lengths(&opts), (Some(20), None));
+        assert_eq!(opts.drives.short_backups(), vec![p.clone()]);
+        tidy(&p);
+    }
+
+    /// The drive fills at the very end, as the index is written: nothing is
+    /// lost, in the file or its backup.
+    #[test]
+    fn a_drive_that_fills_as_the_file_ends_loses_nothing() {
+        let (p, _, w, ..) = write_through("whole", 20, 100_000, None, None);
+        let whole = std::fs::read(&p).unwrap();
+        assert_eq!(w.unwrap().problem, None);
+        tidy(&p);
+        let bad = || Some(Bad::Fails { at: whole.len() as u64 - 100, part: true, times: 1 });
+        let (p, b, w, opts, _) = write_through("end", 20, 100_000, bad(), None);
+        assert_eq!(w.unwrap().problem, None);
+        assert_eq!((plays(&p), plays(&b)), (20, 20));
+        assert_eq!(lengths(&opts), (Some(20), Some(20)));
+        tidy(&p);
+        let (p, _, w, ..) = write_through_on("end-alone", 20, 100_000, bad(), None, false, Drives::default());
+        let w = w.unwrap();
+        assert!(w.problem.as_ref().is_some_and(|p| p.contains("repaired instead")), "{:?}", w.problem);
+        assert_eq!(plays(&p), 20);
+        tidy(&p);
+    }
+
+    /// A long recording's backup is finished like the main file, though its
+    /// drive is slow to answer just then (an hour was once left damaged at
+    /// the right size, with nothing said).
+    #[test]
+    fn a_long_recordings_backup_is_finished_too() {
+        let (p, b, w, opts, log) = write_through("long", 3000, 50, None, Some(Bad::SlowSync(Duration::from_millis(1500))));
+        assert_eq!(w.unwrap().problem, None);
+        assert_eq!(plays(&p), 3000);
+        assert_eq!(plays(&b), 3000);
+        assert!(std::fs::read(&p).unwrap() == std::fs::read(&b).unwrap(), "the same, byte for byte");
+        assert!(!log.contains("backup") && opts.drives.short_backups().is_empty(), "{log}");
+        let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
+    }
+
+    /// A file with nothing on the drive to mend isn't called repaired. Its
+    /// backup is what's left, when that plays.
+    #[test]
+    fn a_file_that_cant_be_repaired_says_so() {
+        // (The header, a few hundred bytes, never arrives.)
+        let (p, _, w, ..) = write_through_on("lost", 5, 1000, Some(Bad::Fails { at: 100, part: true, times: 9 }), None, false, Drives::default());
+        let e = format!("{:#}", w.unwrap_err());
+        assert!(e.contains("couldn't be repaired") && !e.contains("backup copy"), "{e}");
+        let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
+        // (The header arrives, no picture does.)
+        let (p, _, w, ..) = write_through_on("empty", 5, 100_000, Some(Bad::Fails { at: 50_000, part: true, times: 9 }), None, false, Drives::default());
+        assert!(w.is_err(), "nothing to play: {w:?}");
+        let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
+        let note = |plays, short| Copy { plays, short }.note();
+        assert!(note(Some(5.0), false).contains("backup copy plays: use") && note(Some(3.0), true).contains("as far as it goes"));
+        assert!(!note(None, true).contains("backup"));
+    }
+
+    /// A backup drive that fills part way: the main file is whole, and the
+    /// copy is an ordinary file as far as it got, but is never called done.
+    #[test]
+    fn a_backup_that_stops_part_way_still_plays_and_is_said() {
+        for part in [true, false] {
+            let bad = Bad::Fails { at: 1_005_000, part, times: 1 };
+            let (p, b, w, opts, log) = write_through(&format!("short-{part}"), 20, 100_000, None, Some(bad));
+            assert_eq!(w.unwrap().problem, None);
+            assert_eq!(plays(&p), 20);
+            assert_eq!(plays(&b), 10, "part {part}");
+            assert!(log.contains("backup") && log.contains("the drive is full"), "{log}");
+            assert_eq!(opts.drives.short_backups(), vec![p.clone()]);
+            let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
+        }
     }
 
     /// A camera that comes 3.5 s into the take still gets all the sound
@@ -1252,9 +1932,9 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("ISO_01_Cam.mp4");
             let tmp = dir.join(format!("ISO_01_Cam.mp4{EARLY_SUFFIX}"));
-            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0 };
+            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0, drives: Default::default() };
             let (tx, rx) = crossbeam_channel::unbounded();
-            let h = spawn_mp4(path.clone(), Brand::Mp4, 30, Some(audio_config()), Vec::new(), rx, Arc::new(Mutex::new(Status::default())), "ISO 1".into(), opts, None);
+            let h = spawn_mp4(path.clone(), Brand::Mp4, 30, Some(audio_config()), Vec::new(), rx, Arc::new(Mutex::new(Status::default())), "ISO 1".into(), opts);
             let frame = AAC_FRAME as i64 * NS_PER_SEC / 48_000;
             let n = (3_500_000_000 / frame) as usize;
             for i in 0..n {
@@ -1338,6 +2018,25 @@ mod tests {
         assert_eq!(out.iter().map(|o| o.0).collect::<Vec<_>>(), vec![133_333_333, 166_666_666]);
     }
 
+    /// A camera that restarted: its new file shows the last picture it had
+    /// from the start, as the time passes (not all at once when it's back).
+    #[test]
+    fn a_restarted_camera_holds_its_last_picture() {
+        let mut r = Retimer::new(0, 10, 0).holding(frame(-5 * NS_PER_SEC), 0);
+        let old = |f: &VideoFrame| f.pts == -5 * NS_PER_SEC;
+        assert!(r.fill_gap(NS_PER_SEC / 2).is_empty(), "it may be back at once");
+        let a = r.fill_gap(4 * NS_PER_SEC);
+        assert!(a.len() == 30 && a.iter().all(|(_, f)| old(f)), "{}", a.len());
+        assert_eq!((a[0].0, r.end()), (0, 3 * NS_PER_SEC));
+        // Back, 4.2 s in.
+        let b = r.push(frame(42 * NS_PER_SEC / 10));
+        assert_eq!(b.len(), 13);
+        assert!(b[..12].iter().all(|(_, f)| old(f)) && !old(&b[12].1) && b[12].0 == 42 * NS_PER_SEC / 10);
+        // (Straight back: nothing to fill but the very start.)
+        let mut r = Retimer::new(0, 10, 0).holding(frame(-1), 0);
+        assert_eq!(r.push(frame(NS_PER_SEC / 10)).len(), 2);
+    }
+
     #[test]
     fn retimer_fills_a_long_gap_as_it_happens() {
         let t0 = 1_000_000_000;
@@ -1385,18 +2084,21 @@ mod tests {
         let t0 = crate::media::clock::now() - 10 * NS_PER_SEC;
         let slot = |k: i64| k * NS_PER_SEC / fps as i64;
         let (tx, rx) = crossbeam_channel::bounded(100);
-        let (mtx, mrx) = crossbeam_channel::unbounded();
+        let dir = std::env::temp_dir().join(format!("cutaway-steady-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0, drives: Default::default() };
+        let files = TakeFiles::new(opts, Brand::Mp4, "mp4", Default::default(), SoundFan::new(None));
         let t1 = Arc::new(AtomicI64::new(i64::MAX));
         let stats = Arc::new(VideoStats::default());
         let job = spawn_video(
-            "Program".into(),
+            files.picture("Program".into(), "Program".into(), fps, None, Vec::new(), 0, None),
+            files.clone(),
             rx,
             video_settings(crate::media::VideoCodec::H264, fps, 1_000, "auto"),
             Some(Retimer::new(t0, fps, 0)),
             t0,
             t1.clone(),
-            mtx,
-            Arc::new(Mutex::new(Status::default())),
             stats.clone(),
             None,
         );
@@ -1412,12 +2114,15 @@ mod tests {
             eprintln!("skipping: no video encoder here ({e:#})");
             return;
         }
-        let mut pts: Vec<Ns> = mrx.try_iter().filter_map(|m| if let MuxMsg::Video(p) = m { Some(p.pts) } else { None }).collect();
+        let file = files.take_writers().remove(0).1.join().unwrap().unwrap().path;
+        let r = crate::media::demux::Mp4Reader::open(&file).unwrap();
+        let mut pts: Vec<Ns> = (0..r.tracks[0].samples.len()).map(|i| r.tracks[0].pts(i)).collect();
         pts.sort();
-        // (Windows encoders keep time in 100 ns units, so allow that much.)
+        let _ = std::fs::remove_dir_all(&dir);
+        // (Files, and Windows encoders, keep time in small units, so allow that much.)
         assert_eq!(pts.len(), 30, "a frame for every slot: {pts:?}");
         for (k, p) in pts.iter().enumerate() {
-            assert!((p - slot(k as i64)).abs() < 100, "evenly spaced: slot {k} at {p}, not {}", slot(k as i64));
+            assert!((p - slot(k as i64)).abs() < 100_000, "evenly spaced: slot {k} at {p}, not {}", slot(k as i64));
         }
         assert_eq!(stats.repeated.load(Ordering::Relaxed), 4);
         assert_eq!(stats.encoded.load(Ordering::Relaxed), 30);
@@ -1475,6 +2180,38 @@ mod tests {
         assert_eq!(c.take(&blk(1_020_000_000), i64::MAX).len(), 0); // already covered: dropped
     }
 
+    /// A mic in the middle has a track of one channel, exactly as it sounds.
+    /// Put back to one side during the recording, it goes on just as loud,
+    /// whichever side it's on, and with some hiss on the other.
+    #[test]
+    fn a_mono_track_keeps_a_mic_thats_put_back_to_one_side() {
+        let voice = |i: usize| (i as f32 * 0.05).sin() * 0.3;
+        let hiss = |i: usize| if i % 2 == 0 { 0.002 } else { -0.002 };
+        const BLOCK: usize = 480;
+        for (side, empty) in [(0, false), (1, false), (0, true), (1, true)] {
+            let mut one = OneChannel::default();
+            for b in 0..200 {
+                // Ten blocks in the middle, one that slides (as the mixer
+                // does it), then one side.
+                let stereo: Vec<f32> = (b * BLOCK..(b + 1) * BLOCK)
+                    .flat_map(|i| {
+                        let gone = match b {
+                            0..10 => 0.0,
+                            10 => (i % BLOCK + 1) as f32 / BLOCK as f32,
+                            _ => 1.0,
+                        };
+                        let other = if empty { 0.0 } else { hiss(i) };
+                        let mut f = [voice(i); 2];
+                        f[1 - side] += (other - f[1 - side]) * gone;
+                        f
+                    })
+                    .collect();
+                let want: Vec<f32> = (b * BLOCK..(b + 1) * BLOCK).map(voice).collect();
+                assert_eq!(one.take(&stereo), want, "side {side}, block {b}");
+            }
+        }
+    }
+
     #[test]
     fn input_wavs_keep_to_the_clock() {
         // A device whose clock runs 1% fast (or slow): 10 ms of samples
@@ -1482,7 +2219,7 @@ mod tests {
         for step in [9_900_000i64, 10_100_000] {
             let dir = std::env::temp_dir().join(format!("cutaway-wav-clock-{}-{step}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
-            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0 };
+            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0, drives: Default::default() };
             let t0 = 1_000_000_000;
             let mut job = WavJob { base: dir.join("Audio_01_Mic"), format: SampleFormat::from_bits(16), split: false, t0, writers: Vec::new(), scratch: Vec::new(), written: 0, fmt: None, opts, easing: false };
             let blocks = 6000; // about a minute
@@ -1504,7 +2241,7 @@ mod tests {
         for step in [9_999_000i64, 10_001_000, 9_990_000, 10_010_000] {
             let dir = std::env::temp_dir().join(format!("cutaway-wav-ease-{}-{step}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
-            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0 };
+            let opts = FileOpts { take_folder: dir.clone(), backup_folder: None, tc_seconds: None, tc_date: Default::default(), markers: Default::default(), starts_at: 0, drives: Default::default() };
             let t0 = 1_000_000_000;
             let mut job = WavJob { base: dir.join("Audio_01_Mic"), format: SampleFormat::from_bits(16), split: false, t0, writers: Vec::new(), scratch: Vec::new(), written: 0, fmt: None, opts, easing: false };
             let mut worst = 0i64;

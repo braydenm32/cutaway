@@ -4,7 +4,7 @@
 
 ## Network sources
 
-In **Sources › Network & phone feeds** (or All sources), add a **Network feed**
+In **Sources › Other ▾ › Network & phone feeds** (or All sources), add a **Network feed**
 (then pick SRT or RTMP under **Feed**) or **NDI** and the settings show the
 address to send to. To
 hear a network source (or the media player), add an audio input whose device
@@ -22,12 +22,17 @@ is **Sound from <source name>**.
 Anyone on the same network can send to an SRT input that has no
 passphrase, and to an RTMP input that has no stream key: give SRT inputs a
 **Passphrase** (press **New** for a random one) and keep RTMP's key, above
-all on a venue's Wi-Fi.
+all on a venue's Wi-Fi. Both are kept in the Keychain (Mac) or Credential
+Manager (Windows), not in the settings file, and exported settings don't have
+them. If an input's saved one can't be read, or the settings came from
+someone else's export, nobody can connect to it until you type it in again.
 
 Senders can use H.264 or HEVC video with AAC sound. Network sources show
 "Standing by" until a sender connects, and pick up again if it reconnects. The
 source's **Buffer** of 300 ms (the default) suits a wired local network;
-raise it for Wi-Fi or the internet.
+raise it for Wi-Fi or the internet. After a few slow seconds the picture may
+arrive a little later than usual; it eases back by itself over the next few
+minutes.
 
 ## Phone cameras
 
@@ -40,7 +45,14 @@ raise it for Wi-Fi or the internet.
    shows its picture and **● Sending** once Cutaway has it.
 3. Hold the phone sideways. It uses the back camera at up to 1080p (switch
    lens or to 720p on the phone), keeps its screen on, and reconnects by
-   itself if the Wi-Fi drops.
+   itself if the Wi-Fi drops. After ten minutes without getting through it
+   turns its camera off and stops trying, so a phone left on after one show
+   never joins the next: press **Start** on it to use it again.
+
+Each code is for one phone at a time. If a second phone scans it, that one
+takes over and the first says so, turns its camera off and stops, with a
+**Use this phone instead** button. It stays stopped until that's pressed, even if the phone reloads the
+page. For two phones, add two phone cameras.
 
 The picture goes straight over your network (the tunnel only carries the
 page), so keep the phone on the same Wi-Fi for the best picture. It needs
@@ -55,6 +67,13 @@ and its address. Save presets there or from the **Close-ups & PTZ** panel on the
 **Home** and preset buttons. The Stream Deck, the remote, MIDI and OSC can
 recall presets and move it too.
 
+Each preset keeps its own number for good. Remove preset 2 and preset 3 is
+still preset 3, so your keys, macros and Stream Deck buttons go on recalling
+the shot they always did.
+
+If a camera hangs up (its power was cut, or its network dropped out), Cutaway
+connects to it again at the next press and that press still moves it.
+
 "PTZ" here always means a real, motorised camera. The picture taken from
 part of a wider camera is a **close-up**, and there are two kinds: one you
 aim, and one that follows people. The **Which one do I want?** card at the
@@ -64,14 +83,14 @@ that starts it (**✕** closes it for good; **Which one?** brings it back).
 A **close-up you aim** (a source type) is a camera operator inside
 another source: it pans, tilts and zooms around that picture (best from a 4K
 camera), with presets it glides to in the time you set. It records like any
-source, and starts on its first preset.
+source, and starts on the first preset in its list.
 
 Its **Record** row says how it's saved:
 
 - **as its own video file** (the usual): a file of what it showed, like any
   camera's.
 - **as a crop of Cam 1** (the camera it's a close-up of): no file of its own, so
-  one encoder fewer and less disk. One 4K camera split in two is then
+  less work for the computer and less disk. One 4K camera split in two is then
   recorded once, not three times. The editor timelines use Cam 1's file for
   its angle, zoomed in and moved to the same shot, so you can still reframe
   it there. If it moved during the recording, Final Cut gets the moves as
@@ -87,14 +106,15 @@ picture shows each preset as a numbered box, the shot it's on now in red.
 Drag a box to move that preset and scroll over the picture to zoom it; the
 small picture beside shows what it sends out. **＋ Preset** adds a close-up in
 the middle to drag into place. Moving a preset is saved as you go, without
-the camera stopping (a new close-up starts once you press Apply).
+the camera stopping (a new close-up starts once you press Apply). These
+presets keep their numbers too when you remove one.
 
 ## Close-ups that follow people, and backgrounds (blur, replace, cut out)
 
 ![Background removal and a close-up that follows people](../framing.png)
 
 *The presenter cut out over the slides (no green screen), and a close-up
-that follows the person on the left, from the same camera.*
+that follows the person on the right of the wide camera's picture.*
 
 - **A close-up that follows people:** in **Sources › All sources**, **＋ Add** a
   **Close-up that follows people** (or use its button on the card in Sources ›
@@ -105,8 +125,37 @@ that follows the person on the left, from the same camera.*
   **NOT FOLLOWING** if this computer can't find people).
   - Best from a 4K camera: a 1080p close-up cut from 4K stays sharp. **Zoom
     limit** caps how far a smaller picture is enlarged.
-  - Small movements are ignored, so the shot holds steady; when someone
-    leaves, the shot waits a moment and then widens.
+  - Small movements are ignored, so the shot holds steady. When its person
+    looks away, the shot holds still for three seconds and then widens until
+    they're back. If they walk out of the picture it widens sooner.
+  - **It stays with its person.** Until the show starts, "the person on the
+    left" is whoever sits there, so people can swap chairs. Once the close-up
+    has been on air in a recording or a stream, it keeps to that person
+    wherever they go, even if two people cross. It tells them apart by where
+    they are and the colours they're wearing, and never works out who anyone
+    is. Someone who comes in while its person is away only gets the close-up
+    by sitting in that person's seat, and then without the name. When it can't
+    tell who's who, because two people dressed alike met or the lights changed
+    at the wrong moment, it goes by who sits where and shows no name.
+  - **Names are only shown when it's sure.** A name title that follows people
+    leaves this close-up's name off while its person is out of the picture, or
+    while someone else might be in it, from the moment two people come close
+    enough to be mixed up. It also goes for a moment if they hold something up
+    in front of them. With two close-ups side by side, one it isn't sure of means no
+    names at all. A dark or grainy picture, or a slower computer, makes names
+    go missing more often. A missing name is better than a wrong one. The tile
+    then says **looking for them**, or **not sure who: choose again** when it
+    can't work it out by itself (**NOT SURE WHO** on a small tile).
+  - **Two people dressed alike**, in matching shirts or two dark tops, can't be
+    told apart by their colours. If they cross or leave the picture, the names
+    can stay off until you choose again.
+  - **To give it to someone else** during the show, choose who it follows
+    again from **⋯** on its tile, even if it's the same choice: it picks from
+    who's there now. That also brings the name back when the tile says **not
+    sure who**. **If somebody else now sits in that seat, change the
+    close-up's name instead:** choosing again gives the old name to whoever it
+    picks. If the picture is on the right person, changing the close-up's name
+    does the same.
   - The close-up uses the wide camera's frame rate and delay, and is
     recorded to its own file.
 - **Blur or replace the background, no green screen:** in a source's

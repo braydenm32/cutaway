@@ -135,8 +135,9 @@ impl Scene {
     }
 
     /// The sources that fill most of the picture, left to right: the
-    /// full-frame one, or else the biggest frame, or every frame that's as
-    /// big as the biggest (two people side by side from one split camera).
+    /// full-frame one, or else the biggest frame, or every frame that's
+    /// about as big as the biggest (two people side by side from one split
+    /// camera, or in frames sized by hand, which are never quite equal).
     /// Name titles that follow the program name them all.
     pub fn main_sources(&self) -> Vec<usize> {
         if let Some(s) = self.full_frame_source() {
@@ -144,7 +145,7 @@ impl Scene {
         }
         let area = |l: &Layer| l.w.clamp(0.0, 1.0) * l.h.clamp(0.0, 1.0);
         let biggest = self.layers.iter().map(area).fold(f32::MIN, f32::max);
-        let mut tied: Vec<&Layer> = self.layers.iter().filter(|l| area(l) >= biggest - 1e-4).collect();
+        let mut tied: Vec<&Layer> = self.layers.iter().filter(|l| area(l) >= biggest * 0.9).collect();
         tied.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
         let mut out: Vec<usize> = Vec::new();
         for l in tied {
@@ -422,12 +423,13 @@ pub fn missing_defaults(sources: &[crate::config::SourceConfig], existing: &[Sce
 /// source new in this change (`is_new`) gets a full-screen scene of its own
 /// at the end of the bank, named so it clashes with none. Nothing else
 /// moves, and a full-screen scene the user deleted doesn't come back.
-pub fn reconcile(sources: &[crate::config::SourceConfig], scenes: &[Scene], is_new: &dyn Fn(usize) -> bool) -> Vec<Scene> {
+/// Scenes that were blank before the change (`blank`, by name) stay.
+pub fn reconcile(sources: &[crate::config::SourceConfig], scenes: &[Scene], blank: &[String], is_new: &dyn Fn(usize) -> bool) -> Vec<Scene> {
     let mut out: Vec<Scene> = Vec::new();
     for s in scenes {
         let mut s = s.clone();
         s.retain_sources(sources.len());
-        if !s.layers.is_empty() {
+        if !s.layers.is_empty() || blank.contains(&s.name) {
             out.push(s);
         }
     }
@@ -438,6 +440,29 @@ pub fn reconcile(sources: &[crate::config::SourceConfig], scenes: &[Scene], is_n
         }
     }
     out
+}
+
+/// What goes on air (or in preview) after the sources changed: `was` showed
+/// something and lost all of it (it's `now`), so the first scene of the bank
+/// that shows something takes its place. None: it stays. (A scene that was
+/// blank all along was meant to be, and one that lost some of its pictures
+/// is still showing the rest.)
+pub fn after_emptied<'a>(was: &Scene, now: &Scene, bank: &'a [Scene]) -> Option<&'a Scene> {
+    if was.layers.is_empty() || !now.layers.is_empty() {
+        return None;
+    }
+    bank.iter().find(|s| !s.layers.is_empty()).or(bank.first())
+}
+
+/// The scene ⟲ Back puts on air when `last` was on before: as the bank has
+/// it now, or as it was if it isn't there any more. None: its sources went,
+/// so there's nothing left of it to show. (A blank scene that's still in the
+/// bank was meant to be blank.)
+pub fn to_go_back_to(last: Scene, bank: &[Scene]) -> Option<Scene> {
+    match bank.iter().find(|s| s.name == last.name) {
+        Some(s) => Some(s.clone()),
+        None => Some(last).filter(|s| !s.layers.is_empty()),
+    }
 }
 
 /// The defaults for sources with these names, all cameras (for tests).
@@ -582,9 +607,40 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// Whether two frames (x, y, w, h) overlap (touching edges don't).
+fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    let within = |k: usize| a[k] + 1e-3 < b[k] + b[k + 2] && b[k] + 1e-3 < a[k] + a[k + 2];
+    within(0) && within(1)
+}
+
+/// Where `source` is drawn (higher: on top) while one arrangement mixes into
+/// another; each is its sources and their frames, bottom first. Sources in
+/// both are stacked as in the new one; one that leaves fades out under them
+/// and a new one fades in over them. But an inset stays on top of its big
+/// picture all the way: one that leaves from over a picture that stays is
+/// still drawn over it, and new ones come in under a picture that stays if
+/// that's where they end up.
+pub fn mix_order(from: &[(usize, [f32; 4])], to: &[(usize, [f32; 4])], source: usize) -> u32 {
+    let place = |all: &[(usize, [f32; 4])], s: usize| all.iter().position(|f| f.0 == s);
+    let stays = |f: &(usize, [f32; 4])| place(from, f.0).is_some();
+    let z = match (place(from, source), place(to, source)) {
+        (None, None) => 0,
+        (Some(ia), None) => {
+            let over = from[..ia].iter().filter(|f| overlap(f.1, from[ia].1)).filter_map(|f| place(to, f.0)).max();
+            over.map_or(0, |ib| 1000 * (ib + 1) + 1) + ia
+        }
+        (Some(_), Some(ib)) => 1000 * (ib + 1),
+        (None, Some(ib)) => {
+            let under = to.iter().enumerate().any(|(i, n)| !stays(n) && to[i + 1..].iter().any(|f| stays(f) && overlap(f.1, n.1)));
+            if under { 1000 * (ib + 1) } else { 1_000_000 + ib }
+        }
+    };
+    z as u32
+}
+
 /// Compositor state for every source while going from `from` to `to`,
 /// `t` in 0..=1. Shared sources glide between positions; sources only in
-/// `from` fade out; sources only in `to` fade in on top.
+/// `from` fade out; sources only in `to` fade in (stacked by `mix_order`).
 /// With `from = None` (or t >= 1) this is simply the `to` scene.
 pub fn compose(
     from: Option<&Scene>,
@@ -595,6 +651,8 @@ pub fn compose(
 ) -> Vec<PadState> {
     let e = ease(t);
     let done = from.is_none() || t >= 1.0;
+    let frames = |s: &Scene| s.layers.iter().map(|l| (l.source, [l.x, l.y, l.w, l.h])).collect::<Vec<_>>();
+    let mixing = from.filter(|_| !done).map(|f| (frames(f), frames(to)));
     aspects
         .iter()
         .enumerate()
@@ -602,21 +660,21 @@ pub fn compose(
             let a = if done { None } else { from.and_then(|f| f.layer_for(s)) };
             let b = to.layer_for(s);
             let px = |l: &Layer| place(l, canvas, aspect);
-            let ((rect, crop), alpha, z) = match (a, b) {
+            let ((rect, crop), alpha) = match (a, b) {
                 (None, None) => return PadState::HIDDEN,
-                (None, Some((ib, lb))) => {
-                    let alpha = if done { 1.0 } else { e };
-                    let z = if done { 100 + ib } else { 200 + ib };
-                    (px(lb), alpha, z)
-                }
-                (Some((ia, la)), None) => (px(la), 1.0 - e, 10 + ia),
-                (Some((_, la)), Some((ib, lb))) => {
+                (None, Some((_, lb))) => (px(lb), if done { 1.0 } else { e }),
+                (Some((_, la)), None) => (px(la), 1.0 - e),
+                (Some((_, la)), Some((_, lb))) => {
                     // The frame glides, and the picture's crop with it.
                     let ((ra, ca), (rb, cb)) = (px(la), px(lb));
                     let r = (lerp(ra.0, rb.0, e), lerp(ra.1, rb.1, e), lerp(ra.2, rb.2, e), lerp(ra.3, rb.3, e));
                     let c = [lerp(ca[0], cb[0], e), lerp(ca[1], cb[1], e), lerp(ca[2], cb[2], e), lerp(ca[3], cb[3], e)];
-                    ((r, c), 1.0, 100 + ib)
+                    ((r, c), 1.0)
                 }
+            };
+            let z = match &mixing {
+                Some((f, t)) => mix_order(f, t, s),
+                None => b.map_or(0, |(ib, _)| ib as u32),
             };
             let (x, y, w, h) = rect;
             let (x0, y0) = (x.round() as i32, y.round() as i32);
@@ -627,7 +685,7 @@ pub fn compose(
                 w: (x1 - x0).max(2),
                 h: (y1 - y0).max(2),
                 alpha: alpha as f64,
-                zorder: z as u32 + 1,
+                zorder: z + 1,
                 crop,
             }
         })
@@ -663,6 +721,22 @@ mod tests {
         assert_eq!(back.scenes[0], film);
     }
 
+    /// Back never puts a scene on air that lost everything in it, but a scene
+    /// that's blank on purpose, or only gone from the bank, is still there.
+    #[test]
+    fn back_leaves_out_a_scene_that_lost_its_sources() {
+        let bank = presets(&["Cam 1".to_string(), "Cam 2".to_string()]);
+        let emptied = Scene { name: "Test 2".into(), ..Default::default() };
+        assert_eq!(to_go_back_to(emptied.clone(), &bank), None);
+        let mut with_blank = bank.clone();
+        with_blank.push(emptied.clone());
+        assert_eq!(to_go_back_to(emptied.clone(), &with_blank), Some(emptied), "blank, and still in the bank");
+        let gone = Scene { name: "Old".into(), ..bank[0].clone() };
+        assert_eq!(to_go_back_to(gone.clone(), &bank), Some(gone), "only its scene was removed");
+        let was = Scene { name: "Cam 2".into(), ..Default::default() };
+        assert_eq!(to_go_back_to(was, &bank), Some(bank[1].clone()), "as the bank has it now");
+    }
+
     #[test]
     fn reconciling_keeps_the_bank_in_its_order() {
         use crate::config::SourceConfig;
@@ -682,7 +756,7 @@ mod tests {
         for sc in &mut moved {
             sc.remap_sources(&|old| Some(if old >= 2 { old + 2 } else { old }));
         }
-        let after = reconcile(&split, &moved, &|i| i == 2 || i == 3);
+        let after = reconcile(&split, &moved, &[], &|i| i == 2 || i == 3);
         let mut want = names(&bank);
         want.extend(["Cam 2 left".to_string(), "Cam 2 right".to_string()]);
         assert_eq!(names(&after), want);
@@ -694,12 +768,12 @@ mod tests {
         let deleted: Vec<Scene> = bank.iter().filter(|s| s.name != "Cam 2").cloned().collect();
         let mut renamed = show.clone();
         renamed[3].name = "MacBook".into();
-        assert_eq!(names(&reconcile(&renamed, &deleted, &|_| false)), names(&deleted));
+        assert_eq!(names(&reconcile(&renamed, &deleted, &[], &|_| false)), names(&deleted));
 
         // "Screen" with a picture-in-picture: no second "Screen".
         let mut pip = bank.clone();
         pip[4].layers.push(Layer::at(0, 0.7, 0.7, 0.25, 0.25));
-        let after = reconcile(&show, &pip, &|_| false);
+        let after = reconcile(&show, &pip, &[], &|_| false);
         assert_eq!(after.iter().filter(|s| s.name == "Screen").count(), 1);
         assert_eq!(names(&after), names(&pip));
 
@@ -707,13 +781,65 @@ mod tests {
         // a name of its own, at the end.
         let mut more = show.clone();
         more.push(src("2 cameras"));
-        let after = reconcile(&more, &bank, &|i| i == 5);
+        let after = reconcile(&more, &bank, &[], &|i| i == 5);
         assert_eq!(after.len(), bank.len() + 1);
         assert_eq!(after.last().unwrap().name, "2 cameras 2");
         assert_eq!(after.last().unwrap().layers[0].source, 5);
         // Scenes left with nothing in them go.
-        let gone = reconcile(&show[..1], &bank, &|_| false);
+        let gone = reconcile(&show[..1], &bank, &[], &|_| false);
         assert!(gone.iter().all(|s| !s.layers.is_empty() && s.layers.iter().all(|l| l.source == 0)));
+    }
+
+    /// A blank scene (for a title, a sound change) isn't one that lost its
+    /// pictures: it stays when the sources change.
+    #[test]
+    fn a_blank_scene_stays_when_the_sources_change() {
+        use crate::config::SourceConfig;
+        let src = |n: &str| SourceConfig { name: n.into(), device: "test".into(), ..Default::default() };
+        let mut bank = defaults(&[src("Cam 1"), src("Cam 2")]);
+        bank.insert(1, new_scene(None, &bank));
+        bank[1].name = "Be right back".into();
+        // Cam 2 goes: its own scene goes with it, the blank one doesn't.
+        for s in &mut bank {
+            s.remap_sources(&|old| (old == 0).then_some(0));
+        }
+        let after = reconcile(&[src("Cam 1")], &bank, &["Be right back".to_string()], &|_| false);
+        let names: Vec<&str> = after.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"Be right back"), "{names:?}");
+        assert!(names.contains(&"Cam 1") && !names.contains(&"Cam 2"), "{names:?}");
+    }
+
+    /// A small picture over a big one stays over it for the whole mix,
+    /// leaving or staying: it never vanishes on the first frame or pops in
+    /// on the last (A9, X6-2). Side by side, the old order stays.
+    #[test]
+    fn an_inset_stays_on_top_through_a_mix() {
+        let aspects = [16.0 / 9.0; 3];
+        let inset = |s| Layer::at(s, 0.70, 0.68, 0.27, 0.27);
+        let full = |s| Layer::at(s, 0.0, 0.0, 1.0, 1.0);
+        let scene = |layers: Vec<Layer>| Scene { name: "s".into(), layers, ..Default::default() };
+        let z = |from: &Scene, to: &Scene, t: f32| compose(Some(from), to, t, CANVAS, &aspects).iter().map(|p| p.zorder).collect::<Vec<_>>();
+        let pip = scene(vec![full(0), inset(1)]);
+        for t in [0.02, 0.5, 0.98] {
+            // Its inset leaves, over the picture that stays.
+            let v = z(&pip, &scene(vec![full(0)]), t);
+            assert!(v[1] > v[0], "leaving, at {t}: {v:?}");
+            // The full picture becomes the inset over a new one.
+            let v = z(&scene(vec![full(1)]), &pip, t);
+            assert!(v[1] > v[0], "becoming the inset, at {t}: {v:?}");
+            // The inset is swapped for another: the new one over the old, both over the big one.
+            let v = z(&pip, &scene(vec![full(0), inset(2)]), t);
+            assert!(v[2] > v[1] && v[1] > v[0], "swapped, at {t}: {v:?}");
+            // Under another that stays, it leaves under it.
+            let v = z(&scene(vec![full(0), inset(1), inset(2)]), &scene(vec![full(0), inset(2)]), t);
+            assert!(v[2] > v[1] && v[1] > v[0], "leaving from the middle, at {t}: {v:?}");
+        }
+        // Side by side: the one that leaves goes underneath, a new one comes in on top.
+        let sbs = presets(&names(2)).into_iter().find(|s| s.name == "2 cameras").unwrap();
+        let v = z(&sbs, &scene(vec![full(0)]), 0.5);
+        assert!(v[1] < v[0], "{v:?}");
+        let v = z(&scene(vec![full(1)]), &sbs, 0.5);
+        assert!(v[0] > v[1], "{v:?}");
     }
 
     #[test]
@@ -1113,5 +1239,17 @@ mod tests {
         let mid = compose(Some(&p[0]), sbs, 0.5, CANVAS, &aspects)[0];
         assert!(mid.w < start.w && mid.w > end.w);
         assert_eq!(mid.alpha, 1.0);
+    }
+
+    /// Two people side by side in frames dragged to about the same size are
+    /// both named (audit B11); a big picture and an inset aren't equals.
+    #[test]
+    fn frames_sized_by_hand_name_everyone() {
+        let frame = |source: usize, x: f32, w: f32, h: f32| Layer::at(source, x, 0.2, w, h);
+        let scene = |layers: Vec<Layer>| Scene { layers, ..Default::default() };
+        assert_eq!(scene(vec![frame(3, 0.02, 0.47, 0.6), frame(5, 0.51, 0.4695, 0.599)]).main_sources(), vec![3, 5], "a pixel apart");
+        assert_eq!(scene(vec![frame(3, 0.52, 0.45, 0.6), frame(5, 0.02, 0.47, 0.61)]).main_sources(), vec![5, 3]);
+        assert_eq!(scene(vec![frame(1, 0.0, 0.33, 0.5), frame(2, 0.33, 0.33, 0.51), frame(4, 0.66, 0.34, 0.5)]).main_sources(), vec![1, 2, 4]);
+        assert_eq!(scene(vec![frame(3, 0.0, 0.6, 0.6), frame(5, 0.6, 0.4, 0.4)]).main_sources(), vec![3]);
     }
 }

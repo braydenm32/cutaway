@@ -15,16 +15,17 @@ impl SettingsUi {
             let mut remove = None;
             for (ri, r) in self.draft.rotations.iter_mut().enumerate() {
                 ui.add_space(6.0);
-                egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
+                    on_card(ui);
                     egui::Grid::new(("rotation", ri)).num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                         label(ui, "Group name");
-                        ui.horizontal(|ui| {
+                        row(ui, |ui| {
                             ui.add(egui::TextEdit::singleline(&mut r.name).desired_width(180.0));
                             // Start or stop it now, as its ⟳ button on the desk does.
                             match info.rotations_now.iter().find(|(name, _)| *name == r.name) {
                                 Some((name, running)) => {
                                     let (text, tip) = if *running { ("Stop", "Stop it taking turns now") } else { ("Start now", "Start it taking turns now") };
-                                    let b = egui::Button::new(RichText::new(text).color(if *running { Color32::BLACK } else { TEXT_STRONG() })).fill(if *running { AMBER_BRIGHT() } else { RAISED() });
+                                    let b = egui::Button::new(RichText::new(text).color(if *running { Color32::BLACK } else { TEXT_STRONG() })).fill(if *running { AMBER_BRIGHT() } else { LINE() });
                                     if ui.add(b).on_hover_text(tip).clicked() {
                                         run = Some(name.clone());
                                     }
@@ -34,7 +35,7 @@ impl SettingsUi {
                                 }
                                 None => hint(ui, "being saved…"),
                             }
-                            if ui.small_button("Remove").on_hover_text("Undo puts it back").clicked() {
+                            if ui.button("Remove").on_hover_text("Undo puts it back").clicked() {
                                 remove = Some(ri);
                             }
                         });
@@ -46,12 +47,13 @@ impl SettingsUi {
                             let mut up = None;
                             let len = r.graphics.len();
                             for (gi, g) in r.graphics.iter().enumerate() {
-                                ui.horizontal(|ui| {
+                                row(ui, |ui| {
                                     ui.label(format!("{}.", gi + 1));
+                                    let room = ui.available_width() - 120.0; // for the buttons
                                     if names.contains(g) {
-                                        ui.label(RichText::new(g).strong());
+                                        short_label(ui, RichText::new(g).strong(), room);
                                     } else {
-                                        ui.label(RichText::new(format!("⚠ {g}: there's no graphic called that now")).color(AMBER()));
+                                        short_label(ui, RichText::new(format!("⚠ {g}: there's no graphic called that now")).color(AMBER()), room);
                                     }
                                     match row_buttons(ui, gi, len, true) {
                                         Some(RowEdit::Up) => up = Some(gi),
@@ -71,7 +73,7 @@ impl SettingsUi {
                             if left.is_empty() && names.is_empty() {
                                 hint(ui, "Add a graphic on All graphics first.");
                             } else if !left.is_empty() {
-                                egui::ComboBox::from_id_salt(("rotation_add", ri)).selected_text("＋ Add a graphic").width(200.0).show_ui(ui, |ui| {
+                                egui::ComboBox::from_id_salt(("rotation_add", ri)).selected_text("＋ Add a graphic").width(fit(ui, 200.0)).show_ui(ui, |ui| {
                                     for n in left {
                                         if ui.selectable_label(false, n).clicked() {
                                             r.graphics.push(n.clone());
@@ -83,7 +85,7 @@ impl SettingsUi {
                         ui.end_row();
 
                         label(ui, "How often");
-                        ui.horizontal(|ui| {
+                        row(ui, |ui| {
                             ui.label("one every");
                             ui.add(egui::DragValue::new(&mut r.every_minutes).range(0.1..=240.0).speed(0.5).max_decimals(1).suffix(" min"));
                             ui.label("for");
@@ -92,7 +94,7 @@ impl SettingsUi {
                         ui.end_row();
 
                         label(ui, "Runs");
-                        egui::ComboBox::from_id_salt(("rotation_start", ri)).selected_text(r.start.label()).width(220.0).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt(("rotation_start", ri)).selected_text(r.start.label()).width(fit(ui, 220.0)).show_ui(ui, |ui| {
                             for s in RotationStart::ALL {
                                 ui.selectable_value(&mut r.start, s, s.label());
                             }

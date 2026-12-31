@@ -123,16 +123,22 @@ pub(super) fn recent_takes(output: &Path, n: usize) -> Vec<RecentTake> {
 }
 
 /// The newest `n` takes in these folders, newest first. A take found in
-/// more than one (its backup copy) is listed once, from the first folder.
+/// more than one (its backup copy) is listed once, from the first folder; or
+/// from the backup, when the main drive stopped and only that has it all.
 pub(super) fn recent_takes_in(folders: &[PathBuf], n: usize) -> Vec<RecentTake> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::HashMap::new();
     let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     for output in folders {
         let Ok(rd) = std::fs::read_dir(output) else { continue };
         for e in rd.flatten() {
             let Ok(m) = std::fs::metadata(e.path().join("Take.txt")).and_then(|m| m.modified()) else { continue };
-            if seen.insert(e.file_name()) {
-                found.push((m, e.path()));
+            match seen.get(&e.file_name()) {
+                None => {
+                    seen.insert(e.file_name(), found.len());
+                    found.push((m, e.path()));
+                }
+                Some(&i) if e.path().join(crate::engine::take::FULL_COPY_NOTE).exists() => found[i] = (m, e.path()),
+                Some(_) => {}
             }
         }
     }
@@ -236,13 +242,13 @@ pub(super) fn backup_incomplete(cfg: &Config, folder: &Path) -> Option<PathBuf> 
 }
 
 /// The menu item in Resolve that builds the take (the script's file name).
-pub(super) const RESOLVE_STEP: &str = "Workspace › Scripts › Cutaway - Build project from a take";
+pub(super) const RESOLVE_STEP: &str = "Workspace › Scripts › Cutaway - Build project from a recording";
 
 /// What Open in Resolve says it did, in one line (`ready`: the script is
 /// installed and noted to build this take).
 fn resolve_message(opened: bool, ready: bool, timeline: bool) -> String {
     match (opened, ready, timeline) {
-        (true, true, _) => format!("DaVinci Resolve is opening. One step left, in Resolve: {RESOLVE_STEP}. (If it shows the Project Manager, open any project first.)"),
+        (true, true, _) => format!("DaVinci Resolve is opening. One step left, in Resolve: {RESOLVE_STEP}. (If it shows the Project Manager, open any project first. If the item isn't in the menu, close and reopen Resolve.)"),
         (true, false, true) => "Opening DaVinci Resolve. Its script couldn't be set up, so bring the timeline in yourself: File › Import › Timeline… (its path is copied).".into(),
         (true, false, false) => "Opening DaVinci Resolve. This recording has no timeline (Editor timelines in Record & stream › Quality and files saves one), so its folder is copied.".into(),
         (false, _, true) => "DaVinci Resolve wasn't found. The timeline's path is copied: in Resolve, File › Import › Timeline…".into(),
@@ -357,17 +363,24 @@ impl App {
         }
         self.takes.recent_frame = frame;
         let folder = self.cfg.output.folder.clone();
+        // One being saved isn't in the list yet.
+        let saving = self.engine.as_ref().is_some_and(|e| matches!(e.status.lock_ok().rec, crate::engine::RecState::Finalizing { .. }));
         let mut action = None;
         // One quiet line: where they are.
         ui.horizontal(|ui| {
             let n = self.takes.recent.len();
             let what = match n {
+                0 if saving => "Saving your recording in".to_string(),
                 0 => "No recordings yet in".to_string(),
                 1 => "1 recording · recording to".to_string(),
                 n => format!("The last {n} recordings · recording to"),
             };
             ui.label(RichText::new(what).color(TEXT_DIM()));
-            ui.add(egui::Label::new(RichText::new(folder.display().to_string()).color(TEXT_DIM())).truncate());
+            // (Cut short of the button after it.)
+            ui.scope(|ui| {
+                ui.set_max_width((ui.available_width() - 150.0).max(60.0));
+                ui.add(egui::Label::new(RichText::new(folder.display().to_string()).color(TEXT_DIM())).truncate());
+            });
             if folder.exists() && ui.small_button(reveal_label()).clicked() {
                 action = Some(TakeAction::Reveal(folder.clone()));
             }
@@ -375,7 +388,7 @@ impl App {
         ui.add_space(6.0);
         if self.takes.recent.is_empty() {
             ui.add_space(20.0);
-            ui.label(RichText::new("Press Record and each recording shows here when it stops: how long, how big, its markers, and buttons to open it in Resolve, find it or upload it.").color(TEXT_DIM()));
+            ui.label(RichText::new(if saving { "Your recording is being saved. It shows here as soon as it's done." } else { "Press Record and each recording shows here when it stops: how long, how big, its markers, and buttons to open it in Resolve, find it or upload it." }).color(TEXT_DIM()));
         }
         let upload = self.cfg.upload.ready();
         let sent: Vec<String> = self.uploads.jobs.lock_ok().iter().filter(|j| matches!(j.state, uploads::JobState::Waiting | uploads::JobState::Uploading | uploads::JobState::Done)).map(|j| j.take.clone()).collect();
@@ -392,7 +405,7 @@ impl App {
                 }
             }
             let pending = report.is_some_and(|r| r.podcast_pending);
-            egui::Frame::new().fill(PANEL()).stroke(Stroke::new(1.0, LINE())).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+            egui::Frame::new().fill(PANEL()).stroke(Stroke::new(1.0, LINE())).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
@@ -416,7 +429,7 @@ impl App {
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let button = |text: &str| egui::Button::new(text).min_size(vec2(0.0, 30.0));
+                        let button = |text: &str| egui::Button::new(text).min_size(vec2(0.0, BUTTON));
                         if upload {
                             let done = sent.contains(&name);
                             let b = ui.add_enabled(!done && !pending, button(if done { "Upload ✓" } else { "Upload" }));
@@ -506,9 +519,9 @@ impl App {
             egui::Frame::new()
                 .fill(RAISED())
                 .stroke(Stroke::new(1.0, LINE()))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(egui::Margin::same(14))
-                .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(120) })
+                .corner_radius(CORNER)
+                .inner_margin(CARD_FLOATING)
+                .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: SHADOW() })
                 .show(ui, |ui| {
                     ui.set_width(360.0);
                     ui.horizontal(|ui| {
@@ -553,7 +566,7 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(note).size(TEXT_BODY).color(ACCENT())).wrap());
                     }
                     ui.add_space(8.0);
-                    let button = |text: &str| egui::Button::new(text).fill(legacy(Color32::from_rgb(46, 51, 62), HOVER())).min_size(vec2(0.0, 28.0));
+                    let button = |text: &str| egui::Button::new(text).fill(HOVER()).min_size(vec2(0.0, BUTTON));
                     ui.horizontal(|ui| {
                         if ui.add(button("Open in Resolve")).on_hover_text("Start DaVinci Resolve and build a project from this recording: every camera on its own track, with your live edit on top").clicked() {
                             action = Some(TakeAction::Resolve(r.folder.clone()));
@@ -639,6 +652,28 @@ mod tests {
         let note = "Cutaway take\nLength: 00:42:10\n\nMarkers:\n  00:02:00  News  (on air: Wide)\n\nClips:\n  00:02:05  Clip 1  (on air: Wide)\n";
         let (t, _) = read_note(Path::new("/x"), note);
         assert_eq!(t.markers, vec![(120.0, "News".to_string())]);
+    }
+
+    /// A recording whose main drive stopped is listed from the backup, which
+    /// has all of it; any other, from the recording folder.
+    #[test]
+    fn the_whole_copy_of_a_recording_is_the_one_listed() {
+        let root = std::env::temp_dir().join(format!("cutaway-whole-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (main, backup) = (root.join("main"), root.join("backup"));
+        for (d, length) in [(&main, "00:00:30"), (&backup, "00:42:10")] {
+            for take in ["Moved", "Fine"] {
+                std::fs::create_dir_all(d.join(take)).unwrap();
+                std::fs::write(d.join(take).join("Take.txt"), format!("Cutaway take\nLength: {length}\n")).unwrap();
+            }
+        }
+        std::fs::write(backup.join("Moved").join(crate::engine::take::FULL_COPY_NOTE), "x").unwrap();
+        let takes = recent_takes_in(&[main.clone(), backup.clone()], 9);
+        let folder = |n: &str| takes.iter().filter(|t| t.folder.ends_with(n)).map(|t| t.folder.clone()).collect::<Vec<_>>();
+        assert_eq!((folder("Moved"), folder("Fine")), (vec![backup.join("Moved")], vec![main.join("Fine")]));
+        let moved = takes.iter().find(|t| t.folder.ends_with("Moved")).unwrap();
+        assert_eq!(moved.length, Some(Duration::from_secs(42 * 60 + 10)), "read from there too");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -727,6 +762,7 @@ mod tests {
         assert_eq!(markers_text(1), "◆ 1 marker");
         assert_eq!(markers_text(3), "◆ 3 markers");
         assert_eq!(listed_file("  Program.mp4  (1.2 GB)"), Some("Program.mp4"));
+        assert_eq!(listed_file("  Program (from 00-12-03).mp4  (1.2 GB)"), Some("Program (from 00-12-03).mp4"));
         assert_eq!(listed_file("  Switches.csv  (every scene change, timed from the start of the files)"), None);
         assert_eq!(listed_file("  Program: track 1 is the mix; then each input on its own track (before the fader)"), None);
     }

@@ -213,6 +213,8 @@ const DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 struct Transform {
     mft: IMFTransform,
     events: Option<IMFMediaEventGenerator>,
+    /// It never handed over its last frames: nothing more is asked of it.
+    stuck: bool,
     need_input: u32,
     drained: bool,
     provides_samples: bool,
@@ -242,7 +244,7 @@ impl Transform {
                 None
             }
         };
-        Ok(Transform { mft, events, need_input: 0, drained: false, provides_samples: false, out_size: 0 })
+        Ok(Transform { mft, events, stuck: false, need_input: 0, drained: false, provides_samples: false, out_size: 0 })
     }
 
     fn refresh_stream_info(&mut self) {
@@ -320,6 +322,12 @@ impl Transform {
                 on(self, o)?;
             } else if kind == METransformDrainComplete.0 {
                 self.drained = true;
+            } else if kind == MEError.0 {
+                // The encoder broke (the graphics driver was reset, say):
+                // no more events would come, so waiting on is for ever.
+                // SAFETY: plain call.
+                let why = unsafe { ev.GetStatus() }.and_then(|hr| hr.ok());
+                return Err(why.err().map(|e| explain(&e, "Media Foundation")).unwrap_or_else(|| anyhow!("Media Foundation: the encoder stopped working")));
             }
         }
     }
@@ -380,6 +388,7 @@ impl Transform {
                     break;
                 }
                 if std::time::Instant::now() >= deadline {
+                    self.stuck = true;
                     bail!("the encoder didn't hand over its last frames within {} s, so the file ends just before them", DRAIN_LIMIT.as_secs());
                 }
                 std::thread::sleep(std::time::Duration::from_millis(5));
@@ -387,6 +396,23 @@ impl Transform {
             Ok(())
         } else {
             self.drain_outputs(on)
+        }
+    }
+}
+
+impl Drop for Transform {
+    /// A graphics card's encoder is shut down before it's let go of (once it
+    /// has handed over its last frames, or when it couldn't be set up), as
+    /// Windows' cameras are: some drivers may otherwise keep its place on the
+    /// card. Only asynchronous transforms have to offer this, and nothing uses
+    /// it afterwards. Not one that's stuck: the file is still open while this
+    /// runs, and a driver that never answers would keep it "saving" for ever.
+    fn drop(&mut self) {
+        if self.events.is_some() && !self.stuck {
+            if let Ok(s) = self.mft.cast::<IMFShutdown>() {
+                // SAFETY: plain call on a valid transform, its last.
+                let _ = unsafe { s.Shutdown() };
+            }
         }
     }
 }

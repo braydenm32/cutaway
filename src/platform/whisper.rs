@@ -62,8 +62,11 @@ pub fn models_dir() -> PathBuf {
     base.join("Models")
 }
 
-/// The model's file, if it's been downloaded.
+/// The model's file, if it's been downloaded (and checked).
 pub fn installed(language: &str, model: SpeechModel) -> Option<PathBuf> {
+    if download_state(language, model).is_some_and(|d| d.running) {
+        return None;
+    }
     let p = models_dir().join(model_file(language, model).file);
     std::fs::metadata(&p).ok().filter(|m| m.len() > 1_000_000).map(|_| p)
 }
@@ -94,6 +97,11 @@ fn downloads() -> &'static Mutex<HashMap<&'static str, Download>> {
 
 pub fn download_state(language: &str, model: SpeechModel) -> Option<Download> {
     downloads().lock_ok().get(model_file(language, model).file).cloned()
+}
+
+#[cfg(test)]
+pub fn pretend_downloading(language: &str, model: SpeechModel, running: bool) {
+    downloads().lock_ok().insert(model_file(language, model).file, Download { running, ..Default::default() });
 }
 
 /// Fetch the model in the background (once at a time).

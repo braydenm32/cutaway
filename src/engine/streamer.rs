@@ -26,7 +26,7 @@ use crate::net::{rtmp::RtmpPublisher, srt::SrtSender};
 use anyhow::{bail, Result};
 use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender, TrySendError};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -63,6 +63,9 @@ pub struct StreamStatus {
     /// counts from, on the desk, the phone and OSC alike (None while it's
     /// still connecting).
     pub on_air_since: Option<Instant>,
+    /// A YouTube destination has been live in this stream (so an event there
+    /// may have started, and is Cutaway's to end).
+    pub been_on_youtube: bool,
     pub stopping: bool,
     pub encoder: String,
     pub destinations: Vec<DestStatus>,
@@ -150,6 +153,9 @@ struct DestShared {
     /// packets because the connection is slow).
     need_key: AtomicBool,
     congested: AtomicBool,
+    /// How far behind the connection is when its queue here can't tell (an
+    /// SRT one takes everything, however slow the way out is), in hundredths.
+    strain: AtomicU32,
     /// Set when this destination's video encoder has stopped: nothing more
     /// will come, so the destination says so and stops instead of sitting
     /// on "Connecting…" or "Live" with no picture.
@@ -174,7 +180,7 @@ impl Fanout {
         self.dests
             .iter()
             .filter(|(_, d)| d.connected.load(Ordering::Relaxed))
-            .map(|(tx, _)| tx.len() as f32 / tx.capacity().unwrap_or(1).max(1) as f32)
+            .map(|(tx, d)| (tx.len() as f32 / tx.capacity().unwrap_or(1).max(1) as f32).max(d.strain.load(Ordering::Relaxed) as f32 / 100.0))
             .fold(0.0, f32::max)
     }
 
@@ -306,6 +312,7 @@ impl StreamSession {
             st.stream = StreamStatus {
                 since: Some(Instant::now()),
                 on_air_since: None,
+                been_on_youtube: false,
                 stopping: false,
                 encoder: encoder.clone(),
                 destinations: enabled
@@ -424,10 +431,10 @@ impl StreamSession {
                     Ok(())
                 })();
                 if let Err(e) = result {
-                    let why = format!("The stream's video encoder stopped ({e:#}). Stop the stream and go live again, or pick another encoder in Record & stream › Streaming.");
+                    let why = format!("The stream's picture stopped ({e:#}). Stop the stream and go live again, or pick another Encoder in Record & stream › Streaming.");
                     fan.video_failed(&why);
                     let mut st = status.lock_ok();
-                    st.push(LogLevel::Error, format!("Stream encoder: {e:#}"));
+                    st.push(LogLevel::Error, format!("The stream's picture stopped: {e:#}"));
                     st.stream.error = Some(why);
                     drop(st);
                     waker();
@@ -481,8 +488,8 @@ impl StreamSession {
                             // Said on the desk, as for the video: the stream
                             // would otherwise go on without sound unnoticed.
                             let mut st = status.lock_ok();
-                            st.push(LogLevel::Error, format!("Stream audio encoder: {e:#}"));
-                            st.stream.error = Some(format!("The stream's sound encoder stopped ({e:#}), so the stream has no sound. Stop the stream and go live again."));
+                            st.push(LogLevel::Error, format!("The stream's sound stopped: {e:#}"));
+                            st.stream.error = Some(format!("The stream has no sound: making it stopped ({e:#}). Stop the stream and go live again."));
                             drop(st);
                             waker();
                             for _ in arx.iter() {}
@@ -512,8 +519,17 @@ impl StreamSession {
         }
         let id = self.ctx.tap_id;
         self.ctx.mix_taps.lock_ok().retain(|(i, ..)| *i != id);
+        // (Windows gives an encoder 10 s for its last pictures. One whose
+        // driver never answers is left behind after this: or the stream would
+        // be ending for ever, and Cutaway could never quit.)
+        let last = Instant::now() + Duration::from_secs(15);
         for j in [self.video_job.take(), self.tall_job.take(), self.audio_job.take()].into_iter().flatten() {
-            let _ = j.join();
+            while !j.is_finished() && Instant::now() < last {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if j.is_finished() {
+                let _ = j.join();
+            }
         }
         // Encoders are gone, so destination queues end; anyone still
         // connecting or waiting to retry is told to give up.
@@ -600,6 +616,14 @@ impl Output {
         match self {
             Output::Rtmp(p) => p.bytes_sent(),
             Output::Srt(s, _) => s.bytes_sent(),
+        }
+    }
+
+    /// How far behind the connection is, when the queue before it can't tell.
+    fn strain(&self) -> f32 {
+        match self {
+            Output::Rtmp(_) => 0.0,
+            Output::Srt(s, _) => s.strain(),
         }
     }
 
@@ -741,6 +765,37 @@ enum Ended {
     Failed(anyhow::Error),
 }
 
+/// How a destination's connections have gone in this stream.
+#[derive(Default)]
+struct Tries {
+    /// Failures in a row (a minute live clears them).
+    failed: u32,
+    /// How many of those were a refused key or a bad address.
+    refused: u32,
+    /// It has been live, so its key and address were right.
+    been_live: bool,
+}
+
+impl Tries {
+    /// Note a failure: what to say about it, and whether to try again.
+    fn failure(&mut self, raw: &str, service: Service, max_retries: u32) -> (String, bool) {
+        self.failed += 1;
+        let (mut msg, mut hopeless) = explain_failure(raw, service);
+        // The key worked earlier in this stream: the service is still letting
+        // go of the old connection, or the internet dropped again just then.
+        // Or it was ended there, or the key changed: only the user knows.
+        if hopeless && self.been_live {
+            msg = format!("{} hasn't taken the stream back yet. If you ended it there, or changed its settings there, stop streaming and go live again.", service.label());
+            hopeless = false;
+        }
+        self.refused += u32::from(hopeless);
+        // Retrying can't fix a refused key or a bad address: a couple more
+        // tries (in case the service was only slow to get ready), then stop.
+        let again = if hopeless { self.refused < HOPELESS_TRIES } else { max_retries == 0 || self.failed <= max_retries };
+        (msg, again)
+    }
+}
+
 impl Destination {
     fn update(&self, f: impl FnOnce(&mut DestStatus)) {
         let mut st = self.status.lock_ok();
@@ -750,6 +805,7 @@ impl Destination {
         if st.stream.on_air_since.is_none() && st.stream.destinations.iter().any(|d| d.state == DestState::Live) {
             st.stream.on_air_since = Some(Instant::now());
         }
+        st.stream.been_on_youtube |= st.stream.destinations.iter().any(|d| d.service == Service::Youtube && d.state == DestState::Live);
         drop(st);
         (self.waker)();
     }
@@ -773,7 +829,7 @@ impl Destination {
     }
 
     fn run(self) {
-        let mut attempts = 0u32;
+        let mut tries = Tries::default();
         loop {
             if let Some(why) = self.video_gone() {
                 self.fail_no_video(why);
@@ -786,10 +842,11 @@ impl Destination {
             let ended = match Output::connect(&self.cfg) {
                 Ok(out) => {
                     while self.rx.try_recv().is_ok() {} // stale packets
+                    self.shared.strain.store(0, Ordering::Relaxed);
                     self.shared.need_key.store(true, Ordering::Relaxed);
                     self.shared.connected.store(true, Ordering::Relaxed);
                     self.force_key.store(true, Ordering::Relaxed);
-                    let r = self.session(out, &mut attempts);
+                    let r = self.session(out, &mut tries);
                     self.shared.connected.store(false, Ordering::Relaxed);
                     r
                 }
@@ -803,7 +860,7 @@ impl Destination {
                     break;
                 }
                 Ended::Failed(e) => {
-                    if !self.retry(e, &mut attempts) {
+                    if !self.retry(e, &mut tries) {
                         break;
                     }
                 }
@@ -812,18 +869,14 @@ impl Destination {
     }
 
     /// After a failure: wait and return true to try again, or false to stop.
-    fn retry(&self, e: anyhow::Error, attempts: &mut u32) -> bool {
+    fn retry(&self, e: anyhow::Error, tries: &mut Tries) -> bool {
         if self.stop.load(Ordering::Relaxed) {
             return false;
         }
-        *attempts += 1;
         let raw = format!("{e:#}");
-        let (msg, hopeless) = explain_failure(&raw, self.cfg.service);
-        let n = *attempts;
-        // Retrying can't fix a refused key or a bad address: a couple more
-        // tries (in case the service was only slow to get ready), then stop.
-        let tries_left = if hopeless { n < HOPELESS_TRIES } else { self.max_retries == 0 || n <= self.max_retries };
-        if self.auto_reconnect && tries_left {
+        let (msg, again) = tries.failure(&raw, self.cfg.service, self.max_retries);
+        let n = tries.failed;
+        if self.auto_reconnect && again {
             let wait = (2u64 << n.min(4)).min(30);
             let at = Instant::now() + Duration::from_secs(wait);
             self.update(|d| {
@@ -857,7 +910,7 @@ impl Destination {
         }
     }
 
-    fn session(&self, mut out: Output, attempts: &mut u32) -> Ended {
+    fn session(&self, mut out: Output, tries: &mut Tries) -> Ended {
         let mut q = Interleaver::default();
         let mut base: Option<Ns> = None;
         let mut config: Option<Arc<VideoConfig>> = None;
@@ -931,19 +984,22 @@ impl Destination {
                 kbps = if kbps == 0.0 { rate } else { kbps * 0.6 + rate * 0.4 };
                 last_bytes = bytes;
                 last_sample = Instant::now();
-                let congested = self.shared.congested.swap(false, Ordering::Relaxed);
+                let strain = out.strain();
+                self.shared.strain.store((strain * 100.0) as u32, Ordering::Relaxed);
+                let congested = self.shared.congested.swap(false, Ordering::Relaxed) || strain > 0.3;
                 let became_live = !live && config.is_some();
                 if became_live {
                     live = true;
-                    if *attempts > 0 {
+                    tries.been_live = true;
+                    if tries.failed > 0 {
                         self.log(LogLevel::Info, format!("Stream to {}: back live", self.cfg.name));
                     }
                 }
                 // Stable for a minute: forget earlier failures.
                 if live && connected_at.elapsed() > Duration::from_secs(60) {
-                    *attempts = 0;
+                    (tries.failed, tries.refused) = (0, 0);
                 }
-                let n = *attempts;
+                let n = tries.failed;
                 self.update(|d| {
                     d.kbps = kbps;
                     d.congested = congested;
@@ -984,6 +1040,32 @@ mod tests {
         assert!(!hopeless && text.starts_with("The connection dropped"), "{text}");
         let (text, hopeless) = explain_failure("something odd", Service::CustomRtmp);
         assert_eq!((text.as_str(), hopeless), ("Something odd", false));
+    }
+
+    /// The internet drops in the middle of a show and the service hangs up
+    /// on the key while it still holds the old connection: the key was fine a
+    /// minute ago, so it keeps trying and doesn't blame it. A key that never
+    /// worked still stops after three refusals, however many times the
+    /// connection failed before them.
+    #[test]
+    fn a_drop_while_live_never_blames_the_key() {
+        let hung_up = "the server hung up when it was sent the stream key (the server closed the connection)";
+        let offline = "can't find live.twitch.tv: lookup failed";
+        let mut t = Tries { been_live: true, ..Default::default() };
+        for raw in [offline, offline, hung_up, hung_up, hung_up, "the server rejected the stream (NetStream.Publish.BadName: in use)"] {
+            let (text, again) = t.failure(raw, Service::Twitch, 0);
+            assert!(again, "still trying after: {raw}");
+            assert!(!text.contains("key"), "{text}");
+            // (A refusal isn't the internet's fault, so it doesn't say so.)
+            assert_eq!(text.contains("internet"), raw == offline, "{text}");
+            assert_eq!(text.contains("If you ended it there"), raw != offline, "{text}");
+        }
+        assert!(!Tries { been_live: true, failed: 5, ..Default::default() }.failure(hung_up, Service::Twitch, 5).1, "Give up after still counts");
+
+        let mut t = Tries::default();
+        let again: Vec<bool> = [offline, offline, offline, hung_up, hung_up, hung_up].map(|raw| t.failure(raw, Service::Twitch, 0).1).to_vec();
+        assert_eq!(again, [true, true, true, true, true, false]);
+        assert!(t.failure(hung_up, Service::Twitch, 0).0.contains("Check the key"));
     }
 
     /// The LIVE clock starts when a destination is really on air, not
@@ -1057,6 +1139,23 @@ mod tests {
         assert_eq!(a.current, 6000, "back to what was set, no further");
         a.disabled = true;
         assert_eq!(a.step(0.9, at(s + 10)), None);
+    }
+
+    /// An SRT connection's queue never fills, so what it says itself lowers
+    /// the bitrate, while it's connected.
+    #[test]
+    fn a_struggling_srt_connection_lowers_the_bitrate() {
+        let (tx, _rx) = bounded(10);
+        let d = Arc::new(DestShared::default());
+        d.connected.store(true, Ordering::Relaxed);
+        let fan = Fanout { dests: vec![(tx, d.clone())] };
+        let t0 = Instant::now();
+        let mut a = Adapt::new(6000, t0);
+        assert_eq!(a.step(fan.backlog(), t0 + Duration::from_secs(3)), None);
+        d.strain.store(50, Ordering::Relaxed);
+        assert_eq!(a.step(fan.backlog(), t0 + Duration::from_secs(4)), Some(4500));
+        d.connected.store(false, Ordering::Relaxed);
+        assert_eq!(fan.backlog(), 0.0, "not while it isn't connected");
     }
 
     #[test]

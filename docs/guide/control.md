@@ -12,7 +12,9 @@ remote always has one (Cutaway makes a
 six-digit PIN if you don't set your own), and a device that guesses five
 different wrong PINs in a row waits a minute before it can try again (a
 phone or Stream Deck still using an old PIN after you change it just asks
-for the new one). If the phone or a Stream Deck key asks for something that
+for the new one). Whether the remote is on, its port and its PIN belong to
+this computer, not to a show, so opening another show never turns it on or
+off, or disconnects anyone. If the phone or a Stream Deck key asks for something that
 can't be done, the message shows on the laptop too. Talkback, a held pad or
 a camera move started from the phone or Stream Deck lets go by itself if the
 connection drops or the phone locks.
@@ -48,9 +50,10 @@ one isn't up. Along the bottom, above the tabs: **Names**, **◆ Marker** and
 **✂ Clip**. **◆ ▾** beside the marker lists your quick marker names (set them
 once in More › Remote control › Phone remote → **Quick marker names**; Good, Retake
 and Cut here to start with): one tap adds a marker with that name, so you
-don't type mid-show. On a short screen (a phone on its side) the bars and
-the picture get smaller, and the top scrolls away with the page; a long
-status list or pre-show check scrolls inside its box.
+don't type mid-show. On a short screen the bars and the picture get
+smaller, and a long status list or pre-show check scrolls inside its box. With the phone or tablet on its side, the picture, **TAKE** and
+**CUT** stay on the left while the scenes scroll on the right, so TAKE is
+always on screen.
 
 Taps you can't take back need a one-second hold (a fill grows across the
 button, and letting go sooner only says **Hold to…**): stopping the recording,
@@ -80,17 +83,21 @@ remote is open and showing, turn on **Keep screen on** on the More tab (it
 uses more battery). A tally light page always keeps its screen on. If nothing has come from
 Cutaway for five seconds (the phone left the Wi-Fi, the laptop went to
 sleep), a **Reconnecting to Cutaway…** strip shows at the top and the
-buttons dim, so a frozen screen never looks live; Cutaway sends a small sign
+buttons dim, so a frozen screen never looks live (a tally light page goes
+grey and says **No connection to Cutaway**); Cutaway sends a small sign
 of life every two seconds, so a quiet show isn't mistaken for a lost one. If
 Cutaway itself stops updating the show (it is stuck, not the Wi-Fi), the
 strip says **Cutaway isn't updating**.
 Coming back to the page (unlocking the phone, switching back to the browser)
 fetches the show and reconnects straight away.
 
-<img src="docs/remote.png" alt="The phone remote" width="300">
+<img src="../remote.png" alt="The phone remote while recording and live" width="300">
 
 - **Tally lights:** `http://<address>:8790/?tally=2` turns a phone into a
-  full-screen tally light for source 2 (red on air, green in preview).
+  full-screen tally light for source 2 (red on air, green in preview). A
+  camera's light is also on while a close-up cut from it is on air or in
+  preview, everywhere Cutaway shows it: phones, the remote, the Stream Deck,
+  MIDI pads, OSC and the tiles on your screen.
   **More › Remote control › Phone remote → Tally lights** has a button per source
   that copies its link (with the PIN), and so does the remote's More tab.
 - **For scripts:** the same page's **For scripts, Companion and other apps**
@@ -104,7 +111,9 @@ fetches the show and reconnects straight away.
   the pre-show check while it's open, recent viewer comments), `/api/program.jpg`
   (the program picture), `/api/tally/<n>` (`program`, `preview` or `off`),
   `/api/key/scene/<n>.png` and `/api/key/source/<n>.png` (key pictures with
-  tally, `?size=144`).
+  tally, `?size=144`; a long name takes two lines). Each remote guest in
+  `/api/state` has an `id` that stays the same while their link does, so a
+  key or script can keep to a person when the list changes.
   In `/api/state` and the WebSocket, the recording and live times, the
   rundown's elapsed time and a media player's position are whole seconds, and
   a pad's progress is in whole percents, so the state only changes when
@@ -117,17 +126,28 @@ fetches the show and reconnects straight away.
 
 ### Stream Deck
 
-Double-click `streamdeck/Cutaway.streamDeckPlugin` (or press **Install the
-Stream Deck plugin…** in More › Remote control › Stream Deck, which also lists
-all 30 of the plugin's keys and what each does; the Mac app carries it
-inside). Drag Cutaway actions onto keys, and in any key's settings enter the
+Press **Install the Stream Deck plugin…** in **More › Remote control › Stream
+Deck**, which also lists all 29 of the plugin's keys and what each does. The
+plugin comes with Cutaway: inside the app on a Mac, and in the `streamdeck`
+folder beside Cutaway.exe on Windows. It's also a download of its own,
+`Cutaway.streamDeckPlugin`, on the
+[Releases page](https://github.com/braydenm32/cutaway/releases/latest):
+double-click it.
+
+**After an update that changes the plugin, install it again** the same way.
+It doesn't update with Cutaway, so until then your keys work as they did
+before. The keys you've set up stay where they are.
+
+Drag Cutaway actions onto keys, and in any key's settings enter the
 address (`127.0.0.1:8790` on the same computer) and the PIN. Needs Stream
 Deck 6.5 or later, on macOS or Windows. As with the phone, keep Cutaway open behind other
 windows rather than minimised for the quickest response. See [streamdeck/README.md](../../streamdeck/README.md).
 
 ![Stream Deck keys](../streamdeck.png)
 
-*Scene and source keys show live pictures (red on air); record shows its
+*Scene and source keys show live pictures (red with a filled dot on air,
+green with a hollow ring in preview; without a live picture, only a red or
+green edge); record shows its
 running time on a dark key with a red dot, an amber edge when something
 needs a look and SAVING 40% while a recording is finished; Go Live (pink) says
 GOING LIVE… while it connects and "LIVE 1 of 2" while a destination isn't
@@ -136,6 +156,35 @@ on.* A Scene key does what the Show screen's scene button does unless you set it
 to always take, preview or cut; **Preview** and **Back** keys turn Preview
 mode on and off and go back to the last scene; a **Marker** key can carry a
 name (one of your quick marker names).
+
+Pick a guest by name in a **Guest** key's settings and the key keeps to them:
+adding, removing or renaming other guests, shared screens or phone cameras
+doesn't move it to someone else. If you make that guest a new link, the
+key finds them by the name. Until you pick a name, the key goes by a place in
+the list (a new key is for the first guest), and so do Guest keys set up with an older
+plugin: they work as they always did.
+
+**In a Multi Action**, each step that turns something on or off does one
+of the two, every time. Choose which from the list beside the step's title in the
+Stream Deck app: **Start recording** or **Stop recording**, **Go live** or
+**End stream**, **Fade back up** or **Fade to black**, and on or off (show or hide) for a mic,
+talkback, a graphic, Preview, auto-switching, captions and the virtual camera.
+Nothing needs a hold there, and pressing the Multi Action twice does no harm. For an **End of show**
+key, make a Multi Action with these three steps:
+
+1. **Fade to Black**, set to **Fade to black**
+2. **Record**, set to **Stop recording**
+3. **Go Live**, set to **End stream**
+
+Pressed again, the show is still over. In a Multi Action, a pad, a media player, a timer, the
+teleprompter, a comment or a replay only ever starts; to stop one, use a
+step whose button says so (a timer's **Pause** or **Stop**, a comment's **Hide**) or a **Command** key
+such as `pads:stop`, `media:Clips:pause` or `prompter:pause`.
+
+Multi Actions you made with an older plugin (0.9.14 or before) work exactly as
+they did, so a step there can still switch over at each press, or do nothing
+where the key asks for a hold. To set one, click the step and choose what it
+does from **This step** in its settings.
 
 ### OSC
 
@@ -151,16 +200,28 @@ Addresses follow the commands (the `/cutaway` prefix is optional):
 | `/cutaway/scene/2` or `/cutaway/scene "Host"` | Take a scene |
 | `/cutaway/preview/2`, `/cutaway/take`, `/cutaway/cut` | Preview / take / cut |
 | `/cutaway/record 1`, `/cutaway/live 0`, `/cutaway/talkback 1` | On / off (no argument = toggle); a button sending 1 then 0 holds talkback |
+| `/cutaway/ftb/on`, `/cutaway/ftb/off` | To black, and back up. Each does the same thing however often it's sent |
+| `/cutaway/ftb` | Fade to black or back, whichever it isn't now. A button's 0 (letting go) does nothing |
 | `/cutaway/graphic/1`, `/cutaway/audio/Mic 0` | Graphics, inputs |
+| `/cutaway/ptz/Cam 2/left 1` | Move a camera. A button sending 1 then 0 moves it while it's held |
 | `/cutaway/fader/Mic 0.8` | An input's level from a fader (0…1) |
 | `/cutaway/gain/Mic -6` | An input's level in dB |
 
 Set **Send state to** and Cutaway sends `/cutaway/program`, `/preview`,
 `/record`, `/live`, `/tally/N`, `/scene/N`, `/graphic/N`, `/audio/N`,
-`/level/N` and the clocks as they change (and everything every 5 seconds),
+`/level/N`, `/ftb/on`, `/ftb/off` and the clocks as they change (and everything every 5 seconds),
 for button feedback. `/live` is on from Go live; `/stream` says how it's
 really going, as the phone does (`connecting`, `live`, `trouble` while some
 destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
+While it's black, `/ftb/on` is 1 and `/ftb/off` is 0, so each button of a pair
+can light by itself. (Nothing is sent to plain `/ftb`: it switches over, so a
+controller that repeats what it hears would bring the picture straight back up.)
+
+### Every command
+
+These work everywhere commands do: your own keys, MIDI pads, macros, cues, a
+Stream Deck **Command** key, web addresses and OSC. Where you type one, Cutaway
+says under or beside the box what it does, or what's wrong with it.
 
 | Command | Does |
 |---|---|
@@ -177,10 +238,12 @@ destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
 | `marker`, `marker:Guest arrives` | Add a marker (optionally named) |
 | `auto`, `auto:on`, `auto:off` | Automatic switching |
 | `graphic:1`, `graphic:Logo:off` | Show / hide a graphic |
+| `rotation:Sponsors`, `rotation:Sponsors:on`, `rotation:Sponsors:off` | Rotating graphics: start or stop a group (toggle / on / off) |
 | `mute:Mic`, `unmute:Mic`, `audio:Mic` | An input on / off / toggle |
 | `gain:Mic:-6` | Set an input's level in dB |
 | `media:Clips:play` | Media player: `play`, `pause`, `toggle`, `restart`, `next`, `previous` |
 | `source:2` | A source full screen, straight on air (to preview with Preview on), like Shift+clicking its tile |
+| `preview-source:2` | A source full screen in preview, whether Preview is on or not |
 | `captions`, `captions:on`, `captions:off` | Captions on screen |
 | `transition:stinger` | Use the stinger (set in Scenes › Switching) |
 | `pad:1`, `pad:Applause`, `pad:1:stop`, `pads:stop` | Sound pads (press: play, or stop if playing; `play`, `stop`, `release`) |
@@ -194,8 +257,8 @@ destinations aren't live, `ending` or `off`), with `/stream/live` as "1 of 2".
 | `replay:Cam 2`, `replay:quad:slow`, `replay:program` | Replay from one camera, every angle at once, or the program |
 | `macro:2`, `macro:Open the show` | Run a macro |
 | `wait:2.5` | In macros and cues: wait 2.5 seconds before the next command |
-| `ptz:Cam 2:preset:1`, `ptz:2:home`, `ptz:2:left:0.5`, `ptz:2:in`, `ptz:2:stop`, `ptz:2:store:3` | PTZ cameras: presets, home, moves (`left`, `right`, `up`, `down`, `in`, `out`, with a speed) until `stop` |
-| `prompter`, `prompter:faster`, `prompter:slower`, `prompter:back`, `prompter:forward`, `prompter:top` | The teleprompter |
+| `ptz:Cam 2:preset:1`, `ptz:2:home`, `ptz:2:left:0.5`, `ptz:2:in`, `ptz:2:stop`, `ptz:2:store:3` | PTZ cameras: presets, home, moves (`left`, `right`, `up`, `down`, `in`, `out`, with a speed) until `stop`. From your own keys, MIDI pads and OSC buttons the camera moves while you hold, and stops when you let go |
+| `prompter`, `prompter:play`, `prompter:pause`, `prompter:faster`, `prompter:slower`, `prompter:back`, `prompter:forward`, `prompter:top` | The teleprompter |
 | `comment:next`, `comment:hide`, `comment`, `comment:<n>` | Viewer comments on screen (`<n>` is a comment's number from `/api/state`) |
 | `precheck:start`, `precheck:cancel` | Answer the pre-show check open on the computer: start (anyway) or cancel |
 | `vcam`, `vcam:on`, `vcam:off` | The virtual camera (the program as a camera in Zoom, Teams, Meet…). Where the computer has none, or it isn't installed yet, the command says so and nothing changes |
@@ -218,15 +281,23 @@ that go by name (the rundown's scenes, "if it drops, cut to", automatic
 switching, the vertical version's layouts, `scene:Wide`) are unaffected by
 the order, and follow a scene when it's renamed. Back to the last scene
 goes by name too. A deleted scene's references are left as they were
-(Scenes › Scenes and Edit layout list them before you delete).
+(Scenes › Scenes and Edit layout list them before you delete), and ↶ Undo
+puts the scene back with everything that picked it. In the same way,
+commands kept in Cutaway that name a source or a media player
+(`media:Clips:play`) follow it when it's renamed. Commands that name a
+graphic (`graphic:Logo`) don't: change those yourself after giving it a new name.
 
 Scenes and rundown segments can run commands as **cues** when they start
 (Edit layout → Also run…; More › Show tools › Rundown), e.g. a break scene that
 starts a Syrinscape mood and a "Back in" countdown. A scene's cues run however
 it's taken: by hand, from a controller, or by automatic switching.
 
-**MIDI** (macOS and Windows): pick the controller, then **＋ Add a mapping**, press
-**Learn** and hit the pad, key or fader. Pads can run any command above
-(a "while held" sound pad or `talkback:on` stops when you let go);
+**MIDI** (macOS and Windows): pick the controller (it stays picked on this
+computer whichever show is open; the mappings go with the show), then **＋ Add a mapping**, press
+**Learn** and hit the pad, key or fader. Choose what it does from the list, or
+pick **Type a command…** and type [any command above](#every-command)
+(a "while held" sound pad, `talkback:on` or a camera move stops when you let go);
 faders (CC) can set an input's level. Pads light up for the scene on air, the
-one in preview, recording, live, auto, graphics and inputs that are on.
+one in preview, recording, live, auto, graphics and inputs that are on. A
+controller can be plugged in, or unplugged and plugged back in, at any time:
+Cutaway picks it up within a second or two.

@@ -10,18 +10,22 @@
 //! result opens in every editor. [`recover`] does the same conversion for a
 //! file left behind by a crash.
 
-use super::mirror::MirrorFile;
+use super::mirror::{Drives, MirrorFile};
 use super::{AudioConfig, Ns, VideoCodec, VideoConfig};
 use anyhow::{bail, Context, Result};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// Where a file is written: a plain file (crash recovery) or a mirrored one.
 trait Out: Write + Seek {
     fn set_len(&mut self, len: u64) -> io::Result<()>;
     fn sync_data(&mut self) -> io::Result<()>;
     fn sync_all(&mut self) -> io::Result<()>;
+    /// Rename the boxes at these places to `free`.
+    fn free_boxes(&mut self, at: &[u64]) -> io::Result<()>;
 }
 
 impl Out for File {
@@ -29,10 +33,13 @@ impl Out for File {
         File::set_len(self, len)
     }
     fn sync_data(&mut self) -> io::Result<()> {
-        File::sync_data(self)
+        super::mirror::put_on_drive(self, false)
     }
     fn sync_all(&mut self) -> io::Result<()> {
-        File::sync_all(self)
+        super::mirror::put_on_drive(self, true)
+    }
+    fn free_boxes(&mut self, at: &[u64]) -> io::Result<()> {
+        super::mirror::free_boxes(self, at)
     }
 }
 
@@ -45,6 +52,9 @@ impl Out for MirrorFile {
     }
     fn sync_all(&mut self) -> io::Result<()> {
         MirrorFile::sync_all(self)
+    }
+    fn free_boxes(&mut self, at: &[u64]) -> io::Result<()> {
+        MirrorFile::free_boxes(self, at)
     }
 }
 
@@ -612,7 +622,13 @@ impl Mp4Writer {
 
     /// Write the file to `path` and, if given, a backup copy at `backup`.
     pub fn create_with_backup(path: &Path, backup: Option<&Path>, brand: Brand) -> Result<Self> {
-        let file = MirrorFile::create(path, backup)?;
+        Self::create_on(path, backup, None, brand)
+    }
+
+    /// The same, for a file of a recording on these `drives` (one that may
+    /// carry on in its backup alone).
+    pub fn create_on(path: &Path, backup: Option<&Path>, drives: Option<Arc<Drives>>, brand: Brand) -> Result<Self> {
+        let file = MirrorFile::create_on(path, backup, drives)?;
         Ok(Mp4Writer {
             file,
             brand,
@@ -641,6 +657,22 @@ impl Mp4Writer {
         self.file.take_backup_error()
     }
 
+    /// Whether the main drive stopped, and the backup is the only copy that
+    /// carried on.
+    pub fn main_stopped(&self) -> bool {
+        self.file.main_stopped()
+    }
+
+    /// Nothing more will be written to it, though the recording goes on.
+    pub fn stopped_for_good(&self) {
+        self.file.stopped_for_good()
+    }
+
+    /// How long the file plays, once closed.
+    pub fn seconds(&self) -> f64 {
+        self.tracks.iter().map(|t| t.info.movie_end()).max().unwrap_or(0) as f64 / MOVIE_TIMESCALE as f64
+    }
+
     /// Add a timecode track starting at `start_frame` (frames since
     /// midnight at `fps`), so editors place the file by time of day.
     pub fn set_timecode(&mut self, fps: u32, start_frame: u32) {
@@ -653,10 +685,12 @@ impl Mp4Writer {
         self.chapters = chapters;
     }
 
-    /// How long the track really is (the encoder pads its last frame).
+    /// Where the track really ends, from the start of the file (the encoder
+    /// pads its last frame).
     pub fn set_duration(&mut self, track: usize, ns: Ns) {
         if let Some(t) = self.tracks.get_mut(track) {
-            t.info.trim_to = Some((ns.max(0) as i128 * t.info.timescale as i128 / 1_000_000_000) as u64);
+            let end = (ns.max(0) as i128 * t.info.timescale as i128 / 1_000_000_000) as u64;
+            t.info.trim_to = Some(end.saturating_sub(t.info.start));
         }
     }
 
@@ -826,6 +860,20 @@ impl Mp4Writer {
     /// Finish the file: last samples, final fragment, then convert to a
     /// regular MP4. Returns the file size.
     pub fn finish(mut self) -> Result<u64> {
+        self.close()
+    }
+
+    /// Wait for the backup copy to be written and closed, whether the file
+    /// was finished or its writing failed. True once nothing writes to it any
+    /// more (so it can be mended); see `take_backup_error` for how it went.
+    pub fn end_backup(&mut self) -> bool {
+        self.file.end_backup()
+    }
+
+    /// `finish`, keeping the writer to ask how its backup went. Never after
+    /// a write has failed: what's on the drive is then not what the index
+    /// would say. That file is for `recover` to mend.
+    pub fn close(&mut self) -> Result<u64> {
         if !self.started {
             // Nothing was ever written: leave an empty but valid file.
             self.start()?;
@@ -916,10 +964,7 @@ fn finalize(file: &mut impl Out, brand: Brand, tracks: &[TrackInfo], patch: &[u6
     let mv = moov_with(tracks, brand, false, chapters, tags);
     file.write_all(&mv)?;
     file.sync_data()?;
-    for at in patch {
-        file.seek(SeekFrom::Start(at + 4))?;
-        file.write_all(b"free")?;
-    }
+    file.free_boxes(patch)?;
     file.sync_all()?;
     Ok(end + mv.len() as u64)
 }
@@ -1032,6 +1077,14 @@ pub fn recover(path: &Path) -> Result<Recovery> {
 /// that finished normally has. The timecode the file was started with
 /// comes back too.
 pub fn recover_with(path: &Path, chapters: &[(Ns, String)]) -> Result<Recovery> {
+    recover_counting(path, chapters, &AtomicU64::new(0))
+}
+
+/// The same, adding to `beat` as it goes through the file: a long one on a
+/// slow drive takes minutes, and whoever waits can tell it's getting on.
+pub fn recover_counting(path: &Path, chapters: &[(Ns, String)], beat: &AtomicU64) -> Result<Recovery> {
+    #[cfg(test)]
+    super::mirror::bad_drive::room(path)?;
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     let len = file.metadata()?.len();
     // Walk the top-level boxes.
@@ -1046,6 +1099,7 @@ pub fn recover_with(path: &Path, chapters: &[(Ns, String)]) -> Result<Recovery> 
     let mut brand = Brand::Mp4;
     let mut head = [0u8; 16];
     while pos + 8 <= len {
+        beat.fetch_add(1, Ordering::Relaxed);
         file.seek(SeekFrom::Start(pos))?;
         if file.read_exact(&mut head[..8]).is_err() {
             break;

@@ -16,15 +16,15 @@ use crate::config::{PtzConfig, PtzControl, SourceConfig};
 use crate::media::{Ns, VideoFrame};
 use anyhow::{anyhow, Result};
 use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender};
-use std::io::Write;
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A move for a PTZ camera. Speeds are -1..1 (right, up and in are
-/// positive); presets count from 0.
+/// positive); presets are by number, counted from 0 (a camera's memories).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Move {
     Drive { pan: f32, tilt: f32 },
@@ -190,6 +190,38 @@ enum Link {
     Tcp(TcpStream),
 }
 
+impl Link {
+    /// Everything the camera has said since last time, without waiting, and
+    /// why it's gone if it is: it hung up, or nothing at its address listens.
+    fn listen(&mut self) -> (Vec<u8>, Option<String>) {
+        let mut all = Vec::new();
+        let mut buf = [0u8; 256];
+        loop {
+            let r = match self {
+                Link::Udp(s) => s.recv(&mut buf).map(|n| (n, true)),
+                Link::Tcp(s) => {
+                    let _ = s.set_nonblocking(true);
+                    let r = s.read(&mut buf).map(|n| (n, n > 0));
+                    let _ = s.set_nonblocking(false);
+                    r
+                }
+            };
+            match r {
+                Ok((n, true)) => {
+                    // (Kept short: only the newest matters.)
+                    if all.len() < 4096 {
+                        all.extend_from_slice(&buf[..n]);
+                    }
+                }
+                Ok((_, false)) => return (all, Some("the camera closed the connection".into())),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => return (all, None),
+                Err(e) => return (all, Some(e.to_string())),
+            }
+        }
+    }
+}
+
 fn connect(kind: PtzControl, addr: &str) -> Result<Link> {
     let with_port = if addr.contains(':') { addr.to_string() } else { format!("{addr}:{}", kind.default_port()) };
     let sa = with_port.to_socket_addrs().map_err(|e| anyhow!("{addr}: {e}"))?.next().ok_or_else(|| anyhow!("{addr}: no address"))?;
@@ -209,65 +241,176 @@ fn connect(kind: PtzControl, addr: &str) -> Result<Link> {
     })
 }
 
-fn visca_worker(kind: PtzControl, addr: &str, camera: u8, rx: Receiver<Move>, status: Arc<Mutex<String>>, stop: Arc<AtomicBool>) {
-    let mut link: Option<Link> = None;
-    let mut seq: u32 = 0;
-    let set = |s: String| *status.lock_ok() = s;
-    while !stop.load(Ordering::Relaxed) {
-        let m = match rx.recv_timeout(Duration::from_millis(250)) {
-            Ok(m) => m,
-            Err(RecvTimeoutError::Timeout) => {
-                // Drain replies (acks and completions) so buffers don't fill.
-                if let Some(Link::Udp(s)) = &link {
-                    let mut buf = [0u8; 64];
-                    while s.recv(&mut buf).is_ok() {}
-                }
-                continue;
-            }
-            Err(RecvTimeoutError::Disconnected) => break,
-        };
-        if addr.is_empty() {
-            set("no address set".into());
-            continue;
+/// How long after a press the camera's connection turning out to be gone
+/// means the press was lost with it.
+const LOST_WITH_IT: Duration = Duration::from_secs(3);
+/// How long a stop that couldn't be sent is tried again for: the camera may
+/// still be moving.
+const STOP_AGAIN_FOR: Duration = Duration::from_secs(30);
+
+/// One camera's connection, and what it was last told.
+struct Visca {
+    kind: PtzControl,
+    addr: String,
+    camera: u8,
+    link: Option<Link>,
+    seq: u32,
+    /// The last move, until the camera answers: sent again (once) if its
+    /// connection turns out to have been gone.
+    unanswered: Option<(Move, Instant)>,
+    /// A stop that couldn't be sent: when it was asked for, and last tried.
+    stop_owed: Option<(Instant, Instant)>,
+    /// It has answered, so "connected" is true.
+    answers: bool,
+    status: Arc<Mutex<String>>,
+}
+
+impl Visca {
+    fn say(&self, s: String) {
+        *self.status.lock_ok() = s;
+    }
+
+    /// Connect, if it isn't.
+    fn reach(&mut self) -> Result<()> {
+        if self.link.is_some() {
+            return Ok(());
         }
-        if link.is_none() {
-            match connect(kind, addr) {
-                Ok(l) => {
-                    if kind == PtzControl::ViscaIp {
-                        // Start the sequence numbers afresh.
-                        if let Link::Udp(s) = &l {
-                            let _ = s.send(&visca_ip_packet([0x02, 0x00], 0, &[0x01]));
-                        }
-                        seq = 1;
-                    }
-                    link = Some(l);
-                    set(format!("connected to {addr}"));
-                }
-                Err(e) => {
-                    set(format!("{e:#}"));
-                    continue;
-                }
-            }
+        let l = connect(self.kind, &self.addr)?;
+        if let (PtzControl::ViscaIp, Link::Udp(s)) = (self.kind, &l) {
+            // Start the sequence numbers afresh.
+            let _ = s.send(&visca_ip_packet([0x02, 0x00], 0, &[0x01]));
         }
-        let mut failed = None;
-        for cmd in visca_bytes(camera, m) {
-            let r = match link.as_mut().unwrap() {
-                Link::Udp(s) if kind == PtzControl::ViscaIp => {
-                    let r = s.send(&visca_ip_packet([0x01, 0x00], seq, &cmd));
-                    seq = seq.wrapping_add(1);
+        self.seq = 1;
+        // (Nothing is connected over UDP until the camera has answered, and
+        // some never do.)
+        self.answers = matches!(l, Link::Tcp(_));
+        self.say(if self.answers { format!("connected to {}", self.addr) } else { format!("sending to {}", self.addr) });
+        self.link = Some(l);
+        Ok(())
+    }
+
+    /// Send a move on the connection there is.
+    fn write(&mut self, m: Move) -> std::io::Result<()> {
+        for cmd in visca_bytes(self.camera, m) {
+            match self.link.as_mut() {
+                Some(Link::Udp(s)) if self.kind == PtzControl::ViscaIp => {
+                    let r = s.send(&visca_ip_packet([0x01, 0x00], self.seq, &cmd));
+                    self.seq = self.seq.wrapping_add(1);
                     r.map(|_| ())
                 }
-                Link::Udp(s) => s.send(&cmd).map(|_| ()),
-                Link::Tcp(s) => s.write_all(&cmd),
-            };
-            if let Err(e) = r {
-                failed = Some(e);
-                break;
+                Some(Link::Udp(s)) => s.send(&cmd).map(|_| ()),
+                Some(Link::Tcp(s)) => s.write_all(&cmd),
+                None => Err(ErrorKind::NotConnected.into()),
+            }?;
+        }
+        Ok(())
+    }
+
+    /// Do a move, connecting first if need be, and once more on a new
+    /// connection if the old one turns out to be dead.
+    fn send(&mut self, m: Move) {
+        self.stop_owed = None;
+        // (It may have hung up since the last one.)
+        self.unanswered = None;
+        self.listen();
+        for last_try in [false, true] {
+            if let Err(e) = self.reach() {
+                self.failed(m, format!("{e:#}"));
+                return;
+            }
+            match self.write(m) {
+                Ok(()) => {
+                    self.unanswered = Some((m, Instant::now()));
+                    return;
+                }
+                Err(e) => {
+                    self.link = None;
+                    if last_try {
+                        self.failed(m, format!("lost {}: {e}", self.addr));
+                    }
+                }
             }
         }
-        if let Some(e) = failed {
-            set(format!("lost {addr}: {e}"));
-            link = None;
+    }
+
+    fn failed(&mut self, m: Move, why: String) {
+        self.say(why);
+        self.unanswered = None;
+        if m == Move::Stop && self.stop_owed.is_none() {
+            self.stop_owed = Some((Instant::now(), Instant::now()));
+        }
+    }
+
+    /// Hear what the camera says, and notice when it's gone.
+    fn listen(&mut self) {
+        let lost = |v: &Visca| v.unanswered.filter(|(_, at)| at.elapsed() < LOST_WITH_IT).map(|(m, _)| m);
+        let Some((r, gone)) = self.link.as_mut().map(Link::listen) else { return };
+        if !r.is_empty() {
+            if !self.answers {
+                self.answers = true;
+                self.say(format!("connected to {}", self.addr));
+            }
+            // A Sony camera that has been restarted wants the sequence
+            // numbers from the start, and ignores moves until then.
+            if self.kind == PtzControl::ViscaIp && r.windows(10).any(|w| w[..4] == [0x02, 0x01, 0x00, 0x02] && w[8..] == [0x0f, 0x01]) {
+                self.link = None;
+                self.once_more(lost(self));
+                return;
+            }
+            // (Over IP: a reply to a move, not to the fresh start.)
+            if self.kind != PtzControl::ViscaIp || r.windows(2).any(|w| w == [0x01, 0x11]) {
+                self.unanswered = None;
+            }
+        }
+        if let Some(why) = gone {
+            self.link = None;
+            self.say(format!("lost {}: {why}. It connects again at the next press.", self.addr));
+            self.once_more(lost(self));
+        }
+    }
+
+    /// A move that was lost with its connection, on a new one.
+    fn once_more(&mut self, m: Option<Move>) {
+        self.unanswered = None;
+        let Some(m) = m else { return };
+        if let Err(e) = self.reach() {
+            self.failed(m, format!("{e:#}"));
+        } else if let Err(e) = self.write(m) {
+            self.link = None;
+            self.failed(m, format!("lost {}: {e}", self.addr));
+        }
+    }
+
+    /// A stop that couldn't be sent, once a second until it goes.
+    fn stop_again(&mut self) {
+        let Some((asked, tried)) = self.stop_owed else { return };
+        if asked.elapsed() > STOP_AGAIN_FOR {
+            self.stop_owed = None;
+        } else if tried.elapsed() >= Duration::from_secs(1) {
+            if self.reach().is_ok() && self.write(Move::Stop).is_ok() {
+                self.stop_owed = None;
+                self.unanswered = Some((Move::Stop, Instant::now()));
+            } else {
+                self.link = None;
+                self.stop_owed = Some((asked, Instant::now()));
+            }
+        }
+    }
+}
+
+fn visca_worker(kind: PtzControl, addr: &str, camera: u8, rx: Receiver<Move>, status: Arc<Mutex<String>>, stop: Arc<AtomicBool>) {
+    let mut v = Visca { kind, addr: addr.to_string(), camera, link: None, seq: 0, unanswered: None, stop_owed: None, answers: false, status };
+    while !stop.load(Ordering::Relaxed) {
+        // Just after a press, soon again: if it was lost it goes at once.
+        let soon = v.unanswered.is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(1));
+        match rx.recv_timeout(Duration::from_millis(if soon { 20 } else { 250 })) {
+            Ok(_) if v.addr.is_empty() => v.say("no address set".into()),
+            Ok(m) => v.send(m),
+            Err(RecvTimeoutError::Timeout) => {
+                v.listen();
+                v.stop_again();
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
 }
@@ -295,7 +438,8 @@ struct VirtState {
     drive: [f32; 3],
     goal: Option<Shot>,
     vel: [f32; 3],
-    presets: Vec<Shot>,
+    /// By number, counted from 0.
+    presets: Vec<(usize, Shot)>,
     max_zoom: f32,
     glide: f32,
 }
@@ -376,7 +520,7 @@ impl VirtualPtz {
         // It starts on preset 1 (where it's meant to be), not the whole picture.
         {
             let mut st = v.st.lock_ok();
-            if let Some(&first) = st.presets.first() {
+            if let Some(&(_, first)) = st.presets.first() {
                 st.pos = first;
             }
         }
@@ -386,9 +530,15 @@ impl VirtualPtz {
     /// Presets and limits from the settings.
     pub fn configure(&self, cfg: &PtzConfig) {
         let mut st = self.st.lock_ok();
-        st.presets = cfg.presets.iter().map(|p| Shot { x: p.x, y: p.y, zoom: p.zoom.max(1.0) }).collect();
+        st.presets = cfg.presets.iter().enumerate().map(|(i, p)| (cfg.preset_number(i) as usize - 1, Shot { x: p.x, y: p.y, zoom: p.zoom.max(1.0) })).collect();
         st.max_zoom = cfg.max_zoom.clamp(1.0, 4.0);
         st.glide = cfg.glide_seconds.clamp(0.1, 10.0);
+    }
+
+    /// The shot of a preset, by its number counted from 0.
+    #[cfg(test)]
+    pub fn shot_of(&self, n: usize) -> Option<Shot> {
+        self.st.lock_ok().presets.iter().find(|p| p.0 == n).map(|p| p.1)
     }
 
     pub fn position(&self) -> Shot {
@@ -436,17 +586,17 @@ impl VirtualPtz {
                 st.goal = Some(Shot::default());
             }
             Move::Recall(n) => {
-                if let Some(p) = st.presets.get(n).copied() {
+                if let Some((_, p)) = st.presets.iter().find(|p| p.0 == n).copied() {
                     st.drive = [0.0; 3];
                     st.goal = Some(p);
                 }
             }
             Move::Store(n) => {
                 let p = st.pos;
-                if n >= st.presets.len() {
-                    st.presets.resize(n + 1, Shot::default());
+                match st.presets.iter_mut().find(|s| s.0 == n) {
+                    Some(s) => s.1 = p,
+                    None => st.presets.push((n, p)),
                 }
-                st.presets[n] = p;
             }
         }
     }
@@ -516,7 +666,7 @@ pub fn shot_fraction(s: Shot, src: (u32, u32), out: (u32, u32)) -> [f32; 4] {
     [r[0] / sw, r[1] / sh, r[2] / sw, r[3] / sh]
 }
 
-static WATCHER_IDS: AtomicU64 = AtomicU64::new(1 << 49);
+pub(super) static WATCHER_IDS: AtomicU64 = AtomicU64::new(1 << 49);
 
 struct VirtualRunning {
     stop: Arc<AtomicBool>,
@@ -607,7 +757,8 @@ mod tests {
         let n = cam.recv(&mut buf).unwrap();
         assert_eq!(&buf[4..8], &[0, 0, 0, 2], "sequence numbers count up");
         assert_eq!(&buf[8..n], &[0x81, 0x01, 0x06, 0x04, 0xff]);
-        assert!(p.status().contains("connected"), "{}", p.status());
+        // (Nothing has come back yet.)
+        assert!(p.status().contains("sending to"), "{}", p.status());
         // Upside-down mounting flips the directions (and speed scales).
         let cfg = SourceConfig { ptz: PtzConfig { control: PtzControl::ViscaUdp, address: cam.local_addr().unwrap().to_string(), speed: 0.5, invert_pan: true, ..Default::default() }, ..Default::default() };
         let p = PtzCamera::for_source(&cfg).unwrap();
@@ -629,9 +780,109 @@ mod tests {
         assert_eq!(buf, [0x81, 0x01, 0x04, 0x07, 0x00, 0xff]);
     }
 
+    fn camera_at(kind: PtzControl, address: String) -> Arc<PtzCamera> {
+        PtzCamera::for_source(&SourceConfig { name: "PTZ".into(), ptz: PtzConfig { control: kind, address, speed: 1.0, ..Default::default() }, ..Default::default() }).unwrap()
+    }
+
+    /// Wait for a status, as long as a slow machine needs.
+    fn says(p: &PtzCamera, what: &str) {
+        let since = Instant::now();
+        while !p.status().contains(what) {
+            assert!(since.elapsed() < Duration::from_secs(20), "it says {:?}, not {what:?}", p.status());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A camera that hung up while nobody was moving it (they do), or as a
+    /// press was on its way: the press goes on a new connection (audit B18).
+    #[test]
+    fn a_camera_that_hung_up_gets_the_next_press() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = camera_at(PtzControl::ViscaTcp, listener.local_addr().unwrap().to_string());
+        let accept = || {
+            let (c, _) = listener.accept().unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            c
+        };
+        let hear = |c: &mut TcpStream, m: Move| {
+            for want in visca_bytes(1, m) {
+                let mut got = vec![0u8; want.len()];
+                c.read_exact(&mut got).unwrap();
+                assert_eq!(got, want);
+            }
+        };
+        p.send(Move::Home);
+        let mut c = accept();
+        hear(&mut c, Move::Home);
+        c.write_all(&[0x90, 0x41, 0xff]).unwrap();
+        says(&p, "connected");
+        // It hangs up while idle: noticed, and the next press arrives.
+        drop(c);
+        says(&p, "closed the connection");
+        p.send(Move::Recall(3));
+        let mut c = accept();
+        hear(&mut c, Move::Recall(3));
+        c.write_all(&[0x90, 0x41, 0xff]).unwrap();
+        says(&p, "connected");
+        // It hangs up without a word just as it's told to stop: told again.
+        p.send(Move::Stop);
+        hear(&mut c, Move::Stop);
+        drop(c);
+        let mut c = accept();
+        hear(&mut c, Move::Stop);
+        // (Once: not over and over with a camera that always hangs up.)
+        drop(c);
+        says(&p, "closed the connection");
+        listener.set_nonblocking(true).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(listener.accept().is_err(), "not a third time");
+    }
+
+    /// A stop that can't be sent is sent once the camera can be reached.
+    #[test]
+    fn a_stop_is_kept_until_the_camera_is_back() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let p = camera_at(PtzControl::ViscaTcp, addr.to_string());
+        p.send(Move::Stop);
+        says(&p, "couldn't reach");
+        let Ok(listener) = std::net::TcpListener::bind(addr) else { return };
+        let (mut c, _) = listener.accept().unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut got = [0u8; 9];
+        c.read_exact(&mut got).unwrap();
+        assert_eq!(got[..], visca_bytes(1, Move::Stop)[0][..]);
+    }
+
+    /// Over UDP: "connected" only once it has answered; a Sony camera that
+    /// was restarted refuses the old count and gets the move again.
+    #[test]
+    fn a_restarted_camera_gets_the_move_again() {
+        let cam = UdpSocket::bind("127.0.0.1:0").unwrap();
+        cam.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let p = camera_at(PtzControl::ViscaIp, cam.local_addr().unwrap().to_string());
+        let mut buf = [0u8; 64];
+        let fresh = visca_ip_packet([0x02, 0x00], 0, &[0x01]);
+        let recall = visca_bytes(1, Move::Recall(3)).remove(0);
+        p.send(Move::Recall(3));
+        let (n, from) = cam.recv_from(&mut buf).unwrap();
+        assert_eq!(buf[..n], fresh[..]);
+        let n = cam.recv(&mut buf).unwrap();
+        assert_eq!(buf[8..n], recall[..]);
+        says(&p, "sending to");
+        cam.send_to(&visca_ip_packet([0x02, 0x01], 1, &[0x0f, 0x01]), from).unwrap();
+        let (n, from) = cam.recv_from(&mut buf).unwrap();
+        assert_eq!(buf[..n], fresh[..], "from the start");
+        let n = cam.recv(&mut buf).unwrap();
+        assert_eq!(buf[..n], visca_ip_packet([0x01, 0x00], 1, &recall)[..], "and the move again");
+        cam.send_to(&visca_ip_packet([0x01, 0x11], 1, &[0x90, 0x41, 0xff]), from).unwrap();
+        says(&p, "connected");
+    }
+
     #[test]
     fn virtual_ptz_moves_and_glides_to_presets() {
-        let cfg = PtzConfig { max_zoom: 3.0, glide_seconds: 1.0, presets: vec![crate::config::PtzPreset { name: "Left".into(), x: 0.25, y: 0.4, zoom: 2.0 }], ..Default::default() };
+        let cfg = PtzConfig { max_zoom: 3.0, glide_seconds: 1.0, presets: vec![crate::config::PtzPreset { name: "Left".into(), x: 0.25, y: 0.4, zoom: 2.0, ..Default::default() }], ..Default::default() };
         let v = VirtualPtz::new(&cfg);
         // It starts on preset 1; then from the whole picture.
         assert_eq!(v.step(0.1), Shot { x: 0.25, y: 0.4, zoom: 2.0 });

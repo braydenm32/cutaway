@@ -79,7 +79,7 @@ pub fn action_for(m: &MidiMapping, msg: Msg, value: u8) -> Option<Action> {
     if pressed {
         Action::parse(a).ok()
     } else {
-        // Letting go: hold pads and talkback stop, as with a held key.
+        // Letting go: hold pads, talkback and a moving camera stop, as with a held key.
         super::shortcuts::release_of(a)
     }
 }
@@ -93,6 +93,36 @@ pub struct MidiShared {
     pub connected: Mutex<Vec<String>>,
 }
 
+/// A controller as the system lists it.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Port {
+    id: String,
+    name: String,
+}
+
+/// How often to look for controllers plugged in or pulled out.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Between the controllers that are open and the ones there now: which of
+/// the open ones are gone, and which of those there aren't open yet. (Two of
+/// the same kind can look alike, so each counts once.)
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn changes(open: &[Port], there: &[Port]) -> (Vec<usize>, Vec<usize>) {
+    let mut new: Vec<usize> = (0..there.len()).collect();
+    let mut gone = Vec::new();
+    for (i, o) in open.iter().enumerate() {
+        match new.iter().position(|t| there[*t] == *o) {
+            Some(at) => {
+                new.remove(at);
+            }
+            None => gone.push(i),
+        }
+    }
+    (gone, new)
+}
+
 pub fn available() -> bool {
     cfg!(any(target_os = "macos", windows))
 }
@@ -101,13 +131,29 @@ pub fn available() -> bool {
 mod imp {
     use super::*;
     use crate::util::LockExt;
-    use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
+    use midir::{MidiInput, MidiInputConnection, MidiInputPort, MidiOutput, MidiOutputConnection};
     use std::collections::HashMap;
 
-    pub struct Midi {
-        _inputs: Vec<MidiInputConnection<()>>,
-        outputs: Vec<MidiOutputConnection>,
+    /// The controllers that are open now.
+    #[derive(Default)]
+    struct Open {
+        inputs: Vec<(Port, MidiInputConnection<()>)>,
+        outputs: Vec<Lights>,
+        /// Ones that couldn't be opened (said once each; tried again).
+        refused: Vec<Port>,
+    }
+
+    /// A controller's lights, and what each was last sent.
+    struct Lights {
+        port: Port,
+        out: MidiOutputConnection,
         sent: HashMap<Msg, u8>,
+    }
+
+    pub struct Midi {
+        open: Arc<Mutex<Open>>,
+        /// Let go of to end the thread that looks for controllers.
+        stop: Option<Sender<()>>,
         pub shared: Arc<MidiShared>,
     }
 
@@ -116,68 +162,147 @@ mod imp {
         m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect()
     }
 
+    /// What's needed to open a controller, whenever it's plugged in.
+    struct Opener {
+        cfg: MidiConfig,
+        requests: Sender<Request>,
+        waker: Waker,
+        shared: Arc<MidiShared>,
+        input: MidiInput,
+        output: Option<MidiOutput>,
+    }
+
+    impl Opener {
+        fn matches(&self, name: &str) -> bool {
+            let want = self.cfg.device.trim().to_lowercase();
+            want.is_empty() || name.to_lowercase().contains(&want)
+        }
+
+        /// Open what's been plugged in and let go of what's gone; the ones
+        /// still there are left alone.
+        fn look(&self, open: &mut Open) {
+            let ports: Vec<_> = self.input.ports().into_iter().filter_map(|p| Some((Port { id: p.id(), name: self.input.port_name(&p).ok()? }, p))).filter(|(p, _)| self.matches(&p.name)).collect();
+            let there: Vec<Port> = ports.iter().map(|(p, _)| p.clone()).collect();
+            let before: Vec<Port> = open.inputs.iter().map(|(p, _)| p.clone()).collect();
+            let (gone, new) = changes(&before, &there);
+            for i in gone.iter().rev() {
+                eprintln!("MIDI: {} was unplugged", open.inputs.remove(*i).0.name);
+            }
+            open.refused.retain(|p| there.contains(p));
+            for i in &new {
+                let (port, p) = &ports[*i];
+                match self.connect(p) {
+                    Ok(c) => {
+                        eprintln!("MIDI: listening to {}", port.name);
+                        open.refused.retain(|r| r != port);
+                        open.inputs.push((port.clone(), c));
+                    }
+                    Err(e) if !open.refused.contains(port) => {
+                        eprintln!("MIDI: couldn't open {}: {e}", port.name);
+                        open.refused.push(port.clone());
+                    }
+                    Err(_) => {}
+                }
+            }
+            let names: Vec<String> = open.inputs.iter().map(|(p, _)| p.name.clone()).collect();
+            let mut connected = self.shared.connected.lock_ok();
+            if *connected != names {
+                *connected = names;
+                drop(connected);
+                (self.waker)();
+            }
+            let Some(output) = &self.output else { return };
+            let ports: Vec<_> = output.ports().into_iter().filter_map(|p| Some((Port { id: p.id(), name: output.port_name(&p).ok()? }, p))).filter(|(p, _)| self.matches(&p.name)).collect();
+            let there: Vec<Port> = ports.iter().map(|(p, _)| p.clone()).collect();
+            let before: Vec<Port> = open.outputs.iter().map(|o| o.port.clone()).collect();
+            let (gone, new) = changes(&before, &there);
+            for i in gone.iter().rev() {
+                open.outputs.remove(*i);
+            }
+            for i in &new {
+                let (port, p) = &ports[*i];
+                if let Some(out) = MidiOutput::new("Cutaway").ok().and_then(|o| o.connect(p, "Cutaway out").ok()) {
+                    open.outputs.push(Lights { port: port.clone(), out, sent: HashMap::new() });
+                }
+            }
+        }
+
+        fn connect(&self, p: &MidiInputPort) -> anyhow::Result<MidiInputConnection<()>> {
+            let input = MidiInput::new("Cutaway")?;
+            let (map, tx, sh, wk) = (self.cfg.mappings.clone(), self.requests.clone(), self.shared.clone(), self.waker.clone());
+            let cb = move |_t: u64, bytes: &[u8], _: &mut ()| {
+                let Some((msg, value)) = Msg::from_bytes(bytes) else { return };
+                *sh.last.lock_ok() = Some((msg, std::time::Instant::now()));
+                for m in map.iter().filter(|m| Msg::parse(&m.message) == Some(msg)) {
+                    if let Some(a) = action_for(m, msg, value) {
+                        let _ = tx.send(Request { action: a, reply: None, deadline: None });
+                        wk();
+                    }
+                }
+            };
+            input.connect(p, "Cutaway in", cb, ()).map_err(|e| anyhow::anyhow!("{e}"))
+        }
+    }
+
     impl Midi {
         pub fn start(cfg: &MidiConfig, requests: Sender<Request>, waker: Waker) -> anyhow::Result<Midi> {
             let shared = Arc::new(MidiShared::default());
-            let want = cfg.device.trim().to_lowercase();
-            let matches = |name: &str| want.is_empty() || name.to_lowercase().contains(&want);
-            let mut inputs = Vec::new();
-            let probe = MidiInput::new("Cutaway")?;
-            let ports = probe.ports();
-            for p in &ports {
-                let name = probe.port_name(p).unwrap_or_default();
-                if !matches(&name) {
-                    continue;
+            let opener = Opener {
+                cfg: cfg.clone(),
+                requests,
+                waker,
+                shared: shared.clone(),
+                input: MidiInput::new("Cutaway")?,
+                output: if cfg.feedback { Some(MidiOutput::new("Cutaway")?) } else { None },
+            };
+            // What's plugged in now, at once; then a look every second on a
+            // thread, for one plugged in later or whose cable was knocked out.
+            let open = Arc::new(Mutex::new(Open::default()));
+            opener.look(&mut open.lock_ok());
+            let (stop, stopped) = crossbeam_channel::bounded::<()>(0);
+            let theirs = open.clone();
+            std::thread::Builder::new().name("midi".into()).spawn(move || {
+                while stopped.recv_timeout(LOOK_EVERY) == Err(crossbeam_channel::RecvTimeoutError::Timeout) {
+                    let mut open = theirs.lock_ok();
+                    // (Stopped while waiting its turn: open nothing more.)
+                    if stopped.try_recv() == Err(crossbeam_channel::TryRecvError::Disconnected) {
+                        return;
+                    }
+                    // (A controller can answer oddly while it's being pulled
+                    // out; the next look tries again.)
+                    let _ = crate::util::guard("Looking for MIDI controllers", || {
+                        opener.look(&mut open);
+                        Ok(())
+                    });
                 }
-                let input = MidiInput::new("Cutaway")?;
-                let (map, tx, sh, wk) = (cfg.mappings.clone(), requests.clone(), shared.clone(), waker.clone());
-                let cb = move |_t: u64, bytes: &[u8], _: &mut ()| {
-                    let Some((msg, value)) = Msg::from_bytes(bytes) else { return };
-                    *sh.last.lock_ok() = Some((msg, std::time::Instant::now()));
-                    for m in map.iter().filter(|m| Msg::parse(&m.message) == Some(msg)) {
-                        if let Some(a) = action_for(m, msg, value) {
-                            let _ = tx.send(Request { action: a, reply: None, deadline: None });
-                            wk();
-                        }
-                    }
-                };
-                match input.connect(p, "Cutaway in", cb, ()) {
-                    Ok(c) => {
-                        inputs.push(c);
-                        shared.connected.lock_ok().push(name);
-                    }
-                    Err(e) => eprintln!("MIDI: couldn't open {name}: {e}"),
-                }
-            }
-            let mut outputs = Vec::new();
-            if cfg.feedback {
-                let probe = MidiOutput::new("Cutaway")?;
-                for p in probe.ports() {
-                    let name = probe.port_name(&p).unwrap_or_default();
-                    if !matches(&name) {
-                        continue;
-                    }
-                    if let Ok(out) = MidiOutput::new("Cutaway") {
-                        if let Ok(c) = out.connect(&p, "Cutaway out") {
-                            outputs.push(c);
-                        }
-                    }
-                }
-            }
-            Ok(Midi { _inputs: inputs, outputs, sent: HashMap::new(), shared })
+            })?;
+            Ok(Midi { open, stop: Some(stop), shared })
         }
 
         /// Light pads: (message, value). Only changes are sent.
         pub fn feedback(&mut self, lights: &[(Msg, u8)]) {
-            for (m, v) in lights {
-                if self.sent.get(m) == Some(v) {
-                    continue;
-                }
-                self.sent.insert(*m, *v);
-                for o in &mut self.outputs {
-                    let _ = o.send(&m.bytes(*v));
+            // (While a controller is being opened, which can take a moment,
+            // nothing waits here: the next pass sends them.)
+            let Ok(mut open) = self.open.try_lock() else { return };
+            for o in &mut open.outputs {
+                for (m, v) in lights {
+                    if o.sent.get(m) == Some(v) {
+                        continue;
+                    }
+                    o.sent.insert(*m, *v);
+                    let _ = o.out.send(&m.bytes(*v));
                 }
             }
+        }
+    }
+
+    impl Drop for Midi {
+        /// Let go of every controller before returning: MIDI may be started
+        /// again straight after, and Windows gives each to one user at a time.
+        fn drop(&mut self) {
+            self.stop = None;
+            let open = std::mem::take(&mut *self.open.lock_ok());
+            drop(open);
         }
     }
 }
@@ -223,5 +348,16 @@ mod tests {
         let f = MidiMapping { message: "cc 7".into(), action: "fader:Mic".into() };
         assert_eq!(action_for(&f, Msg::Cc { ch: 0, cc: 7 }, 100), Some(Action::parse("gain:Mic:0").unwrap()));
         assert_eq!(action_for(&f, Msg::Cc { ch: 0, cc: 7 }, 127), Some(Action::parse("gain:Mic:12").unwrap()));
+    }
+    #[test]
+    fn a_controller_plugged_in_later_is_opened_and_one_pulled_out_let_go() {
+        let port = |id: &str, name: &str| Port { id: id.into(), name: name.into() };
+        let (pads, faders) = (port("usb1", "Launchpad"), port("usb2", "nanoKONTROL2"));
+        assert_eq!(changes(&[], &[pads.clone()]), (vec![], vec![0]), "plugged in after Cutaway started");
+        assert_eq!(changes(&[pads.clone(), faders.clone()], &[faders.clone()]), (vec![0], vec![]), "its cable knocked out; the other left alone");
+        assert_eq!(changes(&[faders.clone()], &[faders.clone(), pads.clone()]), (vec![], vec![1]), "plugged back in");
+        assert_eq!(changes(&[pads.clone()], &[pads.clone(), pads.clone()]), (vec![], vec![1]), "a second one just like it");
+        assert_eq!(changes(&[pads.clone(), pads.clone()], &[pads.clone()]), (vec![1], vec![]));
+        assert_eq!(changes(&[pads.clone()], &[pads]), (vec![], vec![]));
     }
 }

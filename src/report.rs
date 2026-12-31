@@ -102,16 +102,10 @@ impl Report<'_> {
     pub fn write(&self, path: &Path) -> Result<()> {
         // Keys and passwords, and the remote's PIN (it lets anyone on the
         // network run the show).
-        // Stream keys of RTMP inputs (`rtmp-in:1935/<key>`) too.
         let secrets: Vec<String> = {
             let mut c = self.cfg.clone();
-            let mut v: Vec<String> = c.secrets_mut().into_iter().map(|(_, v)| v.trim().to_string()).collect();
+            let mut v: Vec<String> = c.with_secrets(|f| f.into_iter().map(|(_, v)| v.trim().to_string()).collect());
             v.push(self.cfg.remote.pin.trim().to_string());
-            for src in &self.cfg.sources {
-                if let Some(key) = crate::util::strip_prefix_ci(src.device.trim(), "rtmp-in:").and_then(|r| r.split_once('/')).map(|(_, k)| k.trim()) {
-                    v.push(key.to_string());
-                }
-            }
             // As typed, and as they'd appear in a web address.
             let encoded: Vec<String> = v.iter().map(|s| crate::net::google::encode(s)).filter(|e| !v.contains(e)).collect();
             v.extend(encoded);
@@ -275,7 +269,7 @@ mod tests {
         assert!(!all.contains("live_secret_123"));
         assert!(!all.contains("975318"));
         assert!(!all.contains("hunter22"));
-        assert!(!all.contains("cam-Zq8rT2vX9kPw") && all.contains("rtmp-in:1935/[hidden]"), "the RTMP input's key");
+        assert!(!all.contains("cam-Zq8rT2vX9kPw") && all.contains("rtmp-in:1935/@removed"), "the RTMP input's key");
         assert!(!all.contains("maya@example.com") && all.contains("[account]"));
         assert!(!all.contains("Sup3rSecretPass") && all.contains("passphrase=[hidden]"), "SRT passphrases");
         let _ = std::fs::remove_dir_all(&dir);

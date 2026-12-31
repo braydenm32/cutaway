@@ -13,9 +13,9 @@ use crate::engine::precheck::{self, CheckItem, Level};
 use crate::engine::streamer::{self, DestState};
 use crate::engine::{Engine, FrameSlot, LogLevel, RecState, Waker};
 use crate::scene::{Layer, Scene};
-use crate::settings::{Section, SettingsAction, SettingsContext, SettingsUi};
+use crate::settings::{Section, SettingsAction, SettingsContext, SettingsUi, ShowsEdit};
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Stroke, StrokeKind};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Rect, RichText, Sense, Stroke, StrokeKind};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,11 +23,17 @@ use std::time::{Duration, Instant};
 
 mod panels;
 mod column;
+mod deskkeys;
 mod frames;
 mod guide;
 mod people;
 mod production;
+mod leaving;
 mod starting;
+#[cfg(test)]
+mod showtests;
+#[cfg(test)]
+mod keytests;
 mod undo;
 mod takes;
 mod uploads;
@@ -38,13 +44,16 @@ mod routes;
 mod shell;
 mod hold;
 mod search;
-mod fonts;
+pub(crate) mod fonts;
 
 pub mod theme;
 use theme::*;
 
 /// The right-hand column's usual width.
 const COLUMN_WIDTH: f32 = 400.0;
+/// Why something can't be done while the cameras and sound are stopped:
+/// true while they start, and when they couldn't (the Show screen has the reason).
+pub(crate) const NOT_RUNNING: &str = "the cameras and sound aren't running (the Show screen says why)";
 /// How long the REC button is held to stop the take.
 const REC_HOLD_SECS: f32 = 1.0;
 /// A scene button's size (at most, and with its picture).
@@ -95,11 +104,17 @@ fn split_label(has: usize, k: usize) -> String {
 /// The chip on a tile whose close-up follows people, as long as fits in
 /// `room`: the full line, else its first words, else nothing (a small tile
 /// keeps its picture clear rather than a chip that runs off it).
-fn following_chip(problem: bool, people: u64, shot: &str, follow: &str, room: f32, width: impl Fn(&str) -> f32) -> Option<String> {
+fn following_chip(problem: bool, people: u64, lost: bool, ask: bool, shot: &str, follow: &str, room: f32, width: impl Fn(&str) -> f32) -> Option<String> {
     let (full, short) = if problem {
         ("NOT FOLLOWING · whole picture".to_string(), "NOT FOLLOWING")
     } else if people == 0 {
         ("FOLLOWING · looking for people".to_string(), "FOLLOWING")
+    } else if lost && ask {
+        // (Somebody's there, and only the operator knows who.)
+        ("FOLLOWING · not sure who: choose again".to_string(), "NOT SURE WHO")
+    } else if lost {
+        // (Others are there, but not who it's of.)
+        ("FOLLOWING · looking for them".to_string(), "FOLLOWING")
     } else {
         (format!("FOLLOWING · {shot} · {follow}"), "FOLLOWING")
     };
@@ -122,19 +137,24 @@ fn tile_close_up_words() {
     assert_eq!(split_label(2, 3), "Replace the close-ups with 3…");
     // (A width of 6 px a letter.)
     let w = |t: &str| t.chars().count() as f32 * 6.0;
-    assert_eq!(following_chip(false, 1, "Close-up", "Person on the left", 400.0, w).as_deref(), Some("FOLLOWING · Close-up · Person on the left"));
-    assert_eq!(following_chip(false, 0, "Close-up", "Everyone", 400.0, w).as_deref(), Some("FOLLOWING · looking for people"));
-    assert_eq!(following_chip(true, 0, "Close-up", "Everyone", 400.0, w).as_deref(), Some("NOT FOLLOWING · whole picture"));
-    assert_eq!(following_chip(false, 1, "Close-up", "Person on the left", 120.0, w).as_deref(), Some("FOLLOWING"));
-    assert_eq!(following_chip(true, 0, "Close-up", "Everyone", 60.0, w).as_deref(), Some("FOLLOWING").filter(|_| false));
+    assert_eq!(following_chip(false, 1, false, false, "Close-up", "Person on the left", 400.0, w).as_deref(), Some("FOLLOWING · Close-up · Person on the left"));
+    assert_eq!(following_chip(false, 1, true, false, "Close-up", "Person on the left", 400.0, w).as_deref(), Some("FOLLOWING · looking for them"));
+    assert_eq!(following_chip(false, 2, true, true, "Close-up", "Person on the left", 400.0, w).as_deref(), Some("FOLLOWING · not sure who: choose again"));
+    assert_eq!(following_chip(false, 2, true, true, "Close-up", "Person on the left", 160.0, w).as_deref(), Some("NOT SURE WHO"));
+    assert_eq!(following_chip(false, 0, false, false, "Close-up", "Everyone", 400.0, w).as_deref(), Some("FOLLOWING · looking for people"));
+    assert_eq!(following_chip(true, 0, false, false, "Close-up", "Everyone", 400.0, w).as_deref(), Some("NOT FOLLOWING · whole picture"));
+    assert_eq!(following_chip(false, 1, false, false, "Close-up", "Person on the left", 120.0, w).as_deref(), Some("FOLLOWING"));
+    assert_eq!(following_chip(true, 0, false, false, "Close-up", "Everyone", 60.0, w).as_deref(), Some("FOLLOWING").filter(|_| false));
     for (problem, people) in [(false, 0), (false, 2), (true, 0)] {
-        assert!(!following_chip(problem, people, "Wide", "Everyone", 400.0, w).unwrap().contains("AUTO"));
+        assert!(!following_chip(problem, people, false, false, "Wide", "Everyone", 400.0, w).unwrap().contains("AUTO"));
     }
 }
 
 /// What a multiview tile's ⋯ (or right-click) menu picked.
 enum TilePick {
     Framing(crate::config::FramingConfig),
+    /// Who it follows already, chosen again: look afresh for who that is.
+    FollowAgain,
     Player(PlayerCmd),
     /// Split into this many close-ups.
     Split(usize),
@@ -150,7 +170,7 @@ fn tile_menu(ui: &mut egui::Ui, framing: Option<&crate::config::FramingConfig>, 
         ui.label(RichText::new("Follow").strong());
         for v in crate::config::FramingFollow::ALL {
             if ui.selectable_label(cfg.follow == v, v.label()).clicked() {
-                pick = Some(TilePick::Framing(crate::config::FramingConfig { follow: v, ..cfg.clone() }));
+                pick = Some(if cfg.follow == v { TilePick::FollowAgain } else { TilePick::Framing(crate::config::FramingConfig { follow: v, ..cfg.clone() }) });
                 ui.close();
             }
         }
@@ -226,6 +246,69 @@ fn logo_texture(ctx: &egui::Context) -> egui::TextureHandle {
 
 const MIN_WINDOW: [f32; 2] = [1000.0, 640.0];
 
+/// The least room the Show screen has to have, in points: Edit layout with its
+/// tools and both monitors is what needs the most.
+const LEAST_ROOM: [f32; 2] = [640.0, 400.0];
+
+/// The biggest interface size a window has room for (`window` is its size at
+/// 100%). Bigger than that and the desk would draw over itself, so it's drawn
+/// at this until the window is bigger. Never under 100%.
+pub(crate) fn most_zoom(window: egui::Vec2) -> f32 {
+    (window.x / LEAST_ROOM[0]).min(window.y / LEAST_ROOM[1]).max(1.0)
+}
+
+/// The interface size that's drawn: the one asked for, or less while the
+/// window is too small for it.
+#[derive(Default)]
+struct Zoom {
+    /// Asked for: the setting, or Ctrl+Plus and Ctrl+Minus.
+    wanted: f32,
+    given: f32,
+    seen: f32,
+}
+
+impl Zoom {
+    /// What to change the size to, if anything: `now` is what's drawn and
+    /// `window` the window's size in points at that.
+    fn fit(&mut self, now: f32, window: egui::Vec2) -> Option<f32> {
+        // Changed by neither the setting nor this: the keyboard.
+        if self.seen > 0.0 && now != self.seen && now != self.given {
+            self.wanted = now;
+        }
+        self.seen = now;
+        if window.x < 1.0 || window.y < 1.0 {
+            return None;
+        }
+        self.given = self.wanted.min(most_zoom(window * now));
+        ((self.given - now).abs() > 0.001).then_some(self.given)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_big_interface_size_waits_for_a_window_with_room_for_it() {
+    let (small, usual) = (egui::vec2(1000.0, 640.0), egui::vec2(1480.0, 920.0));
+    assert!((most_zoom(small) - 1.5625).abs() < 0.001);
+    assert_eq!(most_zoom(egui::vec2(1280.0, 800.0)), 2.0);
+    assert!(most_zoom(usual) > 2.0, "the whole range at the usual size");
+    assert_eq!(most_zoom(egui::vec2(300.0, 200.0)), 1.0, "never smaller than 100% for it");
+    // 200% in the smallest window: less, and 200% again once there's room.
+    let mut z = Zoom { wanted: 2.0, ..Default::default() };
+    let given = z.fit(2.0, small / 2.0).unwrap();
+    assert!((given - 1.5625).abs() < 0.001);
+    assert_eq!(z.fit(2.0, small / 2.0), Some(given), "asked again before it's drawn");
+    assert_eq!(z.fit(given, small / given), None);
+    assert_eq!(z.fit(given, usual / given), Some(2.0));
+    assert_eq!(z.fit(2.0, usual / 2.0), None);
+    // Ctrl+Plus is a size asked for too, and a minimised window changes nothing.
+    assert_eq!(z.fit(2.1, usual / 2.1), None);
+    assert_eq!(z.fit(2.1, egui::Vec2::ZERO), None);
+    assert_eq!(z.wanted, 2.1);
+    // Sizes with room are what was asked for, 75% among them.
+    let mut z = Zoom { wanted: 0.75, ..Default::default() };
+    assert_eq!(z.fit(1.0, small), Some(0.75));
+}
+
 /// The first window's size on a screen of `screen` points: the usual size,
 /// smaller to leave room for the menu bar, title bar and dock or taskbar.
 fn first_window_size(inner: egui::Vec2, screen: egui::Vec2) -> egui::Vec2 {
@@ -263,6 +346,8 @@ pub fn run(cfg: Config, save_path: Option<PathBuf>, self_test: bool, made_pin: b
             if let Some(q) = queue {
                 app.uploads.load(q);
             }
+            // YouTube events still open since last time.
+            app.youtube.left_open(&app.cfg, &app.waker);
             // Its progress (and whether it was open) from last time.
             let was_open = app.load_guide(cc.storage);
             app.guide_open = first_run || was_open || std::env::var_os("CUTAWAY_UI_TEST_GUIDE").is_some();
@@ -275,7 +360,7 @@ pub fn run(cfg: Config, save_path: Option<PathBuf>, self_test: bool, made_pin: b
                 let pin = format!("The remote now needs a PIN: {} (More › Remote control › Phone remote)", app.cfg.remote.pin);
                 // Up for half a minute rather than the usual few seconds:
                 // phones and the Stream Deck stop working until it's typed in.
-                app.toasts.push(Toast { text: pin, until: Some(Instant::now() + Duration::from_secs(30)), error: false });
+                app.toasts.push(Toast { text: pin, until: Some(Instant::now() + Duration::from_secs(30)), error: false, kept: true, offer: None });
             }
             if self_test {
                 app.self_test = Some((Instant::now(), 0));
@@ -314,12 +399,27 @@ enum Confirm {
     /// Edit layout's Delete (forensics edit #1: it asks, like Scenes ›
     /// Remove).
     DeleteScene(String),
+    /// The first camera joined the two test pictures: put it in their place?
+    ReplaceTests(String),
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Then {
     Record,
     Live,
+}
+
+/// Whether a controller's Record or Go live (`want`) starts its own pre-show
+/// check: not when the one on screen (`open`: what it starts, if anything)
+/// is for the same thing. One with nothing to start makes way; one that's
+/// for the other thing is left to finish.
+fn check_afresh(open: Option<Option<Then>>, want: Then) -> Result<bool, String> {
+    match open.flatten() {
+        None => Ok(true),
+        Some(then) if then == want => Ok(false),
+        Some(Then::Record) => Err("the check before recording is open on the computer: start or cancel that first".into()),
+        Some(Then::Live) => Err("the check before going live is open on the computer: start or cancel that first".into()),
+    }
 }
 
 struct Precheck {
@@ -352,6 +452,9 @@ pub struct App {
     starting: Option<starting::Starting>,
     /// Settings changed again while it was starting: start once more.
     restart_again: bool,
+    /// Record waits for the last one to be saved, and for the cameras that
+    /// are being opened meanwhile (see `starting`).
+    rec_waits: bool,
     /// Turn the virtual camera on once the engine is up.
     vcam_wanted: bool,
     /// Takes started this session, and whether one was recording last
@@ -365,6 +468,11 @@ pub struct App {
     dirty_since: Option<Instant>,
     /// Writes the settings file in the background (autosave).
     saver: crate::config::Saver,
+    /// The remote and devices that stay with this computer (computer.rs).
+    computer: crate::computer::Computer,
+    /// "Settings saved" is to be said once they're on disk, unless
+    /// something else has been said since.
+    say_saved: bool,
     /// The live scene as of this frame (copied once, not for every reader).
     live_memo: std::cell::RefCell<Option<(u64, std::rc::Rc<Scene>)>>,
     /// egui's pass number of the frame being drawn.
@@ -376,9 +484,13 @@ pub struct App {
     column_dragged: bool,
     /// The right-hand column: Arrange panels, the audio strip's height.
     column: column::ColumnState,
+    zoom: Zoom,
     waker: Waker,
     edit_mode: bool,
     selected_layer: Option<usize>,
+    /// The scene the picked frame is in: with another one to edit, nothing
+    /// in it is picked yet.
+    edited_scene: Option<String>,
     /// A scene button dropped in a new place in the bank: (from, before).
     bank_move: Option<(usize, usize)>,
     /// A scene's new name being typed (scene, text): it's renamed when
@@ -392,6 +504,13 @@ pub struct App {
     /// Saving a change made as you go: no "Saved settings" message.
     quiet_save: bool,
     drag: Option<Drag>,
+    /// A box was being typed in at the end of the last frame. (Esc has
+    /// taken the keyboard from it by the time the keys are looked at.)
+    was_typing: bool,
+    /// What had the keyboard at the last look (see `deskkeys::focus`).
+    focus_seen: Option<egui::Id>,
+    /// Takes by mouse and keys: a double press counts once.
+    double_press: deskkeys::DoublePress,
     /// Edit layout's Move picture tool: a drag moves the picture inside
     /// its frame (as Alt/Option-drag does).
     pan_tool: bool,
@@ -482,6 +601,17 @@ pub struct App {
     dropped: Option<HashSet<String>>,
     /// Each source (by number): no signal now.
     offline_sources: Vec<bool>,
+    /// Inputs the log already says are heard on one side only (by uid).
+    one_side_logged: HashSet<u64>,
+    /// What Google and YouTube have been asked (Record & stream), answered
+    /// or not, whatever page is open.
+    google_jobs: std::rc::Rc<std::cell::RefCell<crate::settings::GoogleJobs>>,
+    /// The scheduled YouTube event, from Go live until it's ended.
+    youtube: Arc<crate::engine::youtube_event::YoutubeEvent>,
+    /// Closing, once YouTube knows (see `leaving`).
+    leaving: Option<leaving::Leaving>,
+    /// The show that's on (or was, a pass ago) has a YouTube event.
+    event_on: bool,
     /// The scheduled start this session already went live for.
     scheduled_done: Option<String>,
     /// Slow motion ticked in the Replay button's menu.
@@ -492,6 +622,8 @@ pub struct App {
     guest_note: Option<panels::NoteBox>,
     /// A newer Cutaway, once GitHub has said so (More › App › Updates & about).
     update: Arc<std::sync::Mutex<Option<crate::net::update::Release>>>,
+    /// How asking GitHub went.
+    update_checked: Arc<std::sync::Mutex<crate::net::update::Checked>>,
     /// The logo at the top of the rail; clicking it opens About.
     logo: egui::TextureHandle,
     /// When this (just updated) version counts as started properly.
@@ -586,13 +718,15 @@ impl App {
     fn new(cc: &eframe::CreationContext<'_>, mut cfg: Config, save_path: Option<PathBuf>, rescue: Option<crate::recovery::Care>) -> Self {
         // Every source and input gets its identity for this session.
         cfg.assign_uids();
+        let (computer, computer_bad) = save_path.as_deref().map(|p| crate::computer::Computer::open(p, &cfg)).unwrap_or_default();
         // The displays' names (macOS only gives them on this thread; screen
         // captures opened later find their display by name).
         crate::platform::displays::list();
         fonts::install(&cc.egui_ctx);
         theme::choose(theme::palette_for(cfg.ui.look, system_dark(&cc.egui_ctx)));
         style(&cc.egui_ctx);
-        cc.egui_ctx.set_zoom_factor(cfg.ui.scale.clamp(0.5, 3.0));
+        let scale = cfg.ui.scale.clamp(0.5, 3.0);
+        cc.egui_ctx.set_zoom_factor(scale);
         let ctx = cc.egui_ctx.clone();
         let waker: Waker = Arc::new(move || ctx.request_repaint());
         // Cmd+Q, Quit in the Dock and logging out come through the same
@@ -603,6 +737,7 @@ impl App {
         let syrinscape = control::syrinscape::Syrinscape::new(&cfg.syrinscape, waker.clone());
         // A crash mid-take: put the files back together while the window opens.
         let rescue = rescue.map(|care| waiting::Rescue::new(crate::recovery::start_rescue(&crate::recovery::folders(&cfg), care, waker.clone())));
+        let open_events = save_path.as_deref().map(|p| crate::net::open_events::OpenEvents::load(crate::net::open_events::file(p))).unwrap_or_default();
         let mut app = App {
             rescue,
             crash_card: None,
@@ -624,11 +759,17 @@ impl App {
             mv_selected_at: None,
             dropped: None,
             offline_sources: Vec::new(),
+            one_side_logged: HashSet::new(),
+            google_jobs: std::rc::Rc::new(std::cell::RefCell::new(crate::settings::GoogleJobs::new(open_events.clone()))),
+            youtube: Arc::new(crate::engine::youtube_event::YoutubeEvent::new(open_events)),
+            leaving: None,
+            event_on: false,
             scheduled_done: None,
             replay_slow: false,
             qr_for: None,
             guest_note: None,
             update: Arc::new(std::sync::Mutex::new(None)),
+            update_checked: Default::default(),
             logo: logo_texture(&cc.egui_ctx),
             settle_at: None,
             uploads: Default::default(),
@@ -663,6 +804,7 @@ impl App {
             engine_error: None,
             starting: None,
             restart_again: false,
+            rec_waits: false,
             vcam_wanted: false,
             takes_made: 0,
             was_recording: false,
@@ -670,21 +812,28 @@ impl App {
             cfg_dirty: false,
             dirty_since: None,
             saver: crate::config::Saver::new(),
+            computer,
+            say_saved: false,
             live_memo: Default::default(),
             pass: Default::default(),
             fat_warning: None,
             textures: HashMap::new(),
             column_dragged: false,
             column: Default::default(),
+            zoom: Zoom { wanted: scale, ..Default::default() },
             waker,
             edit_mode: false,
             bank_move: None,
             selected_layer: None,
+            edited_scene: None,
             scene_name_edit: None,
             history: undo::History::default(),
             deferred_settings: Vec::new(),
             quiet_save: false,
             drag: None,
+            was_typing: false,
+            focus_seen: None,
+            double_press: Default::default(),
             pan_tool: false,
             drop_says: None,
             settings: None,
@@ -732,12 +881,16 @@ impl App {
         app.vcam_wanted = app.cfg.display.virtual_camera;
         app.start_engine();
         app.apply_control_settings();
-        if !app.cfg.held_secrets.is_empty() {
+        if let Some(text) = computer_bad {
+            app.toast(text, true);
+        }
+        let missing = app.cfg.missing_secrets().len();
+        if missing > 0 {
             app.toast(
                 format!(
                     "{} saved key(s) or password(s) couldn't be read from the {}. Allow Cutaway to use them and restart, or type them in again on their pages.",
-                    app.cfg.held_secrets.len(),
-                    if cfg!(windows) { "Credential Manager" } else { "Keychain" }
+                    missing,
+                    crate::secrets::place()
                 ),
                 true,
             );
@@ -783,7 +936,9 @@ impl App {
             }
         }
         if app.cfg.ui.check_updates {
-            let (slot, waker) = (app.update.clone(), app.waker.clone());
+            use crate::net::update::Checked;
+            let (slot, checked, waker) = (app.update.clone(), app.update_checked.clone(), app.waker.clone());
+            *checked.lock_ok() = Checked::Checking;
             let (auto, skip) = (app.cfg.ui.auto_update, app.cfg.ui.skip_version.clone());
             let _ = std::thread::Builder::new().name("update check".into()).spawn(move || {
                 // Not in the way of starting up.
@@ -795,11 +950,15 @@ impl App {
                             crate::net::self_update::start(r.clone(), crate::net::self_update::Finish::OnQuit, waker.clone());
                         }
                         *slot.lock_ok() = Some(r);
-                        waker();
+                        *checked.lock_ok() = Checked::Yes;
                     }
-                    Ok(None) => {}
-                    Err(e) => eprintln!("update check: {e:#}"),
+                    Ok(None) => *checked.lock_ok() = Checked::Yes,
+                    Err(e) => {
+                        *checked.lock_ok() = Checked::Failed;
+                        eprintln!("update check: {e:#}");
+                    }
                 }
+                waker();
             });
         }
         app
@@ -931,6 +1090,7 @@ impl App {
     /// restarts what changed).
     fn apply_services(&mut self) {
         self.syrinscape.set_token(&self.cfg.syrinscape.token);
+        self.syrinscape.set_buttons(&self.cfg.syrinscape.buttons);
         crate::engine::guests::hub().apply(&self.cfg, self.waker.clone());
         self.apply_chat();
     }
@@ -940,7 +1100,7 @@ impl App {
     fn apply_control_settings(&mut self) {
         self.apply_services();
         let r = self.cfg.remote.clone();
-        *self.remote_shared.pin.lock_ok() = r.pin.trim().to_string();
+        self.remote_shared.set_pin(r.pin.trim());
         let running_port = self.remote.as_ref().map(|s| s.port);
         if !r.enabled {
             self.remote = None;
@@ -1012,6 +1172,13 @@ impl App {
     /// their new names, and what the show keeps that picks a scene (macros,
     /// MIDI, keys, cues, the rundown…) goes on picking the same one.
     fn scenes_moved(&mut self, before: &[String]) {
+        self.scenes_follow(before, None);
+    }
+
+    /// `undone`: the scenes just came back from an Undo or Redo step (the
+    /// settings before that, and the step's own). What followed them when
+    /// the change was made goes back to exactly what it was.
+    fn scenes_follow(&mut self, before: &[String], undone: Option<(&Config, &Config)>) {
         let after = self.scene_names();
         if before == after.as_slice() {
             return;
@@ -1020,11 +1187,20 @@ impl App {
         if let (Some(e), false) = (&self.engine, renamed.is_empty()) {
             e.switcher.rename_scenes(&|n| renamed.iter().find(|(a, _)| a == n).map(|(_, b)| b.clone()));
         }
+        follow_rename(&mut self.edited_scene, &renamed);
         let midi = self.cfg.midi.clone();
         // (The bank's own cues too: it stands in for the saved scenes.)
+        let cues: Vec<Vec<String>> = self.scenes.iter().map(|s| s.cues.clone()).collect();
         let saved = std::mem::replace(&mut self.cfg.scenes, std::mem::take(&mut self.scenes));
-        let changed = control::follow_scenes(&mut self.cfg, before, &after);
+        let mut changed = control::follow_scenes(&mut self.cfg, before, &after);
         self.scenes = std::mem::replace(&mut self.cfg.scenes, saved);
+        if let Some((was, step)) = undone {
+            changed |= control::unfollow_scenes(&mut self.cfg, was, step, before, &after);
+            // (Cues came back with their scenes, right as they are.)
+            for (s, c) in self.scenes.iter_mut().zip(cues) {
+                s.cues = c;
+            }
+        }
         if changed {
             // (Written with the scenes, so the file never has one without the other.)
             self.scenes_dirty = true;
@@ -1078,23 +1254,18 @@ impl App {
             }
         }
         self.cfg_dirty = false;
-        // (An autosave still being written must not land after this one.)
-        self.saver.wait();
+        self.write_settings(true);
+        self.say_saved = !self.quiet_save && self.save_path.is_some();
+    }
+
+    /// Have the settings as they are now written, on the saver's thread (a
+    /// slow drive never holds up the window, or a phone's commands). What's
+    /// about to touch the files itself calls `self.saver.wait()` first, and
+    /// so does quitting. `tell`: say on screen if it fails.
+    fn write_settings(&mut self, tell: bool) {
+        self.computer.follow(&self.cfg);
         if let Some(p) = &self.save_path {
-            let disk = self.cfg_for_disk();
-            match disk.save(p) {
-                Ok(()) => {
-                    // Keep the current show's profile in step.
-                    if !self.cfg.ui.profile.trim().is_empty() {
-                        let _ = profiles::save(&crate::config::profiles_dir(p), &self.cfg.ui.profile, &disk);
-                    }
-                    crate::secrets::tidy(p);
-                    if !self.quiet_save {
-                        self.toast(format!("Saved settings to {}", p.display()), false)
-                    }
-                }
-                Err(e) => self.toast(format!("Couldn't save settings: {e:#}"), true),
-            }
+            self.saver.queue(p, self.cfg_for_disk(), &self.computer, tell);
         }
     }
 
@@ -1104,13 +1275,7 @@ impl App {
         if let Some(e) = &self.engine {
             let _ = e.update_config(&self.cfg);
         }
-        self.saver.wait();
-        if let Some(p) = &self.save_path {
-            let disk = self.cfg_for_disk();
-            if disk.save(p).is_ok() && !self.cfg.ui.profile.trim().is_empty() {
-                let _ = profiles::save(&crate::config::profiles_dir(p), &self.cfg.ui.profile, &disk);
-            }
-        }
+        self.write_settings(false);
     }
 
     /// Changes made at the desk (levels, inputs on or off, the transition,
@@ -1140,23 +1305,13 @@ impl App {
             }
         }
         self.cfg_dirty = false;
-        // The text is made here; writing it (and the fsync) happens on the saver's thread.
-        if let Some(p) = self.save_path.clone() {
-            let disk = self.cfg_for_disk();
-            match disk.save_text() {
-                Ok(text) => {
-                    let profile = (!self.cfg.ui.profile.trim().is_empty()).then(|| (crate::config::profiles_dir(&p), &disk));
-                    self.saver.queue(&p, text, profile);
-                }
-                Err(e) => self.log(LogLevel::Warning, format!("Couldn't save settings: {e:#}")),
-            }
-        }
+        self.write_settings(false);
     }
 
     fn toast(&mut self, text: String, error: bool) {
+        self.say_saved = false;
         // One passing message at a time; errors pile up (for a while).
-        self.toasts.retain(|t| t.error);
-        self.toasts.retain(|t| t.text != text);
+        self.toasts.retain(|t| t.stays_for(&text));
         if error {
             // Errors go in the log too, to look back at (and for problem reports).
             if let Some(e) = &self.engine {
@@ -1175,7 +1330,7 @@ impl App {
         // pictures for the rest of the show (they're in the Log, and the
         // status light keeps them).
         let until = Some(Instant::now() + Duration::from_secs(if error { 30 } else { 6 }));
-        self.toasts.push(Toast { text, until, error });
+        self.toasts.push(Toast { text, until, error, kept: false, offer: None });
     }
 
     fn toasts(&mut self, ctx: &egui::Context) {
@@ -1185,6 +1340,7 @@ impl App {
         }
         let mut gone = None;
         let mut go = None;
+        let mut centre = None;
         egui::Area::new(egui::Id::unique("toasts")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -120.0)).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             for (i, t) in self.toasts.iter().enumerate() {
@@ -1193,11 +1349,26 @@ impl App {
                 let place = shell::place_named(&t.text);
                 let r = egui::Frame::new()
                     .fill(if t.error { ERROR_DIM() } else { RAISED() })
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .corner_radius(CORNER)
+                    .inner_margin(CARD)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&t.text).color(if t.error { Color32::WHITE } else { TEXT_STRONG() }));
+                            // A long one goes on in more lines: its button
+                            // and ✕ stay in the window.
+                            let room = (ctx.content_rect().width() - 260.0).clamp(200.0, 640.0);
+                            let text = RichText::new(&t.text).color(if t.error { Color32::WHITE } else { TEXT_STRONG() });
+                            let text = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), room, egui::TextStyle::Body);
+                            ui.add(egui::Label::new(text));
+                            if let Some((uid, left)) = t.offer {
+                                if ui.button("Put it in the middle").on_hover_text(middle_help(left)).clicked() {
+                                    centre = Some((uid, Some(left)));
+                                    gone = Some(i);
+                                }
+                                if ui.button("Leave it").on_hover_text("It's meant to be on one side: don't ask about this input again").clicked() {
+                                    centre = Some((uid, None));
+                                    gone = Some(i);
+                                }
+                            }
                             if let Some((label, at)) = place {
                                 if ui.button(format!("{label} ›")).on_hover_text("Go there").clicked() {
                                     go = Some(at);
@@ -1228,7 +1399,60 @@ impl App {
         if let Some((a, t, s)) = go {
             self.go_to(a, t, s);
         }
+        if let Some((uid, left)) = centre {
+            self.answer_one_side(uid, left);
+        }
         ctx.request_repaint_after(Duration::from_millis(500));
+    }
+
+    /// Inputs heard on one side only for a while (one mic in a two-input
+    /// interface): say so, and offer to put each in the middle. Asked once for
+    /// each input, and only while nothing's being recorded or streamed: on air
+    /// it's a line in the log (which the status light counts), and the question
+    /// waits for the end.
+    fn offer_centre(&mut self) {
+        let mut found: Vec<(String, u64, bool)> = Vec::new();
+        let mut on_air = false;
+        if let Some(e) = &self.engine {
+            on_air = e.is_recording() || e.is_streaming();
+            let talk_mic = e.mix.talkback_input();
+            for (i, (h, a)) in e.audio.iter().zip(&self.cfg.audio).enumerate() {
+                if one_side_matters(a, h.shared.is_on(), talk_mic == Some(i)) {
+                    found.extend(h.shared.one_sided().map(|left| (a.name.clone(), h.uid, left)));
+                }
+            }
+            for (name, uid, left) in &found {
+                if on_air && self.one_side_logged.insert(*uid) {
+                    e.status.lock_ok().push(LogLevel::Warning, format!("{name} is heard in the {} ear only. When you're not recording or live, Cutaway offers to put it in the middle", side(*left)));
+                }
+            }
+        }
+        // (A question that no longer holds goes: the mic was turned off, or
+        // someone's talking on the other side after all.)
+        self.toasts.retain(|t| t.offer.is_none_or(|o| !on_air && found.iter().any(|(_, uid, left)| (*uid, *left) == o)));
+        for (name, uid, left) in found {
+            if !on_air && !self.toasts.iter().any(|t| t.offer.is_some_and(|o| o.0 == uid)) {
+                self.toasts.push(Toast { text: one_side_question(&name, left), until: None, error: false, kept: true, offer: Some((uid, left)) });
+            }
+        }
+    }
+
+    /// The answer: the side it's on (true: the left) in both ears, or (None)
+    /// leave it as it is. Either way it isn't asked again, even if it's undone.
+    fn answer_one_side(&mut self, uid: u64, left: Option<bool>) {
+        let Some(i) = self.cfg.audio.iter().position(|a| a.uid == uid) else { return };
+        self.cfg.audio[i].one_side_ok = true;
+        self.cfg_dirty = true;
+        let Some(left) = left else { return };
+        let name = self.cfg.audio[i].name.clone();
+        self.remember(undo::Kind::Settings, format!("{name} in the middle"));
+        let a = &mut self.cfg.audio[i];
+        let c = if left { a.program_left } else { a.program_right };
+        (a.program_left, a.program_right) = (c, c);
+        if let Some(e) = &self.engine {
+            e.set_sides(i, c, c);
+        }
+        self.toast(format!("{name} is heard on both sides now"), false);
     }
 
     // ---- undo ---------------------------------------------------------------------------
@@ -1259,14 +1483,92 @@ impl App {
         self.history.record(s);
     }
 
+    /// Undo or Redo is about to put another show in this one's place (if
+    /// that's what its next step does): the same care as switching shows, and
+    /// this one kept. Then the name this setup was saved under, when it
+    /// wasn't a show yet: a step only keeps it till the next change.
+    fn leave_by_step(&mut self, redo: bool, ctx: &egui::Context) -> Result<Option<String>, String> {
+        let another = |a: &App| a.history.next(redo).filter(|s| s.kind == undo::Kind::Show).cloned();
+        if another(self).is_none() {
+            return Ok(None);
+        }
+        // What's still in a box on a page, or left for the next frame, is a
+        // change to this show: the latest step, so the one that's undone.
+        for a in std::mem::take(&mut self.deferred_settings) {
+            self.settings_action(a, ctx);
+        }
+        if let Some(a) = self.settings.as_mut().and_then(|w| w.take_live()) {
+            self.settings_action(a, ctx);
+        }
+        self.commit_scene_name();
+        let Some(to) = another(self) else { return Ok(None) };
+        if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
+            return Err("stop recording and streaming before switching shows".into());
+        }
+        // (YouTube's answer about this show's event would go in the other.)
+        if self.google_jobs.borrow().scheduling() {
+            return Err("Cutaway is still talking to YouTube about this show's scheduled stream. Try again in a moment".into());
+        }
+        if let Some(w) = self.settings.as_ref().and_then(|w| w.waiting_for_apply()) {
+            return Err(format!("some changes are still waiting for Apply ({w}). Press Apply or Undo these on the bar at the bottom first"));
+        }
+        self.end_temp_preview();
+        // The one it leaves keeps its latest changes in its own file. What
+        // isn't a show becomes one, unless there's nothing in it to lose.
+        let here = self.live_settings();
+        let mut fresh = Config::new_show();
+        fresh.output.folder = here.output.folder.clone();
+        let unnamed = here.ui.profile.trim().is_empty();
+        let name_it = unnamed && !undo::same_setup(&here, &fresh) && !undo::same_setup(&here, &to.show_onto(&here));
+        if self.keep_open_show(name_it, None).is_none() {
+            return Err("this show has to be saved first".into());
+        }
+        Ok(Some(self.cfg.ui.profile.clone()).filter(|n| unnamed && !n.is_empty()))
+    }
+
+    /// What's said once a step is undone or redone: also what became of a
+    /// setup that wasn't a show (`saved_as`), and that one that was deleted
+    /// is back without being a show.
+    fn step_said(&self, done: String, kind: undo::Kind, saved_as: Option<String>) -> String {
+        let mut said = done;
+        if kind == undo::Kind::Show {
+            if let Some(n) = saved_as {
+                said.push_str(&format!(". The setup you had is saved as the show \"{n}\""));
+            }
+            if self.cfg.ui.profile.trim().is_empty() {
+                said.push_str(". These settings are \"No show\"");
+            }
+        }
+        said
+    }
+
     fn undo(&mut self, ctx: &egui::Context) {
-        let now = self.snapshot(undo::Kind::Scenes, "");
+        // What's still in a box (or was changed with the keyboard still on
+        // it) isn't saved yet: it's the step to undo.
+        for a in std::mem::take(&mut self.deferred_settings) {
+            self.settings_action(a, ctx);
+        }
+        if let Some(a) = self.settings.as_mut().and_then(|w| w.take_live()) {
+            self.settings_action(a, ctx);
+        }
+        self.history.settle(&self.cfg);
+        let saved_as = match self.leave_by_step(false, ctx) {
+            Ok(n) => n,
+            Err(e) => {
+                let what = self.history.can_undo().unwrap_or_default().to_lowercase();
+                self.toast(format!("Can't undo {what} now: {e}"), true);
+                return;
+            }
+        };
+        let mut now = self.snapshot(undo::Kind::Scenes, "");
+        // (To redo a show with its own Preview, not Edit layout's.)
+        now.cfg = self.cfg_for_disk();
         let Some(back) = self.history.undo(now) else {
             self.toast("Nothing to undo".into(), false);
             return;
         };
         match self.restore(&back, ctx) {
-            Ok(()) => self.toast(format!("Undone: {}", back.label), false),
+            Ok(()) => self.toast(self.step_said(format!("Undone: {}", back.label), back.kind, saved_as), false),
             Err(e) => {
                 self.toast(format!("Can't undo {} now: {e}", back.label.to_lowercase()), true);
                 self.history.put_back_undo(back);
@@ -1275,13 +1577,22 @@ impl App {
     }
 
     fn redo(&mut self, ctx: &egui::Context) {
-        let now = self.snapshot(undo::Kind::Scenes, "");
+        let saved_as = match self.leave_by_step(true, ctx) {
+            Ok(n) => n,
+            Err(e) => {
+                let what = self.history.can_redo().unwrap_or_default().to_lowercase();
+                self.toast(format!("Can't redo {what} now: {e}"), true);
+                return;
+            }
+        };
+        let mut now = self.snapshot(undo::Kind::Scenes, "");
+        now.cfg = self.cfg_for_disk();
         let Some(fwd) = self.history.redo(now) else {
             self.toast("Nothing to redo".into(), false);
             return;
         };
         match self.restore(&fwd, ctx) {
-            Ok(()) => self.toast(format!("Redone: {}", fwd.label), false),
+            Ok(()) => self.toast(self.step_said(format!("Redone: {}", fwd.label), fwd.kind, saved_as), false),
             Err(e) => {
                 self.toast(format!("Can't redo {} now: {e}", fwd.label.to_lowercase()), true);
                 self.history.put_back_redo(fwd);
@@ -1289,26 +1600,58 @@ impl App {
         }
     }
 
-    /// Put back settings and scenes as they were. The scene on air keeps
+    /// Put back settings and scenes as they were (another show's: only once
+    /// `leave_by_step` has kept this one). The scene on air keeps
     /// going; only its layout changes (or, if it was renamed, the old one
     /// takes its place).
     fn restore(&mut self, s: &undo::Snapshot, ctx: &egui::Context) -> Result<(), String> {
+        let was = self.cfg.clone();
+        let mut before = self.scene_names();
         match s.kind {
+            undo::Kind::Show => {
+                let target = s.show_onto(&self.cfg);
+                // The scenes change with everything else, so what's saved
+                // under a show's name never has the other's.
+                let theirs = std::mem::replace(&mut self.scenes, s.scenes.clone());
+                if let Err(e) = self.apply_settings_as(target, ctx, true) {
+                    self.scenes = theirs;
+                    return Err(e);
+                }
+                let now = self.live_settings();
+                if let Some(win) = self.settings.as_mut() {
+                    win.replaced(&now);
+                }
+            }
             undo::Kind::Settings if s.settings_differ(&self.cfg) => {
                 // Only what that step changed: faders, mic ON/OFF, the
                 // transition and the like moved on the desk since stay put.
                 let target = s.settings_onto(&self.live_settings());
-                // While recording or live, the same care as Settings and the
-                // show list: no sources taken out or restarted, no other show.
+                // Inputs only heard on other sides (put in the middle) change
+                // as they run, on air too.
+                let sides = self.cfg.sides_changed(&target);
+                let mut now = self.cfg.clone();
+                for &(i, left, right) in &sides {
+                    (now.audio[i].program_left, now.audio[i].program_right) = (left, right);
+                }
+                // While recording or live, the same care as Settings: no
+                // sources taken out or restarted.
                 if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
-                    if target.ui.profile != self.cfg.ui.profile {
-                        return Err("stop recording and streaming before switching shows".into());
-                    }
-                    if target.lineup_changed(&self.cfg) {
+                    if target.lineup_changed(&now) {
                         return Err("it changes the sources or inputs: stop recording and streaming first, then Undo again".into());
                     }
                 }
-                self.apply_settings_as(target, ctx, true)?;
+                if let (Some(e), false) = (&self.engine, sides.is_empty()) {
+                    self.cfg.audio = now.audio;
+                    sides.iter().for_each(|&(i, left, right)| e.set_sides(i, left, right));
+                }
+                if let Err(e) = self.apply_settings_as(target, ctx, true) {
+                    // Not undone after all: they're heard as before.
+                    if let (Some(engine), false) = (&self.engine, sides.is_empty()) {
+                        self.cfg.audio = was.audio.clone();
+                        sides.iter().for_each(|&(i, ..)| engine.set_sides(i, was.audio[i].program_left, was.audio[i].program_right));
+                    }
+                    return Err(e);
+                }
                 let now = self.live_settings();
                 if let Some(win) = self.settings.as_mut() {
                     win.restored(&now);
@@ -1336,7 +1679,10 @@ impl App {
             }
             _ => {}
         }
-        let before = std::mem::replace(&mut self.scenes, s.scenes.clone());
+        if s.kind != undo::Kind::Show {
+            before = self.scene_names();
+        }
+        self.scenes = s.scenes.clone();
         // (Sources taken away since can't come back with a scene.)
         let n = self.cfg.sources.len();
         for sc in &mut self.scenes {
@@ -1344,9 +1690,11 @@ impl App {
         }
         self.scenes_dirty = true;
         // A move or rename undone or redone: what's on air, in preview and
-        // last on air, and what picks a scene, follow.
-        let before: Vec<String> = before.iter().map(|s| s.name.clone()).collect();
-        self.scenes_moved(&before);
+        // last on air, and what picks a scene, follow. (Another show's
+        // scenes are others, and what picks them came with them.)
+        if s.kind != undo::Kind::Show {
+            self.scenes_follow(&before, Some((&was, &s.cfg)));
+        }
         if let Some(e) = &self.engine {
             if self.preview_mode() {
                 // With Preview on, the program never changes but by Take:
@@ -1362,7 +1710,13 @@ impl App {
                 }
             }
         }
+        if self.preview_mode() {
+            // The scene in preview went with the step (a new one, undone):
+            // the first goes there, or edits to it would be saved nowhere.
+            self.follow_deleted_scenes(&before);
+        }
         if let Some(e) = &self.engine {
+            e.switcher.follow_bank(&self.scenes);
             e.set_scenes(&self.scenes);
         }
         self.selected_layer = None;
@@ -1473,11 +1827,27 @@ impl App {
     /// pressed to take it (with the transition and its cues). A scene since
     /// changed in the bank goes back as it is now.
     fn back_to_last_scene(&mut self) -> Result<String, String> {
-        let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+        let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
         let last = e.switcher.previous().ok_or("nothing else has been on air yet")?;
-        let scene = self.scenes.iter().find(|s| s.name == last.name).cloned().unwrap_or(last);
+        let name = last.name.clone();
+        let scene = crate::scene::to_go_back_to(last, &self.scenes).ok_or(format!("{name} has nothing left to show"))?;
         self.take_scene(&scene, false);
         Ok(scene.name)
+    }
+
+    /// TAKE or CUT by mouse or key: the second press of a double one doesn't
+    /// put the old scene back.
+    fn press_take(&mut self, cut: bool) {
+        if self.double_press.counts("take", Instant::now()) {
+            self.take_preview(cut);
+        }
+    }
+
+    /// A scene's button or number key, by hand: a double-click takes it once.
+    fn hand_press_scene(&mut self, idx: usize, cut: bool) {
+        if self.double_press.counts(&format!("scene {idx} {cut}"), Instant::now()) {
+            self.press_scene(idx, cut);
+        }
     }
 
     /// Preview to program; the old program goes to preview, as the bank
@@ -1495,6 +1865,9 @@ impl App {
     }
 
     fn toggle_record(&mut self) {
+        if self.change_waiting_record(&Toggle::Toggle).is_some() {
+            return;
+        }
         let Some(e) = &self.engine else { return };
         if e.is_recording() {
             // Keys always ask (the REC button is held instead), so a stray
@@ -1509,12 +1882,48 @@ impl App {
         }
     }
 
+    /// While a recording waits for the last one to be saved: Record again,
+    /// or Stop, calls it off. None when nothing is waiting; else whether it
+    /// still is.
+    fn change_waiting_record(&mut self, t: &Toggle) -> Option<bool> {
+        if !self.record_waits() {
+            return None;
+        }
+        let waiting = matches!(t, Toggle::On);
+        if !waiting {
+            self.call_off_record();
+        }
+        Some(waiting)
+    }
+
+    /// Whether a recording starts as soon as the last one is saved (and the
+    /// cameras are open).
+    fn record_waits(&self) -> bool {
+        self.rec_waits || self.engine.as_ref().is_some_and(|e| e.status.lock_ok().rec_next)
+    }
+
+    /// Calls that off, if it was to, and says so.
+    fn call_off_record(&mut self) {
+        if !self.record_waits() {
+            return;
+        }
+        self.rec_waits = false;
+        if let Some(e) = &self.engine {
+            e.status.lock_ok().rec_next = false;
+        }
+        // (Kept: "Switched to…" would take its place at once.)
+        let text = "The next recording won't start by itself now".to_string();
+        self.say_saved = false;
+        self.toasts.retain(|t| t.stays_for(&text));
+        self.toasts.push(Toast { text, until: Some(Instant::now() + Duration::from_secs(6)), error: false, kept: true, offer: None });
+    }
+
     /// Work that quitting would cut short, after recording and streaming
     /// have stopped: saving the last take, the podcast copy, uploads.
     fn busy(&self) -> Option<String> {
         let mut what = Vec::new();
-        if let Some(e) = &self.engine {
-            let st = e.status.lock_ok();
+        if let Some(st) = self.show_status() {
+            let st = st.lock_ok();
             if let RecState::Finalizing { done, .. } = &st.rec {
                 what.push(format!("saving the last recording ({:.0}%)", done * 100.0));
             }
@@ -1532,22 +1941,35 @@ impl App {
     /// What must stay awake now (see `platform::awake`).
     fn awake_level(&self) -> crate::platform::awake::Awake {
         let on_air = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
-        let saving = self.engine.as_ref().is_some_and(|e| {
-            let st = e.status.lock_ok();
-            matches!(st.rec, RecState::Finalizing { .. }) || st.background.is_some()
-        });
+        let saving = self.saving();
         let uploading = self.uploads.jobs.lock_ok().iter().any(|j| matches!(j.state, uploads::JobState::Waiting | uploads::JobState::Uploading));
-        crate::platform::awake::awake_for(on_air, saving, uploading)
+        // (The prompter too: whoever reads it touches nothing for minutes.)
+        let screen = self.cfg.display.output != DisplayOutput::Off;
+        let showing = self.engine.as_ref().is_some_and(|e| screen || e.virtual_camera_on());
+        crate::platform::awake::awake_for(on_air, showing, saving, uploading)
+    }
+
+    /// The last recording is still being saved (or its podcast made).
+    fn saving(&self) -> bool {
+        self.show_status().is_some_and(|st| {
+            let st = st.lock_ok();
+            matches!(st.rec, RecState::Finalizing { .. }) || st.background.is_some()
+        })
     }
 
     fn start_recording_now(&mut self) {
         let Some(e) = &self.engine else { return };
-        if let Err(err) = e.start_recording() {
-            let msg = format!("Couldn't start recording: {err:#}");
-            self.toast(msg, true);
-        } else {
-            self.guide_recorded = true;
-            self.warn_fat_drive();
+        match e.record_when_saved() {
+            Err(err) => {
+                let msg = format!("Couldn't start recording: {err:#}");
+                self.toast(msg, true);
+            }
+            // (The REC button says it's waiting.)
+            Ok(true) => {}
+            Ok(false) => {
+                self.guide_recorded = true;
+                self.warn_fat_drive();
+            }
         }
     }
 
@@ -1602,7 +2024,7 @@ impl App {
     }
 
     fn add_marker(&mut self, name: Option<String>) -> Result<String, String> {
-        let Some(e) = &self.engine else { return Err("the engine isn't running".into()) };
+        let Some(e) = &self.engine else { return Err(NOT_RUNNING.into()) };
         e.add_marker(name).map_err(|e| format!("{e:#}"))
     }
 
@@ -1683,14 +2105,14 @@ impl App {
         ui.label(RichText::new("Also send the show to").color(TEXT_DIM()).size(TEXT_SMALL));
         let mut screen = self.cfg.display.output != DisplayOutput::Off;
         let tip = format!("Program, multiview or prompter on another screen (Record & stream › Screens & virtual camera). Esc closes it.{}", self.key_hint(Builtin::SecondScreen));
-        if ui.checkbox(&mut screen, "Second screen").on_hover_text(tip).changed() {
+        if ui.tick_box(&mut screen, "Second screen").on_hover_text(tip).changed() {
             self.set_second_screen(screen);
             ui.close();
         }
         if crate::platform::vcam::available() {
             let mut on = self.engine.as_ref().is_some_and(|e| e.virtual_camera_on());
             let tip = format!("Send the program to the \"Cutaway\" camera for Zoom, Teams, Meet…{}", self.key_hint(Builtin::VirtualCamera));
-            if ui.checkbox(&mut on, "Virtual camera").on_hover_text(tip).changed() {
+            if ui.tick_box(&mut on, "Virtual camera").on_hover_text(tip).changed() {
                 self.toggle_virtual_camera();
                 ui.close();
             }
@@ -1790,19 +2212,24 @@ impl App {
                 Ok(format!("Transition: {}", m.label()))
             }
             Action::Record(t) => {
+                if let Some(waiting) = self.change_waiting_record(&t) {
+                    return Ok(if waiting { "Recording starts when the last one is saved".into() } else { "Recording won't start".into() });
+                }
                 let now = self.engine.as_ref().is_some_and(|e| e.is_recording());
                 let want = toggle(&t, now);
                 if want && !now && self.cfg.ui.check_before_start {
                     // Controllers get the same pre-show check as the button.
-                    if self.precheck.is_none() {
+                    if check_afresh(self.precheck.as_ref().map(|p| p.then), Then::Record)? {
                         self.start_precheck(Some(Then::Record));
                     }
                     return Ok("Running the pre-show check on the computer".into());
                 }
                 if want != now {
-                    let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                    let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                     if want {
-                        e.start_recording().map_err(|e| format!("{e:#}"))?;
+                        if e.record_when_saved().map_err(|e| format!("{e:#}"))? {
+                            return Ok("Recording starts when the last one is saved".into());
+                        }
                         self.warn_fat_drive();
                     } else {
                         e.stop_recording();
@@ -1814,13 +2241,13 @@ impl App {
                 let now = self.engine.as_ref().is_some_and(|e| e.is_streaming());
                 let want = toggle(&t, now);
                 if want && !now && self.cfg.ui.check_before_start && self.cfg.streaming.destinations.iter().any(|d| d.enabled) {
-                    if self.precheck.is_none() {
+                    if check_afresh(self.precheck.as_ref().map(|p| p.then), Then::Live)? {
                         self.start_precheck(Some(Then::Live));
                     }
                     return Ok("Running the pre-show check on the computer".into());
                 }
                 if want != now {
-                    let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                    let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                     if want {
                         e.start_stream().map_err(|e| format!("{e:#}"))?;
                     } else {
@@ -1844,7 +2271,7 @@ impl App {
                 Ok(format!("{} {}", names[i], if on { "on" } else { "off" }))
             }
             Action::Rotation(t, tg) => {
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 let (name, on) = e.rotations.set(&self.cfg.rotations, &t, tg, &e.graphics)?;
                 Ok(format!("{name} {}", if on { "started" } else { "stopped" }))
             }
@@ -1878,8 +2305,21 @@ impl App {
                 self.show_source(i, false);
                 Ok(format!("{} full screen", names[i]))
             }
+            Action::PreviewSource(t) => {
+                let names: Vec<String> = self.cfg.sources.iter().map(|s| s.name.clone()).collect();
+                let i = t.find(&names).ok_or("there's no such source")?;
+                let scene = self.full_screen_scene(i).map(|k| self.scenes[k].clone()).unwrap_or_else(|| self.source_scene(i));
+                if let Some(e) = &self.engine {
+                    // As from a scene button: only sources that exist.
+                    let mut p = scene.clone();
+                    p.retain_sources(e.sources.len());
+                    e.switcher.set_preview(Some(p));
+                    (self.waker)();
+                }
+                Ok(format!("{} in preview", scene.name))
+            }
             Action::Pad(t, cmd) => {
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 let names = e.pads.names();
                 let i = t.find(&names).ok_or("there's no such pad")?;
                 match cmd {
@@ -1896,12 +2336,12 @@ impl App {
                 }
             }
             Action::PadsStop => {
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 e.pads.stop_all();
                 Ok("Pads stopped".into())
             }
             Action::Talkback(t) => {
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 if e.mix.talkback_input().is_none() {
                     return Err("there's no talkback mic (Sound › Other › Headphones & talkback)".into());
                 }
@@ -1930,7 +2370,7 @@ impl App {
                 }
             }
             Action::Clip(secs) => {
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 e.save_clip(secs).map(|n| format!("Saving {n}")).map_err(|e| format!("{e:#}"))
             }
             Action::Timer(t, cmd) => {
@@ -1942,7 +2382,7 @@ impl App {
                     return Err(format!("{} isn't a countdown or stopwatch", g.name));
                 }
                 let name = g.name.clone();
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 let timers = &e.graphics.timers;
                 let what = match cmd {
                     control::TimerCmd::Start => {
@@ -2003,7 +2443,7 @@ impl App {
                 Ok("OK".into())
             }
             Action::Ftb(t) => {
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 let on = toggle(&t, e.is_black());
                 e.fade_to_black(Some(on));
                 Ok(if on { "Fading to black" } else { "Fading up" }.into())
@@ -2016,7 +2456,7 @@ impl App {
                 if !crate::platform::vcam::available() {
                     return Err(crate::platform::vcam::missing_note().into());
                 }
-                let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+                let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
                 let on = toggle(&t, e.virtual_camera_on());
                 if on && !e.virtual_camera_on() && !crate::platform::vcam::installed() {
                     return Err("the virtual camera isn't installed yet (Record & stream › Screens & virtual camera)".into());
@@ -2085,6 +2525,13 @@ impl App {
         }
     }
 
+    /// What's on air and in preview, for the desk's own tiles.
+    fn tally(&self) -> control::state::Tally {
+        let live = self.live_scene().map(|s| s.sources()).unwrap_or_default();
+        let preview = self.engine.as_ref().and_then(|e| e.switcher.preview()).map(|p| p.sources()).unwrap_or_default();
+        control::state::Tally::new(&live, &preview, &self.cfg.sources)
+    }
+
     /// The show as controllers see it.
     fn show_state(&self) -> Option<ShowState> {
         let e = self.engine.as_ref()?;
@@ -2092,15 +2539,14 @@ impl App {
         let levels = e.input_levels();
         let live = e.switcher.live();
         let preview = e.switcher.preview();
-        let live_sources = live.sources();
-        let preview_sources = preview.as_ref().map(|p| p.sources()).unwrap_or_default();
+        let tally = control::state::Tally::new(&live.sources(), &preview.as_ref().map(|p| p.sources()).unwrap_or_default(), &self.cfg.sources);
         let st = e.status.lock_ok();
         let rec_seconds = match &st.rec {
             RecState::Recording { since, .. } => control::state::whole_seconds(since.elapsed().as_secs_f64()),
             _ => 0.0,
         };
         let saving = match &st.rec {
-            RecState::Finalizing { step, done, .. } => Some(crate::control::state::SavingState { step: step.clone(), percent: (done * 100.0).round().clamp(0.0, 100.0) as u32 }),
+            RecState::Finalizing { done, .. } => Some(crate::control::state::SavingState { step: st.rec.saving_line(st.rec_next.then_some(NEXT_RECORDS)).unwrap_or_default(), percent: (done * 100.0).round().clamp(0.0, 100.0) as u32 }),
             _ => None,
         };
         // The same LIVE time as the desk's: from the first destination really live.
@@ -2123,7 +2569,6 @@ impl App {
         let stream = show::StreamState::from_status(&st.stream, e.is_streaming());
         let markers = st.markers;
         drop(st);
-        let tally = |i: usize| if live_sources.contains(&i) { "program" } else if preview_sources.contains(&i) { "preview" } else { "off" }.to_string();
         Some(ShowState {
             saving,
             version: env!("CARGO_PKG_VERSION").into(),
@@ -2131,9 +2576,9 @@ impl App {
             stream,
             disk_left,
             precheck: self.precheck.as_ref().map(|pc| {
-                let worst = pc.items.iter().map(|i| i.level).max().unwrap_or(Level::Ok);
+                let worst = precheck::worst(&pc.items);
                 let word = |l: Level| match l {
-                    Level::Ok => "ok",
+                    Level::Note | Level::Ok => "ok",
                     Level::Warn => "warn",
                     Level::Fail => "fail",
                 };
@@ -2144,10 +2589,10 @@ impl App {
                         None => "",
                     }
                     .into(),
-                    verdict: precheck_verdict(&pc.items, pc.waiting == 0).0,
+                    verdict: precheck_verdict(&pc.items, pc.waiting == 0, pc.then.is_some()).0,
                     level: word(worst).into(),
                     waiting: pc.waiting,
-                    items: pc.items.iter().filter(|i| i.level != Level::Ok).map(|i| show::CheckLine { level: word(i.level).into(), what: i.what.clone(), detail: i.detail.clone() }).collect(),
+                    items: pc.items.iter().filter(|i| i.level > Level::Ok).map(|i| show::CheckLine { level: word(i.level).into(), what: i.what.clone(), detail: i.detail.clone() }).collect(),
                 }
             }),
             recording: e.is_recording(),
@@ -2172,7 +2617,7 @@ impl App {
                 .iter()
                 .map(|s| show::SceneState { name: s.name.clone(), program: s.name == live.name, preview: preview.as_ref().is_some_and(|p| p.name == s.name) })
                 .collect(),
-            sources: e.sources.iter().enumerate().map(|(i, s)| show::SourceState { name: s.name.clone(), tally: tally(i), offline: e.source_offline(i) }).collect(),
+            sources: e.sources.iter().enumerate().map(|(i, s)| show::SourceState { name: s.name.clone(), tally: tally.of(i).into(), offline: e.source_offline(i) }).collect(),
             graphics: e.graphics.list().into_iter().enumerate().map(|(i, (name, on, _))| show::GraphicState { name, on, names: self.cfg.graphics.get(i).is_some_and(|g| g.follow) }).collect(),
             rotations: e.rotations.list().into_iter().map(|r| show::RotationState { name: r.name, running: r.running, showing: r.showing }).collect(),
             inputs: e
@@ -2240,7 +2685,7 @@ impl App {
                 .map(|(i, s)| show::PtzState {
                     name: s.name.clone(),
                     source: i + 1,
-                    presets: s.ptz.presets.iter().enumerate().map(|(k, p)| if p.name.trim().is_empty() { format!("Preset {}", k + 1) } else { p.name.clone() }).collect(),
+                    presets: s.ptz.preset_names(),
                 })
                 .collect(),
             comments: self.chat.as_ref().map(|c| {
@@ -2264,6 +2709,8 @@ impl App {
                     .map(|g| show::GuestState {
                         source: e.sources.iter().position(|s| s.name == g.source).map(|i| i + 1).unwrap_or(0),
                         name: g.source,
+                        kind: if g.screen { "screen" } else if g.camera { "phone" } else { "guest" }.into(),
+                        id: show::spot_mark(&g.id),
                         guest_name: g.guest_name,
                         connected: g.connected,
                         connecting: g.connecting,
@@ -2288,7 +2735,7 @@ impl App {
                 let st = self.rundown.status(&self.cfg.rundown.segments);
                 let (left, over) = if st.index.is_some() { panels::left_text(st.elapsed, st.planned) } else { (String::new(), false) };
                 show::RundownState {
-                    number: st.index.map(|i| i + 1).unwrap_or(0),
+                    number: st.index.map(|i| (i + 1).min(st.count)).unwrap_or(0),
                     count: st.count,
                     name: st.name.clone(),
                     next: st.next.clone(),
@@ -2348,7 +2795,7 @@ impl App {
                         Some(sc) if sc.preview => 32,
                         _ => 0,
                     },
-                    Action::Source(t) => match t.find(&snames).map(|i| state.tally(i)) {
+                    Action::Source(t) | Action::PreviewSource(t) => match t.find(&snames).map(|i| state.tally(i)) {
                         Some("program") => 127,
                         Some("preview") => 32,
                         _ => 0,
@@ -2391,18 +2838,42 @@ impl App {
 
     // ---- keys ------------------------------------------------------------------------
 
+    /// Held keys and buttons nobody would see let go: every window minimised
+    /// or hidden (`ui`, and so `handle_keys`, doesn't run then), or the page
+    /// with the button on it gone.
+    fn let_go_unseen(&mut self, ctx: &egui::Context) {
+        if !self.held_keys.is_empty() && ctx.input(|i| i.raw.viewports.values().all(|v| v.visible() == Some(false))) {
+            for (_, a) in std::mem::take(&mut self.held_keys) {
+                self.act(a);
+            }
+        }
+        if !self.on_show() {
+            if std::mem::take(&mut self.talk_held) {
+                self.act(Action::Talkback(Toggle::Off));
+            }
+            if self.ptz_drive.take().is_some() | self.ptz_zoom.take().is_some() {
+                self.act(Action::Ptz(control::Target::Index(self.ptz_cam), control::PtzCmd::Stop));
+            }
+            if let Some(i) = self.pad_held.take() {
+                self.act(Action::Pad(control::Target::Index(i), control::PadCmd::Release));
+            }
+        }
+    }
+
     fn handle_keys(&mut self, ctx: &egui::Context) {
         // Let go of held shortcuts (talkback, sound pads), even if a window
         // opened while the key was down.
         // (Keys typed on the second screen count as typed here: it opens
         // with the keyboard, and keeps only F, Esc and Cmd/Ctrl+W.)
-        let mut from_output = std::mem::take(&mut self.output_keys);
-        let mut ups: Vec<Key> = ctx.input(|i| i.events.iter().chain(&from_output).filter_map(|e| if let egui::Event::Key { key, pressed: false, .. } = e { Some(*key) } else { None }).collect());
+        let from_output = std::mem::take(&mut self.output_keys);
+        let mut ups: Vec<Key> = ctx.input(|i| i.events.iter().chain(&from_output).filter_map(|e| if let egui::Event::Key { key, physical_key, pressed: false, .. } = e { Some(shortcuts::held_place(*key, *physical_key)) } else { None }).collect());
         // The window losing focus (another app, ⌘Tab) never sends the key's
         // release: let go of everything held then.
         if ctx.input(|i| i.events.iter().chain(&from_output).any(|e| matches!(e, egui::Event::WindowFocused(false)))) {
             ups.extend(self.held_keys.iter().map(|(k, _)| *k));
         }
+        // (One pressed and let go, or the focus lost, since the last frame: see below.)
+        let since: Vec<egui::Event> = ctx.input(|i| i.events.iter().chain(&from_output).filter(|e| matches!(e, egui::Event::Key { .. } | egui::Event::WindowFocused(false))).cloned().collect());
         for k in ups {
             let (go, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_keys).into_iter().partition(|(h, _)| *h == k);
             self.held_keys = keep;
@@ -2419,40 +2890,113 @@ impl App {
         }
         // ⌘K works even while typing; the search box keeps the rest.
         self.search_key(ctx);
-        if ctx.egui_wants_keyboard_input() || self.search_open() || self.settings.as_ref().is_some_and(|s| s.busy()) || self.title_edit.is_some() || self.marker_name.is_some() || self.confirm.is_some() || self.precheck.is_some() || self.sync.is_some() {
+        // (Tab onto a button isn't typing: the show keys carry on. A menu
+        // that's open has them all.)
+        let focus = deskkeys::focus(ctx, &mut self.focus_seen);
+        let desk_busy = matches!(focus, deskkeys::Focus::Typing | deskkeys::Focus::Menu) || self.asking();
+        if self.leaving.is_some() || (desk_busy && from_output.is_empty()) {
             return;
         }
+        // Keys typed on the second screen are for the show, whatever's open
+        // at the desk, where the operator may not even see it: only the
+        // desk's own keys are left for that.
+        let desks_own = desk_busy.then(|| ctx.input_mut(|i| std::mem::take(&mut i.events)));
+        let (asking, on_output) = (self.asking(), !from_output.is_empty());
+        self.show_keys(ctx, focus, from_output);
+        if let Some(events) = desks_own {
+            ctx.input_mut(|i| i.events = events);
+        }
+        // One of them opened a question or a box at the desk (Record's "Stop
+        // recording?", a marker's name): what's typed next is for that.
+        if on_output && !asking && self.asking() {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        }
+        // A key that went down and up again before this frame, or went down
+        // just before the window lost the keyboard, isn't held any more.
+        let gone = |k: Key| {
+            let is = |e: &egui::Event, down: bool| matches!(e, egui::Event::Key { key, physical_key, pressed, .. } if *pressed == down && shortcuts::held_place(*key, *physical_key) == k);
+            since.iter().rposition(|e| is(e, true)).is_some_and(|at| since[at..].iter().any(|e| is(e, false) || matches!(e, egui::Event::WindowFocused(false))))
+        };
+        let (go, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_keys).into_iter().partition(|(k, _)| gone(*k));
+        self.held_keys = keep;
+        for (_, a) in go {
+            self.act(a);
+        }
+    }
+
+    /// Whether a question, a box or the search is open at the desk.
+    fn asking(&self) -> bool {
+        self.search_open() || self.settings.as_ref().is_some_and(|s| s.busy()) || self.title_edit.is_some() || self.marker_name.is_some() || self.confirm.is_some() || self.precheck.is_some() || self.sync.is_some()
+    }
+
+    /// The keys that are the show's: those pressed at the desk, and
+    /// `from_output`, those typed on the second screen.
+    fn show_keys(&mut self, ctx: &egui::Context, focus: deskkeys::Focus, mut from_output: Vec<egui::Event>) {
         // Edit layout: Tab picks the next frame, the arrow keys move and size
-        // the one that's picked.
-        self.edit_tab(ctx, &mut from_output);
-        self.edit_nudge(ctx, &mut from_output);
-        let downs: Vec<(KeyCombo, Option<Key>, bool)> = ctx.input(|i| {
+        // the one that's picked, and Backspace or Delete takes it out.
+        let on_control = focus == deskkeys::Focus::Control;
+        self.edit_remove(ctx, &mut from_output);
+        if !on_control {
+            self.edit_tab(ctx, &mut from_output);
+            self.edit_nudge(ctx, &mut from_output);
+        }
+        // (Esc out of a box only stops the typing: it isn't a show key too.)
+        let was_typing = self.was_typing;
+        let ends_typing = |e: &egui::Event| was_typing && matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, modifiers, .. } if modifiers.is_none());
+        let downs: Vec<(KeyCombo, Option<Key>, bool, bool)> = ctx.input(|i| {
             i.events
                 .iter()
-                .chain(&from_output)
-                .filter_map(|e| match e {
+                .filter(|e| !ends_typing(e))
+                .map(|e| (e, true))
+                .chain(from_output.iter().map(|e| (e, false)))
+                .filter_map(|(e, here)| match e {
                     // (Control on a Mac isn't ⌘, so it's left to the system.)
-                    egui::Event::Key { key, physical_key, pressed: true, repeat, modifiers } if !(modifiers.ctrl && !modifiers.command) => Some((KeyCombo::new(*key, *modifiers), *physical_key, *repeat)),
+                    egui::Event::Key { key, physical_key, pressed: true, repeat, modifiers } if !(modifiers.ctrl && !modifiers.command) => Some((KeyCombo::new(*key, *modifiers), *physical_key, *repeat, here)),
                     _ => None,
                 })
                 .collect()
         });
-        for (combo, physical, repeat) in downs {
+        for (combo, physical, repeat, here) in downs {
             // Shift held with a plain key that has nothing of its own on
             // Shift does what the key does (as it always has: Shift+Space
             // still takes).
             let binding = self.keymap.as_ref().and_then(|(_, m)| {
                 m.find(combo).or_else(|| (combo.shift && !combo.command && !combo.alt && !combo.is_numbered()).then(|| m.find(KeyCombo { shift: false, ..combo })).flatten()).cloned()
             });
+            if on_control && here {
+                let own = self.keymap.as_ref().is_some_and(|(_, m)| m.find(combo).is_some());
+                let whose = deskkeys::whose(combo, (binding.as_ref(), own), self.on_show(), self.preview_mode());
+                if whose == deskkeys::Whose::Control {
+                    continue;
+                }
+                // (Taken here, or the button would be pressed as well.)
+                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key, pressed: true, .. } if *key == combo.key)));
+                if whose == deskkeys::Whose::Nobodys {
+                    continue;
+                }
+            }
+            // (From the second screen, with a question already up at the desk:
+            // pressing Record or Live again isn't the answer to it.)
+            let question = self.confirm.is_some() || self.precheck.is_some();
+            let waits = match &binding {
+                Some(Binding::Builtin(Builtin::Record)) => question,
+                Some(Binding::Builtin(Builtin::Search)) => self.asking() && !self.search_open(),
+                Some(Binding::Command(c)) => question && matches!(Action::parse(c), Ok(Action::Record(_) | Action::Live(_))),
+                _ => false,
+            };
+            if waits {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+                continue;
+            }
             match binding {
                 // Only undo and redo repeat while the key is held.
-                Some(Binding::Builtin(b)) if !repeat || matches!(b, Builtin::Undo | Builtin::Redo) => self.run_builtin(ctx, b, combo.key),
+                Some(Binding::Builtin(b)) if !repeat || matches!(b, Builtin::Undo | Builtin::Redo) => self.run_builtin(ctx, b, shortcuts::held_place(combo.key, physical)),
                 Some(Binding::Command(c)) if !repeat => {
                     match Action::parse(&c) {
                         Ok(a) => {
                             self.run_key_command(a);
                             if let Some(up) = shortcuts::release_of(&c) {
-                                self.held_keys.push((combo.key, up));
+                                self.held_keys.push((shortcuts::held_place(combo.key, physical), up));
                             }
                         }
                         Err(e) => self.toast(e, true),
@@ -2463,7 +3007,7 @@ impl App {
                 // (Esc in one of a frame's boxes only gives up what was typed.)
                 None if !repeat && self.shell_key(combo, egui::Popup::is_any_open(ctx) || typing_a_measure(ctx)) => {}
                 // (By the key's place: Shift+1 types "!".)
-                None if !repeat => self.numbered_key(shortcuts::numbered_combo(combo, physical)),
+                None if !repeat => self.numbered_key(shortcuts::numbered_combo(combo, physical), physical),
                 None => {}
             }
         }
@@ -2473,7 +3017,7 @@ impl App {
     /// before, without the mouse. (Not while typing in a box or with a menu
     /// open: there Tab does what it always does.)
     fn edit_tab(&mut self, ctx: &egui::Context, from_output: &mut Vec<egui::Event>) {
-        if !self.edit_mode || !self.on_show() || egui::Popup::is_any_open(ctx) {
+        if !self.edit_mode || !self.on_show() || (egui::Popup::is_any_open(ctx) && from_output.is_empty()) {
             return;
         }
         let Some(scene) = self.edit_target().filter(|s| !s.layers.is_empty()) else { return };
@@ -2495,6 +3039,31 @@ impl App {
         }
         // (egui saw the key first, and would go to the next button with it.)
         ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        ctx.request_repaint();
+    }
+
+    /// Edit layout: Backspace or Delete takes the picked frame out of the
+    /// scene, as the Remove button does. With none picked, or with other keys
+    /// held, it does nothing: it never switches the show here.
+    fn edit_remove(&mut self, ctx: &egui::Context, from_output: &mut Vec<egui::Event>) {
+        if !self.edit_mode || !self.on_show() {
+            return;
+        }
+        let picked = self.edit_target().and_then(|s| Some((self.selected_layer.filter(|&i| i < s.layers.len())?, s)));
+        let mut pressed = false;
+        let mut take = |e: &egui::Event| {
+            pressed |= deskkeys::removes_a_frame(e);
+            !deskkeys::is_a_delete_key(e)
+        };
+        ctx.input_mut(|inp| inp.events.retain(&mut take));
+        from_output.retain(&mut take);
+        let Some((i, mut scene)) = picked.filter(|_| pressed) else { return };
+        let gone = scene.layers.remove(i);
+        let name = self.engine.as_ref().and_then(|e| e.sources.get(gone.source)).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {}", gone.source + 1));
+        self.remember_edit(format!("Remove {name} from {}", scene.name));
+        self.selected_layer = None;
+        self.drag = None;
+        self.apply_edit(scene);
         ctx.request_repaint();
     }
 
@@ -2531,6 +3100,7 @@ impl App {
         let name = engine.sources.get(source).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {}", source + 1));
         let aspect = engine.sources.get(source).map(|s| s.size.0 as f32 / s.size.1.max(1) as f32).map(|a| self.cfg.sources.get(source).map(|c| c.look.cropped_aspect(a)).unwrap_or(a)).unwrap_or(16.0 / 9.0);
         let mut what = "Move";
+        let before = scene.layers[i];
         for (key, m) in presses {
             let step = if m.shift { 10.0 } else { 1.0 };
             let (dx, dy) = match key {
@@ -2552,8 +3122,12 @@ impl App {
                 l.nudge(part_x, part_y);
             }
         }
+        if scene.layers[i] == before {
+            // As far as it goes, or a picture with no room to move: nothing to undo.
+            return;
+        }
         // (Presses close together are one step to undo.)
-        self.remember(undo::Kind::Scenes, format!("{what} {name}"));
+        self.remember_edit(format!("{what} {name}"));
         self.apply_edit(scene);
         ctx.request_repaint();
     }
@@ -2568,7 +3142,8 @@ impl App {
         };
         match &a {
             Action::Record(t) => {
-                if flip(t, self.engine.as_ref().is_some_and(|e| e.is_recording())) {
+                // (On while one is already waiting leaves it waiting.)
+                if self.change_waiting_record(t).is_none() && flip(t, self.engine.as_ref().is_some_and(|e| e.is_recording())) {
                     self.toggle_record();
                 }
             }
@@ -2577,6 +3152,9 @@ impl App {
                     self.toggle_stream();
                 }
             }
+            // (A double press takes once, as on Space.)
+            Action::Take | Action::Cut if !self.double_press.counts("take", Instant::now()) => {}
+            Action::Scene(_) | Action::CutTo(_) | Action::Press(_) if !self.double_press.counts(&format!("{a:?}"), Instant::now()) => {}
             _ => self.act(a),
         }
     }
@@ -2602,7 +3180,7 @@ impl App {
 
     /// 1–9 and 0 (the tenth) take a scene (Shift cuts straight to it),
     /// Alt/Option + 1–9 and 0 show a graphic, F1–F12 play sound pads.
-    fn numbered_key(&mut self, combo: KeyCombo) {
+    fn numbered_key(&mut self, combo: KeyCombo, physical: Option<Key>) {
         if combo.command {
             return;
         }
@@ -2610,14 +3188,14 @@ impl App {
         let digit = shortcuts::DIGITS.iter().position(|k| *k == combo.key).or((combo.key == shortcuts::TENTH).then_some(9));
         if let Some(i) = digit {
             match (combo.shift, combo.alt) {
-                (_, false) => self.press_scene(i, combo.shift),
+                (_, false) => self.hand_press_scene(i, combo.shift),
                 (false, true) => self.toggle_graphic(i, None),
                 (true, true) => {}
             }
         } else if let Some(i) = shortcuts::PAD_KEYS.iter().position(|k| *k == combo.key) {
             if !combo.alt && !combo.shift && i < self.cfg.pads.len() {
                 self.act(Action::Pad(control::Target::Index(i), control::PadCmd::Press));
-                self.held_keys.push((combo.key, Action::Pad(control::Target::Index(i), control::PadCmd::Release)));
+                self.held_keys.push((shortcuts::held_place(combo.key, physical), Action::Pad(control::Target::Index(i), control::PadCmd::Release)));
             }
         }
     }
@@ -2665,7 +3243,7 @@ impl App {
             }
             Builtin::Take | Builtin::CutPreview => {
                 if self.preview_mode() {
-                    self.take_preview(b == Builtin::CutPreview);
+                    self.press_take(b == Builtin::CutPreview);
                 }
             }
             Builtin::Captions => {
@@ -2700,11 +3278,33 @@ impl App {
     /// asks first, and so do changes still waiting for Apply (they'd be
     /// lost). Minimised, the window comes back up so it can be answered.
     fn close_guard(&mut self, ctx: &egui::Context) {
+        use crate::platform::quit;
+        // Windows shutting down or signing out waits for this (see
+        // `platform::quit`): save and close now, with nothing to answer.
+        let (rec, live) = self.engine.as_ref().map_or((false, false), |e| (e.is_recording(), e.is_streaming()));
+        quit::SESSION.set_reason(quit::hold_reason(rec, live, self.saving()));
+        if quit::SESSION.is_ending() && !self.quit_ok {
+            self.quit_ok = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         let ask = !self.quit_ok && (self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) || self.busy().is_some() || self.settings.as_ref().is_some_and(|w| w.waiting_for_apply().is_some()));
-        crate::platform::quit::set_ask_first(ask);
+        // (A quit from the Dock comes here as well while YouTube has to be told something.)
+        crate::platform::quit::set_ask_first(ask || self.wants_the_window());
         let window = ctx.input(|i| i.viewport().close_requested());
         let outside = crate::platform::quit::take_request();
-        if !(window || outside) || self.quit_ok {
+        if !(window || outside) {
+            return;
+        }
+        // Stopped and saved, and the scheduled YouTube event ended, with the
+        // window still there to say so.
+        if !ask && self.stays_for_youtube() {
+            if window {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            return;
+        }
+        if self.quit_ok {
             return;
         }
         if !ask {
@@ -2729,6 +3329,9 @@ impl App {
     /// Going live by itself at the scheduled start time (if Cutaway is open
     /// then; up to ten minutes late, never later, and only once).
     fn scheduled_go_live(&mut self, ctx: &egui::Context) {
+        if self.leaving.is_some() {
+            return;
+        }
         let s = &self.cfg.schedule;
         let Some(at) = s.start_time() else { return };
         let left = at - chrono::Local::now();
@@ -2736,11 +3339,13 @@ impl App {
         if (s.go_live || !s.youtube_id.is_empty()) && left.num_seconds() > 0 && left.num_minutes() < 60 {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
+        // (Used already: in this session, or just before Cutaway was closed.)
+        let done = self.scheduled_done.as_deref() == Some(s.start.as_str()) || self.cfg.ui.went_live_for == s.start;
         // (Woken in time for it, even minimised: nothing else may ask.)
-        if s.go_live && left.num_seconds() > 0 && self.scheduled_done.as_deref() != Some(s.start.as_str()) {
+        if s.go_live && left.num_seconds() > 0 && !done {
             ctx.request_repaint_after(Duration::from_secs(left.num_seconds().clamp(1, 30) as u64));
         }
-        if !s.go_live || left.num_seconds() > 0 || self.scheduled_done.as_deref() == Some(s.start.as_str()) {
+        if !s.go_live || left.num_seconds() > 0 || done {
             return;
         }
         if left.num_minutes() < -10 {
@@ -2752,8 +3357,11 @@ impl App {
             ctx.request_repaint_after(Duration::from_secs(1));
             return;
         };
-        self.scheduled_done = Some(s.start.clone());
+        let start = s.start.clone();
+        self.scheduled_done = Some(start.clone());
         if e.is_streaming() {
+            self.cfg.ui.went_live_for = start;
+            self.cfg_dirty = true;
             return;
         }
         if !self.cfg.streaming.destinations.iter().any(|d| d.enabled) {
@@ -2762,6 +3370,41 @@ impl App {
         }
         self.toast("Going live: it's the scheduled start time".into(), false);
         self.start_stream_now();
+        // Kept in the settings too, so closing Cutaway and opening it again
+        // soon after doesn't go live a second time.
+        if self.engine.as_ref().is_some_and(|e| e.is_streaming()) {
+            self.cfg.ui.went_live_for = start;
+            self.cfg_dirty = true;
+        }
+    }
+
+    /// What Google and YouTube have answered: put in the settings, whatever
+    /// page is open now (or none).
+    fn google_answers(&mut self, ctx: &egui::Context) {
+        if let Some(win) = self.settings.as_mut() {
+            win.google_answered();
+            return;
+        }
+        let answers = self.google_jobs.borrow_mut().answers();
+        for a in answers {
+            let base = self.live_settings();
+            let mut cfg = base.clone();
+            let (text, problem) = a.put_in(&mut cfg);
+            if cfg != base {
+                self.settings_action(SettingsAction::Live { cfg, base: Box::new(base), label: "Scheduled stream".into() }, ctx);
+            }
+            self.toast(text, problem);
+        }
+    }
+
+    /// YouTube is still being asked about this show's event: its answer
+    /// belongs in this show.
+    fn youtube_unanswered(&mut self) -> bool {
+        let waiting = self.google_jobs.borrow().scheduling();
+        if waiting {
+            self.toast("Cutaway is still talking to YouTube about this show's scheduled stream. Try again in a moment.".into(), true);
+        }
+        waiting
     }
 
     /// The header line before a scheduled stream (within a day).
@@ -2991,6 +3634,11 @@ impl App {
                         None => self.go(&place),
                     }
                 }
+                if let (Ok(file), Some(win)) = (std::env::var("CUTAWAY_UI_TEST_IMPORT"), self.settings.as_mut()) {
+                    // IMPORT=file.toml (with AREA=more/shows/shows): what Import settings… does once a file is picked.
+                    let shows = self.save_path.as_deref().map(crate::config::profiles_dir);
+                    win.ask_import(std::path::Path::new(&file), shows.as_deref());
+                }
                 if std::env::var_os("CUTAWAY_UI_TEST_MAKE_TITLE").is_some() {
                     // MAKE_TITLE=1: what ＋ Make a name title on Graphics › All graphics does.
                     self.settings_action(SettingsAction::MakeNameTitle, ctx);
@@ -3100,6 +3748,11 @@ impl App {
             self.take_rate_estimate = Some(crate::engine::health::estimate_for(&self.cfg));
         }
         self.was_recording = recording;
+        // Record was pressed while the last one was still being saved.
+        if e.record_now_saved() {
+            self.start_recording_now();
+        }
+        let Some(e) = &self.engine else { return };
         let failed = e.status.lock_ok().rec_failed.take();
         if let Some(f) = failed {
             if e.is_recording() {
@@ -3221,16 +3874,23 @@ impl App {
         let dir = crate::config::profiles_dir(&path);
         let current = self.cfg.ui.profile.clone();
         let name = if current.is_empty() { "No show".to_string() } else { current.clone() };
-        // As much of the name as fits, then ▾; all of it on hover.
-        let font = FontId::proportional(TEXT_SMALL);
-        let fits = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x <= width - 8.0;
-        let mut short = format!("{name} ▾");
-        let mut keep = name.chars().count();
-        while !fits(&short) && keep > 1 {
-            keep -= 1;
-            short = format!("{}… ▾", name.chars().take(keep).collect::<String>().trim_end());
-        }
-        let r = ui.menu_button(RichText::new(short).size(TEXT_SMALL).color(TEXT_DIM()), |ui| {
+        // The name on up to three rows (two in a low window), then ▾. A
+        // long word makes it smaller, then goes over two rows; only what still
+        // doesn't fit is cut, and all of it is in the hover.
+        let pad = vec2(3.0, 5.0);
+        let most = if ui.ctx().content_rect().height() >= 560.0 { 3 } else { 2 };
+        let size = |t: &str, font: &FontId| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size();
+        let at = |scale: f32, split: bool| {
+            let font = FontId::proportional(TEXT_SMALL * scale);
+            let (rows, cut) = name_rows(&name, most, split, |t| size(t, &font).x <= width - pad.x * 2.0);
+            (font, rows, cut)
+        };
+        let (font, rows, _) = [(1.0, false), (0.92, false), (0.84, false)].into_iter().map(|(k, split)| at(k, split)).find(|f| !f.2).unwrap_or_else(|| at(0.84, true));
+        let wide = |t: &str| size(t, &font);
+        let row_h = wide("▾").y;
+        let size = vec2(rows.iter().map(|t| wide(t).x).fold(0.0, f32::max) + pad.x * 2.0, rows.len() as f32 * row_h + pad.y * 2.0);
+        ui.spacing_mut().button_padding = vec2(0.0, 0.0);
+        let (r, _) = egui::containers::menu::MenuButton::from_button(egui::Button::new("").min_size(size)).ui(ui, |ui| {
             ui.label(RichText::new(format!("Show: {name}")).strong());
             ui.separator();
             let list = profiles::list(&dir);
@@ -3249,7 +3909,11 @@ impl App {
                 ui.close();
             }
         });
-        r.response.on_hover_text(format!("{name}: switch shows, or save this one as a show"));
+        for (k, row) in rows.iter().enumerate() {
+            ui.painter().text(pos2(r.rect.center().x, r.rect.center().y + (k as f32 - (rows.len() as f32 - 1.0) / 2.0) * row_h), Align2::CENTER_CENTER, row, font.clone(), TEXT_DIM());
+        }
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Show: {name}")));
+        r.on_hover_text(format!("{name}: switch shows, or save this one as a show"));
     }
 
     /// The name this setup is saved under before switching shows, when it
@@ -3259,8 +3923,110 @@ impl App {
             return None;
         }
         let dir = crate::config::profiles_dir(self.save_path.as_ref()?);
-        let taken = profiles::list(&dir);
-        (1..).map(|i| if i == 1 { "My setup".to_string() } else { format!("My setup {i}") }).find(|n| !taken.iter().any(|t| t.eq_ignore_ascii_case(n)))
+        Some(profiles::free_name(&dir, profiles::UNNAMED))
+    }
+
+    /// Before another setup takes its place: the open show's file gets its
+    /// latest changes. A setup that isn't a show yet is saved as one
+    /// (`name_it`), so nothing is lost. Then the name the new one may have:
+    /// `show`, or "show 2" and so on if that's taken by then ("" for none, or
+    /// with nowhere to save, as in the demo). None (said on screen): it
+    /// couldn't be saved, so it must stay.
+    fn keep_open_show(&mut self, name_it: bool, show: Option<&str>) -> Option<String> {
+        let Some(path) = &self.save_path else { return Some(String::new()) };
+        let dir = crate::config::profiles_dir(path);
+        self.cfg.scenes = self.scenes.clone();
+        // (An autosave still being written goes to the same file.)
+        self.saver.wait();
+        let unnamed = self.cfg.ui.profile.trim().is_empty();
+        match profiles::make_way(&dir, &mut self.cfg, name_it, show) {
+            Ok(name) => {
+                if unnamed && !self.cfg.ui.profile.is_empty() {
+                    // (If it stays open after all, the settings file says its name.)
+                    self.cfg_dirty = true;
+                    self.history.show_renamed(&self.cfg.ui.profile, "");
+                }
+                Some(name)
+            }
+            Err(e) => {
+                self.toast(format!("Couldn't save this setup before switching: {e:#}"), true);
+                None
+            }
+        }
+    }
+
+    /// Rename or delete a saved show, or save this setup as one (More ›
+    /// Shows). Done here rather than on the page, so a save of the open show
+    /// can't land in between and bring the old one back.
+    fn edit_shows(&mut self, what: ShowsEdit, ctx: &egui::Context) {
+        let Some(path) = self.save_path.clone() else { return };
+        let dir = crate::config::profiles_dir(&path);
+        // What's still in a box on the page belongs to the show too.
+        if let Some(a) = self.settings.as_mut().and_then(|w| w.take_live()) {
+            self.settings_action(a, ctx);
+        }
+        self.saver.wait();
+        let open = self.cfg.ui.profile.trim().to_string();
+        let result = match &what {
+            ShowsEdit::Rename(from, to) => profiles::rename(&dir, from, to).map(|()| {
+                if from.trim().eq_ignore_ascii_case(&open) {
+                    self.cfg.ui.profile = to.clone();
+                }
+                self.history.show_renamed(from, to);
+                format!("Renamed to \"{to}\"")
+            }),
+            ShowsEdit::Delete(name) => profiles::delete_show(&path, name, &mut self.cfg).map(|was_open| {
+                self.history.show_renamed(name, "");
+                if !was_open {
+                    return format!("Deleted \"{name}\"");
+                }
+                format!("Deleted \"{name}\". You carry on with the same settings as \"No show\"")
+            }),
+            // Another show from here on: this one keeps its latest changes in
+            // its own file, and Undo goes back to it as to any other show.
+            ShowsEdit::Save(name) if !name.trim().eq_ignore_ascii_case(&open) => {
+                if self.google_jobs.borrow().scheduling() {
+                    Err(anyhow::anyhow!("Cutaway is still talking to YouTube about this show's scheduled stream. Try again in a moment"))
+                } else if self.keep_open_show(false, None).is_none() {
+                    Err(anyhow::anyhow!("The show you have open has to be saved first"))
+                } else {
+                    let mut before = self.snapshot(undo::Kind::Show, format!("Save as \"{name}\""));
+                    before.cfg = self.cfg_for_disk();
+                    before.cfg.scenes = self.scenes.clone();
+                    profiles::save(&dir, name, &before.cfg).map(|()| {
+                        // (One of that name was replaced: gone, as if deleted.)
+                        self.history.show_renamed(name, "");
+                        self.history.record(before);
+                        self.cfg.ui.profile = name.clone();
+                        format!("Saved \"{name}\"")
+                    })
+                }
+            }
+            // (Its own name, perhaps in other capitals.)
+            ShowsEdit::Save(name) => {
+                let mut cfg = self.cfg_for_disk();
+                cfg.scenes = self.scenes.clone();
+                profiles::save(&dir, name, &cfg).map(|()| {
+                    self.history.show_renamed(&open, name);
+                    self.cfg.ui.profile = name.clone();
+                    format!("Saved \"{name}\"")
+                })
+            }
+        };
+        if self.cfg.ui.profile.trim() != open {
+            // (Recordings are named after the show that's open: the engine names them.)
+            if let Some(e) = &self.engine {
+                let _ = e.update_config(&self.live_settings());
+            }
+            // The settings file says which show is open. (Now: after a crash
+            // it would open the one that was deleted, or had another name.)
+            self.write_settings(true);
+            self.saver.wait();
+        }
+        let now = self.live_settings();
+        if let Some(win) = self.settings.as_mut() {
+            win.shows_edited(result.map_err(|e| format!("{e:#}")), &now);
+        }
     }
 
     fn switch_show(&mut self, name: &str, ctx: &egui::Context) {
@@ -3270,27 +4036,20 @@ impl App {
             self.toast("Stop recording and streaming before switching shows".into(), true);
             return;
         }
+        if self.youtube_unanswered() {
+            return;
+        }
         self.end_temp_preview();
         // Keep the current show's latest changes first; a setup that isn't
         // a show yet is saved as one, so switching never loses it.
-        let unnamed = self.unnamed_setup_name();
-        if let Some(n) = &unnamed {
-            self.cfg.ui.profile = n.clone();
-        }
-        if !self.cfg.ui.profile.trim().is_empty() {
-            self.cfg.scenes = self.scenes.clone();
-            if let Err(e) = profiles::save(&dir, &self.cfg.ui.profile, &self.cfg) {
-                if unnamed.is_some() {
-                    self.cfg.ui.profile.clear();
-                    self.toast(format!("Couldn't save this setup before switching: {e:#}"), true);
-                    return;
-                }
-            }
+        if self.keep_open_show(true, None).is_none() {
+            return;
         }
         match profiles::load(&dir, name) {
             Ok(mut cfg) => {
                 cfg.ui.keep_this_computers(&self.cfg.ui);
-                let before = self.snapshot(undo::Kind::Settings, format!("Switch to \"{name}\""));
+                self.computer.open_show(&mut cfg, &self.cfg);
+                let before = self.snapshot(undo::Kind::Show, format!("Switch to \"{name}\""));
                 // Its own scenes (settings without any would keep this show's).
                 if cfg.scenes.is_empty() {
                     cfg.scenes = cfg.effective_scenes();
@@ -3313,8 +4072,7 @@ impl App {
     }
 
     /// The same report as More › App › Diagnostics, for when the engine won't start.
-    fn save_problem_report(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("Zip", &["zip"]).set_file_name(crate::report::file_name()).save_file() else { return };
+    fn save_problem_report(&mut self, path: PathBuf) {
         let facts = self.settings_context(true).engine_facts;
         let devices: Vec<String> = crate::devices::list(crate::devices::Kind::Video)
             .iter()
@@ -3355,7 +4113,7 @@ impl App {
         if let Some(err) = self.engine_error.clone() {
             ui.vertical_centered(|ui| {
                 ui.add_space(80.0);
-                ui.label(RichText::new("The engine couldn't start").size(TEXT_TITLE).color(TEXT_STRONG()));
+                ui.label(RichText::new("The show couldn't start").size(TEXT_TITLE).color(TEXT_STRONG()));
                 ui.add_space(8.0);
                 ui.label(RichText::new(&err).color(AMBER()));
                 ui.add_space(16.0);
@@ -3374,7 +4132,10 @@ impl App {
                     self.start_engine();
                 }
                 if ui.button("Save a problem report…").on_hover_text("One .zip with the log, your settings and devices, to send when asking for help").clicked() {
-                    self.save_problem_report();
+                    crate::settings::picks::start_save(ui.ctx(), DESK_REPORT, ("Zip", &["zip"]), crate::report::file_name());
+                }
+                if let Some(path) = crate::settings::picks::take_one(DESK_REPORT) {
+                    self.save_problem_report(path);
                 }
                 if let (Some(saved), Some(to)) = (self.report_saved.clone(), crate::crash::support_address()) {
                     ui.add_space(6.0);
@@ -3390,6 +4151,7 @@ impl App {
         let (cw, ch) = engine.info.canvas;
         let canvas_aspect = cw as f32 / ch as f32;
         let n = engine.sources.len();
+        let tile_aspect = tallest_shape(&engine.sources);
         if self.edit_mode {
             // With Preview on, Edit layout works on the scene in preview:
             // the one on air (as saved) goes there if nothing is.
@@ -3405,7 +4167,6 @@ impl App {
         let avail = ui.available_rect_before_wrap();
         ui.allocate_rect(avail, Sense::hover());
         let preview_mode = self.preview_mode();
-        let top_h = (avail.height() * if preview_mode { 0.5 } else { 0.62 }).max(120.0);
         // The vertical version's monitor sits to the right of the program.
         let tall_aspect = self.cfg.vertical.enabled.then(|| {
             let (w, h) = self.cfg.vertical.size();
@@ -3418,11 +4179,8 @@ impl App {
         if preview_mode {
             // Preview (left) and program (right).
             let ta = tall_aspect.unwrap_or(0.0);
-            let mut h = top_h;
+            let h = program_height(avail.size(), canvas_aspect * 2.0 + ta, gap + tall_gap, 0.5, n, tile_aspect);
             let width = |h: f32| h * canvas_aspect * 2.0 + gap + h * ta + tall_gap;
-            if width(h) > avail.width() {
-                h = (avail.width() - gap - tall_gap) / (canvas_aspect * 2.0 + ta);
-            }
             let w = h * canvas_aspect;
             let left = avail.center().x - width(h) / 2.0;
             let pv = Rect::from_min_size(pos2(left, avail.top()), vec2(w, h));
@@ -3430,19 +4188,16 @@ impl App {
             self.preview_monitor(ui, pv);
             self.program_monitor(ui, pg);
             tall_rect = Rect::from_min_size(pos2(pg.right() + tall_gap, avail.top()), vec2(h * ta, h));
-            mv_top = pg.bottom() + 12.0;
+            mv_top = pg.bottom() + MONITOR_GAP;
         } else {
             let ta = tall_aspect.unwrap_or(0.0);
-            let mut prog_h = top_h;
-            if prog_h * (canvas_aspect + ta) + tall_gap > avail.width() {
-                prog_h = (avail.width() - tall_gap) / (canvas_aspect + ta);
-            }
+            let prog_h = program_height(avail.size(), canvas_aspect + ta, tall_gap, 0.62, n, tile_aspect);
             let prog_w = prog_h * canvas_aspect;
             let total = prog_w + tall_gap + prog_h * ta;
             let prog_rect = Rect::from_min_size(pos2(avail.center().x - total / 2.0, avail.top()), vec2(prog_w, prog_h));
             self.program_monitor(ui, prog_rect);
             tall_rect = Rect::from_min_size(pos2(prog_rect.right() + tall_gap, avail.top()), vec2(prog_h * ta, prog_h));
-            mv_top = prog_rect.bottom() + 12.0;
+            mv_top = prog_rect.bottom() + MONITOR_GAP;
         }
         if tall_aspect.is_some() && !(self.edit_mode && !preview_mode) {
             self.tall_monitor(ui, tall_rect);
@@ -3456,7 +4211,7 @@ impl App {
     fn preview_monitor(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
         let painter = ui.painter_at(rect.expand(4.0));
-        painter.rect_filled(rect, 4.0, Color32::BLACK);
+        painter.rect_filled(rect, CORNER_SMALL, Color32::BLACK);
         let engine = self.engine.as_ref().unwrap();
         let slot = engine.preview_bus.clone();
         let pv = engine.switcher.preview();
@@ -3465,19 +4220,28 @@ impl App {
                 painter.image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
         } else {
-            painter.text(rect.center(), Align2::CENTER_CENTER, "Click a scene to preview it", FontId::proportional(TEXT_STATE), TEXT_DIM());
+            painter.text(rect.center(), Align2::CENTER_CENTER, "Click a scene to preview it", FontId::proportional(TEXT_STATE), DARK.text_dim);
         }
-        painter.rect_stroke(rect, 4.0, Stroke::new(2.0, GREEN()), StrokeKind::Outside);
+        painter.rect_stroke(rect, CORNER_SMALL, Stroke::new(2.0, GREEN()), StrokeKind::Outside);
         // (At the bottom while editing, out of the way of the frames' names.)
-        let at = if self.edit_mode { pos2(rect.left() + 10.0, rect.bottom() - 32.0) } else { rect.min + vec2(10.0, 10.0) };
-        let badge = Rect::from_min_size(at, vec2(86.0, 24.0));
-        painter.rect_filled(badge, 3.0, GREEN_DIM());
-        bold_text(&painter, badge.center(), Align2::CENTER_CENTER, "PREVIEW", TEXT_BODY, Color32::WHITE);
+        let (mut badge, badge_text) = monitor_badge(rect);
+        if self.edit_mode {
+            badge = badge.translate(vec2(0.0, rect.bottom() - 8.0 - badge.bottom()));
+        }
+        if let Some(p) = pv.clone().filter(|_| self.edit_mode) {
+            self.edit_overlay(ui, rect, p, Some(badge));
+        }
+        // (Over the frames' lines, so none goes through the word.)
+        painter.rect_filled(badge, CORNER_SMALL, GREEN_DIM());
+        bold_text(&painter, badge.center(), Align2::CENTER_CENTER, "PREVIEW", badge_text, Color32::WHITE);
         if let Some(p) = pv {
-            if self.edit_mode {
-                self.edit_overlay(ui, rect, p);
-            } else {
-                label_chip(&painter, badge.right_center() + vec2(12.0, 0.0), &p.name);
+            if !self.edit_mode {
+                let at = badge.right_center() + vec2(12.0, 0.0);
+                let room = rect.right() - 16.0 - at.x;
+                // (No room for a letter or two: the scene button has it.)
+                if room >= 30.0 {
+                    label_chip(&painter, at, &crate::settings::shorten(ui, &p.name, FontId::proportional(TEXT_STATE), room));
+                }
             }
         }
         // Take / cut at the bottom right of the preview. While editing they
@@ -3486,19 +4250,24 @@ impl App {
         if self.edit_mode {
             return;
         }
-        let take = Rect::from_min_size(pos2(rect.right() - 170.0, rect.bottom() - 46.0), vec2(80.0, 36.0));
-        let cut = Rect::from_min_size(pos2(rect.right() - 86.0, rect.bottom() - 46.0), vec2(76.0, 36.0));
+        // (Smaller on a small picture, so both are always whole.)
+        let k = ((rect.width() - 24.0) / 156.0).clamp(0.3, 1.0);
+        let bh = 36.0f32.min(rect.height() * 0.45);
+        let up = if rect.height() < SMALL_MONITOR { 4.0 } else { 10.0 };
+        let cut = Rect::from_min_size(pos2(rect.right() - 10.0 - 76.0 * k, rect.bottom() - up - bh), vec2(76.0 * k, bh));
+        let take = Rect::from_min_size(pos2(cut.left() - 4.0 - 80.0 * k, cut.top()), vec2(80.0 * k, bh));
+        let font = FontId::proportional(TEXT_STATE.min(26.0 * k));
         let rt = ui.interact(take, ui.scope_id().with("take_btn"), Sense::click());
         let rc = ui.interact(cut, ui.scope_id().with("cut_btn"), Sense::click());
-        painter.rect_filled(take, 6.0, if rt.hovered() { TAKE_HOVER() } else { TAKE() });
-        painter.text(take.center(), Align2::CENTER_CENTER, "TAKE", FontId::proportional(TEXT_STATE), Color32::WHITE);
-        painter.rect_filled(cut, 6.0, if rc.hovered() { NEUTRAL_HOVER() } else { RAISED() });
-        painter.text(cut.center(), Align2::CENTER_CENTER, "CUT", FontId::proportional(TEXT_STATE), TEXT_STRONG());
+        painter.rect_filled(take, CORNER, if rt.hovered() { TAKE_HOVER() } else { TAKE() });
+        painter.text(take.center(), Align2::CENTER_CENTER, "TAKE", font.clone(), Color32::WHITE);
+        painter.rect_filled(cut, CORNER, if rc.hovered() { NEUTRAL_HOVER() } else { RAISED() });
+        painter.text(cut.center(), Align2::CENTER_CENTER, "CUT", font, TEXT_STRONG());
         if rt.on_hover_text(format!("{} to program{}", self.cfg.transition.mode.label(), self.key_hint(Builtin::Take))).clicked() {
-            self.take_preview(false);
+            self.press_take(false);
         }
         if rc.on_hover_text(format!("Straight to program{}", self.key_hint(Builtin::CutPreview))).clicked() {
-            self.take_preview(true);
+            self.press_take(true);
         }
     }
 
@@ -3506,16 +4275,16 @@ impl App {
     fn tall_monitor(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
         let painter = ui.painter_at(rect.expand(4.0));
-        painter.rect_filled(rect, 4.0, Color32::BLACK);
+        painter.rect_filled(rect, CORNER_SMALL, Color32::BLACK);
         let engine = self.engine.as_ref().unwrap();
         let slot = engine.tall_preview.clone();
         let recording = engine.is_recording() && self.cfg.vertical.record;
         if let Some(tex) = self.texture(&ctx, "tall", &slot) {
             painter.image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
-        painter.rect_stroke(rect, 4.0, Stroke::new(if recording { 2.0 } else { 1.0 }, if recording { ON_AIR() } else { ON_AIR_DIM() }), StrokeKind::Outside);
+        painter.rect_stroke(rect, CORNER_SMALL, Stroke::new(if recording { 2.0 } else { 1.0 }, if recording { ON_AIR() } else { ON_AIR_DIM() }), StrokeKind::Outside);
         let badge = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(26.0, 18.0));
-        painter.rect_filled(badge, 3.0, Color32::from_black_alpha(170));
+        painter.rect_filled(badge, CORNER_SMALL, Color32::from_black_alpha(170));
         painter.text(badge.center(), Align2::CENTER_CENTER, "9:16", FontId::proportional(TEXT_SMALL), Color32::WHITE);
         let r = ui.interact(rect, ui.scope_id().with("tall_monitor"), Sense::click());
         if r.on_hover_text("The vertical version (click to set its layouts and framing in Record & stream › Vertical version)").clicked() {
@@ -3526,80 +4295,90 @@ impl App {
     fn program_monitor(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
         let painter = ui.painter_at(rect.expand(4.0));
-        painter.rect_filled(rect, 4.0, Color32::BLACK);
+        painter.rect_filled(rect, CORNER_SMALL, Color32::BLACK);
         let slot = self.engine.as_ref().unwrap().program_preview.clone();
         if let Some(tex) = self.texture(&ctx, "program", &slot) {
             painter.image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
         let engine = self.engine.as_ref().unwrap();
         let recording = engine.is_recording();
-        painter.rect_stroke(rect, 4.0, Stroke::new(if recording { 3.0 } else { 1.5 }, if recording { ON_AIR() } else { ON_AIR_DIM() }), StrokeKind::Outside);
+        painter.rect_stroke(rect, CORNER_SMALL, Stroke::new(if recording { 3.0 } else { 1.5 }, if recording { ON_AIR() } else { ON_AIR_DIM() }), StrokeKind::Outside);
         let live = engine.switcher.live();
         if self.edit_mode && !self.preview_mode() {
-            return self.edit_overlay(ui, rect, live);
+            return self.edit_overlay(ui, rect, live, None);
         }
-        let badge = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(86.0, 24.0));
-        painter.rect_filled(badge, 3.0, ON_AIR());
-        bold_text(&painter, badge.center(), Align2::CENTER_CENTER, "PROGRAM", TEXT_BODY, Color32::WHITE);
-        let name_chip = label_chip(&painter, badge.right_center() + vec2(12.0, 0.0), &live.name);
-        // Status chips after the scene name (the top right is where logos usually sit).
-        let mut x = name_chip.right() + 8.0;
+        let (badge, badge_text) = monitor_badge(rect);
+        painter.rect_filled(badge, CORNER_SMALL, ON_AIR_FILL());
+        bold_text(&painter, badge.center(), Align2::CENTER_CENTER, "PROGRAM", badge_text, Color32::WHITE);
+        // Then the scene's name, and status chips after it (the top right is where logos usually sit).
         let auto = engine.auto_switch_enabled();
         let (auto_st, rec_since) = {
             let st = engine.status.lock_ok();
             (st.auto_switch.clone(), if let RecState::Recording { since, .. } = &st.rec { Some(*since) } else { None })
         };
-        // (The last two can be clicked: they turn off what they name.)
-        #[derive(Clone, Copy, PartialEq)]
-        enum Chip {
-            Plain,
-            VirtualCamera,
-            SecondScreen,
-        }
-        let mut chips: Vec<(String, Color32, Chip)> = Vec::new();
-        let mut chip_clicked = Chip::Plain;
+        let mut chip_clicked = None;
+        // A source on air with no signal, first.
+        let lost: Vec<(&str, &str)> = self.scene_offline(&live).into_iter().filter_map(|i| engine.sources.get(i)).map(|s| (s.name.as_str(), if s.input.self_managed() { "" } else { ", reconnecting…" })).collect();
+        let mut rest: Vec<(String, Chip)> = Vec::new();
         // Recording, where your eyes are (REC itself is at the far right).
         if let Some(since) = rec_since {
-            chips.push((format!("● REC {}", fmt_clock(since.elapsed())), REC_LIVE(), Chip::Plain));
+            rest.push((format!("● REC {}", fmt_clock(since.elapsed())), Chip::Rec));
             ui.ctx().request_repaint_after(Duration::from_millis(250));
-        }
-        // A source on air with no signal, first.
-        for i in self.scene_offline(&live) {
-            if let Some(src) = engine.sources.get(i) {
-                let how = if src.input.self_managed() { "no signal" } else { "no signal, reconnecting…" };
-                chips.push((format!("⚠ {}: {how}", src.name), ERROR(), Chip::Plain));
-            }
         }
         if auto {
             let talking = auto_st.talking.iter().filter(|t| **t).count();
             let text = if auto_st.paused_for > 0.0 { format!("AUTO (paused {:.0}s)", auto_st.paused_for.ceil()) } else if talking > 0 { format!("AUTO · {talking} talking") } else { "AUTO".into() };
-            chips.push((text, ACCENT(), Chip::Plain));
+            rest.push((text, Chip::Auto));
         }
         if engine.virtual_camera_on() {
-            chips.push(("VIRTUAL CAMERA".into(), Color32::from_rgb(120, 120, 220), Chip::VirtualCamera));
+            rest.push(("VIRTUAL CAMERA".into(), Chip::VirtualCamera));
         }
         if self.cfg.display.output != DisplayOutput::Off {
-            chips.push(("SCREEN".into(), Color32::from_rgb(100, 140, 160), Chip::SecondScreen));
+            rest.push(("SCREEN".into(), Chip::SecondScreen));
         }
-        for (text, color, chip) in chips {
-            let galley = painter.layout_no_wrap(text, FontId::proportional(TEXT_BODY), Color32::WHITE);
-            let r = Rect::from_min_size(pos2(x, badge.center().y - 12.0), vec2(galley.size().x + 14.0, 24.0));
-            painter.rect_filled(r, 3.0, color);
+        let font = FontId::proportional(TEXT_BODY);
+        let wide = |text: &str| painter.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x + 14.0;
+        let at = badge.right_center() + vec2(12.0, 0.0);
+        let name_w = painter.layout_no_wrap(live.name.clone(), FontId::proportional(TEXT_STATE), Color32::WHITE).size().x;
+        // (The name's plate is 8 wider than its text; the rows end 10 before the edge.)
+        let (first, second) = (rect.right() - 18.0 - at.x, rect.width() - 20.0);
+        let (name_room, chips) = program_chips(&lost, rest, (first, second, name_w), wide, |name, room| crate::settings::shorten(ui, name, font.clone(), room));
+        // (No room for a letter or two: the scene button has it.)
+        let name_chip = if name_room >= name_w.min(24.0) { label_chip(&painter, at, &crate::settings::shorten(ui, &live.name, FontId::proportional(TEXT_STATE), name_room)) } else { badge };
+        // Where the next chip goes, in each row.
+        let mut next = [pos2(name_chip.right() + 8.0, badge.top()), pos2(badge.left(), badge.bottom() + 6.0)];
+        for (text, chip, row) in chips {
+            let Some(row) = row else { continue };
+            let color = match chip {
+                Chip::Lost => ERROR_FILL(),
+                Chip::Rec => REC_LIVE(),
+                Chip::Auto => ACCENT_SOLID(),
+                Chip::VirtualCamera => CHIP_CAMERA(),
+                Chip::SecondScreen => CHIP_SCREEN(),
+            };
+            let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
+            let r = Rect::from_min_size(next[row], vec2(galley.size().x + 14.0, 24.0));
+            painter.rect_filled(r, CORNER_SMALL, color);
             painter.galley(r.min + vec2(7.0, 4.0), galley, Color32::WHITE);
-            if chip != Chip::Plain {
+            if chip == Chip::Lost {
+                // (An outline too: REC beside it is a red label as well.)
+                painter.rect_stroke(r, CORNER_SMALL, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
+            }
+            // (These two can be clicked: they turn off what they name.)
+            if matches!(chip, Chip::VirtualCamera | Chip::SecondScreen) {
                 let (id, tip) = match chip {
                     Chip::VirtualCamera => ("chip_vcam", "The virtual camera is on: other apps can pick \"Cutaway\" as their camera. Click to turn it off (⋯ beside the transitions turns it on again)."),
                     _ => ("chip_screen", "The second screen is on. Click to turn it off (⋯ beside the transitions turns it on again)."),
                 };
                 let hit = ui.interact(r, ui.scope_id().with(id), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
                 if hit.hovered() {
-                    painter.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
+                    painter.rect_stroke(r, CORNER_SMALL, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
                 }
                 if hit.clicked() {
-                    chip_clicked = chip;
+                    chip_clicked = Some(chip);
                 }
             }
-            x = r.right() + 6.0;
+            next[row].x = r.right() + 6.0;
         }
         // Captions that only go to the stream aren't in this picture:
         // show what's being sent, so the operator can follow along.
@@ -3610,7 +4389,7 @@ impl App {
                 let galley = painter.layout(text, font, Color32::WHITE, rect.width() * 0.8);
                 let size = galley.size();
                 let at = pos2(rect.center().x - size.x / 2.0, rect.bottom() - size.y - rect.height() * 0.07);
-                painter.rect_filled(Rect::from_min_size(at, size).expand(6.0), 4.0, Color32::from_black_alpha(190));
+                painter.rect_filled(Rect::from_min_size(at, size).expand(6.0), CORNER_SMALL, Color32::from_black_alpha(190));
                 painter.galley(at, galley, Color32::WHITE);
                 let tag = Rect::from_min_size(pos2(at.x - 6.0, at.y - 26.0), vec2(88.0, 16.0));
                 painter.text(tag.left_center(), Align2::LEFT_CENTER, "CC · stream only", FontId::proportional(TEXT_SMALL), Color32::from_white_alpha(170));
@@ -3621,14 +4400,15 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         match chip_clicked {
-            Chip::VirtualCamera => self.toggle_virtual_camera(),
-            Chip::SecondScreen => self.set_second_screen(false),
-            Chip::Plain => {}
+            Some(Chip::VirtualCamera) => self.toggle_virtual_camera(),
+            Some(Chip::SecondScreen) => self.set_second_screen(false),
+            _ => {}
         }
     }
 
     /// Frames over the program monitor that can be dragged and resized.
-    fn edit_overlay(&mut self, ui: &mut egui::Ui, rect: Rect, live: Scene) {
+    /// `badge` is the PREVIEW label, drawn over them: names stop at it.
+    fn edit_overlay(&mut self, ui: &mut egui::Ui, rect: Rect, live: Scene, badge: Option<Rect>) {
         let ctx = ui.ctx().clone();
         let painter = ui.painter_at(rect.expand(4.0));
         let engine = self.engine.as_ref().unwrap();
@@ -3649,17 +4429,20 @@ impl App {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if resp.hovered() && scroll.abs() > 0.1 {
             if let Some(i) = pointer.and_then(|p| hit_at(&scene.layers, p)) {
-                self.remember(undo::Kind::Scenes, format!("Zoom {}", names.get(scene.layers[i].source).map(String::as_str).unwrap_or("frame")));
-                let l = &mut scene.layers[i];
-                l.zoom = (l.zoom * (scroll * 0.004).exp()).clamp(1.0, crate::scene::MAX_ZOOM);
                 self.selected_layer = Some(i);
-                self.apply_edit(scene.clone());
+                let zoom = (scene.layers[i].zoom * (scroll * 0.004).exp()).clamp(1.0, crate::scene::MAX_ZOOM);
+                // (As far out or in as it goes already: nothing to undo.)
+                if zoom != scene.layers[i].zoom {
+                    self.remember_edit(format!("Zoom {}", names.get(scene.layers[i].source).map(String::as_str).unwrap_or("frame")));
+                    scene.layers[i].zoom = zoom;
+                    self.apply_edit(scene.clone());
+                }
             }
         }
         if resp.double_clicked() {
             if let Some(i) = pointer.and_then(|p| hit_at(&scene.layers, p)) {
                 let name = names.get(scene.layers[i].source).cloned().unwrap_or_default();
-                self.remember(undo::Kind::Scenes, if scene.layers[i].fill { format!("Fit {name}") } else { format!("Fill with {name}") });
+                self.remember_edit(if scene.layers[i].fill { format!("Fit {name}") } else { format!("Fill with {name}") });
                 scene.layers[i].fill = !scene.layers[i].fill;
                 self.selected_layer = Some(i);
                 self.apply_edit(scene.clone());
@@ -3685,7 +4468,7 @@ impl App {
             }
             if let Some(to) = to {
                 let from = names.get(current).cloned().unwrap_or_default();
-                self.remember(undo::Kind::Scenes, format!("Swap {from} for {}", names.get(to).cloned().unwrap_or_default()));
+                self.remember_edit(format!("Swap {from} for {}", names.get(to).cloned().unwrap_or_default()));
                 if scene.set_source(i, to) {
                     self.apply_edit(scene.clone());
                 }
@@ -3697,7 +4480,7 @@ impl App {
         let drop_on = resp.dnd_hover_payload::<SourceDrag>().and_then(|d| Some((over?, d.0))).filter(|(at, s)| *s < names.len() && scene.layers[*at].source != *s);
         if resp.dnd_release_payload::<SourceDrag>().is_some() {
             if let Some((at, to)) = drop_on {
-                self.remember(undo::Kind::Scenes, format!("Swap {} for {}", names.get(scene.layers[at].source).cloned().unwrap_or_default(), names[to]));
+                self.remember_edit(format!("Swap {} for {}", names.get(scene.layers[at].source).cloned().unwrap_or_default(), names[to]));
                 scene.set_source(at, to);
                 self.selected_layer = Some(at);
                 self.apply_edit(scene.clone());
@@ -3723,7 +4506,7 @@ impl App {
                     if let Some(d) = &self.drag {
                         let name = scene.layers.get(d.layer).and_then(|l| names.get(l.source)).cloned().unwrap_or_default();
                         let label = if d.pan { format!("Move the picture of {name}") } else if d.resize { format!("Resize {name}") } else { format!("Move {name}") };
-                        self.remember(undo::Kind::Scenes, label);
+                        self.remember_edit(label);
                     }
                 }
             }
@@ -3760,25 +4543,47 @@ impl App {
         for (i, l) in scene.layers.iter().enumerate() {
             let r = to_screen(l);
             let selected = self.selected_layer == Some(i);
-            let color = if selected { AMBER() } else { ACCENT() };
+            // (On the picture: the same in every look.)
+            let color = if selected { AMBER_BRIGHT() } else { DARK.accent };
             painter.rect_stroke(r, 0.0, Stroke::new(if selected { 2.5 } else { 1.5 }, color), StrokeKind::Inside);
+            // What's written on a frame stays on it, and off the frames in
+            // front of it: the name is cut with …, and a small frame leaves
+            // out FILL (the bar above says it too).
             let name = names.get(l.source).cloned().unwrap_or_else(|| format!("Source {}", l.source + 1));
-            let tag = painter.text(r.min + vec2(6.0, 5.0), Align2::LEFT_TOP, &name, FontId::proportional(TEXT_BODY), Color32::WHITE);
-            painter.rect_filled(tag.expand(3.0), 2.0, Color32::from_black_alpha(150));
-            painter.text(r.min + vec2(6.0, 5.0), Align2::LEFT_TOP, &name, FontId::proportional(TEXT_BODY), Color32::WHITE);
-            let corner = Rect::from_min_max(r.right_bottom() - vec2(handle, handle), r.right_bottom());
-            painter.rect_filled(corner, 2.0, color);
-            if l.crops() {
+            let front: Vec<Rect> = scene.layers[i + 1..].iter().map(to_screen).chain(badge.map(|b| b.expand(2.0))).collect();
+            // (A frame partly off the picture: on the part that's in it.)
+            let seen = r.intersect(rect);
+            let line = Rect::from_min_max(seen.min + vec2(3.0, 2.0), pos2(seen.right() - 3.0, seen.top() + 24.0));
+            let mut name_to = seen.right() - 6.0;
+            for f in front.iter().filter(|f| f.intersects(line)) {
+                name_to = name_to.min(f.left() - 6.0);
+            }
+            let tag_font = FontId::proportional(TEXT_SMALL);
+            let tag = l.crops().then(|| {
                 let text = match (l.fill, l.zoom > 1.0001) {
                     (true, true) => format!("FILL · {:.1}×", l.zoom),
                     (true, false) => "FILL".to_string(),
                     _ => format!("{:.1}×", l.zoom),
                 };
-                let at = pos2(r.right() - 6.0, r.top() + 5.0);
-                let tag = painter.text(at, Align2::RIGHT_TOP, &text, FontId::proportional(TEXT_SMALL), Color32::WHITE);
-                painter.rect_filled(tag.expand(3.0), 2.0, Color32::from_black_alpha(150));
-                painter.text(at, Align2::RIGHT_TOP, &text, FontId::proportional(TEXT_SMALL), Color32::WHITE);
+                painter.layout_no_wrap(text, tag_font.clone(), Color32::WHITE)
+            });
+            let tag = tag.map(|g| (Rect::from_min_size(pos2(seen.right() - 6.0 - g.size().x, seen.top() + 5.0), g.size()), g)).filter(|(at, _)| name_to >= at.right() && at.left() - 12.0 - (seen.left() + 6.0) >= 110.0);
+            if let Some((at, _)) = &tag {
+                name_to = at.left() - 12.0;
             }
+            if name_to - (seen.left() + 6.0) >= 14.0 && seen.height() >= 24.0 {
+                let shown = crate::settings::shorten(ui, &name, FontId::proportional(TEXT_BODY), name_to - (seen.left() + 6.0));
+                let g = painter.layout_no_wrap(shown, FontId::proportional(TEXT_BODY), Color32::WHITE);
+                let at = Rect::from_min_size(seen.min + vec2(6.0, 5.0), g.size());
+                painter.rect_filled(at.expand(3.0), CORNER_SMALL, Color32::from_black_alpha(150));
+                painter.galley(at.min, g, Color32::WHITE);
+            }
+            if let Some((at, g)) = tag {
+                painter.rect_filled(at.expand(3.0), CORNER_SMALL, Color32::from_black_alpha(150));
+                painter.galley(at.min, g, Color32::WHITE);
+            }
+            let corner = Rect::from_min_max(r.right_bottom() - vec2(handle, handle), r.right_bottom());
+            painter.rect_filled(corner, CORNER_SMALL, color);
         }
         // Where it snapped, right across the monitor. (Drawn on the desk's
         // monitor only: the program itself never has them.)
@@ -3855,6 +4660,20 @@ impl App {
         }
     }
 
+    /// Remember how things are before a change in Edit layout. A source put
+    /// full screen by itself isn't a scene, so there'd be nowhere to keep
+    /// the change: it becomes one first, at the end of the scenes (a step
+    /// of its own to undo).
+    fn remember_edit(&mut self, label: impl Into<String>) {
+        if let Some(shot) = self.edit_target().filter(|t| !self.scenes.iter().any(|s| s.name == t.name)) {
+            self.remember(undo::Kind::Scenes, format!("New scene {}", shot.name));
+            self.toast(format!("{} is a scene of its own now, at the end of the scenes", shot.name), false);
+            self.scenes.push(shot);
+            self.scenes_dirty = true;
+        }
+        self.remember(undo::Kind::Scenes, label);
+    }
+
     fn apply_edit(&mut self, scene: Scene) {
         self.show_edit(scene.clone());
         if let Some(s) = self.scenes.iter_mut().find(|s| s.name == scene.name) {
@@ -3894,18 +4713,29 @@ impl App {
         // What's being edited (red ON AIR with Preview off: forensics edit
         // #1), then Undo / Redo / Done. (No Save: scene edits save as you go,
         // like every other page.)
+        // (Narrow: Undo and Redo are only their arrows, then PREVIEW is left to
+        // the label on the picture; TAKE and CUT always show.)
+        let row = ui.available_width();
+        let (arrows, tiny) = (row < 480.0, row < 330.0);
+        // (Narrower than all that still needs: Redo goes under SCENE's ⋯,
+        // then ON AIR loses its dot. Nothing is ever drawn over Undo.)
+        let (redo_away, dotless) = edit_bar_fit(ui, row, in_preview);
+        let (redo_tip, can_redo) = (
+            match self.history.can_redo() {
+                Some(l) => format!("Redo: {l}{redo_key}"),
+                None => format!("Nothing to redo{redo_key}"),
+            },
+            self.history.can_redo().is_some(),
+        );
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Done").on_hover_text("Back to Switch (Esc). Your changes are saved as you make them.").clicked() {
                     self.edit_mode = false;
                 }
-                if ui.add_enabled(self.history.can_redo().is_some(), egui::Button::new("↷ Redo")).on_hover_text(match self.history.can_redo() {
-                    Some(l) => format!("Redo: {l}{redo_key}"),
-                    None => format!("Nothing to redo{redo_key}"),
-                }).clicked() {
+                if !redo_away && ui.add_enabled(can_redo, egui::Button::new(if arrows { "↷" } else { "↷ Redo" })).on_hover_text(&redo_tip).clicked() {
                     redo_clicked = true;
                 }
-                if ui.add_enabled(self.history.can_undo().is_some(), egui::Button::new("↶ Undo")).on_hover_text(match self.history.can_undo() {
+                if ui.add_enabled(self.history.can_undo().is_some(), egui::Button::new(if arrows { "↶" } else { "↶ Undo" })).on_hover_text(match self.history.can_undo() {
                     Some(l) => format!("Undo: {l}{undo_key}"),
                     None => format!("Nothing to undo{undo_key}"),
                 }).clicked() {
@@ -3914,7 +4744,9 @@ impl App {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if in_preview {
                         let chip = egui::Button::new(RichText::new("PREVIEW").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(GREEN_DIM()).sense(Sense::hover());
-                        ui.add(chip);
+                        if !tiny {
+                            ui.add(chip);
+                        }
                         // (Here while editing, rather than over the frames.)
                         if ui.add(egui::Button::new(RichText::new("TAKE").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(TAKE())).on_hover_text(format!("{} to program{}", self.cfg.transition.mode.label(), take_key)).clicked() {
                             take_clicked = Some(false);
@@ -3923,82 +4755,111 @@ impl App {
                             take_clicked = Some(true);
                         }
                         let what = format!("{}: the program stays as it is until you Take", scene.name);
-                        ui.add(egui::Label::new(RichText::new(what).color(GREEN()).size(TEXT_BODY)).truncate()).on_hover_text("With Preview on you edit the next shot. Take (or Cut) puts it on air.");
+                        if ui.available_width() > 60.0 {
+                            ui.add(egui::Label::new(RichText::new(what).color(GREEN()).size(TEXT_BODY)).truncate()).on_hover_text("With Preview on you edit the next shot. Take (or Cut) puts it on air.");
+                        }
                     } else {
-                        let chip = egui::Button::new(RichText::new("● ON AIR").strong().size(TEXT_BODY).color(Color32::WHITE)).fill(ON_AIR()).sense(Sense::hover());
+                        let chip = egui::Button::new(RichText::new(if dotless { "ON AIR" } else { "● ON AIR" }).strong().size(TEXT_BODY).color(Color32::WHITE)).fill(ON_AIR_FILL()).sense(Sense::hover());
                         ui.add(chip).on_hover_text("You're editing the scene on air: the recording and the stream show each change");
-                        if ui.button("Edit in preview").on_hover_text("Turn on Preview: edit the next shot without it showing, then Take it").clicked() {
+                        if ui.button(if tiny { "Preview" } else { "Edit in preview" }).on_hover_text("Turn on Preview: edit the next shot without it showing, then Take it").clicked() {
                             preview_on = true;
                         }
                         let what = format!("{}: changes show at once", scene.name);
-                        ui.add(egui::Label::new(RichText::new(what.clone()).color(TEXT_STRONG()).size(TEXT_BODY)).truncate()).on_hover_text(format!("{what}, in the recording and the stream"));
+                        if ui.available_width() > 60.0 {
+                            ui.add(egui::Label::new(RichText::new(what.clone()).color(TEXT_STRONG()).size(TEXT_BODY)).truncate()).on_hover_text(format!("{what}, in the recording and the stream"));
+                        }
                     }
                 });
             });
         });
-        // The groups side by side as far as they fit (as measured last
-        // time), the rest on the next row.
-        let widths_id = egui::Id::unique("edit_group_widths");
-        let widths: [f32; 2] = ui.ctx().data(|d| d.get_temp(widths_id)).unwrap_or([f32::INFINITY; 2]);
+        // PICTURE and SCENE side by side where both fit whole, else each on
+        // a line of its own. A line that's too narrow for a group says less,
+        // rather than going on to another line: shorter words and a shorter
+        // slider, then no slider, then no heading; SCENE puts what it's
+        // short of room for under ⋯. The scene's name gets what's left.
         let (avail, gap) = (ui.available_width(), ui.spacing().item_spacing.x);
-        let mut new_row = [false; 2];
-        let mut x = 0.0;
-        for (i, w) in widths.iter().enumerate() {
-            if x > 0.0 && x + gap + w > avail {
-                new_row[i] = true;
-                x = *w;
-            } else {
-                x += if x > 0.0 { gap } else { 0.0 } + w;
-            }
-        }
-        let mut measured = [0.0; 2];
+        let (pad, body) = (ui.spacing().button_padding.x * 2.0, egui::TextStyle::Button.resolve(ui.style()));
+        let wide = |ui: &egui::Ui, words: &[&str]| words.iter().map(|w| ui.painter().layout_no_wrap(w.to_string(), body.clone(), Color32::WHITE).size().x + pad + gap).sum::<f32>();
+        let heading = |ui: &egui::Ui, t: &str| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(TEXT_SMALL), Color32::WHITE).size().x + gap;
+        let picture_words = [["Fit in frame", "Fill frame", "✥ Move picture", "Reset picture"], ["Fit", "Fill", "✥ Move", "Reset"], ["Fit", "Fill", "✥ Move", "Reset"], ["Fit", "Fill", "✥", "Reset"]];
+        let sliders = [90.0, 50.0, 0.0, 0.0];
+        let picture_wide = |ui: &egui::Ui, step: usize| {
+            let slider = if sliders[step] > 0.0 { sliders[step] + gap } else { 0.0 };
+            wide(ui, &picture_words[step]) + slider + ZOOM_BOX + if step < 3 { heading(ui, "PICTURE") } else { 0.0 } + TOOL_GROUP_SIDES
+        };
+        // (Without the name, whose box is NAME_LEAST wide or more.)
+        let has_layout = scene.preset.is_some();
+        let scene_wide = |ui: &egui::Ui, step: usize| {
+            let words: &[&str] = match step {
+                0 if has_layout => &["Audio (9)", "Also run…", "＋ New scene", crate::settings::RESET_TO_LAYOUT, "Duplicate", "Remove"],
+                0 => &["Audio (9)", "Also run…", "＋ New scene", "Duplicate", "Remove"],
+                1 => &["Audio (9)", "Also run…", "＋ New scene", "⋯"],
+                _ => &["Audio (9)", "⋯"],
+            };
+            wide(ui, words) + if step < 2 { heading(ui, "SCENE") } else { 0.0 } + TOOL_GROUP_SIDES
+        };
+        let beside = picture_wide(ui, 0) + gap + scene_wide(ui, 0) + 120.0 <= avail;
+        let picture_step = (0..3).find(|s| beside || picture_wide(ui, *s) <= avail).unwrap_or(3);
+        let scene_step = (0..2).find(|s| beside || scene_wide(ui, *s) + NAME_LEAST <= avail).unwrap_or(2);
+        let name_room = avail - scene_wide(ui, scene_step) - if beside { picture_wide(ui, 0) + gap } else { 0.0 };
         // The selected frame (its own row, FRAME, shows only then: below).
         let sel = self.selected_layer.filter(|&i| i < scene.layers.len());
         ui.horizontal_wrapped(|ui| {
             // Picture: the picture in the selected frame, fitted or filling,
             // its zoom, and moving it (always there, so the bar doesn't
             // change size on a click).
-            measured[0] = tool_group(ui, "PICTURE", |ui| {
-                ui.spacing_mut().slider_width = 90.0;
+            tool_group(ui, (picture_step < 3).then_some("PICTURE"), |ui| {
+                let words = picture_words[picture_step];
+                ui.spacing_mut().slider_width = sliders[picture_step];
                 let on = sel.is_some();
                 let mut none = Layer::at(0, 0.0, 0.0, 1.0, 1.0);
                 let l = match sel {
                     Some(i) => &mut scene.layers[i],
                     None => &mut none,
                 };
-                if ui.add_enabled(on, egui::Button::selectable(!l.fill && on, "Fit in frame")).on_hover_text("Show the whole picture inside its frame (bars where the frame is another shape)").on_disabled_hover_text("Click a frame first").clicked() {
+                if ui.add_enabled(on, egui::Button::selectable(!l.fill && on, words[0])).on_hover_text("Show the whole picture inside its frame (bars where the frame is another shape)").on_disabled_hover_text("Click a frame first").clicked() {
                     l.fill = false;
                     changed = true;
                 }
-                if ui.add_enabled(on, egui::Button::selectable(l.fill, "Fill frame")).on_hover_text("The picture fills its frame, cropped to the frame's shape (or double-click the frame). The frame stays the size it is: Whole screen, under FRAME, makes the frame itself bigger.").on_disabled_hover_text("Click a frame first").clicked() {
+                if ui.add_enabled(on, egui::Button::selectable(l.fill, words[1])).on_hover_text("The picture fills its frame, cropped to the frame's shape (or double-click the frame). The frame stays the size it is: Whole screen, under FRAME, makes the frame itself bigger.").on_disabled_hover_text("Click a frame first").clicked() {
                     l.fill = true;
                     changed = true;
                 }
-                if ui.add_enabled(on, egui::Slider::new(&mut l.zoom, 1.0..=crate::scene::MAX_ZOOM).step_by(0.05).fixed_decimals(1).suffix("×")).on_hover_text("Zoom (or scroll over the frame)").changed() {
+                let tip = "Zoom (or scroll over the frame)";
+                if sliders[picture_step] > 0.0 && ui.add_enabled(on, egui::Slider::new(&mut l.zoom, 1.0..=crate::scene::MAX_ZOOM).step_by(0.05).show_value(false)).on_hover_text(tip).changed() {
+                    changed = true;
+                }
+                // (Its box as tall as the buttons beside it.)
+                ui.spacing_mut().interact_size = vec2(ZOOM_BOX - gap, TOOL_HEIGHT);
+                if ui.add_enabled(on, egui::DragValue::new(&mut l.zoom).range(1.0..=crate::scene::MAX_ZOOM).speed(0.02).fixed_decimals(1).suffix("×")).on_hover_text(tip).changed() {
                     changed = true;
                 }
                 // Moving the picture inside its frame, without holding Alt
                 // (route map #5): on until clicked again.
                 let pan_tip = format!("Drag inside a frame to move the picture in it, once it's zoomed or set to Fill frame (or hold {} while dragging). Click again to move frames.", if cfg!(target_os = "macos") { "Option" } else { "Alt" });
-                if ui.selectable_label(self.pan_tool, "✥ Move picture").on_hover_text(pan_tip).clicked() {
+                if ui.selectable_label(self.pan_tool, words[2]).on_hover_text(pan_tip).clicked() {
                     self.pan_tool = !self.pan_tool;
                 }
-                if ui.add_enabled(on && (l.crops() || l.focus != [0.5, 0.5]), egui::Button::new("Reset picture")).on_hover_text("This frame's picture back to Fit in frame, no zoom, centred. The frame and the rest of the scene stay as they are.").clicked() {
+                if ui.add_enabled(on && (l.crops() || l.focus != [0.5, 0.5]), egui::Button::new(words[3])).on_hover_text("This frame's picture back to Fit in frame, no zoom, centred. The frame and the rest of the scene stay as they are.").clicked() {
                     (l.fill, l.zoom, l.focus) = (false, 1.0, [0.5, 0.5]);
                     changed = true;
                 }
             });
-            if new_row[1] {
+            if !beside {
                 ui.end_row();
             }
             // Scene: its name, sound and what else it runs, and the scene
             // itself. (Its sources are frames: FRAME, below.)
-            measured[1] = tool_group(ui, "SCENE", |ui| {
+            tool_group(ui, (scene_step < 2).then_some("SCENE"), |ui| {
                 let mut name = match &self.scene_name_edit {
                     Some((of, text)) if *of == old_name => text.clone(),
                     _ => scene.name.clone(),
                 };
-                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(if ui.available_width() < 600.0 { 84.0 } else { 120.0 })).on_hover_text("The scene's name");
+                // (As wide as the name, as far as there's room.)
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let whole = ui.painter().layout_no_wrap(name.clone(), font, Color32::WHITE).size().x + 24.0;
+                let name_w = whole.max(120.0).min(name_room - gap).max(44.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(name_w - 8.0)).on_hover_text("The scene's name");
                 if r.changed() {
                     self.scene_name_edit = Some((old_name.clone(), name.clone()));
                 }
@@ -4018,33 +4879,54 @@ impl App {
                 // Scene audio (inputs it turns on or off) and Also run (its
                 // cues): the same menus as Scenes › Scenes.
                 changed |= crate::settings::scene_audio_menu(ui, &mut scene, &inputs);
-                changed |= crate::settings::scene_cues_menu(ui, &mut scene, &cue_suggestions);
-                fresh = crate::settings::new_scene_menu(ui, &self.cfg.sources, &self.scenes, true);
-                // From a layout: put its frames back (Undo brings the edit
-                // back).
-                if let Some(p) = scene.preset {
-                    let back = crate::scene::reset_layers(&scene, &self.cfg.sources);
-                    let differs = back.as_ref().is_some_and(|l| *l != scene.layers);
-                    let tip = crate::settings::reset_to_layout_tip(p, back.is_some(), differs, true);
-                    if ui.add_enabled(differs, egui::Button::new(crate::settings::RESET_TO_LAYOUT)).on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
-                        if let Some(layers) = back {
-                            scene.layers = layers;
-                            self.selected_layer = None;
-                            changed = true;
+                if scene_step < 2 {
+                    changed |= crate::settings::scene_cues_menu(ui, &mut scene, &cue_suggestions);
+                    fresh = crate::settings::new_scene_menu(ui, &self.cfg.sources, &self.scenes, true);
+                }
+                let mut rest = |ui: &mut egui::Ui| {
+                    if redo_away {
+                        if ui.add_enabled(can_redo, egui::Button::new("↷ Redo")).on_hover_text(&redo_tip).clicked() {
+                            redo_clicked = true;
+                        }
+                        ui.separator();
+                    }
+                    if scene_step == 2 {
+                        changed |= crate::settings::scene_cues_menu(ui, &mut scene, &cue_suggestions);
+                        fresh = crate::settings::new_scene_menu(ui, &self.cfg.sources, &self.scenes, true);
+                        ui.separator();
+                    }
+                    // From a layout: put its frames back (Undo brings the edit
+                    // back).
+                    if let Some(p) = scene.preset {
+                        let back = crate::scene::reset_layers(&scene, &self.cfg.sources);
+                        let differs = back.as_ref().is_some_and(|l| *l != scene.layers);
+                        let tip = crate::settings::reset_to_layout_tip(p, back.is_some(), differs, true);
+                        if ui.add_enabled(differs, egui::Button::new(crate::settings::RESET_TO_LAYOUT)).on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
+                            if let Some(layers) = back {
+                                scene.layers = layers;
+                                self.selected_layer = None;
+                                changed = true;
+                            }
                         }
                     }
-                }
-                if ui.button("Duplicate").on_hover_text("A copy of this scene, to change").clicked() {
-                    let mut s = scene.clone();
-                    s.name = unique_name(&self.scenes, &format!("{} copy", scene.name));
-                    new_scene = Some(s);
-                }
-                if ui.add_enabled(self.scenes.len() > 1, egui::Button::new("Remove")).on_hover_text("Remove this scene: Undo brings it back (it asks first if something uses it or it's on air)").on_disabled_hover_text("The last scene can't go").clicked() {
-                    delete = true;
+                    if ui.button("Duplicate").on_hover_text("A copy of this scene, to change").clicked() {
+                        let mut s = scene.clone();
+                        s.name = unique_name(&self.scenes, &format!("{} copy", scene.name));
+                        new_scene = Some(s);
+                    }
+                    let kept = self.scenes.iter().any(|s| s.name == old_name);
+                    if ui.add_enabled(kept && self.scenes.len() > 1, egui::Button::new("Remove")).on_hover_text("Remove this scene: Undo brings it back (it asks first if something uses it or it's on air)").on_disabled_hover_text(if kept { "The last scene can't go" } else { "This isn't one of your scenes: it's a source by itself. Change something and it becomes a scene, at the end." }).clicked() {
+                        delete = true;
+                    }
+                };
+                if scene_step == 0 {
+                    rest(ui);
+                } else {
+                    let r = ui.menu_button("⋯", rest).response;
+                    r.on_hover_text(if redo_away { "Redo, and more for this scene: duplicate it, remove it, put its layout back" } else { "More for this scene: duplicate it, remove it, put its layout back" });
                 }
             });
         });
-        ui.ctx().data_mut(|d| d.insert_temp(widths_id, measured));
         // What the mouse does on the picture (scroll and double-click have
         // no button of their own).
         let alt = if cfg!(target_os = "macos") { "Option" } else { "Alt" };
@@ -4052,15 +4934,22 @@ impl App {
         let hint = if self.pan_tool {
             "✥ Move picture is on: drag inside a frame or use the arrow keys to move its picture · scroll to zoom · click ✥ again to move frames".to_string()
         } else {
-            format!("Drag a frame to move it, or arrow keys for a pixel (Shift: 10) · corner to resize (Shift keeps shape), or {cmd}arrows · Tab for the next frame · {cmd}drag doesn't snap · scroll to zoom · double-click to fit or fill · right-click, or drag a source onto it, to swap the source · ✥ or {alt}-drag moves the picture · Esc when done")
+            format!("Drag a frame to move it, or arrow keys for a pixel (Shift: 10) · corner to resize (Shift keeps shape), or {cmd}arrows · Tab for the next frame · Backspace or Delete to remove it · {cmd}drag doesn't snap · scroll to zoom · double-click to fit or fill · right-click, or drag a source onto it, to swap the source · ✥ or {alt}-drag moves the picture · Esc when done")
         };
+        // (With no room for all of it: as much of the everyday part as fits,
+        // whole words, and all of it on hover.)
+        let short_hints: &[&str] = if self.pan_tool { &["Drag inside a frame to move its picture · scroll to zoom"] } else { &["Drag to move · corner to resize · scroll to zoom · double-click to fit or fill · right-click to swap the source", "Drag to move · corner to resize · scroll to zoom", "Drag to move · scroll to zoom"] };
         // One line, always as tall: FRAME with Add source, and beside it
         // Remove and the rest when a frame is selected, then what the mouse
         // does. (Its height never changes, so the picture doesn't move under
         // the mouse as you pick a frame.)
         ui.horizontal(|ui| {
             ui.set_min_height(26.0);
-            ui.label(RichText::new("FRAME").color(TEXT_DIM()).size(TEXT_SMALL).strong());
+            // (Narrow: To front and Whole screen are under ⋯, then Remove too.)
+            let (few, fewer) = (ui.available_width() < 545.0, ui.available_width() < 370.0);
+            if !fewer {
+                ui.label(RichText::new("FRAME").color(TEXT_DIM()).size(TEXT_SMALL).strong());
+            }
             // A source's frame (each source once per scene: the program
             // has one picture of each).
             egui::ComboBox::from_id_salt("add_layer").selected_text("Add source").show_ui(ui, |ui| {
@@ -4075,29 +4964,25 @@ impl App {
             .response
             .on_hover_text("A new frame in this scene, showing the source you pick");
             if let Some(i) = sel {
-                if ui.button("Remove").on_hover_text("Take this frame (and its source) out of the scene").clicked() {
-                    scene.layers.remove(i);
-                    self.selected_layer = None;
-                    changed = true;
-                } else {
-                    if ui.button("To front").on_hover_text("In front of the other frames").clicked() {
-                        let l = scene.layers.remove(i);
-                        scene.layers.push(l);
-                        self.selected_layer = Some(scene.layers.len() - 1);
-                        changed = true;
+                // What the three buttons do, here or under ⋯ (1: Remove, 2: To
+                // front, 3: Whole screen).
+                let mut act = 0;
+                let buttons = |ui: &mut egui::Ui, which: std::ops::RangeInclusive<usize>, act: &mut i32| {
+                    for (k, label, tip) in [(1, "Remove", "Take this frame (and its source) out of the scene (Backspace or Delete)"), (2, "To front", "In front of the other frames"), (3, "Whole screen", "Make this frame cover the whole program picture")] {
+                        if which.contains(&k) && ui.button(label).on_hover_text(tip).clicked() {
+                            *act = k as i32;
+                        }
                     }
-                    if ui.button("Whole screen").on_hover_text("Make this frame cover the whole program picture").clicked() {
-                        let l = &mut scene.layers[self.selected_layer.unwrap_or(i)];
-                        (l.x, l.y, l.w, l.h) = (0.0, 0.0, 1.0, 1.0);
-                        changed = true;
-                    }
+                };
+                buttons(ui, if fewer { 0..=0 } else if few { 1..=1 } else { 1..=3 }, &mut act);
+                {
                     // Another source in this frame (trading places with
                     // it if it's in the scene already).
                     let at = self.selected_layer.unwrap_or(i);
                     if let Some(to) = swap_menu(ui, &scene, at, &names) {
                         let from = names.get(scene.layers[at].source).cloned().unwrap_or_default();
                         if scene.set_source(at, to) {
-                            self.remember(undo::Kind::Scenes, format!("Swap {from} for {}", names.get(to).cloned().unwrap_or_default()));
+                            self.remember_edit(format!("Swap {from} for {}", names.get(to).cloned().unwrap_or_default()));
                             swapped = true;
                         }
                     }
@@ -4112,6 +4997,13 @@ impl App {
                     let more = ui.button("⋯");
                     let mut pressed = false;
                     egui::Popup::menu(&more).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                        if few {
+                            buttons(ui, if fewer { 1..=3 } else { 2..=3 }, &mut act);
+                            if act != 0 {
+                                ui.close();
+                            }
+                            ui.separator();
+                        }
                         if !inline {
                             ui.label(RichText::new("Place and size, in pixels").strong());
                             ui.horizontal(|ui| measured_as = measure_boxes(ui, (&old_name, at), &mut scene.layers[at], &name, canvas));
@@ -4123,13 +5015,35 @@ impl App {
                     share = pressed.then(|| scene.layers[at]);
                     changed |= measured_as.is_some();
                 }
+                match act {
+                    1 => {
+                        scene.layers.remove(i);
+                        self.selected_layer = None;
+                        changed = true;
+                    }
+                    2 => {
+                        let l = scene.layers.remove(i);
+                        scene.layers.push(l);
+                        self.selected_layer = Some(scene.layers.len() - 1);
+                        changed = true;
+                    }
+                    3 => {
+                        let l = &mut scene.layers[i];
+                        (l.x, l.y, l.w, l.h) = (0.0, 0.0, 1.0, 1.0);
+                        changed = true;
+                    }
+                    _ => {}
+                }
                 ui.add_space(6.0);
             } else {
                 ui.add_space(6.0);
             }
-            // (With no room for its first words: a "?" to hover.)
-            let short = if ui.available_width() < 40.0 { "?" } else { hint.as_str() };
-            ui.add(egui::Label::new(RichText::new(short).color(TEXT_DIM()).size(TEXT_SMALL)).truncate()).on_hover_text(&hint);
+            let room = ui.available_width();
+            let fits = |t: &&str| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(TEXT_SMALL), Color32::WHITE).size().x <= room;
+            let short = std::iter::once(hint.as_str()).chain(short_hints.iter().copied()).chain(["? Mouse and keys", "?"]).find(fits);
+            if let Some(short) = short {
+                ui.add(egui::Label::new(RichText::new(short).color(TEXT_DIM()).size(TEXT_SMALL)).truncate()).on_hover_text(&hint);
+            }
         });
         if let Some(n) = rename_clash {
             self.toast(format!("There's already a scene called {n}"), true);
@@ -4180,7 +5094,11 @@ impl App {
             } else {
                 format!("Edit scene {old_name}")
             };
-            self.remember(undo::Kind::Scenes, label);
+            if changed {
+                self.remember_edit(label);
+            } else {
+                self.remember(undo::Kind::Scenes, label);
+            }
         }
         let before = self.scene_names();
         if changed || swapped {
@@ -4201,7 +5119,7 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         if let Some(cut) = take_clicked {
-            self.take_preview(cut);
+            self.press_take(cut);
         }
         if undo_clicked {
             self.undo(&ctx);
@@ -4215,22 +5133,10 @@ impl App {
         let ctx = ui.ctx().clone();
         let engine = self.engine.as_ref().unwrap();
         let n = engine.sources.len();
-        let live_sources = self.live_scene().map(|s| s.sources()).unwrap_or_default();
-        let preview_sources = engine.switcher.preview().map(|p| p.sources()).unwrap_or_default();
-        let gap = 10.0;
-        let label_h = 22.0;
-        let mut best = (1usize, 0.0f32);
-        let min_aspect = engine.sources.iter().map(|s| s.size.0 as f32 / s.size.1 as f32).fold(f32::MAX, f32::min);
-        for cols in 1..=n {
-            let rows = n.div_ceil(cols);
-            let by_width = (area.width() - gap * (cols as f32 - 1.0)) / cols as f32;
-            let h_each = (area.height() - gap * (rows as f32 - 1.0)) / rows as f32 - label_h;
-            let w = by_width.min(h_each * min_aspect);
-            if w > best.1 {
-                best = (cols, w);
-            }
-        }
-        let (cols, tile_w) = best;
+        let tally = self.tally();
+        let (gap, label_h) = (TILE_GAP, TILE_LABEL);
+        let min_aspect = tallest_shape(&engine.sources);
+        let (cols, tile_w) = tile_grid(area.size(), n, min_aspect);
         let total_w = cols as f32 * tile_w + gap * (cols as f32 - 1.0);
         let left = area.center().x - total_w / 2.0;
         // Offline as everywhere else says it (numbers audit #29): marked by
@@ -4255,6 +5161,7 @@ impl App {
         };
         let players: Vec<Option<Arc<crate::engine::player::PlayerControl>>> = (0..n).map(|i| engine.player(i)).collect();
         let framers: Vec<Option<Arc<crate::engine::framing::FramingShared>>> = engine.sources.iter().map(|s| s.input.framing().cloned()).collect();
+        let lost: Vec<bool> = engine.sources.iter().map(|s| !s.slot.named.load(std::sync::atomic::Ordering::Relaxed)).collect();
         let mut clicked: Option<(usize, bool)> = None;
         let mut picked: Option<(usize, TilePick)> = None;
         let mut menu_hit = false;
@@ -4275,7 +5182,8 @@ impl App {
             let (r, c) = (i / cols, i % cols);
             let tile_h = tile_w * inv_aspect;
             let x = left + c as f32 * (tile_w + gap);
-            let y = area.top() + r as f32 * (tile_h + label_h + gap);
+            // (Rows as tall as the tallest shape, so none runs into the next.)
+            let y = area.top() + r as f32 * (tile_w / min_aspect + label_h + gap);
             let pic = Rect::from_min_size(pos2(x, y), vec2(tile_w, tile_h));
             let full = Rect::from_min_size(pic.min, vec2(tile_w, tile_h + label_h));
             // In Edit layout a tile can be dragged onto a frame, to show it
@@ -4288,15 +5196,19 @@ impl App {
                 }
             }
             let painter = ui.painter_at(full.expand(4.0));
-            painter.rect_filled(pic, 3.0, Color32::BLACK);
+            painter.rect_filled(pic, CORNER_SMALL, Color32::BLACK);
             if let Some(tex) = self.texture(&ctx, &format!("src{i}"), slot) {
                 painter.image(tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             let wait = waiting::TileWait::of(slot, *offline, detail.is_some());
+            let selected = !preview_mode && self.mv_selected == Some(i);
+            let mut wait_reason = None;
             if wait != waiting::TileWait::Fine {
                 // A camera that isn't allowed says so on its tile, not just NO SIGNAL.
                 let why = if wait == waiting::TileWait::NoSignal { why_offline.get(name.as_str()).cloned() } else { None };
-                waiting::draw_tile_wait(&painter, pic, wait, detail.as_deref().or(why.as_deref()), ctx.input(|i| i.time) as f32);
+                wait_reason = waiting::wait_reason(wait, detail.as_deref().or(why.as_deref()));
+                // (Not under Put on air, on the tile that's picked: its tip has it.)
+                waiting::draw_tile_wait(&painter, pic, wait, wait_reason.as_deref().filter(|_| !selected), ctx.input(|i| i.time) as f32);
                 if wait != waiting::TileWait::NoSignal {
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
@@ -4307,12 +5219,11 @@ impl App {
                     resp.clone().on_hover_text(format!("{name}'s connection: {note}"));
                 }
             }
-            let on_air = live_sources.contains(&i);
-            let in_preview = preview_sources.contains(&i);
+            let on_air = tally.on_air(i);
+            let in_preview = tally.in_preview(i);
             let bar_text = if on_air || in_preview { Color32::WHITE } else { TEXT_STRONG() };
-            let selected = !preview_mode && self.mv_selected == Some(i);
             let bar = Rect::from_min_size(pic.left_bottom(), vec2(tile_w, label_h));
-            painter.rect_filled(bar, 0.0, if on_air { ON_AIR() } else if in_preview { GREEN_DIM() } else { RAISED() });
+            painter.rect_filled(bar, 0.0, if on_air { ON_AIR_FILL() } else if in_preview { GREEN_DIM() } else { RAISED() });
             // ⋯ at the right of the bar: what right-click offers, where it
             // can be seen (forensics multiview #2).
             let mut right = bar.right() - 2.0;
@@ -4323,7 +5234,7 @@ impl App {
             if has_menu {
                 let br = Rect::from_min_size(pos2(right - 24.0, bar.top() + 1.0), vec2(24.0, label_h - 2.0));
                 let dots = ui.interact(br, ui.scope_id().with(("tile_menu", i)), Sense::click());
-                painter.rect_filled(br, 3.0, if dots.hovered() { LINE() } else { Color32::TRANSPARENT });
+                painter.rect_filled(br, CORNER_SMALL, if dots.hovered() { LINE() } else { Color32::TRANSPARENT });
                 painter.text(br.center(), Align2::CENTER_CENTER, "⋯", FontId::proportional(TEXT_STATE), bar_text);
                 if dots.clicked() {
                     menu_hit = true;
@@ -4336,6 +5247,13 @@ impl App {
                 dots.on_hover_text(if player_state.is_some() { "Playlist" } else if framing_cfg.is_some() { "Who to follow, and how tight" } else if can_split.is_some_and(|has| has > 0) { "Replace its close-ups" } else { "Split into close-ups" });
                 right -= 26.0;
             }
+            // Whether the bar has hardly room for a name (a small tile, a
+            // player's buttons): the dot is on the picture then, top right,
+            // and what's written there stops short of it.
+            let bar_room = right - bar.left() - if player_state.is_some() { 3.0 * 24.0 } else { 0.0 };
+            // (A bar too short even for the dot beside its "…" has it there always.)
+            let dot_on_picture = (on_air || in_preview) && bar_room < if wait == waiting::TileWait::Fine { 80.0 } else { 20.0 };
+            let label_room = tile_w - if dot_on_picture && !links.contains_key(name) { 42.0 } else { 20.0 };
             // Media player transport.
             if let Some(st) = &player_state {
                 if st.duration > 0 {
@@ -4344,18 +5262,27 @@ impl App {
                     painter.rect_filled(track, 0.0, Color32::from_black_alpha(160));
                     painter.rect_filled(Rect::from_min_size(track.min, vec2(tile_w * k, 4.0)), 0.0, ACCENT());
                 }
-                for (glyph, cmd, tip) in [("⏭", PlayerCmd::Next, "Next"), (if st.playing { "⏸" } else { "▶" }, PlayerCmd::TogglePause, "Play / pause"), ("⇤", PlayerCmd::Restart, "From the start")] {
+                // (As many as a small tile has room for, play and pause first;
+                // right-click has the rest.)
+                let fit = ((right - bar.left()) / 24.0).max(0.0) as usize;
+                for (glyph, cmd, tip) in [("⏭", PlayerCmd::Next, "Next"), (if st.playing { "⏸" } else { "▶" }, PlayerCmd::TogglePause, "Play / pause"), ("⇤", PlayerCmd::Restart, "From the start")].into_iter().filter(|(_, c, _)| match c { PlayerCmd::TogglePause => fit > 0, PlayerCmd::Next => fit > 1, _ => fit > 2 }) {
                     let br = Rect::from_min_size(pos2(right - 22.0, bar.top() + 1.0), vec2(22.0, label_h - 2.0));
                     let rr = ui.interact(br, ui.scope_id().with(("media", i, tip)), Sense::click());
-                    painter.rect_filled(br, 3.0, if rr.hovered() { LINE() } else { Color32::TRANSPARENT });
+                    painter.rect_filled(br, CORNER_SMALL, if rr.hovered() { LINE() } else { Color32::TRANSPARENT });
                     painter.text(br.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(TEXT_BODY), bar_text);
                     if rr.on_hover_text(tip).clicked() {
                         picked = Some((i, TilePick::Player(cmd)));
                     }
                     right -= 24.0;
                 }
-                if let Some(item) = st.items.get(st.index) {
-                    painter.text(pic.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, item, FontId::proportional(TEXT_SMALL), Color32::from_white_alpha(200));
+                // (Not over NO SIGNAL and the like.)
+                if let Some(item) = st.items.get(st.index).filter(|_| wait == waiting::TileWait::Fine) {
+                    let font = FontId::proportional(TEXT_SMALL);
+                    let item = crate::settings::shorten(ui, item, font.clone(), label_room);
+                    let galley = painter.layout_no_wrap(item, font, Color32::WHITE);
+                    let chip = Rect::from_min_size(pic.left_top() + vec2(5.0, 5.0), galley.size() + vec2(10.0, 4.0));
+                    painter.rect_filled(chip, CORNER_SMALL, Color32::from_black_alpha(150));
+                    painter.galley(chip.min + vec2(5.0, 2.0), galley, Color32::WHITE);
                 }
             }
             // The source's name and who's in it: no number, so it can't be
@@ -4363,31 +5290,53 @@ impl App {
             let person = self.cfg.sources.get(i).map(|c| c.person.trim().to_string()).unwrap_or_default();
             let mut job = egui::text::LayoutJob::default();
             let body = FontId::proportional(TEXT_BODY);
-            if person.is_empty() {
-                job.append(name, 0.0, egui::TextFormat::simple(body, bar_text));
-            } else if person.to_lowercase().starts_with(&name.to_lowercase()) {
-                // "Maya" showing Maya Chen: the full name says both.
-                job.append(&person, 0.0, egui::TextFormat::simple(body, bar_text));
+            // On air or next: a filled or a hollow dot before the name, as the
+            // bar's red or green can't be told apart by everyone. (On the
+            // picture where the bar has hardly room for the name, but never
+            // over NO SIGNAL and the like.)
+            let mut name_left = bar.left() + 8.0;
+            if on_air || in_preview {
+                if !dot_on_picture {
+                    // (Closer in on a small tile, so "Cam 1" stays whole.)
+                    let (dot, words) = if right - bar.left() >= 80.0 { (12.0, 22.0) } else { (8.0, 15.0) };
+                    tally_dot(&painter, pos2(bar.left() + dot, bar.center().y), on_air, Color32::WHITE);
+                    name_left = bar.left() + words;
+                } else {
+                    // (Under a guest's connection warning.)
+                    let at = pic.right_top() + vec2(-11.0, if links.contains_key(name) { 34.0 } else { 11.0 });
+                    tally_dot_on_picture(&painter, at, on_air);
+                }
+            }
+            // (No room beside a player's buttons on a small tile: its tip says it.)
+            let room = right - name_left - 4.0;
+            // "Maya" showing Maya Chen: the full name says both.
+            let main = if person.to_lowercase().starts_with(&name.to_lowercase()) { &person } else { name };
+            let short = crate::settings::shorten(ui, main, body.clone(), room);
+            if person.is_empty() || main == &person || short != *main {
+                job.append(&short, 0.0, egui::TextFormat::simple(body, bar_text));
             } else {
                 job.append(name, 0.0, egui::TextFormat::simple(body.clone(), bar_text));
-                job.append(&format!("  ·  {person}"), 0.0, egui::TextFormat::simple(body, if on_air { Color32::from_white_alpha(220) } else if in_preview { DIM_ON_PREVIEW() } else { TEXT_DIM() }));
+                job.append(&format!("  ·  {person}"), 0.0, egui::TextFormat::simple(body, if on_air { Color32::WHITE } else if in_preview { DIM_ON_PREVIEW() } else { TEXT_DIM() }));
             }
-            job.wrap = egui::text::TextWrapping::truncate_at_width((right - bar.left() - 12.0).max(10.0));
-            let galley = ui.fonts_mut(|f| f.layout_job(job));
-            painter.galley(pos2(bar.left() + 8.0, bar.center().y - galley.size().y / 2.0), galley, bar_text);
+            if room >= 14.0 {
+                job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                painter.galley(pos2(name_left, bar.center().y - galley.size().y / 2.0), galley, bar_text);
+            }
             // A close-up that follows people: who it's following ("AUTO"
             // is the scene bank's auto switching, so not that word here).
-            if let Some(f) = &framers[i] {
+            // (Not over Reconnecting and the like.)
+            if let Some(f) = framers[i].as_ref().filter(|_| wait == waiting::TileWait::Fine) {
                 let cfg = framing_cfg.clone().unwrap_or_default();
                 let people = f.people.load(std::sync::atomic::Ordering::Relaxed);
                 let font = FontId::proportional(TEXT_SMALL);
                 let width = |t: &str| painter.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x;
                 // (5 px from each edge of the picture, 5 px inside the chip.)
                 let problem = f.problem.lock_ok().is_some();
-                if let Some(text) = following_chip(problem, people, cfg.shot.label(), cfg.follow.label(), tile_w - 20.0, width) {
+                if let Some(text) = following_chip(problem, people, lost[i], f.ask_who.load(std::sync::atomic::Ordering::Relaxed), cfg.shot.label(), cfg.follow.label(), label_room, width) {
                     let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
                     let chip = Rect::from_min_size(pic.left_top() + vec2(5.0, 5.0), galley.size() + vec2(10.0, 4.0));
-                    painter.rect_filled(chip, 3.0, Color32::from_black_alpha(150));
+                    painter.rect_filled(chip, CORNER_SMALL, Color32::from_black_alpha(150));
                     painter.galley(chip.min + vec2(5.0, 2.0), galley, Color32::WHITE);
                 }
             }
@@ -4402,13 +5351,15 @@ impl App {
             } else {
                 Stroke::new(1.0, LINE())
             };
-            painter.rect_stroke(full, 3.0, stroke, StrokeKind::Outside);
+            painter.rect_stroke(full, CORNER_SMALL, stroke, StrokeKind::Outside);
             // Picked (Preview off): one button puts it on air with the transition.
             if selected {
-                let size = vec2((tile_w - 16.0).min(120.0), 30.0);
-                let br = Rect::from_min_size(pos2(pic.center().x - size.x / 2.0, pic.bottom() - size.y - 8.0), size);
+                // (Shorter on a small tile, clear of what's written on it.)
+                let (h, up) = if pic.height() < 64.0 { (20.0, 3.0) } else if pic.height() < 90.0 { (24.0, 4.0) } else { (30.0, 8.0) };
+                let size = vec2((tile_w - 16.0).min(120.0), h);
+                let br = Rect::from_min_size(pos2(pic.center().x - size.x / 2.0, pic.bottom() - size.y - up), size);
                 let rb = ui.interact(br, ui.scope_id().with(("put_on_air", i)), Sense::click());
-                painter.rect_filled(br, 6.0, if rb.hovered() { TAKE_HOVER() } else { TAKE() });
+                painter.rect_filled(br, CORNER, if rb.hovered() { TAKE_HOVER() } else { TAKE() });
                 painter.text(br.center(), Align2::CENTER_CENTER, "Put on air", FontId::proportional(TEXT_STATE), Color32::WHITE);
                 let ready = self.mv_selected_at.is_none_or(|at| put_on_air_ready(at.elapsed()));
                 if rb.on_hover_text(format!("{} to {name} full screen", self.cfg.transition.mode.label())).clicked() && ready {
@@ -4442,6 +5393,13 @@ impl App {
                 base.to_string()
             };
             let tip = if self.edit_mode { format!("{tip}\nDrag it onto a frame to show it there.") } else { tip };
+            // Its whole name first (the bar may have cut it), and the whole
+            // of why there's no picture.
+            let who = if person.is_empty() { name.clone() } else { format!("{name}  ·  {person}") };
+            let tip = match &wait_reason {
+                Some(why) => format!("{who}\n{why}\n{tip}"),
+                None => format!("{who}\n{tip}"),
+            };
             resp.on_hover_text(tip);
         }
         if menu_hit || put_on_air.is_some() {
@@ -4455,6 +5413,12 @@ impl App {
                 }
                 if let Some(e) = &self.engine {
                     let _ = e.update_config(&self.cfg);
+                }
+                clicked = None;
+            }
+            Some((i, TilePick::FollowAgain)) => {
+                if let Some(f) = &framers[i] {
+                    f.picks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 clicked = None;
             }
@@ -4494,12 +5458,10 @@ impl App {
     /// A source full screen: its own scene if there is one. To preview in
     /// preview mode (unless cutting).
     fn show_source(&mut self, i: usize, cut: bool) {
-        let idx = self.scenes.iter().position(|s| s.layers.len() == 1 && s.layers[0].source == i && s.layers[0].w >= 0.999 && s.layers[0].h >= 0.999);
-        match idx {
+        match self.full_screen_scene(i) {
             Some(idx) => self.press_scene(idx, cut),
             None => {
-                let source = self.cfg.sources.get(i).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {}", i + 1));
-                let scene = Scene { name: shot_name(&self.scenes, &source), layers: vec![Layer::at(i, 0.0, 0.0, 1.0, 1.0)], ..Default::default() };
+                let scene = self.source_scene(i);
                 if self.preview_mode() && !cut {
                     if let Some(e) = &self.engine {
                         e.switcher.set_preview(Some(scene));
@@ -4509,6 +5471,17 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The scene that is just source `i`, full screen, if the show has one.
+    fn full_screen_scene(&self, i: usize) -> Option<usize> {
+        self.scenes.iter().position(|s| s.layers.len() == 1 && s.layers[0].source == i && s.layers[0].w >= 0.999 && s.layers[0].h >= 0.999)
+    }
+
+    /// One made up for it (not kept in the bank).
+    fn source_scene(&self, i: usize) -> Scene {
+        let source = self.cfg.sources.get(i).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {}", i + 1));
+        Scene { name: shot_name(&self.scenes, &source), layers: vec![Layer::at(i, 0.0, 0.0, 1.0, 1.0)], ..Default::default() }
     }
 
     // ---- scene bank -------------------------------------------------------------
@@ -4582,11 +5555,10 @@ impl App {
                 mesh.add_triangle(0, 2, 3);
                 p.add(mesh);
                 let label = if left { format!("‹ {count}") } else { format!("+{count} ›") };
-                let galley = p.layout_no_wrap(label, FontId::proportional(TEXT_STATE), Color32::WHITE);
+                let galley = p.layout_no_wrap(label, FontId::proportional(TEXT_STATE), TEXT_STRONG());
                 let size = galley.size() + vec2(14.0, 8.0);
                 let chip = if left { Rect::from_min_size(r.left_center() + vec2(2.0, -size.y / 2.0), size) } else { Rect::from_min_size(r.right_center() - vec2(size.x + 2.0, size.y / 2.0), size) };
-                p.rect_filled(chip, size.y / 2.0, if resp.hovered() { ACCENT() } else { Color32::from_rgb(58, 64, 78) });
-                p.galley(chip.min + vec2(7.0, 4.0), galley, Color32::WHITE);
+                column::count_chip(&p, chip, galley, resp.hovered());
                 let more = if count == 1 { "1 more scene".to_string() } else { format!("{count} more scenes") };
                 if resp.on_hover_text(more).clicked() {
                     self.bank_scroll_to = Some(if left { (x - view.width() + step).max(0.0) } else { x + view.width() - step });
@@ -4600,7 +5572,7 @@ impl App {
             }
         });
         if let Some((i, cut)) = press {
-            self.press_scene(i, cut);
+            self.hand_press_scene(i, cut);
         }
         if let Some((from, to)) = self.bank_move.take() {
             self.move_scene(from, to);
@@ -4615,7 +5587,7 @@ impl App {
         let mut mode = self.cfg.transition.mode;
         let mut open_switching = false;
         for m in [TransitionMode::Cut, TransitionMode::Mix] {
-            let b = ui.add(egui::Button::selectable(mode == m, RichText::new(m.label().to_uppercase()).strong().size(TEXT_BODY)).min_size(vec2(46.0, 26.0)));
+            let b = ui.add(egui::Button::selectable(mode == m, RichText::new(m.label().to_uppercase()).color(if mode == m { ON_SELECTION() } else { TEXT_STRONG() }).size(TEXT_BODY)).min_size(vec2(46.0, 26.0)));
             let tip = format!("{}{}", m.describe(), self.key_hint(Builtin::Transition));
             if b.on_hover_text(tip).clicked() {
                 mode = m;
@@ -4632,7 +5604,7 @@ impl App {
         }
         let other = !matches!(mode, TransitionMode::Cut | TransitionMode::Mix);
         let label = if other { format!("{} ▾", mode.label().to_uppercase()) } else { "⋯".to_string() };
-        let more = ui.add(egui::Button::selectable(other, RichText::new(label).strong().size(TEXT_BODY)).min_size(vec2(30.0, 26.0)));
+        let more = ui.add(egui::Button::selectable(other, RichText::new(label).color(if other { ON_SELECTION() } else { TEXT_STRONG() }).size(TEXT_BODY)).min_size(vec2(30.0, 26.0)));
         egui::Popup::menu(&more).show(|ui| {
             ui.label(RichText::new("More transitions").color(TEXT_DIM()).size(TEXT_SMALL));
             for m in [TransitionMode::Wipe, TransitionMode::Push, TransitionMode::Dip, TransitionMode::Stinger] {
@@ -4650,7 +5622,7 @@ impl App {
                 ui.close();
             }
         });
-        more.on_hover_text("More transitions: Wipe, Push, Dip (through a colour), Stinger (a video over the change). Also replay, the second screen and the virtual camera");
+        more.on_hover_text("More transitions: Wipe, Push, Dip (through a colour), Stinger (a video over the change). Also the second screen and the virtual camera");
         if mode != self.cfg.transition.mode {
             self.cfg.transition.mode = mode;
             self.cfg_dirty = true;
@@ -4725,15 +5697,19 @@ impl App {
             let on = c.showing();
             let status = c.status();
             let ok = status == "listening";
-            let color = if !ok { if on { AMBER_BRIGHT() } else { AMBER() } } else if on { ON_SELECTION() } else { TEXT_DIM() };
-            let b = egui::Button::selectable(on, RichText::new("CC").strong().color(color));
+            // (On but not working: black on lit amber, as amber can't be read on the blue.)
+            let color = if !ok { if on { Color32::BLACK } else { AMBER() } } else if on { ON_SELECTION() } else { TEXT_DIM() };
+            let mut b = egui::Button::selectable(on, RichText::new("CC").strong().color(color));
+            if on && !ok {
+                b = b.fill(AMBER_BRIGHT());
+            }
             let tip = if ok { format!("Live captions on screen{}", self.key_hint(Builtin::Captions)) } else { format!("Live captions: {status}") };
             if ui.add(b).on_hover_text(tip).clicked() {
                 c.set_showing(!on);
             }
         }
         // Back to the scene on air before this one (was Backspace only).
-        let last = self.engine.as_ref().and_then(|e| e.switcher.previous()).map(|s| s.name);
+        let last = self.engine.as_ref().and_then(|e| e.switcher.previous()).and_then(|s| crate::scene::to_go_back_to(s, &self.scenes)).map(|s| s.name);
         let back = ui.add_enabled(last.is_some(), egui::Button::new("⟲ Back"));
         let back = match &last {
             Some(name) => back.on_hover_text(format!("Back to {name}, with the transition{}", self.key_hint(Builtin::Back))),
@@ -4813,33 +5789,34 @@ impl App {
         }
         let painter = ui.painter_at(rect);
         let fill = if is_live {
-            ON_AIR()
+            ON_AIR_FILL()
         } else if is_preview {
             GREEN_DIM()
         } else if resp.hovered() {
-            theme::legacy(Color32::from_rgb(44, 49, 59), HOVER())
+            HOVER()
         } else {
             RAISED()
         };
-        painter.rect_filled(rect, 6.0, fill);
+        painter.rect_filled(rect, CORNER, fill);
         if is_preview {
-            painter.rect_stroke(rect, 6.0, Stroke::new(2.0, GREEN()), StrokeKind::Inside);
+            painter.rect_stroke(rect, CORNER, Stroke::new(2.0, GREEN_BRIGHT()), StrokeKind::Inside);
         }
         let on_fill = is_live || is_preview;
         let name_color = if on_fill { Color32::WHITE } else { TEXT_STRONG() };
-        let key_color = if is_live { Color32::WHITE } else if is_preview { Color32::from_white_alpha(170) } else { theme::legacy(Color32::from_white_alpha(170), TEXT_DIM()) };
+        let key_color = if is_live { Color32::WHITE } else if is_preview { Color32::from_white_alpha(170) } else { SCENE_KEY() };
         let key_w = if key.is_empty() { 0.0 } else { 22.0 };
-        let tag = if is_live { Some(("ON AIR", Color32::WHITE, ON_AIR())) } else if is_preview { Some(("NEXT", GREEN_BRIGHT(), Color32::BLACK)) } else { None };
+        let tag = if is_live { Some(("ON AIR", Color32::WHITE, ON_AIR_FILL())) } else if is_preview { Some(("NEXT", GREEN_BRIGHT(), Color32::BLACK)) } else { None };
         let tag_chip = |painter: &egui::Painter, at: egui::Pos2, align: Align2| -> f32 {
             let Some((text, fill, color)) = tag else { return 0.0 };
             let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(TEXT_SMALL), color);
-            let r = align.anchor_size(at, galley.size() + vec2(8.0, 2.0));
-            painter.rect_filled(r, 3.0, fill);
-            painter.galley(r.min + vec2(4.0, 1.0), galley, color);
+            let r = align.anchor_size(at, galley.size() + vec2(8.0 + TAG_DOT, 2.0));
+            painter.rect_filled(r, CORNER_SMALL, fill);
+            tally_dot(painter, pos2(r.left() + 8.0, r.center().y), is_live, color);
+            painter.galley(r.min + vec2(4.0 + TAG_DOT, 1.0), galley, color);
             r.width()
         };
         let missing = missing.filter(|m| !m.is_empty());
-        let warn_color = if is_live { Color32::WHITE } else { AMBER() };
+        let warn_color = if is_live { Color32::WHITE } else if is_preview { AMBER_BRIGHT() } else { AMBER() };
         let sound = !s.audio_on.is_empty() || !s.audio_off.is_empty();
         let name_left;
         let name_right;
@@ -4852,10 +5829,12 @@ impl App {
             let th = (tw * canvas.1 as f32 / canvas.0.max(1) as f32).clamp(20.0, 44.0);
             let thumb = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(tw, th));
             self.scene_thumb(&painter, thumb, s, canvas);
-            tag_chip(&painter, thumb.left_bottom() + vec2(2.0, -2.0), Align2::LEFT_BOTTOM);
+            let tag_w = tag_chip(&painter, thumb.left_bottom() + vec2(2.0, -2.0), Align2::LEFT_BOTTOM);
             if sound {
-                let r = Rect::from_min_size(thumb.right_bottom() - vec2(16.0, 16.0), vec2(16.0, 16.0));
-                painter.rect_filled(r, 3.0, Color32::from_black_alpha(150));
+                // (Above the tag where the picture's too narrow for both.)
+                let up = if tag_w + 4.0 + 16.0 > thumb.width() { thumb.height() } else { 16.0 };
+                let r = Rect::from_min_size(thumb.right_bottom() - vec2(16.0, up), vec2(16.0, 16.0));
+                painter.rect_filled(r, CORNER_SMALL, Color32::from_black_alpha(150));
                 painter.text(r.center(), Align2::CENTER_CENTER, "♪", FontId::proportional(TEXT_SMALL), Color32::WHITE);
             }
             painter.text(rect.right_top() + vec2(-8.0, 4.0), Align2::RIGHT_TOP, &key, FontId::proportional(TEXT_TITLE), key_color);
@@ -4870,30 +5849,40 @@ impl App {
             painter.text(rect.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, &key, FontId::proportional(TEXT_TITLE), key_color);
             let mut right = rect.right() - 6.0;
             name_left = rect.left() + 9.0 + if key_w > 0.0 { key_w + 4.0 } else { 0.0 };
-            // The tag only where it leaves the name room (the fill says it too).
+            // The tag only where it leaves the name room; else its dot alone,
+            // filled for on air and hollow for next, so it's never only red
+            // or green that says it.
             let marks = if missing.is_some() { 18.0 } else { 0.0 } + if sound { 14.0 } else { 0.0 };
-            if right - 56.0 - marks - name_left >= 64.0 {
+            let tag_fits = right - 56.0 - TAG_DOT - marks - name_left >= 64.0;
+            let corner_dot = on_fill && !tag_fits;
+            if !tag_fits {
+                if corner_dot {
+                    // (In the corner, over the end of the name.)
+                    tally_dot(&painter, rect.right_top() + vec2(-9.0, 9.0), is_live, Color32::WHITE);
+                }
+            } else {
                 let w = tag_chip(&painter, pos2(right, rect.center().y), Align2::RIGHT_CENTER);
                 if w > 0.0 {
                     right -= w + 4.0;
                 }
             }
             if missing.is_some() {
-                painter.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, "⚠", FontId::proportional(TEXT_STATE), warn_color);
+                // (A little lower under a dot in the corner.)
+                painter.text(pos2(right, rect.center().y + if corner_dot { 5.0 } else { 0.0 }), Align2::RIGHT_CENTER, "⚠", FontId::proportional(TEXT_STATE), warn_color);
                 right -= 18.0;
             }
             if sound {
-                painter.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, "♪", FontId::proportional(TEXT_BODY), name_color.gamma_multiply(180.0 / 255.0));
+                let y = rect.center().y + if corner_dot && missing.is_none() { 5.0 } else { 0.0 };
+                painter.text(pos2(right, y), Align2::RIGHT_CENTER, "♪", FontId::proportional(TEXT_BODY), name_color.gamma_multiply(180.0 / 255.0));
                 right -= 14.0;
             }
             name_right = right - 2.0;
             name_y = f32::NAN;
         }
-        // The name, cut short with "…" when it's long (the whole of it is in the hover text).
-        let mut job = egui::text::LayoutJob::simple_singleline(s.name.clone(), FontId::proportional(TEXT_BODY), name_color);
-        job.wrap = egui::text::TextWrapping::truncate_at_width((name_right - name_left).max(10.0));
-        let galley = ui.fonts_mut(|f| f.layout_job(job));
-        let elided = galley.elided;
+        // The name, its middle cut with "…" when it's long (the whole of it is in the hover text).
+        let shown = crate::settings::shorten(ui, &s.name, FontId::proportional(TEXT_BODY), (name_right - name_left).max(10.0));
+        let elided = shown != s.name;
+        let galley = painter.layout_no_wrap(shown, FontId::proportional(TEXT_BODY), name_color);
         let top = if name_y.is_nan() { rect.center().y - galley.size().y / 2.0 } else { name_y - galley.size().y };
         painter.galley(pos2(name_left, top), galley, name_color);
         let press = resp.clicked().then(|| (i, ui.input(|inp| inp.modifiers.shift)));
@@ -4916,7 +5905,7 @@ impl App {
     /// multiview last showed it (no extra GPU work), placed, cropped and
     /// filled as on air; a grey box for a source with no picture yet.
     fn scene_thumb(&self, painter: &egui::Painter, thumb: Rect, scene: &Scene, canvas: (u32, u32)) {
-        painter.rect_filled(thumb, 2.0, Color32::from_black_alpha(140));
+        painter.rect_filled(thumb, CORNER_SMALL, Color32::from_black_alpha(140));
         let p = painter.with_clip_rect(thumb.intersect(painter.clip_rect()));
         let k = thumb.width() / canvas.0.max(1) as f32;
         for l in &scene.layers {
@@ -4942,10 +5931,8 @@ impl App {
             Confirm::EndStream => ("End the live stream?".to_string(), "Viewers on every destination will see the broadcast end.".to_string(), "End stream"),
             Confirm::StopRecording => ("Stop recording?".to_string(), "The files for this recording will be finished and saved.".to_string(), "Stop recording"),
             Confirm::SwitchShow(n) => {
-                let keep = match self.unnamed_setup_name() {
-                    Some(m) => format!("This setup isn't a show yet, so Cutaway first saves it as \"{m}\" (rename it in More › Shows)."),
-                    None => "The current show keeps its changes.".to_string(),
-                };
+                let waiting = self.settings.as_ref().and_then(|w| w.waiting_for_apply());
+                let keep = switch_keeps(self.unnamed_setup_name().as_deref(), waiting.as_deref());
                 (format!("Switch to \"{n}\"?"), format!("Sources, scenes, audio and everything else change to that show's setup. {keep}"), "Switch")
             }
             Confirm::Quit => {
@@ -4968,7 +5955,16 @@ impl App {
                 let air = if on_air { format!("It's on air: {next} goes on air in its place. ") } else { String::new() };
                 (format!("Remove {n}?"), format!("{air}{used}Undo ({}) brings it back.", self.key_label_or(Builtin::Undo, "⌘Z")), "Remove")
             }
+            Confirm::ReplaceTests(camera) => (
+                "Replace the two test pictures?".to_string(),
+                format!("Test 1 and Test 2 stood in until you had a camera. {camera} can take their place in your sources and scenes. Layouts for two cameras go until you add another: they're under ＋ New scene. Undo ({}) brings it all back.", self.key_label_or(Builtin::Undo, "⌘Z")),
+                "Replace them",
+            ),
         };
+        // (The one question here with nothing to lose: its button isn't red.)
+        let friendly = matches!(which, Confirm::ReplaceTests(_));
+        let fill = if friendly { ACCENT_FILL() } else { ERROR_FILL() };
+        let mut replace_tests = false;
         let mut delete_scene = None;
         let mut close = false;
         let mut switch_to = None;
@@ -4978,15 +5974,15 @@ impl App {
             ui.label(body);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new(button).color(Color32::WHITE)).fill(ERROR())).clicked() {
-                    if let Some(e) = &self.engine {
-                        match &which {
-                            Confirm::EndStream => e.stop_stream(),
-                            Confirm::StopRecording => e.stop_recording(),
-                            Confirm::SwitchShow(n) => switch_to = Some(n.clone()),
-                            Confirm::Quit => {}
-                            Confirm::DeleteScene(n) => delete_scene = Some(n.clone()),
-                        }
+                if ui.add(egui::Button::new(RichText::new(button).color(Color32::WHITE)).fill(fill)).clicked() {
+                    match (&which, &self.engine) {
+                        (Confirm::EndStream, Some(e)) => e.stop_stream(),
+                        (Confirm::StopRecording, Some(e)) => e.stop_recording(),
+                        // (Another show is the way out when the engine can't start with this one.)
+                        (Confirm::SwitchShow(n), _) => switch_to = Some(n.clone()),
+                        (Confirm::DeleteScene(n), _) => delete_scene = Some(n.clone()),
+                        (Confirm::ReplaceTests(_), _) => replace_tests = true,
+                        (Confirm::EndStream | Confirm::StopRecording | Confirm::Quit, _) => {}
                     }
                     if which == Confirm::Quit {
                         self.quit_ok = true;
@@ -4994,13 +5990,16 @@ impl App {
                     }
                     close = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(if friendly { "Keep them" } else { "Cancel" }).clicked() {
                     close = true;
                 }
             });
         });
         if close || r.should_close() {
             self.confirm = None;
+        }
+        if replace_tests {
+            self.replace_tests(ctx);
         }
         if let Some(n) = switch_to {
             self.switch_show(&n, ctx);
@@ -5036,8 +6035,8 @@ impl App {
     /// step. With Preview on the first scene goes in preview to edit next;
     /// with it off, the first scene is taken if this one was on air.
     /// A quick tunnel that restarts (after a Wi-Fi blip or sleep) gets a new
-    /// address, so links already sent stop working: say so, and say when it
-    /// gives up. Checked once a second.
+    /// address, so links already sent stop working: say so, and say when
+    /// guests can't get in. Checked once a second.
     fn watch_guest_link(&mut self) {
         use crate::net::tunnel::TunnelState;
         if !self.cfg.guests.enabled || self.guest_link.0.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
@@ -5145,11 +6144,17 @@ impl App {
             for d in dests {
                 ui.horizontal(|ui| {
                     let problem = d.problem();
-                    dot(ui, if problem.is_some() { AMBER() } else { LINE() });
-                    let r = ui.label(RichText::new(&d.name).size(TEXT_BODY));
-                    ui.label(RichText::new(if problem.is_some() { "needs setup" } else { "ready" }).size(TEXT_BODY).color(TEXT_DIM()));
-                    if let Some(p) = problem {
-                        r.on_hover_text(p);
+                    dot(ui, if problem.is_some() { AMBER() } else { TEXT_DIM() });
+                    let state = if problem.is_some() { "needs setup" } else { "ready" };
+                    let font = FontId::proportional(TEXT_BODY);
+                    let room = ui.available_width() - ui.spacing().item_spacing.x - ui.painter().layout_no_wrap(state.into(), font.clone(), TEXT_DIM()).size().x;
+                    let name = crate::settings::shorten(ui, &d.name, font, room);
+                    let r = ui.label(RichText::new(&name).size(TEXT_BODY));
+                    ui.label(RichText::new(state).size(TEXT_BODY).color(TEXT_DIM()));
+                    // (All of a name that's cut, then what's missing.)
+                    let tip: Vec<String> = (name != d.name).then(|| d.name.clone()).into_iter().chain(problem).collect();
+                    if !tip.is_empty() {
+                        r.on_hover_text(tip.join("\n"));
                     }
                 });
             }
@@ -5171,12 +6176,15 @@ impl App {
                 DestState::Live => GREEN(),
                 DestState::Connecting | DestState::Retrying { .. } => AMBER(),
                 DestState::Failed => ERROR(),
-                DestState::Off => LINE(),
+                DestState::Off => TEXT_DIM(),
             };
+            // (All of a name that's cut goes first in the row's tip.)
+            let mut whole = String::new();
             let resp = ui
                 .horizontal(|ui| {
                     dot(ui, color);
-                    ui.label(RichText::new(&d.name).size(TEXT_BODY).strong());
+                    // How it's doing first, from the right: the name gets
+                    // what's left.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if d.state == DestState::Live {
                             ui.label(RichText::new(format!("{:.1} Mbps", d.kbps / 1000.0)).size(TEXT_BODY).monospace());
@@ -5184,11 +6192,18 @@ impl App {
                             let text = streamer::describe_dest(d);
                             ui.label(RichText::new(text).size(TEXT_BODY).color(color));
                         }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let name = crate::settings::shorten(ui, &d.name, FontId::proportional(TEXT_BODY), ui.available_width());
+                            if name != d.name {
+                                whole = format!("{}\n", d.name);
+                            }
+                            ui.label(RichText::new(name).size(TEXT_BODY).strong());
+                        });
                     });
                 })
                 .response;
             if d.congested {
-                ui.label(RichText::new("   ⚠ connection too slow — dropping frames").size(TEXT_BODY).color(AMBER()));
+                ui.label(RichText::new("   ⚠ connection too slow: dropping frames").size(TEXT_BODY).color(AMBER()));
             }
             if let Some(m) = &d.message {
                 // The encoder's own failure is already said once above.
@@ -5199,9 +6214,9 @@ impl App {
                 if d.state == DestState::Failed && m.contains("Record & stream › Streaming") && ui.small_button("Open streaming settings").clicked() {
                     open_settings = true;
                 }
-                resp.on_hover_text(format!("{} — {m}", d.service.label()));
+                resp.on_hover_text(format!("{whole}{}: {m}", d.service.label()));
             } else {
-                resp.on_hover_text(d.service.label());
+                resp.on_hover_text(format!("{whole}{}", d.service.label()));
             }
         }
         if open_settings {
@@ -5274,10 +6289,26 @@ impl App {
                     }),
                     None => (*on, false, shown),
                 };
+                let label = shown.clone();
                 let text = RichText::new(shown).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if over { ERROR() } else { TEXT_STRONG() });
-                let mut b = egui::Button::new(text).fill(if lit { AMBER_BRIGHT() } else { RAISED() }).min_size(vec2(64.0, 28.0));
+                let mut b = egui::Button::new(text).fill(if lit { AMBER_BRIGHT() } else { RAISED() }).min_size(vec2(64.0, BUTTON));
                 if armed {
                     b = b.stroke(egui::Stroke::new(1.5, AMBER()));
+                }
+                // A title and its ✎ (a timer and its ▶ ⇤, a page and its ⟳) go
+                // to the next line together.
+                let kind = self.cfg.graphics.get(i).map(|g| g.kind);
+                let is_timer = self.cfg.graphics.get(i).is_some_and(|g| g.kind == crate::config::GraphicKind::Clock && g.clock.is_timer());
+                let is_title = matches!(kind, Some(crate::config::GraphicKind::Title | crate::config::GraphicKind::Ticker)) && self.cfg.graphics.get(i).is_some_and(|g| !g.follow);
+                let is_web = kind == Some(crate::config::GraphicKind::Web);
+                let beside: &[&str] = if is_timer { &["⏸", "⇤"] } else if is_title { &["✎"] } else if is_web { &["⟳"] } else { &[] };
+                if !beside.is_empty() {
+                    let (pad, gap) = (ui.spacing().button_padding.x * 2.0, ui.spacing().item_spacing.x);
+                    let wide = |ui: &egui::Ui, t: &str| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(TEXT_BODY), Color32::WHITE).size().x + pad;
+                    let all = wide(ui, &label).max(64.0) + beside.iter().map(|t| wide(ui, t) + gap).sum::<f32>();
+                    if ui.cursor().left() > ui.max_rect().left() + 1.0 && all > ui.available_size_before_wrap().x {
+                        ui.end_row();
+                    }
                 }
                 let mut r = ui.add(b);
                 if let Some((visible, wanted, who)) = &follow {
@@ -5291,7 +6322,6 @@ impl App {
                     };
                     r = r.on_hover_text(state);
                 }
-                let is_timer = self.cfg.graphics.get(i).is_some_and(|g| g.kind == crate::config::GraphicKind::Clock && g.clock.is_timer());
                 let shown = on_air.iter().find(|o| o.name == *name).zip(since).map(|(o, (_, when))| {
                     let n = o.showings.len();
                     format!("\nOn screen {n} time{} ({}) {when}", if n == 1 { "" } else { "s" }, crate::engine::fmt_duration(Duration::from_secs_f64(o.seconds())))
@@ -5319,11 +6349,9 @@ impl App {
                     }
                     ui.spacing_mut().item_spacing.x = gap;
                 }
-                let is_title = self.cfg.graphics.get(i).is_some_and(|g| matches!(g.kind, crate::config::GraphicKind::Title | crate::config::GraphicKind::Ticker) && !g.follow);
                 if is_title && ui.small_button("✎").on_hover_text("Change the text now").clicked() {
                     edit = Some(i);
                 }
-                let is_web = self.cfg.graphics.get(i).is_some_and(|g| g.kind == crate::config::GraphicKind::Web);
                 if is_web && ui.small_button("⟳").on_hover_text("Load the page again (restarts its animations)").clicked() {
                     if let Some(e) = &self.engine {
                         e.graphics.reload(i);
@@ -5333,7 +6361,7 @@ impl App {
             for (i, r) in rotations.iter().enumerate() {
                 let Some(cfg) = self.cfg.rotations.iter().find(|c| c.name == r.name) else { continue };
                 let text = RichText::new(format!("⟳ {}", r.name)).strong().size(TEXT_BODY).color(if r.running { Color32::BLACK } else { TEXT_STRONG() });
-                let b = egui::Button::new(text).fill(if r.running { AMBER_BRIGHT() } else { RAISED() }).min_size(vec2(64.0, 28.0));
+                let b = egui::Button::new(text).fill(if r.running { AMBER_BRIGHT() } else { RAISED() }).min_size(vec2(64.0, BUTTON));
                 let state = match (&r.showing, r.next_in) {
                     _ if !r.running => format!("Stopped. {}", match cfg.start {
                         crate::config::RotationStart::Manual => "Click to start it.".to_string(),
@@ -5371,8 +6399,6 @@ impl App {
             let g = &self.cfg.graphics[i];
             self.title_edit = Some((i, g.title.clone(), g.subtitle.clone()));
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     fn title_dialog(&mut self, ctx: &egui::Context) {
@@ -5393,7 +6419,7 @@ impl App {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let enter = !ticker && ui.input(|i| i.key_pressed(Key::Enter));
-                if ui.add(egui::Button::new(RichText::new("Update").color(Color32::WHITE)).fill(ACCENT())).clicked() || enter {
+                if ui.add(egui::Button::new(RichText::new("Update").color(Color32::WHITE)).fill(ACCENT_FILL())).clicked() || enter {
                     apply = true;
                     done = true;
                 }
@@ -5449,7 +6475,7 @@ impl App {
                         field.request_focus();
                     }
                     let enter = ui.input(|i| i.key_pressed(Key::Enter));
-                    if ui.add(egui::Button::new(RichText::new("OK").color(Color32::WHITE)).fill(ACCENT())).clicked() || enter {
+                    if ui.add(egui::Button::new(RichText::new("OK").color(Color32::WHITE)).fill(ACCENT_FILL())).clicked() || enter {
                         apply = true;
                         done = true;
                     }
@@ -5538,7 +6564,7 @@ impl App {
     /// beside it, its level, ON and tags, then the two mixes. Returns the
     /// meters' height (so the column knows what the rest takes).
     fn audio_panel(&mut self, ui: &mut egui::Ui) -> Option<f32> {
-        self.audio_heading(ui);
+        let heading = self.audio_heading(ui);
         let engine = self.engine.as_ref()?;
         let (meters, loud) = {
             let st = engine.status.lock_ok();
@@ -5548,6 +6574,7 @@ impl App {
         let offline: Vec<bool> = (0..engine.audio.len()).map(|i| engine.input_offline(i)).collect();
         let strips: Vec<(String, String, bool, f32)> = engine.audio.iter().map(|a| (a.name.clone(), a.description(), a.shared.is_on(), a.shared.reduction_db())).collect();
         let automix: Vec<Option<f32>> = engine.audio.iter().map(|a| a.shared.automix_db()).collect();
+        let talk_mic = engine.mix.talkback_input();
         let monitoring = !self.cfg.mix.monitor_device.is_empty();
         let ducking = engine.mix.ducking_db();
         let recording = engine.is_recording();
@@ -5574,7 +6601,7 @@ impl App {
         // has left under the names, levels, ON buttons, tags and the
         // headphone line, which always fit.
         let rest = self.column.audio_rest.unwrap_or(130.0);
-        let meter_h = (ui.available_height() - rest).clamp(column::METER_MIN, 560.0);
+        let meter_h = if self.column.short { column::METER_MIN } else { (ui.available_height() - rest).clamp(column::METER_LEAST, 560.0) };
         // STREAM only once there's somewhere to stream to (as the
         // LIVE pill and the STREAM panel): otherwise it means nothing.
         let streams = live || self.cfg.streaming.destinations.iter().any(|d| d.enabled);
@@ -5583,9 +6610,17 @@ impl App {
         // sideways only when they can't get any slimmer.
         let gap = ui.spacing().item_spacing.x;
         let mixes_w = STRIP_LINE + if streams { 2.0 } else { 1.0 } * (MIX_STRIP + gap);
-        let (strip_w, strip_gap) = strip_fit(ui.available_width() - mixes_w - gap, strips.len(), gap);
-        ui.horizontal_top(|ui| {
-          egui::ScrollArea::horizontal().id_salt("strips").max_width((ui.available_width() - mixes_w - gap).max(STRIP_MIN)).auto_shrink([true, true]).show(ui, |ui| {
+        let (strip_w, strip_gap, strips_shown) = strip_fit(ui.available_width() - mixes_w - gap, strips.len(), gap);
+        // (As wide as the strips that fit, so none is ever cut.)
+        let strips_w = strips_shown as f32 * (strip_w + strip_gap) - strip_gap;
+        let mut strips_area = egui::ScrollArea::horizontal().id_salt("strips").max_width(strips_w).auto_shrink([true, true]);
+        if let Some(x) = self.column.strips_to.take() {
+            strips_area = strips_area.horizontal_scroll_offset(x);
+        }
+        let strips_at = ui.horizontal_top(|ui| {
+          // (None is cut at the edge, so none fades there: "+2 ›" says there are more.)
+          ui.spacing_mut().scroll.fade.strength = 0.0;
+          let shown = strips_area.show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = strip_gap;
                 for (i, (name, desc, on, reduction)) in strips.iter().enumerate() {
@@ -5598,7 +6633,7 @@ impl App {
                         let hold = self.peak_hold_for(&key, &m.peak_db);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
-                            draw_meter(ui, vec2(32.0 - (STRIP - strip_w), meter_h), &m.peak_db, &m.rms_db, &hold, offline.get(i).copied().unwrap_or(false), !*on);
+                            draw_meter(ui, vec2((32.0 - (STRIP - strip_w)).max(16.0), meter_h), &m.peak_db, &m.rms_db, &hold, offline.get(i).copied().unwrap_or(false), !*on);
                             // Compressor gain reduction.
                             if let Some(ac) = self.cfg.audio.get(i) {
                                 if ac.processing.enabled && ac.processing.compressor {
@@ -5620,22 +6655,17 @@ impl App {
                         });
                         if let Some(ac) = self.cfg.audio.get_mut(i) {
                             ui.add(egui::Label::new(RichText::new(format!("{:+.1} dB", ac.gain_db)).size(TEXT_BODY).color(TEXT_DIM())).truncate());
-                            let btn = egui::Button::new(RichText::new(if *on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if *on { Color32::BLACK } else { TEXT_STRONG() }))
-                                .fill(if *on { GREEN() } else { OFF() })
-                                .min_size(vec2(strip_w.min(56.0), 24.0));
-                            if *on && (recording || live) {
-                                // While recording or live, turning a mic off takes a
-                                // one-second hold (as on the phone and the Stream
-                                // Deck); turning one on stays a click.
-                                let (r, step) = hold::hold_button(ui, btn, REC_HOLD_SECS, HOLD_FILL());
-                                r.on_hover_text("Heard in the mixes: hold for a second to turn it off");
-                                match step {
-                                    hold::HoldStep::Done => on_changes.push((i, false)),
-                                    hold::HoldStep::LetGo => hint = Some(format!("Hold {name}'s ON for a second to turn it off while you're recording or live")),
-                                    _ => {}
-                                }
-                            } else if ui.add(btn).on_hover_text(if *on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" }).clicked() {
-                                on_changes.push((i, !*on));
+                            // The talkback mic isn't in the mixes, ON or OFF:
+                            // its button doesn't look as if it were.
+                            let talk = talk_mic == Some(i);
+                            let lit = *on && !talk;
+                            let btn = egui::Button::new(RichText::new(if *on { "ON" } else { "OFF" }).strong().size(TEXT_BODY).color(if lit { Color32::BLACK } else if talk { TEXT_DIM() } else { TEXT_STRONG() }))
+                                .fill(if lit { GREEN_BRIGHT() } else if talk { RAISED() } else { OFF() })
+                                .min_size(vec2(strip_w.min(56.0), BUTTON_SMALL));
+                            match on_button(ui, btn, *on, recording || live, talk.then(|| talkback_mic(self.cfg.mix.talkback_to_guests))) {
+                                OnPress::Turn(on) => on_changes.push((i, on)),
+                                OnPress::LetGo => hint = Some(format!("Hold {name}'s ON for a second to turn it off while you're recording or live")),
+                                OnPress::Nothing => {}
                             }
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
@@ -5647,6 +6677,9 @@ impl App {
                                     } else {
                                         set_up_phones = true;
                                     }
+                                }
+                                if talk {
+                                    ui.label(RichText::new("TB").strong().size(TEXT_BODY).color(AMBER())).on_hover_text(talkback_mic(self.cfg.mix.talkback_to_guests));
                                 }
                                 let mut tags = String::new();
                                 if ac.processing.enabled {
@@ -5723,7 +6756,20 @@ impl App {
                         }
                     });
                 }
-        });
+                (shown.inner_rect, shown.state.clamped_offset().x)
+        }).inner;
+        let inputs: Vec<(&str, bool)> = strips.iter().map(|s| (s.0.as_str(), s.2)).collect();
+        self.strips_out_of_sight(ui, heading, strips_at.0, strips_at.1, strip_w + strip_gap, &inputs);
+        // Scrolled by hand to part way through a strip: on to the nearest
+        // whole one, once the hand is off.
+        let still = ui.input(|i| !i.is_scrolling() && !i.pointer.any_down() && i.time_since_last_scroll() > 0.15);
+        let whole = (strips_at.1 / (strip_w + strip_gap)).round() * (strip_w + strip_gap);
+        if self.column.strips_to.is_none() && (strips_at.1 - whole).abs() > 0.5 {
+            if still {
+                self.column.strips_to = Some(whole);
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        }
         if set_up_phones {
             self.go("sound/phones/phones");
         }
@@ -5784,7 +6830,8 @@ impl App {
         entry.db.clone()
     }
 
-    fn log_panel(&mut self, ui: &mut egui::Ui) {
+    /// `room`: how tall its list can be, with the checks under it still in the window.
+    fn log_panel(&mut self, ui: &mut egui::Ui, room: f32) {
         let Some(engine) = &self.engine else { return };
         let (log, logged): (Vec<_>, u64) = {
             let st = engine.status.lock_ok();
@@ -5792,13 +6839,13 @@ impl App {
         };
         self.log_seen = logged;
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.log_warnings_only, "Warnings only");
+            ui.tick_box(&mut self.log_warnings_only, "Warnings only");
             if ui.small_button("Copy").on_hover_text("Copy what's shown, to paste into a message").clicked() {
                 let text: Vec<String> = log.iter().filter(|l| !self.log_warnings_only || l.level != LogLevel::Info).map(|l| format!("{}  {}", l.time, l.text)).collect();
                 ui.ctx().copy_text(text.join("\n"));
             }
         });
-        egui::ScrollArea::vertical().id_salt("status_log").stick_to_bottom(true).max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("status_log").stick_to_bottom(true).max_height(room.min(360.0)).auto_shrink([false, true]).show(ui, |ui| {
             for l in log.iter().filter(|l| !self.log_warnings_only || l.level != LogLevel::Info) {
                 let color = match l.level {
                     LogLevel::Info => TEXT_DIM(),
@@ -5816,7 +6863,7 @@ impl App {
     /// sources, the files being recorded and the sound.
     fn health_body(&mut self, ui: &mut egui::Ui) {
         let Some(engine) = &self.engine else {
-            ui.label(RichText::new("The engine isn't running.").color(TEXT_DIM()));
+            ui.label(RichText::new("The cameras and sound aren't running. The Show screen says why.").color(TEXT_DIM()));
             return;
         };
         let (h, disk, backup) = {
@@ -5899,7 +6946,7 @@ impl App {
                     ui.end_row();
                 }
             });
-            ui.label(RichText::new(format!("Repeated: the source skipped a frame (filled in). Dropped: extra frames from a fast source. Amber when there were {} or more in the last minute. Waiting: frames queued for the encoder (should stay small).", crate::engine::health::RECENT_FRAMES_LIMIT)).size(TEXT_SMALL).color(TEXT_DIM()));
+            ui.label(RichText::new(format!("Repeated: the source skipped a frame (filled in). Dropped: extra frames from a fast source. Amber when there were {} or more in the last minute. Waiting: frames still to be saved (should stay small).", crate::engine::health::RECENT_FRAMES_LIMIT)).size(TEXT_SMALL).color(TEXT_DIM()));
         }
         ui.add_space(8.0);
         ui.label(RichText::new("AUDIO").color(TEXT_DIM()).size(TEXT_SMALL));
@@ -5919,7 +6966,7 @@ impl App {
 
     fn start_precheck(&mut self, then: Option<Then>) {
         let Some(e) = &self.engine else {
-            self.toast("The engine isn't running".into(), true);
+            self.toast(NOT_RUNNING.into(), true);
             return;
         };
         let mut items = e.local_checks();
@@ -5929,7 +6976,7 @@ impl App {
         // Opening every encoder at once takes a moment: off the UI thread.
         let plan = e.encoder_plan();
         if plan.is_none() {
-            items.push(CheckItem { level: Level::Ok, what: "Encoders".into(), detail: format!("{} · in use now", e.encoder_description()) });
+            items.push(CheckItem { level: Level::Ok, what: precheck::ENCODERS.into(), detail: format!("{} · in use now", e.encoder_description()) });
         }
         let waiting = dests.len() + plan.is_some() as usize;
         let rx = (waiting > 0).then(|| precheck::check_in_background(plan, dests));
@@ -5937,6 +6984,8 @@ impl App {
     }
 
     fn precheck_dialog(&mut self, ctx: &egui::Context) {
+        /// What the check has round its list: its heading, verdict, buttons and margins.
+        const PRECHECK_REST: f32 = 170.0;
         let Some(pc) = self.precheck.as_mut() else { return };
         if let Some(rx) = &pc.rx {
             loop {
@@ -5963,7 +7012,7 @@ impl App {
             }
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        let worst = pc.items.iter().map(|i| i.level).max().unwrap_or(Level::Ok);
+        let worst = precheck::worst(&pc.items);
         let done = pc.waiting == 0;
         let then = pc.then;
         // Nothing to worry about: carry on straight away.
@@ -5982,33 +7031,43 @@ impl App {
         let mut open_sync = false;
         let items = pc.items.clone();
         let waiting = pc.waiting;
-        egui::Modal::new(egui::Id::unique("precheck")).show(ctx, |ui| {
+        let r = egui::Modal::new(egui::Id::unique("precheck")).show(ctx, |ui| {
             ui.set_width(560.0);
             ui.heading(match then {
                 Some(Then::Record) => "Pre-show check: before recording",
                 Some(Then::Live) => "Pre-show check: before going live",
                 None => "Pre-show check",
             });
-            let (verdict, vcolor) = precheck_verdict(&items, done);
+            let (verdict, vcolor) = precheck_verdict(&items, done, then.is_some());
             ui.label(RichText::new(verdict).strong().color(vcolor));
             ui.add_space(4.0);
-            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+            // (Shorter in a low window, so the buttons under it stay in reach.)
+            let most = (ui.ctx().content_rect().height() - PRECHECK_REST).clamp(80.0, 420.0);
+            // (Its bar is there whenever there's more: the last lines matter as much.)
+            ui.spacing_mut().scroll = crate::settings::always_shown_bar();
+            // A long name goes on to another line, and leaves what was found
+            // room to be read.
+            let name = |ui: &egui::Ui, text: RichText| egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), 230.0, egui::TextStyle::Body);
+            egui::ScrollArea::vertical().max_height(most).show(ui, |ui| {
                 egui::Grid::new("checks").num_columns(3).spacing([10.0, 6.0]).show(ui, |ui| {
                     for it in &items {
                         let (sym, color) = match it.level {
+                            Level::Note => ("–", TEXT_DIM()),
                             Level::Ok => ("✔", GREEN()),
                             Level::Warn => ("⚠", AMBER()),
                             Level::Fail => ("✖", ERROR()),
                         };
                         ui.label(RichText::new(sym).color(color).strong());
-                        ui.label(RichText::new(&it.what).strong());
-                        ui.add(egui::Label::new(RichText::new(&it.detail).color(if it.level == Level::Ok { TEXT_DIM() } else { color })).wrap());
+                        let what = name(ui, RichText::new(&it.what).strong());
+                        ui.label(what);
+                        ui.add(egui::Label::new(RichText::new(&it.detail).color(if it.level <= Level::Ok { TEXT_DIM() } else { color })).wrap());
                         ui.end_row();
                     }
-                    if waiting > 0 {
+                    for (what, how) in still_checking(&items, waiting) {
                         ui.spinner();
-                        ui.label("Stream servers");
-                        ui.label(RichText::new(format!("contacting {waiting}…")).color(TEXT_DIM()));
+                        let what = name(ui, RichText::new(what));
+                        ui.label(what);
+                        ui.label(RichText::new(how).color(TEXT_DIM()));
                         ui.end_row();
                     }
                 });
@@ -6021,7 +7080,7 @@ impl App {
             ui.horizontal(|ui| {
                 if then.is_some() {
                     let label = if worst == Level::Fail { "Start anyway" } else { "Start" };
-                    if ui.add_enabled(done, egui::Button::new(RichText::new(label).color(if worst == Level::Fail { TEXT_STRONG() } else { Color32::WHITE })).fill(if worst == Level::Fail { AMBER_DIM() } else { ACCENT() })).clicked() {
+                    if ui.add_enabled(done, egui::Button::new(RichText::new(label).color(if worst == Level::Fail { TEXT_STRONG() } else { Color32::WHITE })).fill(if worst == Level::Fail { AMBER_DIM() } else { ACCENT_FILL() })).clicked() {
                         proceed = true;
                     }
                     if ui.button("Cancel").clicked() {
@@ -6039,6 +7098,7 @@ impl App {
                 }
             });
         });
+        close |= esc_closes(&r);
         if again {
             self.precheck = None;
             self.start_precheck(then);
@@ -6076,7 +7136,7 @@ impl App {
         let mut close = false;
         let mut apply: Option<(Vec<(String, u32)>, Vec<(String, u32)>)> = None;
         let busy = engine.is_recording() || engine.is_streaming();
-        egui::Modal::new(egui::Id::unique("lipsync")).show(ctx, |ui| {
+        let r = egui::Modal::new(egui::Id::unique("lipsync")).show(ctx, |ui| {
             ui.set_width(560.0);
             ui.heading("Lip sync");
             match (&w.job, &result) {
@@ -6088,7 +7148,7 @@ impl App {
                     ui.label(RichText::new("Cutaway listens for 6 seconds. Keep other sounds and movement down.").color(TEXT_DIM()));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(RichText::new("Start").color(Color32::WHITE)).fill(ACCENT())).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Start").color(Color32::WHITE)).fill(ACCENT_FILL())).clicked() {
                             start = true;
                         }
                         if ui.button("Cancel").clicked() {
@@ -6109,14 +7169,16 @@ impl App {
                         ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
                         ui.add_space(4.0);
                     }
-                    egui::Grid::new("sync_results").num_columns(5).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
+                    // (Many cameras and mics scroll, so the buttons stay in the window.)
+                    let rows = (ctx.content_rect().height() - 220.0).max(120.0);
+                    egui::ScrollArea::vertical().max_height(rows).auto_shrink([false, true]).show(ui, |ui| egui::Grid::new("sync_results").num_columns(5).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
                         for t in ["", "", "Clap", "Delay now", "Suggested"] {
                             ui.label(RichText::new(t).color(TEXT_DIM()).size(TEXT_SMALL));
                         }
                         ui.end_row();
                         for (k, (kind, item)) in r.video.iter().map(|i| ("Video", i)).chain(r.audio.iter().map(|i| ("Audio", i))).enumerate() {
                             let can = item.event.is_some() && item.suggested_ms != item.current_ms;
-                            ui.add_enabled(can, egui::Checkbox::without_text(&mut w.apply[k]));
+                            outlined(ui, |ui| ui.add_enabled(can, egui::Checkbox::without_text(&mut w.apply[k])));
                             ui.label(format!("{kind}: {}", item.name));
                             if item.event.is_some() {
                                 ui.label(RichText::new("✔ found").color(GREEN()));
@@ -6128,7 +7190,7 @@ impl App {
                             ui.label(RichText::new(format!("{} ms", item.suggested_ms)).color(color));
                             ui.end_row();
                         }
-                    });
+                    }));
                     ui.add_space(6.0);
                     ui.label(RichText::new("The latest camera or input sets the time; everything else is held back to match it. Sources and inputs restart for a moment when delays change.").size(TEXT_SMALL).color(TEXT_DIM()));
                     if busy {
@@ -6137,7 +7199,7 @@ impl App {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         let any = w.apply.iter().any(|a| *a);
-                        if ui.add_enabled(any && !busy, egui::Button::new(RichText::new("Apply").color(Color32::WHITE)).fill(ACCENT())).clicked() {
+                        if ui.add_enabled(any && !busy, egui::Button::new(RichText::new("Apply").color(Color32::WHITE)).fill(ACCENT_FILL())).clicked() {
                             let pick = |items: &[crate::engine::lipsync::SyncItem], offset: usize| -> Vec<(String, u32)> {
                                 items.iter().enumerate().filter(|(k, _)| w.apply[offset + k]).map(|(_, i)| (i.name.clone(), i.suggested_ms)).collect()
                             };
@@ -6153,6 +7215,7 @@ impl App {
                 }
             }
         });
+        close |= esc_closes(&r);
         if start {
             if let Some(w) = self.sync.as_mut() {
                 w.job = Some(engine.measure_sync(6.0));
@@ -6172,8 +7235,12 @@ impl App {
                     a.delay_ms = *ms;
                 }
             }
+            let before = self.snapshot(undo::Kind::Settings, "Lip sync delays");
             match self.apply_settings(cfg, ctx) {
-                Ok(()) => self.toast(format!("Lip sync: {} delays set", video.len() + audio.len()), false),
+                Ok(()) => {
+                    self.history.record(before);
+                    self.toast(format!("Lip sync: {} delays set", video.len() + audio.len()), false);
+                }
                 Err(e) => self.toast(e, true),
             }
             close = true;
@@ -6217,7 +7284,7 @@ impl App {
         let mut actual_full = None;
         let multiview = self.cfg.display.output == DisplayOutput::Multiview;
         let prompter = (self.cfg.display.output == DisplayOutput::Prompter).then(|| (self.cfg.prompter.clone(), self.prompter.script.clone(), self.prompter.pos));
-        let mut builder = egui::ViewportBuilder::default().with_title("Cutaway — Output").with_icon(app_icon()).with_inner_size([960.0, 540.0]).with_fullscreen(self.display_open_full);
+        let mut builder = egui::ViewportBuilder::default().with_title("Cutaway: Output").with_icon(app_icon()).with_inner_size([960.0, 540.0]).with_fullscreen(self.display_open_full);
         // (How it opens stays the same while it's open: after that, full
         // screen goes on and off by command, following the window's real
         // state.)
@@ -6248,13 +7315,12 @@ impl App {
         let preview = self.textures.get("previewbus").map(|t| t.1.id());
         let engine = self.engine.as_ref().unwrap();
         let tiles: Vec<(String, Option<egui::TextureId>, f32, bool, bool)> = {
-            let live = self.live_scene().map(|s| s.sources()).unwrap_or_default();
-            let pv = engine.switcher.preview().map(|p| p.sources()).unwrap_or_default();
+            let tally = self.tally();
             engine
                 .sources
                 .iter()
                 .enumerate()
-                .map(|(i, s)| (s.name.clone(), self.textures.get(&format!("src{i}")).map(|t| t.1.id()), s.size.0 as f32 / s.size.1 as f32, live.contains(&i), pv.contains(&i)))
+                .map(|(i, s)| (s.name.clone(), self.textures.get(&format!("src{i}")).map(|t| t.1.id()), s.size.0 as f32 / s.size.1 as f32, tally.on_air(i), tally.in_preview(i)))
                 .collect()
         };
         let canvas_aspect = engine.info.canvas.0 as f32 / engine.info.canvas.1 as f32;
@@ -6307,15 +7373,16 @@ impl App {
                         [(halves[0], preview, preview_name.clone().unwrap_or_else(|| "PREVIEW".into()), GREEN_BRIGHT()), (halves[1], program, live_name.clone(), ON_AIR())].into_iter().enumerate()
                     {
                         let rr = fit(r.shrink(6.0), canvas_aspect);
-                        painter.rect_filled(rr, 0.0, Color32::from_gray(12));
+                        painter.rect_filled(rr, 0.0, PICTURE_BACK());
                         if let Some(t) = tex {
                             if i == 1 || preview_name.is_some() {
                                 painter.image(t, rr, uv, Color32::WHITE);
                             }
                         }
                         painter.rect_stroke(rr, 0.0, Stroke::new(3.0, color), StrokeKind::Outside);
-                        let label = if i == 1 && recording { format!("● {name}") } else { name };
-                        painter.text(rr.left_bottom() + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, label, FontId::proportional(TEXT_HEADING), Color32::WHITE);
+                        // (A hollow dot for next and a filled one for on air, as on the desk.)
+                        let label = if i == 1 && recording { format!("{name}  ·  REC") } else { name };
+                        name_on_picture(ui, &painter, rr, &label, TEXT_HEADING, (i == 1 || preview_name.is_some()).then_some(i == 1));
                     }
                     let n = tiles.len().max(1);
                     let cols = (n as f32).sqrt().ceil().max(n.min(4) as f32) as usize;
@@ -6326,13 +7393,14 @@ impl App {
                     for (i, (name, tex, aspect, on_air, pv)) in tiles.iter().enumerate() {
                         let cell = Rect::from_min_size(bottom.min + vec2((i % cols) as f32 * cw, (i / cols) as f32 * chh), vec2(cw, chh)).shrink(5.0);
                         let rr = fit(cell, *aspect);
-                        painter.rect_filled(rr, 0.0, Color32::from_gray(12));
+                        painter.rect_filled(rr, 0.0, PICTURE_BACK());
                         if let Some(t) = tex {
                             painter.image(*t, rr, uv, Color32::WHITE);
                         }
+                        // (Black with grey lines in every look, like any multiview.)
                         let color = if *on_air { ON_AIR() } else if *pv { GREEN_BRIGHT() } else { Color32::from_gray(70) };
                         painter.rect_stroke(rr, 0.0, Stroke::new(if *on_air || *pv { 3.0 } else { 1.0 }, color), StrokeKind::Outside);
-                        painter.text(rr.left_bottom() + vec2(6.0, -6.0), Align2::LEFT_BOTTOM, format!("{} {}", i + 1, name), FontId::proportional(TEXT_STATE), Color32::WHITE);
+                        name_on_picture(ui, &painter, rr, &format!("{} {}", i + 1, name), TEXT_STATE, (*on_air || *pv).then_some(*on_air));
                     }
                 }
                 if let Some((segment, rec, twelve)) = &clocks {
@@ -6351,7 +7419,7 @@ impl App {
                 let showing = b.hovered() || c.hovered() || controls_until.is_some_and(|t| Instant::now() < t);
                 if showing {
                     for (r, hovered) in [(button, b.hovered()), (close_button, c.hovered())] {
-                        painter.rect_filled(r, 8.0, if hovered { Color32::from_black_alpha(220) } else { Color32::from_black_alpha(150) });
+                        painter.rect_filled(r, CORNER, if hovered { Color32::from_black_alpha(220) } else { Color32::from_black_alpha(150) });
                     }
                     full_screen_icon(&painter, button.shrink(12.0), !full_now, Color32::WHITE);
                     let x = close_button.shrink(14.0);
@@ -6442,7 +7510,7 @@ impl App {
 
     /// A settings window on the settings as they are now.
     fn new_settings(&self) -> SettingsUi {
-        let win = SettingsUi::new(self.live_settings());
+        let win = SettingsUi::new(self.live_settings()).with_jobs(self.google_jobs.clone());
         match self.settings_page {
             Some(section) => win.open_at(section),
             None => win,
@@ -6470,7 +7538,7 @@ impl App {
                 if !st.stream.encoder.is_empty() {
                     facts.push(("Stream encoder".into(), st.stream.encoder.clone()));
                 }
-                facts.push(("Compositor".into(), e.info.compositor.clone()));
+                facts.push(("Graphics card".into(), e.info.compositor.clone()));
                 facts.push(("Program".into(), format!("{}×{} @ {} fps", e.info.canvas.0, e.info.canvas.1, e.info.fps)));
                 for s in &e.sources {
                     facts.push((format!("Source: {}", s.name), s.description()));
@@ -6515,6 +7583,7 @@ impl App {
                 let st = self.syrinscape.state.lock_ok();
                 crate::control::syrinscape::SyrinState { mood: st.mood, elements: st.elements.clone(), volume: st.volume, problem: st.problem.clone(), busy: st.busy, ..Default::default() }
             },
+            cut_pads: self.engine.as_ref().map(|e| e.pads.cut_files()).unwrap_or_default(),
             stinger: self.engine.as_ref().map(|e| e.stinger.info()),
             guest_reach: crate::engine::guests::hub().reach(),
             guest_base: crate::engine::guests::hub().base_url(),
@@ -6633,7 +7702,8 @@ impl App {
                 self.settings = None;
                 self.sync = Some(SyncWizard::default());
             }
-            SettingsAction::Replace { cfg, label } => self.replace_settings(*cfg, &label, ctx),
+            SettingsAction::Replace { cfg, show } => self.replace_settings(*cfg, show, ctx),
+            SettingsAction::Shows(what) => self.edit_shows(what, ctx),
             SettingsAction::SwitchShow(name) => self.confirm = Some(Confirm::SwitchShow(name)),
             SettingsAction::Apply { cfg, base } => {
                 let before = self.snapshot(undo::Kind::Settings, "Settings change");
@@ -6652,28 +7722,39 @@ impl App {
         }
     }
 
-    /// Every setting at once (imported, or reset to defaults: More ›
-    /// Shows), as one Undo step. Not while recording or live, as switching
-    /// shows.
-    fn replace_settings(&mut self, mut cfg: Config, label: &str, ctx: &egui::Context) {
+    /// Every setting at once, as one Undo step: a settings file imported as
+    /// the new show `show`, or (None) reset to defaults, which leaves the
+    /// open show and carries on without one (More › Shows). Not while
+    /// recording or live, as switching shows.
+    fn replace_settings(&mut self, mut cfg: Config, show: Option<String>, ctx: &egui::Context) {
         if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
             self.toast("Stop recording and streaming first: this changes every setting".into(), true);
             return;
         }
+        if self.youtube_unanswered() {
+            return;
+        }
         self.end_temp_preview();
-        let before = self.snapshot(undo::Kind::Settings, label.to_string());
+        // The show that's open is kept as it is now, never written over.
+        // (The import's name is picked after: this setup may just have had it.)
+        let Some(name) = self.keep_open_show(show.is_some(), show.as_deref()) else { return };
+        let label = if show.is_some() { "Import settings" } else { "Reset to defaults" };
+        // (A name that's free may still be in the steps of one long gone.)
+        self.history.show_renamed(&name, "");
+        let before = self.snapshot(undo::Kind::Show, label);
         // Its own scenes (settings without any make them from its sources).
         if cfg.scenes.is_empty() {
             cfg.scenes = cfg.effective_scenes();
         }
-        // The show it's saved as stays this one, and this computer's own
-        // settings (interface size, updates) stay as they are.
-        cfg.ui.profile = self.cfg.ui.profile.clone();
+        cfg.ui.profile = name.clone();
+        // This computer's own settings (interface size, updates, the remote
+        // and its PIN, MIDI device and headphones) stay as they are.
         cfg.ui.keep_this_computers(&self.cfg.ui);
+        crate::computer::carry(&self.cfg, &mut cfg);
         match self.apply_settings_as(cfg, ctx, true) {
             Ok(()) => {
                 self.history.record(before);
-                self.toast(format!("{label}: done. ↶ Undo puts the old settings back"), false);
+                self.toast(if name.is_empty() { format!("{label}: done. ↶ Undo puts the old settings back") } else { format!("Imported as a new show, \"{name}\". ↶ Undo goes back to how it was") }, false);
             }
             Err(e) => self.toast(e, true),
         }
@@ -6689,7 +7770,35 @@ impl App {
         new.ui.panel_order = self.cfg.ui.panel_order.clone();
         new.ui.folded = self.cfg.ui.folded.clone();
         new.ui.opened = self.cfg.ui.opened.clone();
-        self.apply_settings_as(new, ctx, false)
+        let waiting = crate::standins::waiting(&self.cfg);
+        self.apply_settings_as(new, ctx, false)?;
+        // The first camera, with the test pictures still there: ask, once.
+        let on_air = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
+        if waiting && !on_air && self.confirm.is_none() {
+            self.confirm = crate::standins::first_camera(&self.cfg).map(Confirm::ReplaceTests);
+        }
+        Ok(())
+    }
+
+    /// The camera (or two) in the test pictures' places, as one Undo step.
+    fn replace_tests(&mut self, ctx: &egui::Context) {
+        if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
+            self.toast("Stop recording and streaming first: this takes the test pictures out of the show".into(), true);
+            return;
+        }
+        let before = self.snapshot(undo::Kind::Settings, "Replace the test pictures");
+        let new = crate::standins::replace(&self.live_settings());
+        match self.apply_settings_as(new, ctx, true) {
+            Ok(()) => {
+                self.history.record(before);
+                self.toast("The test pictures are gone: your camera has their place".into(), false);
+            }
+            Err(e) => self.toast(format!("Couldn't replace the test pictures: {e}"), true),
+        }
+        let now = self.live_settings();
+        if let Some(win) = self.settings.as_mut() {
+            win.restored(&now);
+        }
     }
 
     /// `own_scenes`: the scenes in `new` already go with its sources (a
@@ -6710,13 +7819,24 @@ impl App {
         let sources_changed = new.sources.len() != self.cfg.sources.len() || new.sources.iter().zip(&self.cfg.sources).any(|(a, b)| a.name != b.name || a.uid != b.uid);
         let control_changed = new.remote != self.cfg.remote || new.midi != self.cfg.midi || new.osc != self.cfg.osc;
         if restart && self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) {
-            return Err("Stop recording and streaming first: the program's size or frame rate changed".into());
+            return Err("Stop recording and streaming first: the program's settings changed (its size, frame rate or background, or how sharp the monitors are)".into());
         }
         // Scenes (the user's own, kept if the settings had none) follow the
-        // sources that moved or went.
-        if new.scenes.is_empty() {
+        // sources that moved or went. (Another show without any, or a reset,
+        // has none: they'd be this one's.)
+        if new.scenes.is_empty() && !own_scenes {
             new.scenes = self.cfg.scenes.clone();
         }
+        // (A show's or an undone step's settings already say the names that go
+        // with them: following again could give a pick to another input.)
+        if !own_scenes {
+            new.follow_inputs(&self.cfg);
+            control::follow_sources(&mut new, &self.cfg);
+        }
+        let inputs_renamed = new.renamed_inputs(&self.cfg);
+        // (The blank ones stay blank, rather than going with those that lose
+        // their last picture. A show's own scenes all stay.)
+        let blank: Vec<String> = new.scenes.iter().filter(|s| own_scenes || s.layers.is_empty()).map(|s| s.name.clone()).collect();
         let old_uids: Vec<u64> = self.cfg.sources.iter().map(|s| s.uid).collect();
         let new_uids: Vec<u64> = new.sources.iter().map(|s| s.uid).collect();
         if old_uids != new_uids && !own_scenes {
@@ -6734,6 +7854,7 @@ impl App {
             }
         }
         let mut notes = Vec::new();
+        let shown = self.engine.as_ref().map(|e| (e.switcher.live(), e.switcher.preview()));
         if !restart {
             if let Some(e) = self.engine.as_mut() {
                 e.check_config(&new).map_err(|e| format!("{e:#}"))?;
@@ -6748,6 +7869,11 @@ impl App {
             self.textures.clear();
             self.peak_hold.clear();
         }
+        // Another show (switched to, imported, undone): a Record waiting for
+        // the last one to be saved was for this one.
+        if own_scenes && new.ui.profile != self.cfg.ui.profile {
+            self.call_off_record();
+        }
         let vcam_was = self.engine.as_ref().is_some_and(|e| e.virtual_camera_on()) || self.starting.as_ref().is_some_and(|s| s.vcam);
         let old_names = self.scene_names();
         // Preview turned off (Scenes › Switching): as the bank's Preview
@@ -6758,6 +7884,23 @@ impl App {
             }
             self.mv_selected = None;
         }
+        if own_scenes && new.ui.column_width != self.cfg.ui.column_width {
+            // Another show's right-hand column: at the width it's kept with.
+            self.column.resets += 1;
+        }
+        // The segment running stays "now" wherever it is in the list; another
+        // show's list isn't this one's.
+        let (segs_were, segs) = (&self.cfg.rundown.segments, &new.rundown.segments);
+        if own_scenes && self.rundown.is_another(segs_were, segs) {
+            if self.rundown.running() {
+                self.rundown.go(None);
+                if let Some(e) = &self.engine {
+                    e.graphics.timers.set_segment(None);
+                }
+            }
+        } else {
+            self.rundown.follow(segs_were, segs);
+        }
         self.cfg = new;
         self.scenes = if self.cfg.scenes.is_empty() { self.cfg.effective_scenes() } else { self.cfg.scenes.clone() };
         // Scenes renamed in Scenes › Scenes: the one on air keeps its picture under its new name.
@@ -6765,18 +7908,32 @@ impl App {
         if let (Some(e), false) = (&self.engine, renamed.is_empty()) {
             e.switcher.rename_scenes(&|n| renamed.iter().find(|(a, _)| a == n).map(|(_, b)| b.clone()));
         }
+        if let (Some(e), false) = (&self.engine, inputs_renamed.is_empty()) {
+            e.switcher.rename_inputs(&inputs_renamed);
+        }
+        follow_rename(&mut self.edited_scene, &renamed);
         // A scene deleted in Scenes › Scenes that's in preview or on air
         // goes the way Edit layout's Delete does it (review D9).
         self.follow_deleted_scenes(&old_names);
         if sources_changed {
             // (A show's own scenes already go with its sources: nothing is new.)
             let new_uids: Vec<u64> = self.cfg.sources.iter().map(|s| s.uid).filter(|u| !own_scenes && !old_uids.contains(u)).collect();
-            self.reconcile_scenes(&new_uids);
+            self.reconcile_scenes(&new_uids, &blank);
             if let Some(e) = &self.engine {
                 e.set_scenes(&self.cfg.scenes);
             }
+            if let (Some((live, preview)), false) = (shown, restart) {
+                self.leave_emptied_scenes(&live, preview.as_ref());
+            }
         }
-        ctx.set_zoom_factor(self.cfg.ui.scale.clamp(0.5, 3.0));
+        // The scenes on air and in preview have the names their cues and sound
+        // go by now, too.
+        if let Some(e) = &self.engine {
+            e.switcher.follow_bank(&self.scenes);
+        }
+        // (Drawn from the next frame, or as much of it as the window has room for.)
+        self.zoom.wanted = self.cfg.ui.scale.clamp(0.5, 3.0);
+        ctx.request_repaint();
         if restart {
             // Starts in the background; the monitors show how it's going.
             self.vcam_wanted = vcam_was;
@@ -6804,18 +7961,35 @@ impl App {
     /// Keep user scenes valid after sources were added/removed/renamed:
     /// the sources new in this change (by identity) get a scene at the end
     /// of the bank, and commands that take a scene by number follow any
-    /// that moved (a scene left empty goes).
-    fn reconcile_scenes(&mut self, new_uids: &[u64]) {
+    /// that moved (a scene left empty goes, but not one in `blank`, which
+    /// was before).
+    fn reconcile_scenes(&mut self, new_uids: &[u64], blank: &[String]) {
         if self.cfg.scenes.is_empty() {
             self.scenes = self.cfg.effective_scenes();
             return;
         }
         let before = self.scene_names();
         let is_new = |i: usize| self.cfg.sources.get(i).is_some_and(|s| new_uids.contains(&s.uid));
-        let scenes = crate::scene::reconcile(&self.cfg.sources, &self.cfg.scenes, &is_new);
+        let scenes = crate::scene::reconcile(&self.cfg.sources, &self.cfg.scenes, blank, &is_new);
         self.scenes = scenes;
         self.cfg.scenes = self.scenes.clone();
         self.scenes_moved(&before);
+    }
+
+    /// Sources went (`live` and `preview`: what was showing before): a scene
+    /// on air that lost everything in it is replaced by the first that shows
+    /// something, Preview on or off, rather than leaving the program blank.
+    /// The one in preview the same.
+    fn leave_emptied_scenes(&mut self, live: &Scene, preview: Option<&Scene>) {
+        let Some(e) = &self.engine else { return };
+        if let (Some(was), Some(now)) = (preview, e.switcher.preview()) {
+            if let Some(s) = crate::scene::after_emptied(was, &now, &self.scenes) {
+                e.switcher.set_preview(Some(s.clone()));
+            }
+        }
+        if let Some(s) = crate::scene::after_emptied(live, &e.switcher.live(), &self.scenes).cloned() {
+            self.take_scene(&s, true);
+        }
     }
 }
 
@@ -6864,6 +8038,7 @@ impl App {
         self.guide_window(ctx);
         self.search_window(ctx);
         self.confirm_dialog(ctx);
+        self.leaving_card(ctx);
         self.title_dialog(ctx);
         self.marker_name_dialog(ctx);
         self.precheck_dialog(ctx);
@@ -6876,7 +8051,13 @@ impl App {
         for a in alerts {
             self.toast(a, true);
         }
+        self.offer_centre();
         self.guest_notes();
+        self.was_typing = ctx.text_edit_focused();
+        // (Soon looked at again: see `deskkeys::focus`.)
+        if ctx.memory(|m| m.focused()) != self.focus_seen {
+            ctx.request_repaint();
+        }
         // (Last in the frame: whatever it changed in the bank.)
         self.sync_engine_scenes();
     }
@@ -6902,14 +8083,26 @@ impl eframe::App for App {
             style(ctx);
             self.logo = logo_texture(ctx);
         }
+        if let Some(z) = self.zoom.fit(ctx.zoom_factor(), ctx.content_rect().size()) {
+            // (This frame is laid out again at the new size, before it's seen.)
+            ctx.set_zoom_factor(z);
+            ctx.request_discard("interface size");
+            ctx.request_repaint();
+        }
         // Before anything is drawn or a controller's command is read, so no
         // page or button sees the Preview that was on just for the edit.
         if temp_preview_ends(self.edit_restore_preview.is_some(), self.edit_mode, !self.on_show()) {
             self.end_temp_preview();
         }
         self.sync_engine_scenes();
+        if let Some(e) = &self.engine {
+            e.captions_when_ready();
+        }
+        self.let_go_unseen(ctx);
         self.handle_requests();
         self.poll_status();
+        self.google_answers(ctx);
+        self.youtube_news();
         // A comment's time on screen and the prompter's scrolling keep
         // going while the window is minimised (the phone and the second
         // screen still show them).
@@ -6924,8 +8117,10 @@ impl eframe::App for App {
         // start, saving settings, a macro's next step after a wait, and the
         // scheduled start.
         self.close_guard(ctx);
-        // No sleeping (computer or screens) while recording or live; nor the
-        // computer while the take is still saved or uploads go.
+        self.tick_leaving(ctx);
+        // No sleeping (computer or screens) while recording or live, or while
+        // the program shows on a second screen or the virtual camera; nor
+        // the computer while the take is still saved or uploads go.
         crate::platform::awake::keep_awake(self.awake_level());
         self.tick_starting(ctx);
         if !self.is_starting() {
@@ -6933,11 +8128,15 @@ impl eframe::App for App {
             crate::devices::release_catalog();
         }
         self.autosave();
+        // (A slider being dragged is written once it's let go.)
+        self.saver.hold(ctx.input(|i| i.pointer.any_down()));
         self.run_queued();
         if let Some(d) = self.next_queued() {
             ctx.request_repaint_after(d);
         }
         self.scheduled_go_live(ctx);
+        // (After everything that can go live: uploads wait from that moment.)
+        self.tick_uploads();
         // Minimised, this only runs when something asks: so it's asked
         // while any of that is still to come.
         if self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming()) || self.busy().is_some() {
@@ -6960,6 +8159,7 @@ impl eframe::App for App {
         self.pass.set(ctx.cumulative_pass_nr());
         if let Some(w) = &self.settings {
             w.begin_pass(ctx.cumulative_pass_nr());
+            w.menu_open.set(egui::Popup::is_any_open(&ctx));
         }
         // (The question before quitting, keeping awake, the engine's start,
         // autosave, macro waits and the scheduled start run in `logic`, so
@@ -6976,12 +8176,22 @@ impl eframe::App for App {
             self.fat_warning = None;
             self.toast(w, true);
         }
-        if let Some(e) = self.saver.take_failure() {
-            self.log(LogLevel::Warning, format!("Couldn't save settings: {e}"));
+        if let Some((e, tell)) = self.saver.take_failure() {
+            let text = format!("Couldn't save settings: {e}");
+            if tell {
+                self.toast(text, true);
+            } else {
+                self.log(LogLevel::Warning, text);
+            }
         }
-        // Controllers' commands, the engine's status, the published state
-        // and queued commands are handled in `logic`, which runs just before this.
-        self.tick_uploads();
+        if self.saver.busy() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        } else if self.say_saved {
+            self.toast("Settings saved".into(), false);
+        }
+        // Controllers' commands, the engine's status, the published state,
+        // uploads and queued commands are handled in `logic`, which runs just
+        // before this.
         self.tick_ndi(&ctx);
         // Edit layout just opened (E, the tab, a link): mid-show it edits
         // in preview, never the scene on air.
@@ -6989,6 +8199,15 @@ impl eframe::App for App {
             self.edit_opened();
         }
         self.edit_seen = self.edit_mode;
+        if self.edit_mode {
+            // Another scene came in under the edit (automatic switching, a
+            // controller): the keys mustn't carry on with one of its frames.
+            if let Some(scene) = self.edit_target() {
+                if another_scene(&mut self.edited_scene, &scene.name) {
+                    self.selected_layer = None;
+                }
+            }
+        }
         if self.settle_at.is_some_and(|t| Instant::now() >= t) {
             self.settle_at = None;
             if let Ok(me) = crate::net::self_update::Install::here() {
@@ -7023,13 +8242,23 @@ impl eframe::App for App {
         let bank_height = 104.0 + (self.bank_rows - 1) as f32 * (BANK_BUTTON.y + 6.0);
         egui::Panel::bottom("bank").exact_size(bank_height).frame(egui::Frame::new().fill(PANEL()).inner_margin(egui::Margin::symmetric(14, 6))).show(ui, |ui| self.scene_bank(ui));
         // The column on the right: drag its edge to make it wider (kept with the show).
-        let widest = (ui.available_width() * 0.6).max(COLUMN_WIDTH);
+        // (Never so wide that Edit layout's tools don't fit beside it.)
+        let widest = (ui.available_width() * 0.6).min(ui.available_width() - DESK_LEAST - 28.0).max(300.0);
         // Its usual width leaves the program room on a small screen.
         let usual = COLUMN_WIDTH.min((ui.available_width() * 0.38).max(300.0));
         let width = if self.cfg.ui.column_width > 0.0 { self.cfg.ui.column_width } else { usual };
-        let column = egui::Panel::right(("column", self.column.resets))
+        let width = width.clamp(280.0, widest).round();
+        let salt = ("column", self.column.resets);
+        if self.column.width != width {
+            // Another window or interface size: at the width that goes with
+            // it, not the one egui remembers from before.
+            self.column.width = width;
+            let id = ui.scope_id().with(salt);
+            ctx.data_mut(|d| d.remove::<egui::PanelState>(id));
+        }
+        let column = egui::Panel::right(salt)
             .resizable(true)
-            .default_size(width.clamp(280.0, widest))
+            .default_size(width)
             .size_range(280.0..=widest)
             .frame(egui::Frame::new().fill(PANEL()).inner_margin(egui::Margin::symmetric(12, 6)))
             .show(ui, |ui| self.right_column(ui));
@@ -7042,7 +8271,13 @@ impl eframe::App for App {
         self.over_the_window(&ctx);
     }
 
+    /// In this order: the recording is stopped and saved, the settings are on
+    /// disk, and only then whatever could take its time or hang (the internet,
+    /// then cameras, phones and controllers), each for only so long. Windows
+    /// shutting down, or someone tired of waiting, may end Cutaway at any point.
     fn on_exit(&mut self) {
+        // Windows, if it starts to shut down from here on, waits for this.
+        crate::platform::quit::SESSION.closing();
         // Quitting cleanly soon after an update shows the new version
         // started: say so now, or the update helper takes the quit for a
         // crash and goes back to the old version.
@@ -7056,31 +8291,56 @@ impl eframe::App for App {
             self.cfg = self.cfg.with_edits(&base, &cfg);
             self.cfg_dirty = true;
         }
-        self.finish_starting();
-        self.remote = None;
-        self.midi = None;
-        self.osc = None;
-        // Saved first: a long shutdown that gets force-quit doesn't lose them.
-        // (Not when everything's about to be removed.)
+        // Written on the saver's own thread while the recording stops, so
+        // neither waits for the other: a long shutdown that gets force-quit
+        // loses no settings. (Not when everything's about to be removed.)
         if (self.cfg_dirty || self.scenes_dirty) && !crate::forget::wanted() {
             self.save_config();
         }
-        // (Whatever the autosave still has to write.)
-        self.saver.wait();
-        if let Some(mut e) = self.engine.take() {
+        self.finish_starting();
+        let engine = self.engine.take();
+        if let Some(e) = &engine {
             // As the quit question says: a podcast copy already under way
             // (or about to start) stops. A take stopped by quitting itself
-            // still gets its copy, as before.
-            if !e.is_recording() {
+            // still gets its copy, as before (but Windows shutting down
+            // waits only for the recording).
+            if !e.is_recording() || crate::platform::quit::SESSION.is_ending() {
                 e.stop_podcast();
             }
-            e.shutdown();
+            e.stop_and_save();
         }
+        // What was still to go up is kept for the next start.
+        if !crate::forget::wanted() {
+            self.uploads.keep_saved(&self.cfg, engine.as_ref());
+        }
+        // (Nothing asked for is lost: this returns once it's on disk. What
+        // couldn't be saved before is tried again.)
+        if crate::forget::wanted() {
+            self.saver.wait();
+        } else {
+            self.saver.finish();
+        }
+        if let Some((e, _)) = self.saver.take_failure() {
+            eprintln!("Couldn't save settings: {e}");
+        }
+        // Everything's safe now: only then what YouTube still has to be told.
+        self.leave_youtube();
         if let Some(h) = crate::engine::guests::started_hub() {
             h.shutdown();
         }
         // Closed as it should: nothing to ask about at the next start.
         crate::crash::closed_cleanly();
+        // Windows shutting down can carry on. (An update isn't started then:
+        // it would be cut off halfway. It's offered again next time.)
+        crate::platform::quit::SESSION.saved();
+        // Last: a camera's or a controller's driver may never let go. Cutaway
+        // ends all the same, and an update still goes in.
+        if !leaving::let_go((engine, self.remote.take(), self.osc.take(), self.midi.take()), leaving::LET_GO) {
+            eprintln!("A camera, sound device or controller didn't close in time: Cutaway closes without it");
+        }
+        if crate::platform::quit::SESSION.is_ending() {
+            return;
+        }
         // An update that's ready and told to go in: the helper takes over
         // once Cutaway has closed.
         if crate::forget::wanted() {
@@ -7092,11 +8352,102 @@ impl eframe::App for App {
     }
 }
 
+/// What pressing a strip's ON button did.
+#[derive(Debug, PartialEq)]
+enum OnPress {
+    Nothing,
+    /// Turn it on or off.
+    Turn(bool),
+    /// Let go too soon to turn it off (say how).
+    LetGo,
+}
+
+/// A strip's ON button. While recording or live (`busy`), turning a mic off
+/// takes a one-second hold (as on the phone and the Stream Deck); turning one
+/// on stays a click. The talkback mic's is the same, with words of its own (`talk`).
+fn on_button(ui: &mut egui::Ui, button: egui::Button, on: bool, busy: bool, talk: Option<&str>) -> OnPress {
+    if on && busy {
+        let (r, step) = hold::hold_button(ui, button, REC_HOLD_SECS, HOLD_FILL());
+        if let Some(talk) = talk {
+            r.on_hover_text(format!("{talk}. Hold for a second to turn it off"));
+        } else {
+            r.on_hover_text("Heard in the mixes: hold for a second to turn it off");
+        }
+        return match step {
+            hold::HoldStep::Done => OnPress::Turn(false),
+            hold::HoldStep::LetGo => OnPress::LetGo,
+            _ => OnPress::Nothing,
+        };
+    }
+    let tip = if let Some(talk) = talk { talk } else if on { "Heard in the mixes: click to turn it off" } else { "Off: not heard in the mixes. Click to turn it on" };
+    if ui.add(button).on_hover_text(tip).clicked() { OnPress::Turn(!on) } else { OnPress::Nothing }
+}
+
+/// What the talkback mic's strip says about it. `guests`: "Guests hear it" is ticked.
+pub(crate) fn talkback_mic(guests: bool) -> &'static str {
+    if guests {
+        "TB: your talkback mic. It's left out of the recording and the stream, whether it says ON or OFF. While you hold TALK, remote guests hear it, and so do outputs with Talkback ticked. If you present with this mic, pick another in Sound › Other › Headphones & talkback"
+    } else {
+        "TB: your talkback mic. It's left out of the recording, the stream and what guests hear, whether it says ON or OFF: only outputs with Talkback ticked hear it, while you hold TALK. If you present with this mic, pick another in Sound › Other › Headphones & talkback"
+    }
+}
+
+/// Whether an input heard on one side only is worth asking about: a mic in
+/// the show, not asked about yet. Sound that's stereo by nature (pads, apps,
+/// media, guests) never is.
+fn one_side_matters(a: &crate::config::AudioConfig, on: bool, talkback: bool) -> bool {
+    let device = a.device.trim();
+    on && (a.to_recording || a.to_stream) && !talkback && !a.one_side_ok && !a.is_pads() && !device.starts_with("app:") && !device.starts_with("source:")
+}
+
+fn side(left: bool) -> &'static str {
+    if left { "left" } else { "right" }
+}
+
+/// What's asked about a mic heard on one side only (true: the left).
+fn one_side_question(name: &str, left: bool) -> String {
+    format!("{name} is heard in the {} ear only, as one mic in a two-input interface is. Put it in the middle? The {} side, silent so far, is then left out.", side(left), side(!left))
+}
+
+fn middle_help(left: bool) -> String {
+    format!("The {} side is heard in both ears from now on, and the {} side is left out. If a second mic or person is coming on that side, leave it. Its own WAV file, if it records one, keeps both", side(left), side(!left))
+}
+
 struct Toast {
     text: String,
     /// When it goes; None stays until clicked.
     until: Option<Instant>,
     error: bool,
+    /// Stays its whole time, as an error does, whatever's said meanwhile.
+    kept: bool,
+    /// An input (its uid) heard on one side only (true: the left): offers to
+    /// put it in the middle.
+    offer: Option<(u64, bool)>,
+}
+
+impl Toast {
+    /// Whether it stays up when `text` is said: one passing message at a
+    /// time, and never the same words twice.
+    fn stays_for(&self, text: &str) -> bool {
+        (self.error || self.kept) && self.text != text
+    }
+}
+
+/// What the top bar and the remotes say while Record waits for the last
+/// recording to be saved.
+const NEXT_RECORDS: &str = "Recording starts when the last one is saved";
+
+/// What the switch-show question says becomes of this show: one that isn't
+/// saved yet is first saved as `unnamed`; what's `waiting` for Apply is lost.
+fn switch_keeps(unnamed: Option<&str>, waiting: Option<&str>) -> String {
+    let saved = unnamed.map(|m| format!("This setup isn't a show yet, so Cutaway first saves it as \"{m}\" (rename it in More › Shows)."));
+    let lost = waiting.map(|w| format!("Some changes are still waiting for Apply ({w}): switching leaves them out. Cancel, then press Apply on the bar at the bottom, to keep them."));
+    match (saved, lost) {
+        (Some(s), Some(l)) => format!("{s} {l}"),
+        (Some(s), None) => s,
+        (None, Some(l)) => l,
+        (None, None) => "The current show keeps its changes.".into(),
+    }
 }
 
 /// What the quit confirmation says, for what's running.
@@ -7116,6 +8467,206 @@ fn quit_text(recording: bool, live: bool, busy: Option<String>) -> (String, Stri
 
 // ---- drawing helpers -------------------------------------------------------------
 
+/// A monitor shorter than this gets a smaller PREVIEW or PROGRAM label, so
+/// TAKE and CUT (or REC) fit under it.
+const SMALL_MONITOR: f32 = 90.0;
+
+/// Where a monitor's PREVIEW or PROGRAM label goes, and its text's size.
+fn monitor_badge(rect: Rect) -> (Rect, f32) {
+    if rect.height() < SMALL_MONITOR {
+        (Rect::from_min_size(rect.min + vec2(5.0, 4.0), vec2(66.0, 17.0)), TEXT_SMALL)
+    } else {
+        (Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(86.0, 24.0)), TEXT_BODY)
+    }
+}
+
+/// How wide buttons with these words are, side by side.
+fn buttons_wide(ui: &egui::Ui, words: &[&str]) -> f32 {
+    let (between, sides) = (ui.spacing().item_spacing.x, ui.spacing().button_padding.x * 2.0);
+    words.iter().map(|w| ui.painter().layout_no_wrap(w.to_string(), egui::TextStyle::Button.resolve(ui.style()), Color32::WHITE).size().x + sides + between).sum::<f32>() - between
+}
+
+/// What the top line of Edit layout's bar gives up in a very narrow desk
+/// (`row` wide): whether Redo goes under SCENE's ⋯, and ON AIR loses its dot.
+fn edit_bar_fit(ui: &egui::Ui, row: f32, in_preview: bool) -> (bool, bool) {
+    let redo_away = buttons_wide(ui, if in_preview { &["TAKE", "CUT", "↶", "↷", "Done"] } else { &["● ON AIR", "Preview", "↶", "↷", "Done"] }) > row;
+    (redo_away, redo_away && !in_preview && buttons_wide(ui, &["● ON AIR", "Preview", "↶", "Done"]) > row)
+}
+
+/// In the narrowest desk there is, Undo and Done have their own place beside
+/// TAKE and CUT, or beside ON AIR and Preview: nothing is drawn over them.
+#[cfg(test)]
+#[test]
+fn undo_is_never_under_cut() {
+    with_fonts(|ui| {
+        // (The app's own margins and text sizes.)
+        style(ui.ctx());
+        ui.set_style(ui.ctx().global_style());
+        for (in_preview, left) in [(true, ["TAKE", "CUT"]), (false, ["● ON AIR", "Preview"])] {
+            let (redo_away, dotless) = edit_bar_fit(ui, DESK_LEAST, in_preview);
+            assert!(redo_away || in_preview, "it doesn't all fit, so Redo goes first");
+            let mut words = left.to_vec();
+            if dotless {
+                words[0] = "ON AIR";
+            }
+            words.extend(["↶", "Done"]);
+            words.extend((!redo_away).then_some("↷"));
+            let wide = buttons_wide(ui, &words);
+            assert!(wide <= DESK_LEAST, "{words:?} are {wide} wide");
+        }
+        assert_eq!(edit_bar_fit(ui, 330.0, false), (false, false), "with room, nothing goes");
+    });
+}
+
+/// The narrowest the monitors and Edit layout's tools can be.
+const DESK_LEAST: f32 = 260.0;
+
+/// Between the program picture and the sources under it, between two
+/// sources, and the height of a source's name bar.
+const MONITOR_GAP: f32 = 12.0;
+const TILE_GAP: f32 = 10.0;
+const TILE_LABEL: f32 = 22.0;
+
+/// The shape of the tallest source (its width over its height).
+fn tallest_shape(sources: &[crate::engine::SourceHandle]) -> f32 {
+    sources.iter().map(|s| s.size.0 as f32 / s.size.1 as f32).fold(f32::MAX, f32::min)
+}
+
+/// How `n` sources go in `area`, as big as they can be: how many across and
+/// how wide each is. `aspect` is the tallest one's shape.
+fn tile_grid(area: egui::Vec2, n: usize, aspect: f32) -> (usize, f32) {
+    let mut best = (1, 0.0f32);
+    for cols in 1..=n {
+        let rows = n.div_ceil(cols);
+        let by_width = (area.x - TILE_GAP * (cols as f32 - 1.0)) / cols as f32;
+        let h_each = (area.y - TILE_GAP * (rows as f32 - 1.0)) / rows as f32 - TILE_LABEL;
+        let w = by_width.min(h_each * aspect);
+        if w > best.1 {
+            best = (cols, w);
+        }
+    }
+    best
+}
+
+/// How tall the program picture is (with the preview or the vertical version
+/// beside it: together `aspect` times as wide as tall, and `gaps` more) over
+/// `n` sources in `area`. At least `share` of the height, and then as much
+/// more as the sources can spare, up to the whole width. Up to four of them
+/// give up at most a fifth of the size they'd have, and never go under 120
+/// wide for it. More than four are small as it is: they keep their size, and
+/// the program gets only what would be left empty under them.
+fn program_height(area: egui::Vec2, aspect: f32, gaps: f32, share: f32, n: usize, tile_aspect: f32) -> f32 {
+    let widest = (area.x - gaps) / aspect;
+    let least = (area.y * share).max(120.0).min(widest).min(area.y);
+    if n == 0 {
+        return (area.y - MONITOR_GAP).clamp(least, widest.max(least));
+    }
+    let (_, tile) = tile_grid(vec2(area.x, area.y - least - MONITOR_GAP), n, tile_aspect);
+    if tile <= 0.0 {
+        return least;
+    }
+    let tile = if n > 4 { tile } else { (tile * 0.8).max(tile.min(120.0)) };
+    let cols = (((area.x + TILE_GAP) / (tile + TILE_GAP) + 0.001) as usize).clamp(1, n);
+    let rows = n.div_ceil(cols) as f32;
+    let sources = rows * (tile / tile_aspect + TILE_LABEL) + (rows - 1.0) * TILE_GAP;
+    (area.y - MONITOR_GAP - sources).clamp(least, widest.max(least))
+}
+
+/// The program picture takes the room the cameras under it leave, without
+/// making them much smaller, and never less than it always had.
+#[cfg(test)]
+#[test]
+fn the_program_picture_fills_the_desk() {
+    let hd = 16.0 / 9.0;
+    // The desk inside the window at each size (less the rail, the column,
+    // the bars and the margins), with four cameras: about a quarter wider
+    // than the 62% of the height it used to stop at.
+    for (window, desk, grows) in [("1480x920", vec2(1008.0, 734.0), 1.24), ("1280x800", vec2(780.0, 614.0), 1.14), ("1920x1080", vec2(1420.0, 894.0), 1.25), ("1000x640", vec2(560.0, 454.0), 1.1)] {
+        let h = program_height(desk, hd, 0.0, 0.62, 4, hd);
+        let was = desk.y * 0.62;
+        assert!(h >= was * grows, "{window}: {h} was {was}");
+        // Five or more: the sources are as big as they were, and any more
+        // room for the program is what was empty under them.
+        for (aspect, gaps, share) in [(hd, 0.0, 0.62), (hd * 2.0, 14.0, 0.5)] {
+            for n in 5..=12 {
+                let was = (desk.y * share).min((desk.x - gaps) / aspect);
+                let h = program_height(desk, aspect, gaps, share, n, hd);
+                let empty = |h: f32| {
+                    let room = desk.y - h - MONITOR_GAP;
+                    let (cols, w) = tile_grid(vec2(desk.x, room), n, hd);
+                    let rows = n.div_ceil(cols) as f32;
+                    (w, room - rows * (w / hd + TILE_LABEL) - (rows - 1.0) * TILE_GAP)
+                };
+                let (before, now) = (empty(was), empty(h));
+                assert!(now.0 >= before.0 - 0.1 && now.1 <= before.1 + 0.1, "{window}, {n} sources, preview {}: {now:?}, was {before:?} (tile width, empty height)", gaps > 0.0);
+            }
+        }
+    }
+    // The least desk there is (LEAST_ROOM), with Preview on: the sources
+    // still have a row under the two monitors.
+    let least = vec2(DESK_LEAST, 210.0);
+    let h = program_height(least, hd * 2.0, 14.0, 0.5, 6, hd);
+    assert!(least.y - h - MONITOR_GAP > 60.0, "the sources have {} left", least.y - h - MONITOR_GAP);
+    // Under Edit layout's tools there: all of the picture shows, however low it is.
+    assert!(program_height(vec2(DESK_LEAST, 95.0), hd, 0.0, 0.62, 4, hd) <= 95.0);
+    assert!(program_height(vec2(DESK_LEAST, 95.0), hd, 0.0, 0.62, 0, hd) <= 95.0);
+    assert!((program_height(vec2(1008.0, 734.0), hd, 0.0, 0.62, 4, hd) * hd - 1008.0).abs() < 1.0, "the whole width at the usual size");
+    for desk in [vec2(1008.0, 734.0), vec2(780.0, 614.0), vec2(1420.0, 894.0), vec2(560.0, 454.0), vec2(260.0, 214.0), vec2(1800.0, 500.0)] {
+        for (aspect, gaps, share) in [(hd, 0.0, 0.62), (hd * 2.0, 14.0, 0.5), (hd + 0.5625, 14.0, 0.62)] {
+            for n in 0..=16 {
+                for shape in [hd, 4.0 / 3.0, 0.5625] {
+                    let h = program_height(desk, aspect, gaps, share, n, shape);
+                    let was = (desk.y * share).max(120.0).min((desk.x - gaps) / aspect);
+                    let what = format!("{desk:?} x{aspect} {n} of {shape}: {h}, was {was}");
+                    assert!(h >= was - 0.01, "smaller than it was: {what}");
+                    assert!(h * aspect + gaps <= desk.x + 0.01, "too wide: {what}");
+                    if n > 0 && desk.y - was - MONITOR_GAP > 60.0 {
+                        let before = tile_grid(vec2(desk.x, desk.y - was - MONITOR_GAP), n, shape).1;
+                        let after = tile_grid(vec2(desk.x, desk.y - h - MONITOR_GAP), n, shape).1;
+                        assert!(after >= before * 0.8 - 0.1 && (after >= before - 0.1 || after >= 119.9), "the sources went from {before} to {after}: {what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How much wider the ON AIR and NEXT tags are for their dot.
+const TAG_DOT: f32 = 11.0;
+
+/// On air or next, said by more than red or green (which not everyone can
+/// tell apart): a filled dot for on air, a hollow one for next.
+fn tally_dot(painter: &egui::Painter, center: egui::Pos2, on_air: bool, color: Color32) {
+    if on_air {
+        painter.circle_filled(center, 4.0, color);
+    } else {
+        painter.circle_stroke(center, 3.25, Stroke::new(1.5, color));
+    }
+}
+
+/// The same over a picture: on a dark disc, so it shows on a white one.
+fn tally_dot_on_picture(painter: &egui::Painter, center: egui::Pos2, on_air: bool) {
+    painter.circle_filled(center, 8.0, Color32::from_black_alpha(170));
+    tally_dot(painter, center, on_air, Color32::WHITE);
+}
+
+/// A name in the bottom left corner of a picture on the second screen, white
+/// on a dark chip so it reads over a white picture too, with the tally dot
+/// (true: on air, false: next) in front of it.
+fn name_on_picture(ui: &egui::Ui, painter: &egui::Painter, pic: Rect, name: &str, size: f32, tally: Option<bool>) {
+    let font = FontId::proportional(size);
+    let dot = if tally.is_some() { 14.0 } else { 0.0 };
+    let name = crate::settings::shorten(ui, name, font.clone(), (pic.width() - 20.0 - dot).max(20.0));
+    let galley = painter.layout_no_wrap(name, font, Color32::WHITE);
+    let size = galley.size() + vec2(10.0 + dot, 4.0);
+    let chip = Rect::from_min_size(pic.left_bottom() + vec2(5.0, -5.0 - size.y), size);
+    painter.rect_filled(chip, CORNER_SMALL, Color32::from_black_alpha(150));
+    if let Some(on_air) = tally {
+        tally_dot(painter, pos2(chip.left() + 10.0, chip.center().y), on_air, Color32::WHITE);
+    }
+    painter.galley(chip.min + vec2(5.0 + dot, 2.0), galley, Color32::WHITE);
+}
+
 /// Text drawn a second time half a pixel over, for a bold look (the
 /// interface font has no bold of its own).
 fn bold_text(painter: &egui::Painter, at: egui::Pos2, align: Align2, text: &str, size: f32, color: Color32) {
@@ -7123,11 +8674,209 @@ fn bold_text(painter: &egui::Painter, at: egui::Pos2, align: Align2, text: &str,
     painter.text(at + vec2(0.6, 0.0), align, text, FontId::proportional(size), color);
 }
 
+/// The labels after the scene's name on the program picture.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Chip {
+    /// A source on air with no signal.
+    Lost,
+    Rec,
+    Auto,
+    VirtualCamera,
+    SecondScreen,
+}
+
+/// What the program picture's labels say and the row each is in (None: no
+/// room for it), so they all stay on the picture: `lost` is each source on
+/// air with no signal and what's being done about it, `rest` the others (REC
+/// first, while recording), and `room` as in `chip_places`. When they don't
+/// all fit, the warnings are said shorter, and AUTO stops saying who's
+/// talking. REC always has a place, and a warning too on any picture that
+/// has room for both: several sources lost at once, or one on a very small
+/// picture, share one warning.
+fn program_chips(lost: &[(&str, &str)], rest: Vec<(String, Chip)>, room: (f32, f32, f32), wide: impl Fn(&str) -> f32, cut: impl Fn(&str, f32) -> String) -> (f32, Vec<(String, Chip, Option<usize>)>) {
+    let (first, second, name) = room;
+    let recording = rest.first().is_some_and(|c| c.1 == Chip::Rec);
+    let mut chips: Vec<(String, Chip)> = lost.iter().map(|(name, more)| (format!("⚠ {name}: no signal{more}"), Chip::Lost)).chain(rest).collect();
+    // (AUTO grows as people talk: that mustn't move the others about, so
+    // it's given its widest from the start.)
+    let place = |chips: &[(String, Chip)], auto_grows: bool| {
+        let widths: Vec<f32> = chips.iter().map(|(t, c)| if auto_grows && *c == Chip::Auto { wide(t).max(wide("AUTO (paused 10s)")) } else { wide(t) }).collect();
+        chip_places(first, second, name, &widths)
+    };
+    let mut places = place(&chips, true);
+    if places.1.contains(&None) {
+        for (chip, (name, _)) in chips.iter_mut().zip(lost) {
+            chip.0 = format!("⚠ {name}: no signal");
+        }
+        places = place(&chips, true);
+    }
+    if places.1.contains(&None) {
+        // Even so: the source's name is cut, so REC fits beside it.
+        for chip in chips.iter_mut().filter(|c| c.1 == Chip::Auto) {
+            chip.0 = "AUTO".into();
+        }
+        let rec = if recording { wide(&chips[lost.len()].0) + 6.0 } else { 0.0 };
+        let room = (second - rec - wide("⚠ : no signal") - 2.0).max(30.0);
+        for (chip, (name, _)) in chips.iter_mut().zip(lost) {
+            chip.0 = format!("⚠ {}: no signal", cut(name, room));
+        }
+        places = place(&chips, false);
+    }
+    // What has to show: every warning, and REC.
+    let shown = |p: &(f32, Vec<Option<usize>>), n: usize| p.1[..n].iter().all(|r| r.is_some());
+    if !shown(&places, lost.len() + recording as usize) {
+        let mut rest = chips.split_off(lost.len());
+        let several = (lost.len() > 1).then(|| format!("⚠ {} sources: no signal", lost.len()));
+        let words = several.into_iter().chain(["⚠ no signal".to_string(), "⚠".to_string()]).filter(|_| !lost.is_empty());
+        let mut fits = false;
+        for text in words {
+            chips = std::iter::once((text, Chip::Lost)).chain(rest.iter().cloned()).collect();
+            places = place(&chips, false);
+            fits = shown(&places, 1 + recording as usize);
+            if fits {
+                break;
+            }
+        }
+        if !fits {
+            // Smaller than even that: the time alone, and no warning (its
+            // tile and the status light have it).
+            if recording && wide(&rest[0].0) > second {
+                rest[0].0 = rest[0].0.replace("REC ", "");
+            }
+            chips = rest;
+            places = place(&chips, false);
+        }
+    }
+    (places.0, chips.into_iter().zip(places.1).map(|((text, chip), row)| (text, chip, row)).collect())
+}
+
+/// Draws nothing: gives `look` a `Ui` with Cutaway's own fonts, to measure with.
+#[cfg(test)]
+fn with_fonts(look: impl FnMut(&mut egui::Ui)) {
+    let ctx = egui::Context::default();
+    fonts::install(&ctx);
+    ctx.run_ui(Default::default(), look).textures_delta.clear();
+}
+
+/// While recording, REC and a warning always have a place on the program
+/// picture, however many cameras drop out and however small it is.
+#[cfg(test)]
+#[test]
+fn rec_and_a_warning_always_have_a_place() {
+    with_fonts(|ui| {
+        let font = FontId::proportional(TEXT_BODY);
+        let wide = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x + 14.0;
+        let cut = |t: &str, room: f32| crate::settings::shorten(ui, t, font.clone(), room);
+        let long = ["CamStream 4K", "CamStream 4K 2", "CamStream 4K 3", "Panasonic G85 left (Alexandra & Sam)", "MacBook Pro FaceTime HD camera"];
+        for names in [long, ["Sam", "Priya", "Cam 1", "Cam 2", "Wide"]] {
+            // From Edit layout in the smallest window (216) up.
+            for width in [216.0, 224.0, 268.0, 385.0, 487.0, 677.0, 1008.0] {
+                for n in [0, 1, 2, 3, 5] {
+                    for (name, all) in [("Host", false), ("Everyone", true), ("Interview with the whole panel on the couch", true)] {
+                        let lost: Vec<(&str, &str)> = names[..n].iter().map(|n| (*n, ", reconnecting…")).collect();
+                        let mut rest = vec![("● REC 01:12:41".to_string(), Chip::Rec)];
+                        if all {
+                            rest.extend([("AUTO · 2 talking".to_string(), Chip::Auto), ("VIRTUAL CAMERA".to_string(), Chip::VirtualCamera), ("SCREEN".to_string(), Chip::SecondScreen)]);
+                        }
+                        let name_w = ui.painter().layout_no_wrap(name.to_string(), FontId::proportional(TEXT_STATE), Color32::WHITE).size().x;
+                        let (first, second) = (width - 18.0 - 108.0, width - 20.0);
+                        let (_, chips) = program_chips(&lost, rest, (first, second, name_w), wide, cut);
+                        let what = format!("{n} lost of {names:?}, {name}, {width} wide: {chips:?}");
+                        assert!(chips.iter().any(|c| c.1 == Chip::Rec && c.0.contains("REC") && c.2.is_some()), "no REC: {what}");
+                        assert_eq!(chips.iter().any(|c| c.1 == Chip::Lost && c.0.contains("no signal") && c.2.is_some()), n > 0, "the warning: {what}");
+                        // None missing without the one that's there saying how many.
+                        assert!(chips.iter().filter(|c| c.1 == Chip::Lost).all(|c| c.2.is_some()), "a warning left out: {what}");
+                        let row = |r: usize| chips.iter().filter(|c| c.2 == Some(r)).map(|c| wide(&c.0) + 6.0).sum::<f32>();
+                        assert!(row(0) <= first && row(1) - 6.0 <= second, "off the picture: {what}");
+                    }
+                }
+            }
+        }
+        // Tiny (a big interface size in a small window): the time at least.
+        let (_, chips) = program_chips(&[("Cam 1", "")], vec![("● REC 01:12:41".to_string(), Chip::Rec)], (-6.0, 100.0, 40.0), wide, cut);
+        assert_eq!(chips, [("● 01:12:41".to_string(), Chip::Rec, Some(1))]);
+    });
+}
+
+/// SCREEN and VIRTUAL CAMERA (which are clicked) keep their row as people
+/// start and stop talking.
+#[cfg(test)]
+#[test]
+fn a_label_keeps_its_row_as_people_talk() {
+    with_fonts(|ui| {
+        let font = FontId::proportional(TEXT_BODY);
+        let wide = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x + 14.0;
+        for width in (216..1100).step_by(7).map(|w| w as f32) {
+            let rows = ["AUTO", "AUTO · 1 talking", "AUTO (paused 8s)"].map(|auto| {
+                let rest = vec![("● REC 00:12:41".to_string(), Chip::Rec), (auto.to_string(), Chip::Auto), ("VIRTUAL CAMERA".to_string(), Chip::VirtualCamera), ("SCREEN".to_string(), Chip::SecondScreen)];
+                let (_, chips) = program_chips(&[], rest, (width - 126.0, width - 20.0, 60.0), wide, |t, _| t.to_string());
+                chips.into_iter().map(|c| c.2).collect::<Vec<_>>()
+            });
+            assert!(rows[0] == rows[1] && rows[1] == rows[2], "{width}: {rows:?}");
+        }
+    });
+}
+
+/// Where the program picture's chips go: how wide the scene's name may be,
+/// and the row (0 or 1) of each chip of these widths, or None for one that
+/// doesn't fit. `first` is the room after the PROGRAM badge and `second` a
+/// whole row. One row when that leaves enough of the name to read; else a
+/// second row of chips, with what doesn't fit there beside a shorter name.
+fn chip_places(first: f32, second: f32, name: f32, chips: &[f32]) -> (f32, Vec<Option<usize>>) {
+    // (6 between chips, and the name's plate is 10 wider than its text.)
+    let all: f32 = chips.iter().map(|w| w + 6.0).sum();
+    let left = first - all - if chips.is_empty() { 0.0 } else { 10.0 };
+    if left >= name.min(120.0) {
+        return (name.min(left), vec![Some(0); chips.len()]);
+    }
+    let (mut left, mut x) = (first, 0.0);
+    let rows = chips
+        .iter()
+        .map(|w| {
+            if x + w <= second {
+                x += w + 6.0;
+                return Some(1);
+            }
+            let after = left - w - if left == first { 16.0 } else { 6.0 };
+            (after >= name.min(50.0)).then(|| {
+                left = after;
+                0
+            })
+        })
+        .collect();
+    (name.min(left).max(0.0), rows)
+}
+
+/// The labels on the program picture stay on it (forty letters of scene
+/// name used to push REC off its edge).
+#[cfg(test)]
+#[test]
+fn the_program_pictures_labels_stay_on_it() {
+    // A big picture: one row, the name whole.
+    assert_eq!(chip_places(700.0, 780.0, 60.0, &[110.0, 260.0]), (60.0, vec![Some(0), Some(0)]));
+    // A long name gives way a little before a second row is needed.
+    assert_eq!(chip_places(400.0, 480.0, 300.0, &[110.0]), (274.0, vec![Some(0)]));
+    // The smallest window with Preview on: REC and a warning under the name.
+    assert_eq!(chip_places(150.0, 250.0, 60.0, &[130.0, 110.0]), (60.0, vec![Some(1), Some(1)]));
+    // One more goes beside the name, cut to make room; one too many is left out.
+    assert_eq!(chip_places(150.0, 250.0, 300.0, &[130.0, 110.0, 50.0, 118.0]), (84.0, vec![Some(1), Some(1), Some(0), None]));
+    // Whatever there is to show, no row is wider than its room.
+    for name in [20.0, 90.0, 400.0] {
+        for first in [120.0, 300.0, 700.0] {
+            let chips = [180.0, 116.0, 130.0, 118.0, 60.0];
+            let (w, rows) = chip_places(first, first + 80.0, name, &chips);
+            let row = |n: usize| chips.iter().zip(&rows).filter(|(_, r)| **r == Some(n)).map(|(w, _)| w + 6.0).sum::<f32>();
+            assert!(w <= name && w + if row(0) > 0.0 { 10.0 } else { 0.0 } + row(0) <= first && row(1) - 6.0 <= first + 80.0, "{name} {first}: {w} {rows:?}");
+        }
+    }
+}
+
+/// A name over a picture: white on see-through black in every look.
 fn label_chip(painter: &egui::Painter, left_center: egui::Pos2, text: &str) -> Rect {
     let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(TEXT_STATE), Color32::WHITE);
     let r = Rect::from_min_size(left_center - vec2(0.0, galley.size().y / 2.0), galley.size());
     let bg = r.expand2(vec2(8.0, 4.0));
-    painter.rect_filled(bg, 3.0, Color32::from_black_alpha(170));
+    painter.rect_filled(bg, CORNER_SMALL, Color32::from_black_alpha(170));
     painter.galley(r.min, galley, Color32::WHITE);
     bg
 }
@@ -7136,38 +8885,116 @@ fn label_chip(painter: &egui::Painter, left_center: egui::Pos2, text: &str) -> R
 /// gets before the inputs scroll sideways instead (its ON button and fader
 /// still easy to hit), a mix's strip, and the line between the two.
 const STRIP: f32 = 68.0;
-const STRIP_MIN: f32 = 52.0;
+const STRIP_MIN: f32 = 48.0;
 const MIX_STRIP: f32 = 70.0;
 const STRIP_LINE: f32 = 9.0;
 
-/// How wide each of `n` input strips is, and the gap between them, to fit
-/// in `room`: their usual size when that fits, slimmer and closer when it
-/// doesn't, and never slimmer than `STRIP_MIN` (then they scroll).
-fn strip_fit(room: f32, n: usize, gap: f32) -> (f32, f32) {
-    let n = n.max(1) as f32;
-    if n * STRIP + (n - 1.0) * gap <= room {
-        return (STRIP, gap);
+/// The open show's name on at most `most` rows, broken between words, with
+/// the menu's ▾ after it: `fits` says if a row does. With `split`, a word
+/// too long for a row goes over two. What doesn't fit then is cut with "…",
+/// and true comes back with it.
+fn name_rows(name: &str, most: usize, split: bool, fits: impl Fn(&str) -> bool) -> (Vec<String>, bool) {
+    const MENU: &str = "\u{a0}▾";
+    let mut words: Vec<String> = name.split_whitespace().map(str::to_string).collect();
+    let mut rows = Vec::new();
+    let mut from = 0;
+    loop {
+        let (mut row, mut to) = (String::new(), from);
+        while to < words.len() {
+            let next = if row.is_empty() { words[to].to_string() } else { format!("{row} {}", words[to]) };
+            if !fits(&format!("{next}{}", if to + 1 == words.len() { MENU } else { "" })) {
+                break;
+            }
+            (row, to) = (next, to + 1);
+        }
+        if to == words.len() {
+            rows.push(format!("{row}{MENU}"));
+            return (rows, false);
+        }
+        if split && to == from && rows.len() + 1 < most {
+            let long: Vec<char> = words[from].chars().collect();
+            let part = |keep: usize| format!("{}-", long[..keep].iter().collect::<String>());
+            if let Some(keep) = (2..long.len().saturating_sub(1)).rev().find(|k| fits(&part(*k))) {
+                rows.push(part(keep));
+                words[from] = long[keep..].iter().collect();
+                continue;
+            }
+        }
+        if to == from || rows.len() + 1 >= most {
+            let rest: Vec<char> = words[from..].join(" ").chars().collect();
+            let cut = |keep: usize| format!("{}…{MENU}", rest[..keep].iter().collect::<String>().trim_end());
+            let keep = (1..rest.len()).rev().find(|k| fits(&cut(*k))).unwrap_or(1);
+            rows.push(cut(keep));
+            return (rows, true);
+        }
+        rows.push(row);
+        from = to;
     }
-    let tight = gap.min(4.0);
-    (((room - (n - 1.0) * tight) / n).floor().clamp(STRIP_MIN, STRIP), tight)
 }
 
-/// Five mics and REC MIX fit the column at its usual width; six scroll.
+/// A show's name goes on more rows before any of it is cut.
+#[cfg(test)]
+#[test]
+fn a_shows_name_takes_another_row_before_its_cut() {
+    let rows = |name: &str, most: usize, room: usize| name_rows(name, most, false, |t| t.chars().count() <= room).0;
+    assert_eq!(rows("Morning", 3, 11), ["Morning\u{a0}▾"]);
+    assert_eq!(rows("The Morning Table", 3, 11), ["The Morning", "Table\u{a0}▾"]);
+    assert_eq!(rows("The Morning Table", 3, 9), ["The", "Morning", "Table\u{a0}▾"], "the narrow rail");
+    assert_eq!(rows("The Morning Table", 2, 9), ["The", "Mornin…\u{a0}▾"]);
+    assert_eq!(rows("Gardens and Pots of the Whole Wide World", 3, 11), ["Gardens and", "Pots of the", "Whole Wi…\u{a0}▾"]);
+    assert_eq!(rows("Internationalisation", 3, 11), ["Internat…\u{a0}▾"]);
+    assert_eq!(rows("", 3, 11), ["\u{a0}▾"]);
+    let split = |name: &str, room: usize| name_rows(name, 3, true, |t| t.chars().count() <= room);
+    assert_eq!(split("Wednesday show", 7), (vec!["Wednes-".to_string(), "day".into(), "show\u{a0}▾".into()], false), "a word too long for the rail");
+    assert!(name_rows("Wednesday show", 3, false, |t| t.chars().count() <= 7).1, "it's cut without");
+}
+
+/// How wide each of `n` input strips is, the gap between them, and how many
+/// show at once, to fit in `room`: their usual size when that fits, slimmer
+/// and closer when it doesn't, and never slimmer than `STRIP_MIN`. Then only
+/// as many as fit show, each of them whole, and the rest scroll into view.
+fn strip_fit(room: f32, n: usize, gap: f32) -> (f32, f32, usize) {
+    let n = n.max(1);
+    let width = |k: usize, gap: f32| (room - (k as f32 - 1.0) * gap) / k as f32;
+    if width(n, gap) >= STRIP {
+        return (STRIP, gap, n);
+    }
+    let tight = gap.min(4.0);
+    let shown = (((room + tight) / (STRIP_MIN + tight) + 0.001) as usize).clamp(1, n);
+    (width(shown, tight).floor().clamp(STRIP_MIN, STRIP), tight, shown)
+}
+
+/// Five mics and REC MIX fit the column at its usual width; six scroll. At
+/// any width of the column, with one mix or two, no strip is cut.
 #[cfg(test)]
 #[test]
 fn mic_strips_slim_to_fit() {
     // The column's usual 400 px, less its margins, the line and REC MIX.
     let room = COLUMN_WIDTH - 24.0 - (STRIP_LINE + MIX_STRIP + 8.0) - 8.0;
-    assert_eq!(strip_fit(room, 3, 8.0), (STRIP, 8.0));
-    let (w, gap) = strip_fit(room, 5, 8.0);
-    assert!(w >= STRIP_MIN && w < STRIP && 5.0 * w + 4.0 * gap <= room, "{w} {gap}");
-    assert_eq!(strip_fit(room, 9, 8.0).0, STRIP_MIN);
+    assert_eq!(strip_fit(room, 3, 8.0), (STRIP, 8.0, 3));
+    let (w, gap, shown) = strip_fit(room, 5, 8.0);
+    assert!(shown == 5 && w < STRIP && 5.0 * w + 4.0 * gap <= room, "{w} {gap}");
+    assert_eq!(strip_fit(room, 6, 8.0).2, 5);
+    // (A column of 470 with STREAM beside REC MIX: the fifth's ON was cut.)
+    assert_eq!(strip_fit(470.0 - 24.0 - (STRIP_LINE + 2.0 * (MIX_STRIP + 8.0)) - 8.0, 5, 8.0).2, 5);
+    for column in 280..=900 {
+        for mixes in [1.0, 2.0] {
+            let room = column as f32 - 24.0 - (STRIP_LINE + mixes * (MIX_STRIP + 8.0)) - 8.0;
+            for n in 1..=16 {
+                let (w, gap, shown) = strip_fit(room, n, 8.0);
+                assert!((STRIP_MIN..=STRIP).contains(&w) && (1..=n).contains(&shown), "{column} {n}: {w} {shown}");
+                assert!(shown as f32 * (w + gap) - gap <= room, "cut: {column} wide, {n} inputs, {mixes} mixes: {shown} of {w}");
+                // Another would fit: only if they're all there.
+                assert!(shown == n || (shown + 1) as f32 * (STRIP_MIN + gap) - gap > room, "{column} {n}: room for more than {shown}");
+            }
+        }
+    }
 }
 
 fn draw_meter(ui: &mut egui::Ui, size: egui::Vec2, peak: &[f32], rms: &[f32], hold: &[f32], offline: bool, muted: bool) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 3.0, Color32::from_rgb(8, 9, 12));
+    painter.rect_filled(rect, CORNER_SMALL, METER_BACK());
     let floor = -60.0f32;
     let to_y = |db: f32| {
         let t = ((db.max(floor) - floor) / -floor).clamp(0.0, 1.0);
@@ -7180,7 +9007,7 @@ fn draw_meter(ui: &mut egui::Ui, size: egui::Vec2, peak: &[f32], rms: &[f32], ho
         let x = rect.left() + 3.0 + c as f32 * (bar_w + 2.0);
         let p = peak.get(c).copied().unwrap_or(-100.0);
         let r = rms.get(c).copied().unwrap_or(-100.0);
-        let zones = [(-60.0, -18.0, GREEN_BRIGHT()), (-18.0, -6.0, AMBER_BRIGHT()), (-6.0, 0.0, ERROR())];
+        let zones = [(-60.0, -18.0, GREEN_BRIGHT()), (-18.0, -6.0, AMBER_BRIGHT()), (-6.0, 0.0, METER_RED())];
         for (lo, hi, color) in zones {
             if r > lo {
                 let top = to_y(r.min(hi));
@@ -7195,7 +9022,7 @@ fn draw_meter(ui: &mut egui::Ui, size: egui::Vec2, peak: &[f32], rms: &[f32], ho
         if let Some(&h) = hold.get(c) {
             if h > floor {
                 let y = to_y(h);
-                let color = if h > -1.0 { ERROR() } else { Color32::from_white_alpha(120) };
+                let color = if h > -1.0 { METER_RED() } else { Color32::from_white_alpha(120) };
                 painter.line_segment([pos2(x, y), pos2(x + bar_w, y)], Stroke::new(1.0, color));
             }
         }
@@ -7205,7 +9032,9 @@ fn draw_meter(ui: &mut egui::Ui, size: egui::Vec2, peak: &[f32], rms: &[f32], ho
         painter.line_segment([pos2(rect.left(), y), pos2(rect.left() + 3.0, y)], Stroke::new(1.0, LINE()));
     }
     if offline {
-        painter.text(rect.center(), Align2::CENTER_CENTER, "OFF", FontId::proportional(TEXT_BODY), AMBER_BRIGHT());
+        // (Smaller on a narrow strip's meter, so it's never cut.)
+        let size = (rect.width() * 0.44).clamp(7.0, TEXT_BODY);
+        painter.text(rect.center(), Align2::CENTER_CENTER, "OFF", FontId::proportional(size), AMBER_BRIGHT());
     }
 }
 
@@ -7213,7 +9042,7 @@ fn draw_meter(ui: &mut egui::Ui, size: egui::Vec2, peak: &[f32], rms: &[f32], ho
 fn draw_reduction(ui: &mut egui::Ui, size: egui::Vec2, db: f32) {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 1.0, Color32::from_rgb(8, 9, 12));
+    painter.rect_filled(rect, 1.0, METER_BACK());
     let h = (db / 20.0).clamp(0.0, 1.0) * rect.height();
     painter.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width(), h)), 0.0, ACCENT());
     resp.on_hover_text(format!("Compressor: −{db:.1} dB"));
@@ -7317,7 +9146,7 @@ fn drag_chip(ui: &egui::Ui, id: &str, name: &str) {
         let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with(id)));
         let galley = layer.layout_no_wrap(name.to_string(), FontId::proportional(TEXT_BODY), Color32::WHITE);
         let r = Rect::from_min_size(p + vec2(10.0, -30.0), galley.size() + vec2(16.0, 10.0));
-        layer.rect_filled(r, 5.0, ACCENT());
+        layer.rect_filled(r, CORNER, ACCENT_SOLID());
         layer.galley(r.min + vec2(8.0, 5.0), galley, Color32::WHITE);
     }
 }
@@ -7384,17 +9213,25 @@ fn moved_to(from: usize, to: usize, n: usize) -> Option<usize> {
     (to != from).then_some(to)
 }
 
-/// A labelled group of tools on the edit bar ("FRAME", "SCENE").
-/// Wraps inside when the window is too narrow for it; its width.
-fn tool_group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) -> f32 {
-    let r = egui::Frame::new().stroke(Stroke::new(1.0, theme::legacy(Color32::from_rgb(52, 58, 70), LINE()))).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-        ui.set_max_width(ui.available_width() - 18.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(title).color(TEXT_DIM()).size(TEXT_SMALL).strong());
+/// The edit bar's groups: as tall as a button, the zoom's box (with the gap
+/// after it), what a group's outline and margins add, and the least the
+/// scene's name gets.
+const TOOL_HEIGHT: f32 = 26.0;
+const ZOOM_BOX: f32 = 54.0;
+const TOOL_GROUP_SIDES: f32 = 8.0;
+const NAME_LEAST: f32 = 92.0;
+
+/// A group of tools on the edit bar ("PICTURE", "SCENE"), on one line.
+fn tool_group(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new().stroke(Stroke::new(1.0, LINE())).corner_radius(CORNER).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(TOOL_HEIGHT);
+            if let Some(title) = title {
+                ui.label(RichText::new(title).color(TEXT_DIM()).size(TEXT_SMALL).strong());
+            }
             add(ui);
         });
     });
-    r.response.rect.width()
 }
 
 fn unique_name(scenes: &[Scene], base: &str) -> String {
@@ -7454,6 +9291,9 @@ fn cut_after_drop(dropped: &[String], sources: &[crate::config::SourceConfig], s
     (scene.name != live && !blind).then(|| scene.clone())
 }
 
+/// Where to save a problem report, asked on the desk (see `settings::picks`).
+const DESK_REPORT: &str = "desk-problem-report";
+
 /// How long after a tile is picked its Put on air starts taking clicks
 /// (a double-click's second click lands well inside this).
 const PUT_ON_AIR_AFTER: Duration = Duration::from_millis(300);
@@ -7490,6 +9330,12 @@ fn edit_turns_preview_on(recording_or_live: bool, preview_on: bool) -> bool {
     recording_or_live && !preview_on
 }
 
+/// Esc closes a box like its Close or Cancel. (Not a click outside it: a
+/// stray one mustn't call off the check before going live.)
+fn esc_closes<T>(r: &egui::ModalResponse<T>) -> bool {
+    r.is_top_modal && !r.any_popup_open && r.response.ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+}
+
 /// Whether the Preview turned on just for an edit goes back now: Edit
 /// layout has closed, or the Show area has been left .
 /// How long a change waits before it's written (more made meanwhile go
@@ -7501,6 +9347,22 @@ const AUTOSAVE_AFTER: Duration = Duration::from_secs(3);
 /// (they used to wait for Done, so a crash mid-edit lost them).
 fn autosave_due(cfg_dirty: bool, scenes_dirty: bool, waited: Duration) -> bool {
     (cfg_dirty || scenes_dirty) && waited >= AUTOSAVE_AFTER
+}
+
+/// Whether `now` is another scene than the one being edited until now
+/// (`edited`, which becomes it).
+fn another_scene(edited: &mut Option<String>, now: &str) -> bool {
+    if edited.as_deref() == Some(now) {
+        return false;
+    }
+    edited.replace(now.to_string()).is_some()
+}
+
+/// The scene being edited keeps its picked frame when it's renamed.
+fn follow_rename(edited: &mut Option<String>, renamed: &[(String, String)]) {
+    if let Some((_, to)) = renamed.iter().find(|(from, _)| Some(from) == edited.as_ref()) {
+        *edited = Some(to.clone());
+    }
 }
 
 fn temp_preview_ends(temporary: bool, edit_mode: bool, away_from_show: bool) -> bool {
@@ -7549,23 +9411,27 @@ fn style(ctx: &egui::Context) {
     v.text_edit_bg_color = Some(FIELD());
     v.weak_text_color = Some(PLACEHOLDER());
     v.widgets.inactive.weak_bg_fill = RAISED();
-    v.widgets.inactive.bg_fill = RAISED();
+    // (Tick boxes and sliders; a button's fill is the weak one.)
+    v.widgets.inactive.bg_fill = CONTROL();
+    v.widgets.inactive.fg_stroke.color = BUTTON_TEXT();
+    v.widgets.noninteractive.fg_stroke.color = TEXT();
+    v.widgets.noninteractive.bg_stroke.color = LINE();
+    v.hyperlink_color = ACCENT();
+    v.warn_fg_color = AMBER();
+    v.error_fg_color = ERROR();
     v.widgets.hovered.weak_bg_fill = HOVER();
+    v.widgets.hovered.bg_fill = CONTROL().lerp_to_gamma(TEXT_STRONG(), 0.15);
     v.selection.bg_fill = SELECTION();
     v.window_stroke = Stroke::new(1.0, LINE());
     if !pal.dark {
         // egui's light widgets are greys made for a white page: on
         // Cutaway's pale grey they take its own text, lines and fills.
         // White buttons get an outline, as nothing else sets them off.
-        let (text, strong) = (TEXT(), TEXT_STRONG());
-        v.widgets.noninteractive.fg_stroke.color = text;
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE());
+        let strong = TEXT_STRONG();
         v.widgets.noninteractive.bg_fill = PANEL();
         v.widgets.noninteractive.weak_bg_fill = PANEL();
-        v.widgets.inactive.fg_stroke.color = text.lerp_to_gamma(strong, 0.35);
         v.widgets.inactive.bg_stroke = Stroke::new(1.0, LINE());
         v.widgets.hovered.fg_stroke.color = strong;
-        v.widgets.hovered.bg_fill = HOVER();
         v.widgets.hovered.bg_stroke = Stroke::new(1.0, TEXT_DIM());
         v.widgets.active.fg_stroke.color = strong;
         v.widgets.active.weak_bg_fill = NEUTRAL_HOVER();
@@ -7577,14 +9443,16 @@ fn style(ctx: &egui::Context) {
         v.widgets.open.bg_stroke = Stroke::new(1.0, TEXT_DIM());
         // The chosen tab or row: white on the blue.
         v.selection.stroke.color = Color32::WHITE;
-        v.hyperlink_color = ACCENT();
         v.faint_bg_color = Color32::from_black_alpha(8);
         v.code_bg_color = RAISED();
-        v.warn_fg_color = AMBER();
-        v.error_fg_color = ERROR();
     }
     style.spacing.item_spacing = vec2(8.0, 6.0);
     style.spacing.button_padding = vec2(10.0, 5.0);
+    // (Settings' own lists go by the window's height: settings/mod.rs, page_style.)
+    style.spacing.combo_height = 320.0;
+    // A slider's track is thinner than its knob is round: they're the same
+    // grey, so it's the shape that shows where the knob is.
+    style.spacing.slider_rail_height = 4.0;
     // Cutaway wears the look that's chosen whatever the computer's own
     // appearance (Match my computer picks between two of them): left to
     // egui, windows and pop-ups would turn white under light text.
@@ -7640,10 +9508,63 @@ mod small_tests {
     fn precheck_verdict_reads_worst_level() {
         use crate::engine::precheck::{CheckItem, Level};
         let it = |level| CheckItem { level, what: "x".into(), detail: String::new() };
-        assert_eq!(super::precheck_verdict(&[it(Level::Ok)], true).0, "Ready to record");
-        assert_eq!(super::precheck_verdict(&[it(Level::Ok), it(Level::Warn)], true).0, "1 warning: you can still start");
-        assert_eq!(super::precheck_verdict(&[it(Level::Warn), it(Level::Warn), it(Level::Ok)], true).0, "2 warnings: you can still start");
-        assert_eq!(super::precheck_verdict(&[it(Level::Warn), it(Level::Fail)], true).0, "Fix before going live");
+        assert_eq!(super::precheck_verdict(&[it(Level::Ok)], true, true).0, "Ready to record");
+        assert_eq!(super::precheck_verdict(&[it(Level::Ok), it(Level::Warn)], true, true).0, "1 warning: you can still start");
+        assert_eq!(super::precheck_verdict(&[it(Level::Warn), it(Level::Warn), it(Level::Ok)], true, true).0, "2 warnings: you can still start");
+        assert_eq!(super::precheck_verdict(&[it(Level::Warn), it(Level::Fail)], true, true).0, "Fix before going live");
+        // Something not checked yet doesn't hold a show up, nor pass for an OK.
+        assert_eq!(super::precheck_verdict(&[it(Level::Note)], true, true).0, "Ready to record");
+        assert_eq!(super::precheck_verdict(&[it(Level::Note), it(Level::Warn)], true, true).0, "1 warning: you can still start");
+        // Run by hand there's no Start button, so it doesn't say you can.
+        assert_eq!(super::precheck_verdict(&[it(Level::Ok), it(Level::Warn)], true, false).0, "1 warning: worth a look");
+    }
+
+    /// What people read says what happened in their words, not the code's
+    /// (audit L18): no "engine" or "compositor" in a message, and an
+    /// encoder that fails is told as what it was making.
+    #[test]
+    fn messages_dont_use_names_from_inside_the_code() {
+        let files = [
+            ("ui.rs", include_str!("ui.rs")),
+            ("ui/shell.rs", include_str!("ui/shell.rs")),
+            ("ui/production.rs", include_str!("ui/production.rs")),
+            ("settings/mod.rs", include_str!("settings/mod.rs")),
+            ("settings/help.rs", include_str!("settings/help.rs")),
+            ("engine/mod.rs", include_str!("engine/mod.rs")),
+            ("engine/health.rs", include_str!("engine/health.rs")),
+            ("engine/precheck.rs", include_str!("engine/precheck.rs")),
+            ("engine/parts.rs", include_str!("engine/parts.rs")),
+            ("engine/recorder.rs", include_str!("engine/recorder.rs")),
+            ("engine/streamer.rs", include_str!("engine/streamer.rs")),
+            ("engine/take.rs", include_str!("engine/take.rs")),
+        ];
+        let mut found = Vec::new();
+        for (file, text) in files {
+            let text = text.split("#[cfg(test)]\nmod ").next().unwrap();
+            for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim_start().starts_with("//")) {
+                // (The odd pieces are inside quotes; a single word there is a name, not a message.)
+                for said in line.split('"').skip(1).step_by(2).filter(|s| s.trim().contains(' ')) {
+                    let low = said.to_lowercase().replace("{compositor_name}", ""); // (the graphics card's name)
+                    if ["engine", "composit", "encoder can't", "encoder crashed", "encoder stopped", "encoder keeps", "its encoder"].iter().any(|w| low.contains(w)) {
+                        found.push(format!("{file}:{}: {said}", n + 1));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "say it in plain words: {found:#?}");
+    }
+
+    /// The check only says it's contacting stream servers when it is
+    /// (audit B23: trying the encoders counted as one).
+    #[test]
+    fn the_check_says_what_its_waiting_for() {
+        use crate::engine::precheck::{CheckItem, Level};
+        let it = |what: &str| CheckItem { level: Level::Ok, what: what.into(), detail: String::new() };
+        assert_eq!(super::still_checking(&[it("Disk")], 1), [("Encoders", "trying them…".to_string())]);
+        assert_eq!(super::still_checking(&[it("Disk")], 3), [("Encoders", "trying them…".to_string()), ("Stream servers", "contacting 2…".to_string())]);
+        assert_eq!(super::still_checking(&[it("Encoders"), it("Stream: YouTube")], 1), [("Stream servers", "contacting 1…".to_string())]);
+        assert_eq!(super::still_checking(&[it("Stream: YouTube")], 1), [("Encoders", "trying them…".to_string())]);
+        assert!(super::still_checking(&[it("Encoders")], 0).is_empty());
     }
 
     #[test]
@@ -7678,15 +9599,32 @@ fn minutes(m: f32) -> String {
     }
 }
 
+/// What the pre-show check is still waiting for, of the `waiting` answers
+/// to come: (what, how it's going).
+fn still_checking(items: &[CheckItem], waiting: usize) -> Vec<(&'static str, String)> {
+    // (The encoders are one of the answers, until they have their line.)
+    let encoders = waiting > 0 && !items.iter().any(|i| i.what == precheck::ENCODERS);
+    let servers = waiting - encoders as usize;
+    let mut v = Vec::new();
+    if encoders {
+        v.push((precheck::ENCODERS, "trying them…".to_string()));
+    }
+    if servers > 0 {
+        v.push(("Stream servers", format!("contacting {servers}…")));
+    }
+    v
+}
+
 /// The one-line verdict under the pre-show check's heading, from its worst result so far.
-fn precheck_verdict(items: &[CheckItem], done: bool) -> (String, Color32) {
-    let worst = items.iter().map(|i| i.level).max().unwrap_or(Level::Ok);
+/// `starts`: it opened on the way to recording or going live, so it has a Start button.
+fn precheck_verdict(items: &[CheckItem], done: bool, starts: bool) -> (String, Color32) {
+    let worst = precheck::worst(items);
     let warnings = items.iter().filter(|i| i.level == Level::Warn).count();
     match worst {
         Level::Fail => ("Fix before going live".into(), ERROR()),
-        Level::Warn => (format!("{warnings} {}: you can still start", if warnings == 1 { "warning" } else { "warnings" }), AMBER()),
-        Level::Ok if done => ("Ready to record".into(), GREEN()),
-        Level::Ok => ("Checking…".into(), TEXT_DIM()),
+        Level::Warn => (format!("{warnings} {}: {}", if warnings == 1 { "warning" } else { "warnings" }, if starts { "you can still start" } else { "worth a look" }), AMBER()),
+        _ if done => ("Ready to record".into(), GREEN()),
+        _ => ("Checking…".into(), TEXT_DIM()),
     }
 }
 
@@ -7834,6 +9772,109 @@ mod desk_tests {
         assert_eq!(on_air_after_restore(&bank, &with_copy, "Wide 2", "Wide").map(|s| s.name.as_str()), Some("Wide"));
         // A source on air by itself is left on air.
         assert!(on_air_after_restore(&bank, &names, "Screen (full screen) 2", "Wide").is_none());
+    }
+
+    #[test]
+    fn another_scene_to_edit_has_no_frame_picked() {
+        use super::{another_scene, follow_rename};
+        let mut edited = None;
+        assert!(!another_scene(&mut edited, "Wide"), "the first one: what's picked stays");
+        assert!(!another_scene(&mut edited, "Wide"));
+        assert!(another_scene(&mut edited, "Desk"));
+        assert!(!another_scene(&mut edited, "Desk"));
+        // Renamed, it's still the same scene.
+        follow_rename(&mut edited, &[("Wide".into(), "Room".into()), ("Desk".into(), "Table".into())]);
+        assert!(!another_scene(&mut edited, "Table"));
+        assert!(another_scene(&mut edited, "Room"));
+    }
+
+    #[test]
+    fn a_controllers_record_makes_way_for_its_own_check() {
+        use super::{check_afresh, Then};
+        assert_eq!(check_afresh(None, Then::Record), Ok(true));
+        assert_eq!(check_afresh(Some(None), Then::Record), Ok(true), "a check with nothing to start is replaced");
+        assert_eq!(check_afresh(Some(Some(Then::Record)), Then::Record), Ok(false), "already on its way");
+        assert!(check_afresh(Some(Some(Then::Live)), Then::Record).unwrap_err().contains("going live"));
+        assert!(check_afresh(Some(Some(Then::Record)), Then::Live).unwrap_err().contains("recording"));
+    }
+
+    #[test]
+    fn switching_shows_says_what_it_leaves_out() {
+        use super::switch_keeps;
+        assert_eq!(switch_keeps(None, None), "The current show keeps its changes.");
+        let waiting = switch_keeps(None, Some("adds Cam 5"));
+        assert!(waiting.contains("(adds Cam 5): switching leaves them out") && !waiting.contains("keeps its changes"), "{waiting}");
+        let both = switch_keeps(Some("My setup"), Some("adds Cam 5"));
+        assert!(both.contains("saves it as \"My setup\"") && both.contains("leaves them out"), "{both}");
+    }
+
+    #[test]
+    fn a_message_meant_to_stay_outlasts_passing_ones() {
+        use super::Toast;
+        let toast = |text: &str, error, kept| Toast { text: text.into(), until: None, error, kept, offer: None };
+        assert!(toast("The remote now needs a PIN: 1234", false, true).stays_for("Undone: Move Cam 1"));
+        assert!(toast("Cam 1 dropped", true, false).stays_for("Undone: Move Cam 1"));
+        assert!(!toast("Maya joined", false, false).stays_for("Undone: Move Cam 1"));
+        assert!(!toast("Cam 1 dropped", true, false).stays_for("Cam 1 dropped"), "never the same words twice");
+    }
+
+    /// A strip's ON button in a headless window, pressed for this long:
+    /// everything it did.
+    fn press_on_button(secs: f64, on: bool, busy: bool, talk: bool) -> Vec<super::OnPress> {
+        use eframe::egui::{self, pos2, vec2, Event, PointerButton, RawInput, Rect};
+        let ctx = egui::Context::default();
+        let (at, frames) = (pos2(20.0, 20.0), (secs * 60.0) as usize);
+        let mut did = Vec::new();
+        for i in 0..frames + 5 {
+            let mut input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 100.0))), time: Some(i as f64 / 60.0), predicted_dt: 1.0 / 60.0, ..Default::default() };
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+            input.events.push(if i == 2 { button(true) } else if i == frames + 2 { button(false) } else { Event::PointerMoved(at) });
+            let mut out = ctx.run_ui(input, |ui| {
+                let b = egui::Button::new("ON").min_size(vec2(56.0, 24.0));
+                ui.put(Rect::from_min_size(pos2(5.0, 8.0), vec2(60.0, 26.0)), |ui: &mut egui::Ui| {
+                    did.push(super::on_button(ui, b, on, busy, talk.then_some("TB")));
+                    ui.label("")
+                });
+            });
+            out.textures_delta.clear();
+        }
+        did.retain(|d| *d != super::OnPress::Nothing);
+        did
+    }
+
+    /// While recording or live, a slip on ON turns no mic off, the talkback
+    /// mic included: it takes a one-second hold. Off to on, and everything
+    /// between shows, is a click.
+    #[test]
+    fn the_talkback_mic_takes_a_hold_to_turn_off_too() {
+        use super::OnPress::{LetGo, Turn};
+        for talk in [false, true] {
+            assert_eq!(press_on_button(0.1, true, true, talk), [LetGo], "a click on air, talkback: {talk}");
+            assert_eq!(press_on_button(1.3, true, true, talk), [Turn(false)], "a hold on air, talkback: {talk}");
+            assert_eq!(press_on_button(0.1, false, true, talk), [Turn(true)]);
+            assert_eq!(press_on_button(0.1, true, false, talk), [Turn(false)]);
+        }
+    }
+
+    /// Only a mic that's in the show, on, and not answered about is asked
+    /// about being in one ear; sound that's stereo by nature never is. The
+    /// question says what putting it in the middle leaves out.
+    #[test]
+    fn only_a_mic_in_the_show_is_asked_about_one_ear() {
+        use super::{one_side_matters as asks, one_side_question};
+        use crate::config::AudioConfig;
+        let mic = AudioConfig { device: "Scarlett 2i2".into(), ..Default::default() };
+        assert!(asks(&mic, true, false));
+        assert!(!asks(&mic, false, false), "it's OFF");
+        assert!(!asks(&mic, true, true), "the talkback mic is in neither mix");
+        assert!(!asks(&AudioConfig { to_recording: false, to_stream: false, ..mic.clone() }, true, false));
+        assert!(asks(&AudioConfig { to_recording: false, ..mic.clone() }, true, false));
+        assert!(!asks(&AudioConfig { one_side_ok: true, ..mic.clone() }, true, false), "answered");
+        for device in ["pads", "app:Spotify", "source:Guest 1", " source:Clip"] {
+            assert!(!asks(&AudioConfig { device: device.into(), ..mic.clone() }, true, false), "{device}");
+        }
+        let q = one_side_question("Host mic", false);
+        assert!(q.contains("in the right ear only") && q.contains("The left side, silent so far, is then left out"), "{q}");
     }
 
     #[test]

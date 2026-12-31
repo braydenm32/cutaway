@@ -72,15 +72,21 @@
 			]
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.preview",
+			"UUID": "app.cutaway.streamdeck.preview.v2",
 			"Name": "Preview",
 			"Tooltip": "Preview mode on or off, as the Show screen's Preview button. Green while on, with the scene in preview.",
 			"Icon": "imgs/actions/preview/icon",
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Preview on",
+					"Image": "imgs/actions/preview/key"
+				},
+				{
+					"Name": "Preview off",
 					"Image": "imgs/actions/preview/key"
 				}
 			]
@@ -114,29 +120,41 @@
 			]
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.record",
+			"UUID": "app.cutaway.streamdeck.record.v2",
 			"Name": "Record",
 			"Tooltip": "Start recording; hold to stop. An amber edge when something needs a look; SAVING while the last recording is finished.",
 			"Icon": "imgs/actions/record/icon",
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Start recording",
+					"Image": "imgs/actions/record/key"
+				},
+				{
+					"Name": "Stop recording",
 					"Image": "imgs/actions/record/key"
 				}
 			]
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.live",
+			"UUID": "app.cutaway.streamdeck.live.v2",
 			"Name": "Go Live",
 			"Tooltip": "Hold to go live; hold to end the stream.",
 			"Icon": "imgs/actions/live/icon",
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Go live",
+					"Image": "imgs/actions/live/key"
+				},
+				{
+					"Name": "End stream",
 					"Image": "imgs/actions/live/key"
 				}
 			]
@@ -156,21 +174,27 @@
 			]
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.graphic",
+			"UUID": "app.cutaway.streamdeck.graphic.v2",
 			"Name": "Graphic",
 			"Tooltip": "Show or hide a logo, title or lower third.",
 			"Icon": "imgs/actions/graphic/icon",
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Show",
+					"Image": "imgs/actions/graphic/key"
+				},
+				{
+					"Name": "Hide",
 					"Image": "imgs/actions/graphic/key"
 				}
 			]
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.audio",
+			"UUID": "app.cutaway.streamdeck.audio.v2",
 			"Name": "Audio Input",
 			"Tooltip": "Turn an input on or off, with a level meter. On a Stream Deck+ dial: turn for level, press for on/off.",
 			"Icon": "imgs/actions/audio/icon",
@@ -178,8 +202,14 @@
 				"Keypad",
 				"Encoder"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Turn on",
+					"Image": "imgs/actions/audio/key"
+				},
+				{
+					"Name": "Turn off",
 					"Image": "imgs/actions/audio/key"
 				}
 			],
@@ -194,49 +224,67 @@
 			}
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.auto",
+			"UUID": "app.cutaway.streamdeck.auto.v2",
 			"Name": "Auto Switching",
 			"Tooltip": "Turn automatic switching (follows who's talking) on or off.",
 			"Icon": "imgs/actions/auto/icon",
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Turn on",
+					"Image": "imgs/actions/auto/key"
+				},
+				{
+					"Name": "Turn off",
 					"Image": "imgs/actions/auto/key"
 				}
 			]
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.captions",
+			"UUID": "app.cutaway.streamdeck.captions.v2",
 			"Name": "Captions",
 			"Tooltip": "Turn live captions on or off.",
 			"Icon": "imgs/actions/captions/icon",
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Turn on",
+					"Image": "imgs/actions/captions/key"
+				},
+				{
+					"Name": "Turn off",
 					"Image": "imgs/actions/captions/key"
 				}
 			]
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.vcam",
+			"UUID": "app.cutaway.streamdeck.vcam.v2",
 			"Name": "Virtual Camera",
 			"Tooltip": "Turn the virtual camera on or off: the program as a camera in Zoom, Teams, Meet and other apps.",
 			"Icon": "imgs/actions/vcam/icon",
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Turn on",
+					"Image": "imgs/actions/vcam/key"
+				},
+				{
+					"Name": "Turn off",
 					"Image": "imgs/actions/vcam/key"
 				}
 			]
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.media",
+			"UUID": "app.cutaway.streamdeck.media.v2",
 			"Name": "Media Player",
 			"Tooltip": "Play, pause, next or restart a media player source.",
 			"Icon": "imgs/actions/media/icon",
@@ -250,7 +298,7 @@
 			]
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.pad",
+			"UUID": "app.cutaway.streamdeck.pad.v2",
 			"Name": "Sound Pad",
 			"Tooltip": "Play a sound pad; lit with its progress while it plays.",
 			"Icon": "imgs/actions/pad/icon",
@@ -278,15 +326,21 @@
 			]
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.talkback",
+			"UUID": "app.cutaway.streamdeck.talkback.v2",
 			"Name": "Talkback",
 			"Tooltip": "Your mic in the presenters' ears while held.",
 			"Icon": "imgs/actions/talkback/icon",
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Turn on",
+					"Image": "imgs/actions/talkback/key"
+				},
+				{
+					"Name": "Turn off",
 					"Image": "imgs/actions/talkback/key"
 				}
 			]
@@ -306,7 +360,7 @@
 			]
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.timer",
+			"UUID": "app.cutaway.streamdeck.timer.v2",
 			"Name": "Timer",
 			"Tooltip": "Start, pause or reset a countdown or stopwatch; shows its time.",
 			"Icon": "imgs/actions/timer/icon",
@@ -348,21 +402,27 @@
 			]
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.ftb",
+			"UUID": "app.cutaway.streamdeck.ftb.v2",
 			"Name": "Fade to Black",
 			"Tooltip": "Fade the program (picture and sound) to black, and back up; lit while black.",
 			"Icon": "imgs/actions/ftb/icon",
 			"Controllers": [
 				"Keypad"
 			],
+			"DisableAutomaticStates": true,
 			"States": [
 				{
+					"Name": "Fade back up",
+					"Image": "imgs/actions/ftb/key"
+				},
+				{
+					"Name": "Fade to black",
 					"Image": "imgs/actions/ftb/key"
 				}
 			]
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.replay",
+			"UUID": "app.cutaway.streamdeck.replay.v2",
 			"Name": "Instant Replay",
 			"Tooltip": "Play the last few seconds again (in slow motion if you like) while recording; press again to stop.",
 			"Icon": "imgs/actions/replay/icon",
@@ -404,7 +464,7 @@
 			]
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.prompter",
+			"UUID": "app.cutaway.streamdeck.prompter.v2",
 			"Name": "Teleprompter",
 			"Tooltip": "Roll or pause the script, change speed, or jump back and forward.",
 			"Icon": "imgs/actions/prompter/icon",
@@ -418,7 +478,7 @@
 			]
 		},
 		{
-			"UUID": "app.cutaway.streamdeck.comment",
+			"UUID": "app.cutaway.streamdeck.comment.v2",
 			"Name": "Viewer Comment",
 			"Tooltip": "Show the next comment from the live chat on screen, or hide it.",
 			"Icon": "imgs/actions/comment/icon",
@@ -444,6 +504,256 @@
 					"Image": "imgs/actions/command/key"
 				}
 			]
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.preview",
+			"Name": "Preview",
+			"Tooltip": "Preview mode on or off, as the Show screen's Preview button. Green while on, with the scene in preview.",
+			"Icon": "imgs/actions/preview/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/preview/key"
+				}
+			],
+			"VisibleInActionsList": false
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.record",
+			"Name": "Record",
+			"Tooltip": "Start recording; hold to stop. An amber edge when something needs a look; SAVING while the last recording is finished.",
+			"Icon": "imgs/actions/record/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/record/key"
+				}
+			],
+			"VisibleInActionsList": false
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.live",
+			"Name": "Go Live",
+			"Tooltip": "Hold to go live; hold to end the stream.",
+			"Icon": "imgs/actions/live/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/live/key"
+				}
+			],
+			"VisibleInActionsList": false
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.graphic",
+			"Name": "Graphic",
+			"Tooltip": "Show or hide a logo, title or lower third.",
+			"Icon": "imgs/actions/graphic/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/graphic/key"
+				}
+			],
+			"VisibleInActionsList": false
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.audio",
+			"Name": "Audio Input",
+			"Tooltip": "Turn an input on or off, with a level meter. On a Stream Deck+ dial: turn for level, press for on/off.",
+			"Icon": "imgs/actions/audio/icon",
+			"Controllers": [
+				"Keypad",
+				"Encoder"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/audio/key"
+				}
+			],
+			"Encoder": {
+				"layout": "$B1",
+				"Icon": "imgs/actions/audio/icon",
+				"TriggerDescription": {
+					"Rotate": "Level",
+					"Push": "On / off",
+					"Touch": "On / off"
+				}
+			},
+			"VisibleInActionsList": false
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.auto",
+			"Name": "Auto Switching",
+			"Tooltip": "Turn automatic switching (follows who's talking) on or off.",
+			"Icon": "imgs/actions/auto/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/auto/key"
+				}
+			],
+			"VisibleInActionsList": false
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.captions",
+			"Name": "Captions",
+			"Tooltip": "Turn live captions on or off.",
+			"Icon": "imgs/actions/captions/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/captions/key"
+				}
+			],
+			"VisibleInActionsList": false
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.vcam",
+			"Name": "Virtual Camera",
+			"Tooltip": "Turn the virtual camera on or off: the program as a camera in Zoom, Teams, Meet and other apps.",
+			"Icon": "imgs/actions/vcam/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/vcam/key"
+				}
+			],
+			"VisibleInActionsList": false
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.media",
+			"Name": "Media Player",
+			"Tooltip": "Play, pause, next or restart a media player source.",
+			"Icon": "imgs/actions/media/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/media/key"
+				}
+			],
+			"VisibleInActionsList": false
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.pad",
+			"Name": "Sound Pad",
+			"Tooltip": "Play a sound pad; lit with its progress while it plays.",
+			"Icon": "imgs/actions/pad/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/pad/key"
+				}
+			],
+			"VisibleInActionsList": false
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.talkback",
+			"Name": "Talkback",
+			"Tooltip": "Your mic in the presenters' ears while held.",
+			"Icon": "imgs/actions/talkback/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/talkback/key"
+				}
+			],
+			"VisibleInActionsList": false
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.timer",
+			"Name": "Timer",
+			"Tooltip": "Start, pause or reset a countdown or stopwatch; shows its time.",
+			"Icon": "imgs/actions/timer/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/timer/key"
+				}
+			],
+			"VisibleInActionsList": false
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.ftb",
+			"Name": "Fade to Black",
+			"Tooltip": "Fade the program (picture and sound) to black, and back up; lit while black.",
+			"Icon": "imgs/actions/ftb/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/ftb/key"
+				}
+			],
+			"VisibleInActionsList": false
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.replay",
+			"Name": "Instant Replay",
+			"Tooltip": "Play the last few seconds again (in slow motion if you like) while recording; press again to stop.",
+			"Icon": "imgs/actions/replay/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/replay/key"
+				}
+			],
+			"VisibleInActionsList": false
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.prompter",
+			"Name": "Teleprompter",
+			"Tooltip": "Roll or pause the script, change speed, or jump back and forward.",
+			"Icon": "imgs/actions/prompter/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/prompter/key"
+				}
+			],
+			"VisibleInActionsList": false
+		},
+		{
+			"UUID": "app.cutaway.streamdeck.comment",
+			"Name": "Viewer Comment",
+			"Tooltip": "Show the next comment from the live chat on screen, or hide it.",
+			"Icon": "imgs/actions/comment/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/comment/key"
+				}
+			],
+			"VisibleInActionsList": false
 		}
 	]
 }

@@ -95,7 +95,7 @@ impl App {
         // Sound on another input while the mic is quiet: maybe the wrong one.
         let elsewhere = (0..self.cfg.audio.len()).find(|&i| Some(i) != mic && loud(i) && !self.cfg.audio[i].is_pads()).map(|i| self.cfg.audio[i].name.clone());
         let folder = self.cfg.output.folder.clone();
-        let free = crate::engine::health::disk_space(&folder).map(|(free, _)| free);
+        let free = crate::engine::health::disk_space_lately(&folder).map(|(free, _)| free);
         let dests = self.cfg.streaming.destinations.iter().filter(|d| d.enabled && !d.key.trim().is_empty()).count();
         if let Some(i) = mic.filter(|&i| loud(i)) {
             self.guide_heard = self.cfg.audio[i].uid;
@@ -228,14 +228,19 @@ impl App {
                 let (asking_cam, asking_mic) = crate::platform::still_asking();
                 let cam_text = match (cams, cams_alive) {
                     (c, 0) if c > 0 && asking_cam => "Waiting for you to allow the camera in macOS's question (choose Allow).".to_string(),
-                    (0, _) if tests > 0 => format!("No camera found yet: test pictures stand in for now. Plug one in and add it here (a capture card, a USB camera or a phone). If it's plugged in, check that no other app is using it and that Cutaway may use the camera ({CAMERA_PRIVACY})."),
+                    (0, _) if tests > 0 => format!("No camera found yet: test pictures stand in for now. Plug one in and add it here (a capture card, a USB camera or a phone). If it's plugged in, press Rescan devices there, and check that no other app is using it and that Cutaway may use the camera ({CAMERA_PRIVACY})."),
                     (0, _) => "No cameras yet. Plug one in, then add it here (a capture card, a USB camera or a phone).".to_string(),
                     (1, 1) => "1 camera with a picture. Name it so scenes and titles make sense. Want your screen too? ＋ Add → Screen, window or app.".to_string(),
                     (c, a) if a == c => format!("{c} cameras with a picture. Name them so scenes and titles make sense. Want your screen too? ＋ Add → Screen, window or app."),
                     (c, 0) => format!("{} Check the cable, that no other app is using {}, and that Cutaway may use the camera ({CAMERA_PRIVACY}).", if c == 1 { "The camera has no picture." } else { "None of the cameras has a picture." }, if c == 1 { "it" } else { "them" }),
                     (c, a) => format!("{a} of {c} cameras have a picture. Check the cable, or that no other app is using {}.", if c - a == 1 { "the one without" } else { "them" }),
                 };
-                if step(ui, cam_state, "Cameras", cam_text, Some("Cameras…"), None) {
+                // The frame rate it chose (or the show has), and where to change it.
+                let rate = crate::region::about_rate(self.cfg.program.fps, crate::region::mains_hz());
+                let mut rate = |ui: &mut egui::Ui| {
+                    ui.add(egui::Label::new(RichText::new(&rate).color(TEXT_DIM())).wrap());
+                };
+                if step(ui, cam_state, "Cameras", cam_text, Some("Cameras…"), Some(&mut rate)) {
                     go_place = Some("sources/cameras/list");
                 }
 
@@ -251,7 +256,7 @@ impl App {
 
                 if let Some(people_state) = people_state {
                     let people_text = format!(
-                        "Who is in each picture, for the name titles that follow whoever is on air ({named} of {} named{}). Saved as you type; a new camera name restarts that camera for a moment. Two people on one camera? Give each a close-up.",
+                        "Who is in each picture, for the name titles that follow whoever is on air ({named} of {} named{}). Saved as you type; a new name for a camera when you press Enter or click elsewhere. Two people on one camera? Give each a close-up.",
                         people.len(),
                         if name_title { "" } else { "; there's no name title yet" }
                     );
@@ -332,7 +337,7 @@ impl App {
                 } else if recorded {
                     ("Recorded. Find it on the Recording saved card, or in Record & stream › Recordings, and watch it back before the real show.".to_string(), Some("Recordings…"))
                 } else {
-                    (format!("Press Record a test (or Record{record_key}), talk for ten seconds while switching cameras, then hold REC to stop."), Some("Record a test"))
+                    (format!("Press Record a test, or Record{record_key} at the top right. Talk for ten seconds while switching cameras, then hold REC to stop."), Some("Record a test"))
                 };
                 if step(ui, rec_state, "Record a test", rec_text, rec_button, None) {
                     if recorded {
@@ -380,8 +385,12 @@ impl App {
                 let mut cfg = self.cfg.clone();
                 cfg.scenes = self.scenes.clone();
                 cfg.remote.enabled = true;
+                let before = self.snapshot(super::undo::Kind::Settings, "Turn on the remote");
                 match self.apply_settings(cfg, ctx) {
-                    Ok(()) => go_place = Some("more/control/remote"),
+                    Ok(()) => {
+                        self.history.record(before);
+                        go_place = Some("more/control/remote");
+                    }
                     Err(e) => self.toast(format!("Couldn't turn on the remote: {e}"), true),
                 }
             } else {
@@ -404,7 +413,8 @@ impl App {
             self.open_page(section, Some(part));
         }
         if edit_layout {
-            self.edit_mode = true;
+            // (From an area's page too, where it was switched on out of sight.)
+            self.go("show/edit/canvas");
         }
         if check_cameras {
             self.open_camera_check();

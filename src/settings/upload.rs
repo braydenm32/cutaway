@@ -6,23 +6,25 @@ use crate::util::LockExt;
 use super::*;
 use crate::config::{DriveFiles, UploadConfig, YoutubePrivacy};
 use crate::net::google::{self, Client, Endpoints};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 impl SettingsUi {
-    /// A Google sign-in that has finished (from Upload or Streaming).
-    pub(super) fn google_finished(&mut self) {
-        let finished = self.google.as_ref().and_then(|g| g.result.lock_ok().take());
-        if let Some(r) = finished {
-            self.google = None;
-            match r {
-                Ok((refresh, account, granted)) => {
-                    let u = &mut self.draft.upload;
-                    (u.refresh_token, u.account, u.granted) = (refresh, account.clone(), granted);
-                    self.message = Some((format!("Signed in as {account}."), false));
-                }
-                Err(e) => self.message = Some((format!("Not signed in: {e}"), true)),
-            }
+    /// Keep what Google and YouTube are asked with the app's own list, so
+    /// answers still count once this is closed.
+    pub fn with_jobs(mut self, jobs: Rc<RefCell<GoogleJobs>>) -> Self {
+        self.jobs = jobs;
+        self
+    }
+
+    /// What Google and YouTube have answered (whatever page is open).
+    pub fn google_answered(&mut self) {
+        let answers = self.jobs.borrow_mut().answers();
+        for a in answers {
+            self.forget_derived();
+            self.message = Some(a.put_in(&mut self.draft));
         }
     }
 
@@ -31,11 +33,11 @@ impl SettingsUi {
     /// the key for YouTube's chat. Scheduled stream, Viewer comments and the
     /// uploads below only say how it stands (`google_line`) and link here.
     fn google_card(&mut self, ui: &mut egui::Ui) {
-        let signing_in = self.google.is_some();
+        let signing_in = self.jobs.borrow().signing_in();
         // Some(live): sign in, also asking to schedule live streams or not.
         let mut sign_in: Option<bool> = None;
         let mut cancel = false;
-        egui::Frame::new().fill(PANEL()).stroke(egui::Stroke::new(1.0, if palette().dark { RAISED() } else { LINE() })).corner_radius(6.0).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+        egui::Frame::new().fill(PANEL()).stroke(egui::Stroke::new(1.0, if palette().dark { RAISED() } else { LINE() })).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
             ui.set_width(ui.available_width() - 10.0);
             ui.label(RichText::new("YouTube and Google sign-in").size(TEXT_HEADING).color(TEXT_STRONG()));
             hint(ui, "Set up once, here. Uploads, Scheduled stream and Viewer comments all use it. (A stream key stays with its destination, on Streaming.)");
@@ -68,9 +70,9 @@ impl SettingsUi {
                 ui.end_row();
                 let app = has_app(u);
                 label(ui, "Google account");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     if signing_in {
-                        ui.spinner();
+                        ui.add(egui::Spinner::new().size(20.0));
                         ui.label(RichText::new("Finish signing in in your browser…").color(TEXT_DIM()));
                         if ui.small_button("Cancel").clicked() {
                             cancel = true;
@@ -123,18 +125,17 @@ impl SettingsUi {
         });
 
         if cancel {
-            if let Some(g) = &self.google {
+            if let Some(g) = self.jobs.borrow_mut().sign_in.take() {
                 g.cancel.store(true, Ordering::Relaxed);
             }
-            self.google = None;
         }
         if let Some(live) = sign_in {
             match GoogleSignIn::start(ui.ctx(), &self.draft.upload, live) {
-                Ok(g) => self.google = Some(g),
+                Ok(g) => self.jobs.borrow_mut().sign_in = Some(g),
                 Err(e) => self.message = Some((format!("Can't sign in: {e}"), true)),
             }
         }
-        if self.google.is_some() {
+        if self.jobs.borrow().signing_in() {
             ui.ctx().request_repaint_after(Duration::from_millis(300));
         }
     }
@@ -148,24 +149,24 @@ impl SettingsUi {
     }
 
     pub(super) fn upload(&mut self, ui: &mut egui::Ui) {
-        self.google_finished();
+        self.google_answered();
         self.google_card(ui);
         ui.add_space(16.0);
         subtitle(ui, "Upload after the show");
         title(ui, "Upload after the show", "Send each recording to YouTube and Google Drive once it's saved. Uploads run in the background and resume if the connection drops.");
-        let signing_in = self.google.is_some();
+        let signing_in = self.jobs.borrow().signing_in();
         let u = &mut self.draft.upload;
         let mut to_card = false;
 
         egui::Grid::new("upload_yt").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "YouTube");
-            ui.checkbox(&mut u.youtube, "upload the program");
+            ui.tick_box(&mut u.youtube, "upload the program");
             ui.end_row();
             if u.youtube {
                 label(ui, "Who can watch");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     for p in YoutubePrivacy::ALL {
-                        ui.radio_value(&mut u.youtube_privacy, p, p.label());
+                        ui.round_value(&mut u.youtube_privacy, p, p.label());
                     }
                 });
                 ui.end_row();
@@ -176,7 +177,7 @@ impl SettingsUi {
                 ui.add(egui::TextEdit::multiline(&mut u.youtube_description).desired_width(380.0).desired_rows(3));
                 ui.end_row();
                 label(ui, "Chapters");
-                ui.checkbox(&mut u.youtube_chapters, "the markers, in the description");
+                ui.tick_box(&mut u.youtube_chapters, "the markers, in the description");
                 ui.end_row();
             }
         });
@@ -187,13 +188,13 @@ impl SettingsUi {
         ui.add_space(12.0);
         egui::Grid::new("upload_drive").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Google Drive");
-            ui.checkbox(&mut u.drive, "upload files from the recording");
+            ui.tick_box(&mut u.drive, "upload files from the recording");
             ui.end_row();
             if u.drive {
                 label(ui, "What");
                 ui.vertical(|ui| {
                     for d in DriveFiles::ALL {
-                        ui.radio_value(&mut u.drive_files, d, d.label());
+                        ui.round_value(&mut u.drive_files, d, d.label());
                     }
                 });
                 ui.end_row();
@@ -210,8 +211,8 @@ impl SettingsUi {
         egui::Grid::new("upload_when").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "When");
             ui.vertical(|ui| {
-                ui.radio_value(&mut u.automatic, false, "when I press Upload (it appears as a recording is saved)");
-                ui.radio_value(&mut u.automatic, true, "by themselves, as each recording is saved (after the show if you're still streaming)");
+                ui.round_value(&mut u.automatic, false, "when I press Upload (it appears as a recording is saved)");
+                ui.round_value(&mut u.automatic, true, "by themselves, as each recording is saved (after the show if you're still streaming)");
             });
             ui.end_row();
         });
@@ -349,7 +350,7 @@ pub(super) fn google_line(ui: &mut egui::Ui, u: &UploadConfig, need: GoogleFor, 
     ui.horizontal_wrapped(|ui| {
         let ready = google_ready(u, need);
         if signing_in {
-            ui.spinner();
+            ui.add(egui::Spinner::new().size(20.0));
             ui.label(RichText::new("Finish signing in in your browser…").color(TEXT_DIM()));
         } else if ready {
             ui.label(RichText::new(format!("✓ {}", google_state(u, need))).color(GREEN()));
@@ -365,6 +366,87 @@ pub(super) fn google_line(ui: &mut egui::Ui, u: &UploadConfig, need: GoogleFor, 
         };
     });
     go
+}
+
+/// What Google and YouTube have been asked and haven't answered yet. The app
+/// keeps it: an answer that comes once its page is closed still counts (a
+/// scheduled event would be on YouTube with Cutaway knowing nothing of it).
+#[derive(Default)]
+pub struct GoogleJobs {
+    pub(super) sign_in: Option<GoogleSignIn>,
+    pub(super) schedule: Option<super::scheduled::ScheduleJob>,
+    /// The events that may still be open on YouTube (the app's own list).
+    pub open: crate::net::open_events::OpenEvents,
+    /// The event YouTube said it doesn't know, on this account.
+    pub(super) missing: Option<String>,
+    /// Where YouTube is (the tests have a pretend one).
+    pub(super) ep: Endpoints,
+}
+
+/// An answer to one of them.
+pub enum GoogleAnswer {
+    /// (refresh token, account, granted) or why not.
+    SignedIn(Result<(String, String, Vec<String>), String>),
+    Schedule(super::scheduled::JobDone),
+}
+
+impl GoogleJobs {
+    pub fn new(open: crate::net::open_events::OpenEvents) -> GoogleJobs {
+        GoogleJobs { open, ..Default::default() }
+    }
+
+    pub fn signing_in(&self) -> bool {
+        self.sign_in.is_some()
+    }
+
+    /// Talking to YouTube about the scheduled event.
+    pub fn scheduling(&self) -> bool {
+        self.schedule.is_some()
+    }
+
+    /// As if YouTube had been asked something and hadn't answered.
+    #[cfg(test)]
+    pub fn ask_nothing(&mut self) {
+        self.schedule = Some(super::scheduled::ScheduleJob { result: Default::default() });
+    }
+
+    /// YouTube has answered, and that's still to be put in the settings.
+    #[cfg(test)]
+    pub fn answered(&self) -> bool {
+        self.schedule.as_ref().is_some_and(|j| j.result.lock_ok().is_some())
+    }
+
+    /// The answers there are now, each once.
+    pub fn answers(&mut self) -> Vec<GoogleAnswer> {
+        let mut out = Vec::new();
+        if let Some(r) = self.sign_in.as_ref().and_then(|g| g.result.lock_ok().take()) {
+            self.sign_in = None;
+            out.push(GoogleAnswer::SignedIn(r));
+        }
+        if let Some(done) = self.schedule.as_ref().and_then(|j| j.result.lock_ok().take()) {
+            self.schedule = None;
+            if let super::scheduled::JobDone::Scheduled(Ok(s)) = &done {
+                self.missing = s.missing.then(|| s.id.clone());
+            }
+            out.push(GoogleAnswer::Schedule(done));
+        }
+        out
+    }
+}
+
+impl GoogleAnswer {
+    /// Put it in the settings. What to say, and whether it's a problem.
+    pub fn put_in(self, cfg: &mut Config) -> (String, bool) {
+        match self {
+            GoogleAnswer::SignedIn(Ok((refresh, account, granted))) => {
+                let u = &mut cfg.upload;
+                (u.refresh_token, u.account, u.granted) = (refresh, account.clone(), granted);
+                (format!("Signed in as {account}."), false)
+            }
+            GoogleAnswer::SignedIn(Err(e)) => (format!("Not signed in: {e}"), true),
+            GoogleAnswer::Schedule(done) => done.put_in(cfg),
+        }
+    }
 }
 
 /// Signing in to Google from Record & stream › Upload.

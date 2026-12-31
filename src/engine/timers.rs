@@ -93,6 +93,16 @@ impl Timers {
         self.inner.lock_ok().named.remove(&key(name));
     }
 
+    /// A clock graphic was renamed: its timer goes with it.
+    pub fn rename(&self, from: &str, to: &str) {
+        let mut i = self.inner.lock_ok();
+        let t = i.named.remove(&key(from));
+        match t {
+            Some(t) => i.named.insert(key(to), t),
+            None => i.named.remove(&key(to)),
+        };
+    }
+
     pub fn running(&self, name: &str) -> bool {
         self.inner.lock_ok().named.get(&key(name)).is_some_and(|t| t.since.is_some())
     }

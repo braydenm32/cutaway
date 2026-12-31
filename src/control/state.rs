@@ -81,6 +81,56 @@ pub struct ShowState {
     pub marker_labels: Vec<String>,
 }
 
+/// Which sources are on air and which are in preview: what tally phones,
+/// Stream Deck keys, OSC, MIDI pads and the desk's own tiles all show.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tally {
+    program: Vec<usize>,
+    preview: Vec<usize>,
+}
+
+impl Tally {
+    /// From the sources in the scene on air and the one in preview. A
+    /// camera counts while a close-up cut from it does: its picture is the
+    /// one people see.
+    pub fn new(program: &[usize], preview: &[usize], sources: &[crate::config::SourceConfig]) -> Tally {
+        let with_cameras = |shown: &[usize]| {
+            let mut all = shown.to_vec();
+            for &i in shown {
+                let mut at = sources.get(i);
+                // (A close-up can be cut from another close-up.)
+                for _ in 0..3 {
+                    let Some(from) = at.and_then(|s| s.cut_from()) else { break };
+                    let Some(k) = sources.iter().position(|s| s.name.trim().eq_ignore_ascii_case(from)) else { break };
+                    all.push(k);
+                    at = sources.get(k);
+                }
+            }
+            all
+        };
+        Tally { program: with_cameras(program), preview: with_cameras(preview) }
+    }
+
+    pub fn on_air(&self, source: usize) -> bool {
+        self.program.contains(&source)
+    }
+
+    pub fn in_preview(&self, source: usize) -> bool {
+        self.preview.contains(&source)
+    }
+
+    /// "program", "preview" or "off".
+    pub fn of(&self, source: usize) -> &'static str {
+        if self.on_air(source) {
+            "program"
+        } else if self.in_preview(source) {
+            "preview"
+        } else {
+            "off"
+        }
+    }
+}
+
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
 pub struct StreamState {
     /// "off", "connecting" (nothing live yet), "live" (every destination
@@ -160,7 +210,7 @@ pub struct PrecheckState {
     pub verdict: String,
     /// The worst result so far: "ok", "warn" or "fail".
     pub level: String,
-    /// Stream servers still being asked.
+    /// Answers still to come (the encoders, each stream server).
     pub waiting: usize,
     /// What needs a look (results that aren't fine).
     pub items: Vec<CheckLine>,
@@ -188,6 +238,7 @@ pub struct PtzState {
     pub name: String,
     /// Its source number (from 1).
     pub source: usize,
+    /// By number: the first is preset 1's name; empty where there's none.
     pub presets: Vec<String>,
 }
 
@@ -238,12 +289,25 @@ pub struct MacroInfo {
     pub color: String,
 }
 
+/// A guest spot's mark for controllers, made from its link's id: the same for
+/// as long as the link is. (Not the id itself: that's the way in for the guest,
+/// and a Stream Deck profile gets passed around.)
+pub fn spot_mark(link_id: &str) -> String {
+    use sha1::Digest;
+    sha1::Sha1::digest(link_id.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
+
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
 pub struct GuestState {
     /// The spot (its source's name).
     pub name: String,
     /// Its source number (from 1).
     pub source: usize,
+    /// "guest", "screen" (one a guest shares) or "phone" (a phone camera).
+    pub kind: String,
+    /// Which spot this is, whatever it's called and wherever it is in the
+    /// list (`spot_mark`): what a Stream Deck Guest key remembers.
+    pub id: String,
     /// The name the guest gave.
     pub guest_name: String,
     pub connected: bool,
@@ -405,6 +469,36 @@ mod tests {
 
     fn dest(name: &str, state: DestState) -> DestStatus {
         DestStatus { name: name.into(), service: Service::CustomRtmp, state, kbps: 6043.0, message: Some("refused".into()), attempts: 3, congested: false }
+    }
+
+    /// A camera is on air while one of its close-ups is, on everything that
+    /// shows tally (audit F24).
+    #[test]
+    fn a_cameras_tally_is_lit_by_its_close_ups() {
+        let src = |name: &str, device: &str| crate::config::SourceConfig { name: name.into(), device: device.into(), ..Default::default() };
+        let sources = [src("Wide", "test"), src("Host", "vptz:wide"), src("Guest", "frame: Wide"), src("Guest tight", "vptz:Guest"), src("Slides", "test"), src("Lost", "vptz:Gone")];
+        let all = |program: &[usize], preview: &[usize]| {
+            let t = Tally::new(program, preview, &sources);
+            (0..sources.len()).map(|i| t.of(i)).collect::<Vec<_>>()
+        };
+        assert_eq!(all(&[1], &[4]), ["program", "program", "off", "off", "preview", "off"]);
+        assert_eq!(all(&[4], &[2]), ["preview", "off", "preview", "off", "program", "off"], "green when one is in preview");
+        assert_eq!(all(&[1], &[2]), ["program", "program", "preview", "off", "off", "off"], "on air wins");
+        assert_eq!(all(&[3], &[]), ["program", "off", "program", "program", "off", "off"], "a close-up of a close-up");
+        assert_eq!(all(&[0], &[]), ["program", "off", "off", "off", "off", "off"], "but not the other way round");
+        assert_eq!(all(&[5, 9], &[]), ["off", "off", "off", "off", "off", "program"], "a camera that's gone");
+    }
+
+    #[test]
+    fn a_guest_spot_is_known_by_a_mark_not_its_link() {
+        let mark = spot_mark("k7f3qz9d");
+        // The same each time and different for another link, without giving
+        // the link away.
+        assert_eq!(mark, spot_mark("k7f3qz9d"));
+        assert_ne!(mark, spot_mark("k7f3qz9e"));
+        assert!(mark.len() == 12 && !mark.contains("k7f3"), "{mark}");
+        let v = serde_json::to_value(GuestState { name: "Priya".into(), source: 2, kind: "guest".into(), id: mark.clone(), ..Default::default() }).unwrap();
+        assert_eq!((v["id"].as_str(), v["kind"].as_str()), (Some(mark.as_str()), Some("guest")));
     }
 
     #[test]

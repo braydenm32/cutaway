@@ -18,7 +18,7 @@ mod prompter;
 mod mixing;
 mod preview;
 mod outputs;
-mod picks;
+pub(crate) mod picks;
 mod rotations;
 mod rundown;
 mod scenes;
@@ -40,9 +40,10 @@ use eframe::egui::{self, vec2, Align, Color32, Layout, RichText};
 pub use graphics::GraphicsView;
 pub use mixing::MixView;
 pub use switching::SwitchView;
+pub use upload::GoogleJobs;
 pub use sources::SourcesView;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -234,9 +235,12 @@ pub enum SettingsAction {
     /// `base`: the settings `cfg` was edited from, so only what changed
     /// since is applied (anything changed on the desk meanwhile stays).
     Apply { cfg: Config, base: Box<Config> },
-    /// Replace every setting at once (settings imported, or reset), as one
-    /// Undo step called `label`. Asked first on the page.
-    Replace { cfg: Box<Config>, label: String },
+    /// Replace every setting at once, as one Undo step: settings imported
+    /// as the new show `show`, or (None) reset to defaults. Asked first on
+    /// the page.
+    Replace { cfg: Box<Config>, show: Option<String> },
+    /// Rename or delete a saved show, or save this setup as one.
+    Shows(ShowsEdit),
     /// Switch to a saved show (the app asks first, as the show menu does).
     SwitchShow(String),
     /// Turn the virtual camera on or off now.
@@ -266,6 +270,62 @@ pub enum SettingsAction {
     ReloadGraphic(String),
     /// Remove my settings and keys, then quit (asked first on the page).
     RemoveMyData,
+}
+
+/// What More › Shows asks the app to do with the saved shows.
+pub enum ShowsEdit {
+    /// From, to.
+    Rename(String, String),
+    /// Asked first on the page.
+    Delete(String),
+    /// Save the settings in effect under this name.
+    Save(String),
+}
+
+/// The question before every setting is replaced.
+#[derive(Clone)]
+struct ReplaceCheck {
+    cfg: Box<Config>,
+    /// The file it's from and the new show it becomes; None: a reset.
+    import: Option<(String, String)>,
+    /// What an imported file would do.
+    notes: Vec<String>,
+}
+
+/// The question's heading, and what will happen, in plain words. `open`:
+/// the show that's open ("" for none); `unnamed`: what a setup that isn't a
+/// show is first saved as; `waiting`: changes not applied yet.
+fn replace_words(import: Option<&(String, String)>, open: &str, unnamed: Option<&str>, waiting: Option<&str>) -> (String, Vec<String>) {
+    let all = "Sources, inputs, scenes, graphics and stream destinations all change at once, and the cameras restart.";
+    let (heading, mut lines) = match import {
+        Some((file, show)) => (
+            format!("Import {file} as a new show?"),
+            vec![
+                match unnamed {
+                    Some(m) if open.is_empty() => format!("It opens as a new show called \"{show}\". This setup isn't a show yet, so Cutaway first saves it as \"{m}\"."),
+                    _ if open.is_empty() => "It takes the place of this setup.".into(),
+                    _ => format!("It opens as a new show called \"{show}\". Your show \"{open}\" isn't changed: it stays in the list."),
+                },
+                format!("{all} ↶ Undo goes back to how things are now."),
+            ],
+        ),
+        None => (
+            "Reset to defaults?".into(),
+            vec![
+                if open.is_empty() {
+                    "Every setting goes back to how it was the first time. This setup isn't saved as a show: to keep it, save it as one first.".into()
+                } else {
+                    format!("Every setting goes back to how it was the first time, and you carry on as \"No show\". Your show \"{open}\" isn't changed: it stays in the list.")
+                },
+                format!("{all} ↶ Undo puts everything back."),
+            ],
+        ),
+    };
+    lines.push(format!("{} stay as they are on this computer: the phone remote (on or off, its port and PIN), the MIDI controller and the headphones.", if import.is_some() { "These" } else { "The recordings folder and these" }));
+    if let Some(w) = waiting {
+        lines.push(format!("Some changes are still waiting for Apply ({w}) and would be left out. To keep them, choose Keep these settings, go to the page with the orange dot, and press Apply there."));
+    }
+    (heading, lines)
 }
 
 /// A graphic as it is on the program now, for the Graphics pages.
@@ -319,6 +379,9 @@ pub struct SettingsContext {
     /// Syrinscape as the desk's connection sees it: what's playing, the
     /// volume, the last problem.
     pub syrin: crate::control::syrinscape::SyrinState,
+    /// Pads' sound files longer than a pad plays, and how many minutes of
+    /// each it does.
+    pub cut_pads: Vec<(PathBuf, usize)>,
     /// The stinger video as loaded.
     pub stinger: Option<crate::engine::stinger::StingerInfo>,
     /// Remote guests: how they reach Cutaway, the links' start, who's on.
@@ -362,6 +425,8 @@ struct RemoveCheck {
     /// Inputs that stay but reopen (a changed device, channels, delay…):
     /// their sound drops out for a moment.
     inputs: Vec<String>,
+    /// Of those, the ones recording to a WAV of their own: it ends there.
+    wavs: Vec<String>,
     recording: bool,
     streaming: bool,
 }
@@ -381,10 +446,11 @@ pub struct SettingsUi {
     sel_source: usize,
     sel_audio: usize,
     sel_dest: usize,
-    /// Signing in to Google (Record & stream › Upload).
-    google: Option<upload::GoogleSignIn>,
-    /// Scheduling on YouTube, while it's under way.
-    schedule_job: Option<scheduled::ScheduleJob>,
+    /// Signing in to Google (Record & stream › Upload) and scheduling on
+    /// YouTube, while they're under way.
+    jobs: std::rc::Rc<std::cell::RefCell<upload::GoogleJobs>>,
+    /// Scheduled stream › Take it off YouTube: asking first.
+    confirm_event_delete: bool,
     show_keys: HashSet<usize>,
     encoders: Arc<Mutex<Option<EncoderLists>>>,
     confirm_discard: bool,
@@ -406,13 +472,21 @@ pub struct SettingsUi {
     renaming: Option<(String, String)>,
     /// The show waiting for "Delete for good".
     deleting: Option<String>,
+    /// The show (by name) being asked about before it's replaced.
+    replacing: Option<String>,
     ndi_found: Arc<Mutex<Option<Result<Vec<String>, String>>>>,
     capture: capture_picker::CapturePicker,
     vcam_job: Arc<Mutex<Option<Result<String, String>>>>,
     vcam_busy: bool,
     learning: Option<usize>,
+    /// The key or MIDI pad whose command is being typed (its table and row).
+    typing_command: Option<(&'static str, usize)>,
     /// A shortcut waiting for its key.
     key_capture: Option<shortcuts::KeyCapture>,
+    /// A menu or list was open as this frame began: Esc closes that, and
+    /// isn't for the page. (By the time the page is drawn, one in the bar
+    /// at the top has closed already.)
+    pub menu_open: std::cell::Cell<bool>,
     /// Speech recognition languages (asked for once).
     languages: Option<Vec<(String, String)>>,
     /// What happened when the Stream Deck plugin was opened.
@@ -420,7 +494,9 @@ pub struct SettingsUi {
     /// The problem report just saved from Diagnostics, to email.
     report_saved: Option<PathBuf>,
     pending: Option<SettingsAction>,
-    previews: std::collections::HashMap<String, (u64, egui::TextureHandle)>,
+    previews: std::collections::HashMap<String, (u64, egui::TextureHandle, (u32, u32))>,
+    /// The logo in the graphics preview (and which graphic it is).
+    logo_shown: Option<(usize, std::sync::Arc<image::RgbaImage>)>,
     /// Syrinscape: a connection for testing and browsing, what was opened.
     syrin: Option<crate::control::syrinscape::Syrinscape>,
     syrin_tested: bool,
@@ -483,7 +559,9 @@ pub struct SettingsUi {
     /// for a yes: the settings, the Undo step's name, the question.
     /// Settings to put in place once asked: the settings, the button, the
     /// question, and what's worth knowing about them first.
-    confirm_replace: Option<(Box<Config>, String, String, Vec<String>)>,
+    confirm_replace: Option<ReplaceCheck>,
+    /// What a setup that isn't a show yet is saved as before an import.
+    unnamed: Option<String>,
     /// More › App › Diagnostics › Test encoders: what was found, while it looks.
     encoder_test: Arc<Mutex<Option<Vec<String>>>>,
     encoder_testing: bool,
@@ -542,8 +620,8 @@ impl SettingsUi {
             sel_source: 0,
             sel_audio: 0,
             sel_dest: 0,
-            google: None,
-            schedule_job: None,
+            jobs: Default::default(),
+            confirm_event_delete: false,
             show_keys: HashSet::new(),
             encoders: Arc::new(Mutex::new(None)),
             confirm_discard: false,
@@ -558,17 +636,21 @@ impl SettingsUi {
             profile_name: String::new(),
             renaming: None,
             deleting: None,
+            replacing: None,
             ndi_found: Arc::new(Mutex::new(None)),
             capture: capture_picker::CapturePicker::new(),
             vcam_job: Arc::new(Mutex::new(None)),
             vcam_busy: false,
             learning: None,
+            typing_command: None,
             key_capture: None,
+            menu_open: Default::default(),
             languages: None,
             plugin_note: None,
             report_saved: None,
             pending: None,
             previews: Default::default(),
+            logo_shown: None,
             syrin: None,
             syrin_tested: false,
             syrin_link: String::new(),
@@ -599,6 +681,7 @@ impl SettingsUi {
             next_label: None,
             part_only: None,
             confirm_replace: None,
+            unnamed: None,
             encoder_test: Arc::new(Mutex::new(None)),
             encoder_testing: false,
             tools_picked: false,
@@ -856,14 +939,13 @@ impl SettingsUi {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         let normal = ctx.global_style();
-        let mut larger = (*normal).clone();
-        for f in larger.text_styles.values_mut() {
-            f.size = (f.size * TEXT_SCALE * 2.0).round() / 2.0;
-        }
-        ctx.set_global_style(larger.clone());
-        ui.set_style(larger);
+        let mut larger = page_style(&ctx, &normal);
+        ui.set_style(larger.clone());
+        // (Lists that drop down take the window's style, not the page's.)
+        larger.spacing.scroll = always_shown_bar();
+        ctx.set_global_style(larger);
         let typing = ctx.memory(|m| m.focused().is_some());
-        let esc = self.key_capture.is_none() && !typing && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let esc = self.key_capture.is_none() && !typing && !self.menu_open.get() && !egui::Popup::is_any_open(&ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut action = SettingsAction::None;
         let size = ui.available_size();
         let body_h = (size.y - self.bar_h).max(120.0);
@@ -875,7 +957,10 @@ impl SettingsUi {
         self.forget_derived();
         let top = ui.cursor().top();
         ui.separator();
-        if let Some(a) = self.live_bar(ui, info) {
+        // (As wide as the window, not the page: a page that's too wide for the
+        // window can't take Apply out of it.)
+        let bar = egui::Rect::from_min_size(ui.cursor().min, vec2(size.x, ui.available_height().max(1.0)));
+        if let Some(a) = ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| self.live_bar(ui, info)).inner {
             action = a;
         }
         if matches!(action, SettingsAction::None) {
@@ -905,7 +990,7 @@ impl SettingsUi {
 
     /// Waiting for an answer or a key: the show's keys stay off meanwhile.
     pub fn busy(&self) -> bool {
-        self.key_capture.is_some() || self.confirm_discard || self.confirm_forget || self.confirm_replace.is_some() || self.confirm_remove.is_some()
+        self.key_capture.is_some() || self.confirm_discard || self.confirm_forget || self.confirm_event_delete || self.confirm_replace.is_some() || self.confirm_remove.is_some()
     }
 
     /// Open one of the page's folded parts (by the id it's drawn with).
@@ -915,19 +1000,28 @@ impl SettingsUi {
 
     /// Go to another page, keeping every change made so far.
     pub fn go_to(&mut self, section: Section) {
+        // (A file window still open was for the page it was opened on.)
+        if section != self.section {
+            picks::reset();
+        }
         self.section = section;
     }
 
     /// The page itself (its settings, top to bottom).
     fn page(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         ui.add_space(4.0);
+        note_page_width(ui);
+        if narrow_page() {
+            // (The scroll bar has a place of its own: words go right to the edge here.)
+            ui.set_max_width(ui.available_width() - 8.0);
+        }
         help::set_page(Some(self.section));
         match self.section {
             Section::General => self.general(ui, info),
             Section::Sources => self.sources(ui, info),
             Section::Audio => self.audio_inputs(ui, info),
             Section::Mixing => self.mixing(ui, info),
-            Section::Pads => self.pads(ui),
+            Section::Pads => self.pads(ui, info),
             Section::Syrinscape => self.syrinscape(ui, info),
             Section::Program => self.program(ui),
             Section::Switching => self.switching(ui, info),
@@ -940,7 +1034,7 @@ impl SettingsUi {
             Section::Guests => self.guests(ui, info),
             Section::Captions => self.captions(ui, info),
             Section::Recording => self.recording(ui, info),
-            Section::Streaming => self.streaming(ui),
+            Section::Streaming => self.streaming(ui, info),
             Section::Vertical => self.vertical(ui),
             Section::Upload => self.upload(ui),
             Section::Outputs => self.outputs(ui, info),
@@ -950,19 +1044,27 @@ impl SettingsUi {
         }
         help::set_page(None);
         ui.add_space(12.0);
+        // (What's drawn after it, like a dialog, has a width of its own.)
+        PAGE_W.set(1000.0);
     }
 
     /// After the page: what it asked for, the "are you sure?" boxes, and
     /// closing (`close`: asked to close, by Esc or leaving the page).
     fn after(&mut self, ctx: &egui::Context, close: bool) -> Option<SettingsAction> {
         let mut action = None;
+        // (Esc that answers a question here closes only the question.)
+        let close = close && !self.busy();
         if let Some(a) = self.pending.take() {
             action = Some(a);
         }
         if let Some(a) = self.confirm_remove_window(ctx) {
             action = Some(a);
         }
-        if close && !self.confirm_discard && self.confirm_replace.is_none() && self.confirm_remove.is_none() {
+        if let Some(a) = self.confirm_replace_window(ctx) {
+            action = Some(a);
+        }
+        self.confirm_event_delete_window(ctx);
+        if close {
             if self.dirty() {
                 self.confirm_discard = true;
             } else {
@@ -1028,38 +1130,70 @@ impl SettingsUi {
                 self.confirm_forget = false;
             }
         }
-        if let Some((cfg, label, question, notes)) = self.confirm_replace.clone() {
-            let mut done = false;
-            let r = egui::Modal::new(egui::Id::unique("replace_settings")).show(ctx, |ui| {
-                ui.set_width(440.0);
-                ui.heading(question);
-                ui.label("Sources, inputs, scenes, graphics and stream destinations all change at once, and the cameras restart. ↶ Undo puts everything back.");
-                if !notes.is_empty() {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("What these settings do:").strong());
-                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                        for n in &notes {
-                            ui.label(format!("• {n}"));
-                        }
-                    });
-                    ui.label(RichText::new("Stream keys and passwords aren't brought in: type yours again where needed.").color(TEXT_DIM()));
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(RichText::new(&label).color(ERROR())).clicked() {
-                        action = Some(SettingsAction::Replace { cfg, label: label.clone() });
-                        done = true;
-                    }
-                    if ui.button("Keep these settings").clicked() {
-                        done = true;
+        action
+    }
+
+    fn confirm_replace_window(&mut self, ctx: &egui::Context) -> Option<SettingsAction> {
+        let ReplaceCheck { cfg, import, notes } = self.confirm_replace.clone()?;
+        let mut action = None;
+        let mut done = false;
+        let waiting = self.waiting_for_apply();
+        let r = egui::Modal::new(egui::Id::unique("replace_settings")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            let (heading, lines) = replace_words(import.as_ref(), self.original.ui.profile.trim(), self.unnamed.as_deref(), waiting.as_deref());
+            ui.heading(heading);
+            for l in lines {
+                ui.add_space(4.0);
+                ui.label(l);
+            }
+            if !notes.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("What these settings do:").strong());
+                // (In a low window the list scrolls sooner, so the buttons stay in it.)
+                let most = (ctx.content_rect().height() - 420.0).clamp(60.0, 180.0);
+                egui::ScrollArea::vertical().max_height(most).show(ui, |ui| {
+                    for n in &notes {
+                        ui.label(format!("• {n}"));
                     }
                 });
-            });
-            if done || r.should_close() {
-                self.confirm_replace = None;
+                ui.label(RichText::new("Stream keys and passwords aren't brought in: type yours again where needed.").color(TEXT_DIM()));
             }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                // (Red only for a reset: an import leaves every show as it was.)
+                let button = if import.is_some() {
+                    egui::Button::new(RichText::new("Import as a new show").color(Color32::WHITE)).fill(ACCENT_FILL())
+                } else {
+                    egui::Button::new(RichText::new("Reset to defaults").color(ERROR()))
+                };
+                if ui.add(button).clicked() {
+                    action = Some(SettingsAction::Replace { cfg, show: import.map(|(_, show)| show) });
+                    done = true;
+                }
+                if ui.button("Keep these settings").clicked() {
+                    done = true;
+                }
+            });
+        });
+        if done || r.should_close() {
+            self.confirm_replace = None;
         }
         action
+    }
+
+    /// Ask before the settings in `path` become a new show, named after the
+    /// file.
+    pub fn ask_import(&mut self, path: &std::path::Path, shows: Option<&std::path::Path>) {
+        match Config::load_import(path) {
+            Ok((cfg, notes)) => {
+                let part = |p: Option<&std::ffi::OsStr>| p.map(|n| n.to_string_lossy().trim().to_string()).unwrap_or_default();
+                let base = Some(part(path.file_stem())).filter(|n| !n.is_empty()).unwrap_or_else(|| "Imported show".into());
+                let (unnamed, show) = shows.map_or((None, base.clone()), |d| crate::control::profiles::import_names(d, &base, &self.original.ui.profile));
+                self.unnamed = unnamed;
+                self.confirm_replace = Some(ReplaceCheck { cfg: Box::new(cfg), import: Some((part(path.file_name()), show)), notes });
+            }
+            Err(e) => self.message = Some((format!("Couldn't import: {e:#}"), true)),
+        }
     }
 
     /// Apply the draft, unless that takes sources or inputs out of a show
@@ -1071,9 +1205,9 @@ impl SettingsUi {
         if info.recording || info.streaming {
             let (names, on_air) = self.leaving(&info.on_air);
             let restarting = self.restarting();
-            let inputs = self.reopening_inputs();
+            let (inputs, wavs) = self.reopening_inputs();
             if !names.is_empty() || !restarting.is_empty() || !inputs.is_empty() {
-                self.confirm_remove = Some(RemoveCheck { names, on_air, restarting, inputs, recording: info.recording, streaming: info.streaming });
+                self.confirm_remove = Some(RemoveCheck { names, on_air, restarting, inputs, wavs, recording: info.recording, streaming: info.streaming });
                 return SettingsAction::None;
             }
         }
@@ -1107,15 +1241,20 @@ impl SettingsUi {
         names
     }
 
-    /// The inputs that stay but reopen when applied (review D7).
-    fn reopening_inputs(&self) -> Vec<String> {
+    /// The inputs that stay but reopen when applied (review D7), and those of
+    /// them recording to a WAV of their own (it ends there).
+    fn reopening_inputs(&self) -> (Vec<String>, Vec<String>) {
         use crate::config::audio_key;
-        self.draft
-            .audio
-            .iter()
-            .filter(|a| a.uid != 0 && self.original.audio.iter().any(|o| o.uid == a.uid && audio_key(o) != audio_key(a)))
-            .map(|a| a.name.clone())
-            .collect()
+        let (mut inputs, mut wavs) = (Vec::new(), Vec::new());
+        for a in self.draft.audio.iter().filter(|a| a.uid != 0) {
+            if let Some(o) = self.original.audio.iter().find(|o| o.uid == a.uid && audio_key(o) != audio_key(a)) {
+                inputs.push(a.name.clone());
+                if o.record {
+                    wavs.push(a.name.clone());
+                }
+            }
+        }
+        (inputs, wavs)
     }
 
     /// The sources and inputs applying would remove, and which of them are
@@ -1155,7 +1294,7 @@ impl SettingsUi {
                 let one = check.restarting.len() == 1;
                 ui.heading(format!("Restart {} while {what}?", if one { "this source" } else { "these sources" }));
                 ui.add_space(4.0);
-                ui.label(format!("{} {} for a moment as soon as you apply, to take the new settings.", list_names(&check.restarting), if one { "restarts" } else { "restart" }));
+                ui.label(format!("{} {} for a moment as soon as you apply, to take the new settings. On air, {} last picture stays up until {} back, for up to ten seconds.", list_names(&check.restarting), if one { "restarts" } else { "restart" }, if one { "its" } else { "their" }, if one { "it's" } else { "they're" }));
                 if check.recording {
                     ui.label(if one {
                         "Its own file ends there and a new one starts straight away; the program keeps recording."
@@ -1183,12 +1322,15 @@ impl SettingsUi {
                     if one { "its" } else { "their" },
                     if check.recording { "recording" } else { "stream" }
                 ));
+                if let Some(text) = wav_ends(&check.inputs, &check.wavs).filter(|_| check.recording) {
+                    ui.label(text);
+                }
             }
             if !check.on_air.is_empty() {
                 ui.add_space(4.0);
                 let on = list_names(&check.on_air);
-                let is = if check.on_air.len() == 1 { "is" } else { "are" };
-                ui.label(RichText::new(format!("⚠ {on} {is} on the program right now: take another scene first, or that part of the picture goes empty.")).color(AMBER()));
+                let (is, its) = if check.on_air.len() == 1 { ("is", "its") } else { ("are", "their") };
+                ui.label(RichText::new(format!("⚠ {on} {is} on the program right now: take another scene first. Otherwise {its} part of the picture goes empty, or, if nothing else is in the scene, the program cuts to the first scene that shows something.")).color(AMBER()));
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -1233,10 +1375,18 @@ impl SettingsUi {
         title(ui, "General", "Times of day, the size and appearance of the window, how sharp its monitors are, and updates.");
         egui::Grid::new("general").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Interface size");
-            ui.add(egui::Slider::new(&mut self.draft.ui.scale, 0.75..=2.0).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+            ui.vertical(|ui| {
+                ui.add(percent(&mut self.draft.ui.scale, 0.75..=2.0, "").step_by(0.05));
+                // (Drawn at less than what's asked for: say so, and why.)
+                let most = crate::ui::most_zoom(ui.ctx().content_rect().size() * ui.ctx().zoom_factor());
+                if self.draft.ui.scale > most + 0.005 {
+                    ui.label(RichText::new(format!("This window has room for {:.0}%. Make the window bigger to get {:.0}%.", (most * 100.0).floor(), self.draft.ui.scale * 100.0)).size(TEXT_BODY).color(TEXT_DIM()));
+                }
+            });
             ui.end_row();
             label(ui, "Appearance");
-            ui.horizontal(|ui| {
+            // (On two rows where the page is narrow, so none is cut.)
+            row(ui, |ui| {
                 for look in crate::config::Look::ALL {
                     ui.selectable_value(&mut self.draft.ui.look, look, look.label());
                 }
@@ -1253,9 +1403,9 @@ impl SettingsUi {
             ui.end_row();
             label(ui, "Updates");
             ui.vertical(|ui| {
-                ui.checkbox(&mut self.draft.ui.check_updates, "look for a newer Cutaway when it starts");
+                ui.tick_box(&mut self.draft.ui.check_updates, "look for a newer Cutaway when it starts");
                 let can = self.draft.ui.check_updates;
-                ui.add_enabled(can, egui::Checkbox::new(&mut self.draft.ui.auto_update, "download it by itself, and put it in when I quit"));
+                outlined(ui, |ui| ui.add_enabled(can, egui::Checkbox::new(&mut self.draft.ui.auto_update, "download it by itself, and put it in when I quit")));
             });
             ui.end_row();
         });
@@ -1269,30 +1419,26 @@ impl SettingsUi {
             hint(ui, "Demo mode: settings aren't saved.");
         }
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             if ui.button("Export settings…").on_hover_text("A copy of these settings, without stream keys and passwords").clicked() {
-                if let Some(path) = rfd::FileDialog::new().add_filter("Cutaway settings", &["toml"]).set_file_name("cutaway.toml").save_file() {
-                    self.message = Some(match self.live_part().save_without_secrets(&path) {
-                        Ok(()) => (format!("Exported to {} (without stream keys and passwords)", path.display()), false),
-                        Err(e) => (format!("Export failed: {e:#}"), true),
-                    });
-                }
+                picks::start_save(ui.ctx(), "settings-export", ("Cutaway settings", &["toml"]), "cutaway.toml".into());
             }
-            if ui.button("Import settings…").on_hover_text("Replaces these settings with a file's, after asking; ↶ Undo puts them back").clicked() {
-                if let Some(path) = rfd::FileDialog::new().add_filter("Cutaway settings", &["toml"]).pick_file() {
-                    match Config::load_import(&path) {
-                        Ok((cfg, notes)) => {
-                            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                            self.confirm_replace = Some((Box::new(cfg), "Import settings".into(), format!("Use the settings in {name}?"), notes));
-                        }
-                        Err(e) => self.message = Some((format!("Couldn't import: {e:#}"), true)),
-                    }
-                }
+            if let Some(path) = picks::take_one("settings-export") {
+                self.message = Some(match self.live_part().save_without_secrets(&path) {
+                    Ok(()) => (format!("Exported to {} (without stream keys and passwords)", path.display()), false),
+                    Err(e) => (format!("Export failed: {e:#}"), true),
+                });
             }
-            if ui.button("Reset to defaults…").on_hover_text("Every setting back to how it was the first time, after asking; ↶ Undo puts them back").clicked() {
-                let mut fresh = Config::default();
+            if ui.button("Import settings…").on_hover_text("Opens a file's settings as a new show, after asking; the show you have open stays as it is").clicked() {
+                picks::start(ui.ctx(), "settings-import", picks::What::File, Some(("Cutaway settings", &["toml"])));
+            }
+            if let Some(path) = picks::take_one("settings-import") {
+                self.ask_import(&path, info.profiles_dir.as_deref());
+            }
+            if ui.button("Reset to defaults…").on_hover_text("Every setting back to how it was the first time, after asking; the show you have open stays as it is").clicked() {
+                let mut fresh = Config::new_show();
                 fresh.output.folder = self.draft.output.folder.clone();
-                self.confirm_replace = Some((Box::new(fresh), "Reset to defaults".into(), "Reset everything?".into(), Vec::new()));
+                self.confirm_replace = Some(ReplaceCheck { cfg: Box::new(fresh), import: None, notes: Vec::new() });
             }
         });
     }
@@ -1305,11 +1451,15 @@ impl SettingsUi {
             "Audio inputs",
             "Microphones, interfaces and other sound. Each input can be saved as a WAV and feed the mixes.",
         );
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             if ui.button("Rescan devices").clicked() {
                 devices::refresh_catalog();
             }
-            hint(ui, &format!("{} audio input(s) found", self.audio.len()));
+            hint(ui, &match self.audio.len() {
+                0 => "No sound inputs found".to_string(),
+                1 => "1 sound input found".to_string(),
+                n => format!("{n} sound inputs found"),
+            });
             ui.separator();
             // (Changes waiting for Apply first: it measures what's running.)
             let unsaved = self.unapplied();
@@ -1323,17 +1473,17 @@ impl SettingsUi {
         if self.sel_audio >= n {
             self.sel_audio = n.saturating_sub(1);
         }
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(220.0);
+        list_and_settings(ui, |ui| {
+            page_list(ui, |ui| {
+                ui.set_width(list_width());
                 for i in 0..n {
                     let a = &self.draft.audio[i];
                     let level = input_level(&self.original, &info.input_meters, a.uid);
-                    let b = egui::Button::selectable(
-                        self.sel_audio == i,
-                        RichText::new(format!("{}\n{} · {} ch", a.name, short_audio_device(&a.device), a.channels)).size(TEXT_STATE),
-                    )
-                    .min_size(vec2(220.0, 52.0));
+                    // (A long name takes more lines: the row grows with it, so
+                    // the level under it stays clear of the words.)
+                    let text = row_text(ui, RichText::new(format!("{}\n{} · {} ch", a.name, short_audio_device(&a.device), a.channels)).size(TEXT_STATE), list_width());
+                    let h = (text.size().y + 19.0).max(52.0);
+                    let b = egui::Button::selectable(self.sel_audio == i, text).min_size(vec2(list_width(), h));
                     let r = ui.add(b);
                     // A live level along the bottom of the row.
                     let strip = egui::Rect::from_min_max(egui::pos2(r.rect.left() + 8.0, r.rect.bottom() - 9.0), egui::pos2(r.rect.right() - 8.0, r.rect.bottom() - 5.0));
@@ -1400,12 +1550,12 @@ impl SettingsUi {
                 let unapplied = self.original.audio.iter().all(|o| o.uid != a.uid || a.uid == 0);
                 egui::Grid::new("audio_detail").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                     label(ui, "Name");
-                    ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut a.name));
+                    ui.add_sized(box_size(ui, 240.0), egui::TextEdit::singleline(&mut a.name));
                     ui.end_row();
                     label(ui, "Level");
                     match level {
                         Some(db) => {
-                            ui.horizontal(|ui| {
+                            row(ui, |ui| {
                                 let (rect, _) = ui.allocate_exact_size(vec2(240.0, 10.0), egui::Sense::hover());
                                 paint_level(ui, rect, db);
                                 ui.label(RichText::new(format!("{:>4.0} dB", db.max(-99.0))).monospace().color(TEXT_DIM()));
@@ -1436,16 +1586,16 @@ impl SettingsUi {
                     gain_slider(ui, &mut a.gain_db);
                     ui.end_row();
                     label(ui, "On");
-                    ui.checkbox(&mut a.in_program, "heard in the mixes");
+                    ui.tick_box(&mut a.in_program, "heard in the mixes");
                     ui.end_row();
                     label(ui, "Heard in");
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut a.to_recording, "the recording");
-                        ui.checkbox(&mut a.to_stream, "the live stream");
+                    row(ui, |ui| {
+                        ui.tick_box(&mut a.to_recording, "the recording");
+                        ui.tick_box(&mut a.to_stream, "the live stream");
                     });
                     ui.end_row();
                     label(ui, "Record to WAV");
-                    ui.checkbox(&mut a.record, "");
+                    tick(ui, &mut a.record);
                     ui.end_row();
                     label(ui, "Delay");
                     ui.add(egui::DragValue::new(&mut a.delay_ms).range(0..=2000).suffix(" ms"));
@@ -1468,7 +1618,7 @@ impl SettingsUi {
                 part(ui, "input_advanced", "Advanced", &state, !changed.is_empty(), |ui| {
                     egui::Grid::new("audio_advanced").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                         label(ui, "Channels to capture");
-                        ui.horizontal(|ui| {
+                        row(ui, |ui| {
                             ui.add(egui::DragValue::new(&mut a.channels).range(1..=max));
                             if max < 64 {
                                 hint(ui, &format!("device offers up to {max}"));
@@ -1476,7 +1626,7 @@ impl SettingsUi {
                         });
                         ui.end_row();
                         label(ui, "Program left / right");
-                        ui.horizontal(|ui| {
+                        row(ui, |ui| {
                             channel_combo(ui, "left", &mut a.program_left, a.channels);
                             channel_combo(ui, "right", &mut a.program_right, a.channels);
                             if a.program_left == a.program_right {
@@ -1485,23 +1635,23 @@ impl SettingsUi {
                         });
                         ui.end_row();
                         label(ui, "Duck under voices");
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut a.duck, "turn down while others talk");
+                        row(ui, |ui| {
+                            ui.tick_box(&mut a.duck, "turn down while others talk");
                             if a.duck && !ducking_on {
                                 hint(ui, "(ducking is off: Sound › Mixer)");
                             }
                         });
                         ui.end_row();
                         label(ui, "Auto-mix");
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut a.automix, "a mic: up while talking, down while others talk");
+                        row(ui, |ui| {
+                            ui.tick_box(&mut a.automix, "a mic: up while talking, down while others talk");
                             if a.automix && !automix_on {
                                 hint(ui, "(automatic mic mixing is off: Sound › Mixer)");
                             }
                         });
                         ui.end_row();
                         label(ui, "One file per channel");
-                        ui.checkbox(&mut a.split_channels, "mono WAVs");
+                        ui.tick_box(&mut a.split_channels, "mono WAVs");
                         ui.end_row();
                     });
                 });
@@ -1532,7 +1682,7 @@ impl SettingsUi {
             }
             ui.end_row();
             label(ui, "Background image");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 let mut text = p.background_image.as_ref().map(|x| x.display().to_string()).unwrap_or_default();
                 if ui.add(egui::TextEdit::singleline(&mut text).hint_text("none").desired_width(300.0)).changed() {
                     p.background_image = if text.trim().is_empty() { None } else { Some(PathBuf::from(text.trim())) };
@@ -1561,11 +1711,11 @@ impl SettingsUi {
         let st = &mut self.draft.style;
         egui::Grid::new("style").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Rounded corners");
-            ui.add(egui::Slider::new(&mut st.corner_radius, 0.0..=80.0).suffix(" px"));
+            ui.add(egui::Slider::new(&mut st.corner_radius, 0.0..=80.0).clamping(egui::SliderClamping::Edits).suffix(" px"));
             ui.end_row();
             label(ui, "Border");
-            ui.horizontal(|ui| {
-                ui.add(egui::Slider::new(&mut st.border_width, 0.0..=20.0).suffix(" px"));
+            row(ui, |ui| {
+                ui.add(egui::Slider::new(&mut st.border_width, 0.0..=20.0).clamping(egui::SliderClamping::Edits).suffix(" px"));
                 let mut rgb = crate::config::parse_color(&st.border_color).map(|c| [(c >> 16) as u8, (c >> 8) as u8, c as u8]).unwrap_or([255, 255, 255]);
                 if ui.color_edit_button_srgb(&mut rgb).changed() {
                     st.border_color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
@@ -1573,7 +1723,7 @@ impl SettingsUi {
             });
             ui.end_row();
             label(ui, "Drop shadow");
-            ui.add(egui::Slider::new(&mut st.shadow, 0.0..=1.0));
+            ui.add(fine_percent(&mut st.shadow, 0.0..=1.0));
             ui.end_row();
         });
     }
@@ -1581,27 +1731,33 @@ impl SettingsUi {
     // ---- Recording ----------------------------------------------------------------
 
     fn recording(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
-        title(ui, "Quality and files", "Where recordings go, how they're encoded, and what's saved with them for editing.");
+        title(ui, "Quality and files", "Where recordings go, their format and quality, and what's saved with them for editing.");
         let scan = self.encoders.lock_ok().clone();
         let show = self.draft.ui.profile.clone();
         let o = &mut self.draft.output;
         let (pw, ph, pfps) = (self.draft.program.width, self.draft.program.height, self.draft.program.fps);
         egui::Grid::new("recording").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Save recordings in");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 let mut folder = o.folder.display().to_string();
                 if ui.add(egui::TextEdit::singleline(&mut folder).desired_width(340.0)).changed() {
                     o.folder = PathBuf::from(folder);
                 }
                 if ui.button("Choose…").clicked() {
-                    if let Some(f) = rfd::FileDialog::new().set_directory(&o.folder).pick_folder() {
-                        o.folder = f;
-                    }
+                    picks::start_folder(ui.ctx(), "recording-folder", &o.folder);
+                }
+                if let Some(f) = picks::take_one("recording-folder") {
+                    o.folder = f;
                 }
             });
             ui.end_row();
+            if let Some(p) = crate::engine::take::folder_problem(&o.folder) {
+                ui.label("");
+                ui.add(egui::Label::new(RichText::new(format!("⚠ Recording won't start: {p}.")).color(AMBER())).wrap());
+                ui.end_row();
+            }
             label(ui, "Recording name");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.add(egui::TextEdit::singleline(&mut o.take_prefix).desired_width(160.0));
                 let named = crate::config::take_prefix_for(&o.take_prefix, &show);
                 let mut h = format!("→ {named}_{}", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"));
@@ -1612,23 +1768,29 @@ impl SettingsUi {
             });
             ui.end_row();
             label(ui, "Backup copy");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 let mut text = o.backup_folder.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-                if ui.add(egui::TextEdit::singleline(&mut text).hint_text("off — choose a folder on another drive").desired_width(300.0)).changed() {
+                if ui.add(egui::TextEdit::singleline(&mut text).hint_text("off: choose a folder on another drive").desired_width(300.0)).changed() {
                     o.backup_folder = if text.trim().is_empty() { None } else { Some(PathBuf::from(text.trim())) };
                 }
                 if ui.button("Choose…").clicked() {
-                    if let Some(f) = rfd::FileDialog::new().pick_folder() {
-                        o.backup_folder = Some(f);
-                    }
+                    picks::start(ui.ctx(), "backup-folder", picks::What::Folder, None);
+                }
+                if let Some(f) = picks::take_one("backup-folder") {
+                    o.backup_folder = Some(f);
                 }
                 if o.backup_folder.is_some() && ui.button("Off").clicked() {
                     o.backup_folder = None;
                 }
             });
             ui.end_row();
+            if let Some(p) = crate::engine::take::backup_folder_problem(o) {
+                ui.label("");
+                ui.add(egui::Label::new(RichText::new(format!("⚠ Recording won't start: {p}.")).color(AMBER())).wrap());
+                ui.end_row();
+            }
             label(ui, "Instant clips");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.label("the Clip button saves the last");
                 ui.add(egui::DragValue::new(&mut o.clip_seconds).range(5..=600).suffix(" s"));
             });
@@ -1641,13 +1803,13 @@ impl SettingsUi {
             let draft_rate = crate::engine::health::estimate_for(cfg);
             let measured = info.disk_rate.filter(|(_, take)| *take == draft_rate).map(|(r, _)| r);
             let rate = measured.unwrap_or(draft_rate);
-            let free = crate::engine::health::disk_space(&cfg.output.folder).map(|(f, _)| f);
+            let free = crate::engine::health::disk_space_lately(&cfg.output.folder).map(|(f, _)| f);
             ui.add_space(4.0);
             hint(ui, &format!(
                 "These settings write about {}/hour ({}){}.",
                 crate::util::human_size((rate * 3600.0) as u64),
                 if measured.is_some() { "measured on this recording" } else { "estimated" },
-                free.map(|f| format!(" — the drive has room for about {}", crate::engine::health::fmt_left(f as f64 / rate.max(1.0)))).unwrap_or_default()
+                free.map(|f| format!(". The drive has room for about {}", crate::engine::health::fmt_left(f as f64 / rate.max(1.0)))).unwrap_or_default()
             ));
             hint(ui, "Recordings are written so that if Cutaway closes mid-recording they keep everything up to about the last second, and after a power cut all but the last few seconds; Cutaway mends them next time it opens.");
             if let Some(b) = cfg.output.backup_folder.as_ref() {
@@ -1668,23 +1830,23 @@ impl SettingsUi {
         part(ui, "rec_quality", "Formats and quality", &quality, false, |ui| {
             egui::Grid::new("rec_quality_grid").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "File format");
-                egui::ComboBox::from_id_salt("container").selected_text(container_label(o.container)).width(260.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("container").selected_text(container_label(o.container)).width(fit(ui, 260.0)).show_ui(ui, |ui| {
                     for c in [Container::Mp4, Container::Mov] {
                         ui.selectable_value(&mut o.container, c, container_label(c));
                     }
                 });
                 ui.end_row();
                 label(ui, "Codec");
-                egui::ComboBox::from_id_salt("codec").selected_text(crate::engine::encode::codec_name(o.codec.video_codec())).width(260.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut o.codec, Codec::H264, "H.264 — opens everywhere");
-                    ui.selectable_value(&mut o.codec, Codec::H265, "H.265 — smaller files, slower to edit on older computers");
+                egui::ComboBox::from_id_salt("codec").selected_text(crate::engine::encode::codec_name(o.codec.video_codec())).width(fit(ui, 260.0)).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut o.codec, Codec::H264, "H.264: opens everywhere");
+                    ui.selectable_value(&mut o.codec, Codec::H265, "H.265: smaller files, slower to edit on older computers");
                     ui.separator();
                     let prores_ok = crate::engine::encode::codec_problem(Codec::Prores.video_codec()).is_none();
                     for (c, text) in [
-                        (Codec::ProresProxy, "ProRes 422 Proxy — light editing copies"),
+                        (Codec::ProresProxy, "ProRes 422 Proxy: light editing copies"),
                         (Codec::ProresLt, "ProRes 422 LT"),
-                        (Codec::Prores, "ProRes 422 — smooth editing, big files"),
-                        (Codec::ProresHq, "ProRes 422 HQ — highest quality"),
+                        (Codec::Prores, "ProRes 422: smooth editing, big files"),
+                        (Codec::ProresHq, "ProRes 422 HQ: highest quality"),
                     ] {
                         ui.add_enabled_ui(prores_ok, |ui| {
                             ui.selectable_value(&mut o.codec, c, text);
@@ -1717,14 +1879,14 @@ impl SettingsUi {
                     ui.end_row();
                 }
                 label(ui, "Audio in video files");
-                egui::ComboBox::from_id_salt("abr").selected_text(format!("AAC {} kbps", o.audio_bitrate_kbps)).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("abr").selected_text(aac_label(o.audio_bitrate_kbps, "recorded")).show_ui(ui, |ui| {
                     for r in [128, 160, 192, 256, 320] {
-                        ui.selectable_value(&mut o.audio_bitrate_kbps, r, format!("AAC {r} kbps"));
+                        ui.selectable_value(&mut o.audio_bitrate_kbps, r, aac_label(r, "recorded"));
                     }
                 });
                 ui.end_row();
-                label(ui, "Program audio in source files");
-                ui.checkbox(&mut o.iso_audio, "the recording mix");
+                label(ui, "Program audio in sources");
+                ui.tick_box(&mut o.iso_audio, "the recording mix");
                 ui.end_row();
                 label(ui, "WAV files");
                 egui::ComboBox::from_id_salt("wav").selected_text(format!("{}-bit{}", o.wav_bit_depth, if o.wav_bit_depth == 32 { " float" } else { "" })).show_ui(ui, |ui| {
@@ -1758,18 +1920,18 @@ impl SettingsUi {
             // Resolve script's file with the button that installs the script.
             egui::Grid::new("rec_editing_grid").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Editor timelines");
-                ui.checkbox(&mut o.export_timelines, "Final Cut Pro, DaVinci Resolve and Premiere Pro");
+                ui.tick_box(&mut o.export_timelines, "Final Cut Pro, DaVinci Resolve and Premiere Pro");
                 ui.end_row();
                 label(ui, "DaVinci Resolve");
                 ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut o.resolve_project, "a project from each recording");
-                        if ui.button("Install the Resolve script").on_hover_text("Adds \"Cutaway - Build project from a take\" to Resolve's Workspace → Scripts menu").clicked() {
+                    row(ui, |ui| {
+                        ui.tick_box(&mut o.resolve_project, "a project from each recording");
+                        if ui.button("Install the Resolve script").on_hover_text("Adds \"Cutaway - Build project from a recording\" to Resolve's Workspace → Scripts menu").clicked() {
                             self.resolve_note = Some(match crate::engine::sessions::install_resolve_script() {
                                 Ok(p) => {
                                     // The script builds from what each take saves.
                                     o.resolve_project = true;
-                                    (format!("Installed in {}. In Resolve: Workspace → Scripts → Cutaway - Build project from a take (Open in Resolve on a recording also installs it, and the script then builds that recording).", p.display()), false)
+                                    (format!("Installed in {}. In Resolve: Workspace → Scripts → Cutaway - Build project from a recording (Open in Resolve on a recording also installs it, and the script then builds that recording).", p.display()), false)
                                 }
                                 Err(e) => (format!("Couldn't install it: {e:#}"), true),
                             });
@@ -1786,36 +1948,36 @@ impl SettingsUi {
             ui.add_space(8.0);
             egui::Grid::new("rec_editing_more_grid").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Timecode");
-                ui.checkbox(&mut o.timecode, "the time of day, in every file");
+                ui.tick_box(&mut o.timecode, "the time of day, in every file");
                 ui.end_row();
                 label(ui, "Audio sessions");
-                ui.checkbox(&mut o.daw_sessions, "REAPER and other music apps");
+                ui.tick_box(&mut o.daw_sessions, "REAPER and other music apps");
                 ui.end_row();
                 label(ui, "Proxy files");
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut o.proxies, "small copies, up to");
+                row(ui, |ui| {
+                    ui.tick_box(&mut o.proxies, "small copies, up to");
                     ui.add_enabled(o.proxies, egui::DragValue::new(&mut o.proxy_width).range(320..=1920).speed(16).suffix(" px wide"));
                 });
                 ui.end_row();
                 label(ui, "Each input on its own track");
-                ui.checkbox(&mut o.input_tracks, "in the Program file");
+                ui.tick_box(&mut o.input_tracks, "in the Program file");
                 ui.end_row();
                 if o.input_tracks {
                     label(ui, "Input tracks");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         ui.selectable_value(&mut o.input_tracks_post_fader, false, "before the fader (clean)");
                         ui.selectable_value(&mut o.input_tracks_post_fader, true, "as heard in the mix");
                     });
                     ui.end_row();
                 }
                 label(ui, "Program without graphics");
-                ui.checkbox(&mut o.clean_program, "Program_Clean, to redo titles and logos in the edit");
+                ui.tick_box(&mut o.clean_program, "Program_Clean, to redo titles and logos in the edit");
                 ui.end_row();
                 label(ui, "Mix WAV");
                 if podcast_on {
-                    ui.add_enabled(false, egui::Checkbox::new(&mut true.clone(), "saved (the podcast copy is made from it)"));
+                    outlined(ui, |ui| ui.add_enabled(false, egui::Checkbox::new(&mut true.clone(), "saved (the podcast copy is made from it)")));
                 } else {
-                    ui.checkbox(&mut o.mix_wav, "Mix.wav");
+                    ui.tick_box(&mut o.mix_wav, "Mix.wav");
                 }
                 ui.end_row();
             });
@@ -1826,18 +1988,18 @@ impl SettingsUi {
         part(ui, "rec_podcast", "Podcast", &state, false, |ui| {
             egui::Grid::new("podcast").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Podcast copy");
-                ui.checkbox(&mut p.enabled, "an .m4a of the mix after each recording");
+                ui.tick_box(&mut p.enabled, "an .m4a of the mix after each recording");
                 ui.end_row();
                 if p.enabled {
                     label(ui, "Loudness");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         for (v, t) in [(-16.0, "−16 LUFS (Apple, Spotify)"), (-14.0, "−14"), (-19.0, "−19 (mono speech)")] {
                             ui.selectable_value(&mut p.target_lufs, v, t);
                         }
                     });
                     ui.end_row();
                     label(ui, "Channels");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         ui.selectable_value(&mut p.mono, false, "stereo");
                         ui.selectable_value(&mut p.mono, true, "mono");
                         egui::ComboBox::from_id_salt("pod_br").selected_text(format!("{} kbps", p.bitrate_kbps)).show_ui(ui, |ui| {
@@ -1863,34 +2025,35 @@ impl SettingsUi {
 
     // ---- Streaming ----------------------------------------------------------------
 
-    fn streaming(&mut self, ui: &mut egui::Ui) {
+    fn streaming(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         let scheduled = self.draft.schedule.start_time().is_some() || !self.draft.schedule.youtube_id.is_empty();
         if self.draft.streaming.destinations.is_empty() && !scheduled {
             self.streaming_empty(ui);
             return;
         }
-        title(ui, "Streaming", "Go live to any number of places at once: the program is encoded once and sent to each.");
+        title(ui, "Streaming", "Go live to any number of places at once: the computer makes the stream once and sends it to each.");
         let scan = self.encoders.lock_ok().clone();
         let n = self.draft.streaming.destinations.len();
         if self.sel_dest >= n {
             self.sel_dest = n.saturating_sub(1);
         }
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(220.0);
+        list_and_settings(ui, |ui| {
+            page_list(ui, |ui| {
+                ui.set_width(list_width());
                 for i in 0..n {
                     let d = &mut self.draft.streaming.destinations[i];
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut d.enabled, "").on_hover_text("Go live here: include this destination when you go live. Untick it to keep it set up but skip it.");
-                        let warn = if d.problem().is_some() { "  ⚠" } else { "" };
-                        let b = egui::Button::selectable(
-                            self.sel_dest == i,
-                            RichText::new(format!("{}{warn}\n{}", d.name, d.service.label())).size(TEXT_STATE),
-                        )
-                        .min_size(vec2(186.0, 40.0));
-                        if ui.add(b).clicked() {
-                            self.sel_dest = i;
-                        }
+                    let warn = if d.problem().is_some() { "  ⚠" } else { "" };
+                    let text = row_text(ui, RichText::new(format!("{}{warn}\n{}", d.name, d.service.label())).size(TEXT_STATE), 186.0);
+                    let h = (text.size().y + ui.spacing().button_padding.y * 2.0).max(40.0);
+                    ui.allocate_ui_with_layout(vec2(list_width(), h), Layout::left_to_right(Align::Center), |ui| {
+                        tick(ui, &mut d.enabled).on_hover_text("Go live here: include this destination when you go live. Untick it to keep it set up but skip it.");
+                        // (In a column, so the words start at the left as in every list.)
+                        ui.vertical(|ui| {
+                            ui.set_width(186.0);
+                            if ui.add(egui::Button::selectable(self.sel_dest == i, text).min_size(vec2(186.0, h))).clicked() {
+                                self.sel_dest = i;
+                            }
+                        });
                     });
                 }
                 ui.add_space(6.0);
@@ -1927,11 +2090,11 @@ impl SettingsUi {
                 };
                 egui::Grid::new("dest_detail").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                     label(ui, "Name");
-                    ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut d.name));
+                    ui.add_sized(box_size(ui, 240.0), egui::TextEdit::singleline(&mut d.name));
                     ui.end_row();
                     label(ui, "Service");
                     let before = d.service;
-                    egui::ComboBox::from_id_salt("service").selected_text(d.service.label()).width(240.0).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("service").selected_text(d.service.label()).width(fit(ui, 240.0)).show_ui(ui, |ui| {
                         for s in Service::ALL {
                             ui.selectable_value(&mut d.service, s, s.label());
                         }
@@ -1950,9 +2113,16 @@ impl SettingsUi {
                     ui.add(egui::TextEdit::singleline(&mut d.server).desired_width(380.0).hint_text(d.service.default_server()));
                     ui.end_row();
                     label(ui, if d.service.is_srt() { "Stream ID (optional)" } else { "Stream key" });
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         let show = self.show_keys.contains(&sel);
-                        ui.add(egui::TextEdit::singleline(&mut d.key).password(!show).desired_width(300.0));
+                        // (One that couldn't be read is typed in again from nothing.)
+                        let lost = crate::secrets::missing(&d.key);
+                        let mut typed = String::new();
+                        let key = if lost { &mut typed } else { &mut d.key };
+                        ui.add(egui::TextEdit::singleline(key).password(!show).desired_width(300.0));
+                        if !typed.is_empty() {
+                            d.key = typed;
+                        }
                         if ui.button(if show { "Hide" } else { "Show" }).clicked() {
                             if show {
                                 self.show_keys.remove(&sel);
@@ -1963,9 +2133,9 @@ impl SettingsUi {
                     });
                     ui.end_row();
                     label(ui, "Sends");
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut d.vertical, false, "the program");
-                        ui.radio_value(&mut d.vertical, true, "the vertical version (9:16)");
+                    row(ui, |ui| {
+                        ui.round_value(&mut d.vertical, false, "the program");
+                        ui.round_value(&mut d.vertical, true, "the vertical version (9:16)");
                     });
                     ui.end_row();
                 });
@@ -1995,7 +2165,7 @@ impl SettingsUi {
                 size_combo(ui, "stream_size", &mut s.width, &mut s.height, (3840, 2160));
                 ui.end_row();
                 label(ui, "Frame rate");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     fps_picker(ui, "stream_fps", &mut s.fps, None);
                     if s.fps > program_fps {
                         hint(ui, &format!("sent at {program_fps} fps: the program's own rate (Scenes › Program picture)"));
@@ -2003,7 +2173,7 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "Video bitrate");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     ui.add(egui::DragValue::new(&mut s.video_bitrate_kbps).range(500..=50_000).speed(50).suffix(" kbps"));
                     let (lo, hi) = recommended_kbps(s.width, s.height, s.fps);
                     hint(ui, &format!("typical for this size: {lo}–{hi} kbps"));
@@ -2018,7 +2188,7 @@ impl SettingsUi {
                 label(ui, "Audio bitrate");
                 egui::ComboBox::from_id_salt("stream_abr").selected_text(format!("AAC {} kbps", s.audio_bitrate_kbps)).show_ui(ui, |ui| {
                     for r in [96, 128, 160, 192, 256, 320] {
-                        ui.selectable_value(&mut s.audio_bitrate_kbps, r, aac_label(r));
+                        ui.selectable_value(&mut s.audio_bitrate_kbps, r, aac_label(r, "sent"));
                     }
                 });
                 ui.end_row();
@@ -2040,7 +2210,7 @@ impl SettingsUi {
         part(ui, "stream_rel", "Going live", &state, false, |ui| {
             egui::Grid::new("stream_rel_grid").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "If a connection drops");
-                ui.checkbox(&mut s.auto_reconnect, "reconnect");
+                ui.tick_box(&mut s.auto_reconnect, "reconnect");
                 ui.end_row();
                 label(ui, "Give up after");
                 ui.add_enabled(
@@ -2051,19 +2221,19 @@ impl SettingsUi {
                 );
                 ui.end_row();
                 label(ui, "When going live");
-                ui.checkbox(&mut s.record_when_live, "also start recording");
+                ui.tick_box(&mut s.record_when_live, "also start recording");
                 ui.end_row();
                 // Stopping a recording always takes a hold (the REC button) or a
                 // yes (keys), so only the stream has a choice here.
                 label(ui, "Ask before");
-                ui.checkbox(ask_end, "ending a live stream");
+                ui.tick_box(ask_end, "ending a live stream");
                 ui.end_row();
                 label(ui, "Slow connection");
-                ui.checkbox(&mut s.adaptive_bitrate, "lower the bitrate while it can't keep up");
+                ui.tick_box(&mut s.adaptive_bitrate, "lower the bitrate while it can't keep up");
                 ui.end_row();
             });
         });
-        self.scheduled(ui);
+        self.scheduled(ui, info.streaming);
     }
 
     /// A new destination of this service, picked.
@@ -2098,7 +2268,7 @@ impl SettingsUi {
             ui.set_max_width(520.0);
             ui.label(RichText::new("Nowhere to stream to yet").size(TEXT_HEADING).color(TEXT_STRONG()));
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new("This show records only, so the Show screen shows nothing about streaming. Add where to go live (YouTube, Twitch, Facebook, Kick, any RTMP server or an SRT receiver) and GO LIVE appears beside REC.").color(TEXT_DIM())).wrap());
+            ui.add(egui::Label::new(RichText::new("This show records only, so the Show screen shows nothing about streaming. Add where to go live (YouTube, Twitch, Facebook, Kick, any RTMP server or an SRT receiver) and Go live appears beside Record.").color(TEXT_DIM())).wrap());
             ui.add_space(14.0);
             let add = ui.add(egui::Button::new(RichText::new("＋ Add a destination").size(TEXT_STATE).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(220.0, 40.0)));
             let mut picked = None;
@@ -2121,14 +2291,7 @@ impl SettingsUi {
 
     // ---- Diagnostics ----------------------------------------------------------------
 
-    fn save_report(&mut self, info: &SettingsContext) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Zip", &["zip"])
-            .set_file_name(crate::report::file_name())
-            .save_file()
-        else {
-            return;
-        };
+    fn save_report(&mut self, path: &Path, info: &SettingsContext) {
         let devices: Vec<String> = self
             .video
             .iter()
@@ -2136,10 +2299,10 @@ impl SettingsUi {
             .chain(self.audio.iter().map(|d| format!("Audio: {} {}", d.name, d.summary)))
             .collect();
         let report = crate::report::Report { cfg: &self.draft, facts: &info.engine_facts, devices: &devices, log: crate::logging::path() };
-        self.message = Some(match report.write(&path) {
+        self.message = Some(match report.write(path) {
             Ok(()) => {
-                crate::logging::reveal_file(&path);
-                self.report_saved = Some(path.clone());
+                crate::logging::reveal_file(path);
+                self.report_saved = Some(path.to_path_buf());
                 (format!("Saved {}. Send it by email or attach it to your message.", path.display()), false)
             }
             Err(e) => (format!("Couldn't save the report: {e:#}"), true),
@@ -2147,15 +2310,15 @@ impl SettingsUi {
     }
 
     fn diagnostics(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
-        title(ui, "Diagnostics", "What the engine is using, connected devices and encoders, and the log.");
+        title(ui, "Diagnostics", "What Cutaway is using, the devices and video formats on this computer, and the log.");
         egui::Grid::new("facts").num_columns(2).spacing(TABLE_GAP).show(ui, |ui| {
             label(ui, "Version");
             ui.label(format!("Cutaway {}", env!("CARGO_PKG_VERSION")));
             ui.end_row();
             label(ui, "Settings file");
-            ui.horizontal(|ui| match &info.config_path {
+            row(ui, |ui| match &info.config_path {
                 Some(p) => {
-                    ui.label(RichText::new(p.display().to_string()).monospace().color(TEXT_DIM()));
+                    path_text(ui, p);
                     if ui.small_button("Show").clicked() {
                         crate::logging::reveal_file(p);
                     }
@@ -2164,8 +2327,8 @@ impl SettingsUi {
             });
             ui.end_row();
             label(ui, "Log file");
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(crate::logging::path().display().to_string()).monospace().color(TEXT_DIM()));
+            row(ui, |ui| {
+                path_text(ui, &crate::logging::path());
                 if ui.small_button("Show").clicked() {
                     crate::logging::reveal();
                 }
@@ -2174,10 +2337,13 @@ impl SettingsUi {
             label(ui, "Problem report");
             ui.vertical(|ui| {
                 if ui.button("Save a problem report…").clicked() {
-                    self.save_report(info);
+                    picks::start_save(ui.ctx(), "problem-report", ("Zip", &["zip"]), crate::report::file_name());
+                }
+                if let Some(path) = picks::take_one("problem-report") {
+                    self.save_report(&path, info);
                 }
                 if let (Some(saved), Some(to)) = (&self.report_saved, crate::crash::support_address()) {
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         ui.label("Report saved");
                         if ui.button("Email it").on_hover_text(crate::ui::EMAIL_IT.replace("{to}", to)).clicked() {
                             if let Err(e) = crate::crash::write_email(crate::crash::Mail::Problem, Some(saved)) {
@@ -2203,14 +2369,16 @@ impl SettingsUi {
             });
             ui.end_row();
             for (k, v) in &info.engine_facts {
-                label(ui, k);
-                ui.label(v);
+                // (Some are named after a source.)
+                let name = shorten(ui, k, egui::TextStyle::Body.resolve(ui.style()), 300.0);
+                ui.scope(|ui| label(ui, &name)).response.on_hover_text(k);
+                ui.add(egui::Label::new(v).wrap());
                 ui.end_row();
             }
         });
         ui.add_space(12.0);
         // What the command line's --list-devices and --probe-encoders print, as buttons.
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             subtitle(ui, "Devices");
             if ui.small_button("List devices again").on_hover_text("Look for cameras, capture cards and audio inputs plugged in since (as --list-devices does)").clicked() {
                 devices::refresh_catalog();
@@ -2235,10 +2403,10 @@ impl SettingsUi {
             ui.add_space(4.0);
         }
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             subtitle(ui, "Formats this computer can use");
             let testing = self.encoder_testing && self.encoder_test.lock_ok().is_none();
-            if ui.add_enabled(!testing, egui::Button::new(if testing { "Checking…" } else { "Check formats" }).small()).on_hover_text("Which video and audio encoders this computer can use, NDI and the graphics card (as --probe-encoders does)").clicked() {
+            if ui.add_enabled(!testing, egui::Button::new(if testing { "Checking…" } else { "Check formats" }).small()).on_hover_text("Which kinds of video and sound file this computer can make, NDI and the graphics card (as --probe-encoders does)").clicked() {
                 *self.encoder_test.lock_ok() = None;
                 self.encoder_testing = true;
                 let out = self.encoder_test.clone();
@@ -2259,7 +2427,7 @@ impl SettingsUi {
             None => hint(ui, "Press Check formats to see what recording and streaming can use on this computer."),
         }
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             subtitle(ui, "Log");
             if ui.small_button("Copy").clicked() {
                 let text: Vec<String> = info.log.iter().map(|l| format!("{} {:?} {}", l.time, l.level, l.text)).collect();
@@ -2267,7 +2435,7 @@ impl SettingsUi {
                 self.message = Some(("Log copied to the clipboard".into(), false));
             }
         });
-        egui::Frame::new().fill(BG()).inner_margin(egui::Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
+        egui::Frame::new().fill(BG()).inner_margin(CARD_TIGHT).corner_radius(CORNER).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if info.log.is_empty() {
                 hint(ui, "empty");
@@ -2317,6 +2485,169 @@ pub(super) fn input_advanced_changed(a: &AudioConfig, max: u32) -> Vec<&'static 
     out
 }
 
+/// A file's place on Diagnostics, on more lines when it's long, with room
+/// for the button after it.
+fn path_text(ui: &mut egui::Ui, path: &std::path::Path) {
+    // (On one line, cut in its middle: a long one wrapped over several lines
+    // ran into the row below on a page's first frame. Hover has all of it.)
+    let full = path.display().to_string();
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let shown = shorten(ui, &full, font, (ui.available_width() - 70.0).max(100.0));
+    let r = ui.add(egui::Label::new(RichText::new(&shown).monospace().color(TEXT_DIM())).truncate());
+    if shown != full {
+        r.on_hover_text(full);
+    }
+}
+
+/// `text` cut with … in its middle where it's wider than `width`, for a name
+/// that would otherwise push what's beside it out of the window. Its end
+/// stays: "CamStream 4K 2" and "CamStream 4K 3" differ there.
+pub(crate) fn shorten(ui: &egui::Ui, text: &str, font: egui::FontId, width: f32) -> String {
+    let painter = ui.painter();
+    cut_middle(text, width, &|t| painter.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x)
+}
+
+/// `shorten`, given how wide a text is. The end that stays is the last word
+/// or words, as far as they fit in under half the room (or, with a long last
+/// word, its last letters).
+fn cut_middle(text: &str, width: f32, wide: &dyn Fn(&str) -> f32) -> String {
+    if wide(text) <= width {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.trim().chars().collect();
+    let part = |r: &[char]| r.iter().collect::<String>();
+    let room = (width - wide("…")).max(0.0);
+    // The most letters from the end that fit in their share…
+    let share = room * 0.45;
+    let mut end = 0;
+    while end + 1 < chars.len() && wide(&part(&chars[chars.len() - end - 1..])) <= share {
+        end += 1;
+    }
+    // …from the start of a word, if one starts there.
+    let tail = &chars[chars.len() - end..];
+    let end = tail.iter().position(|c| c.is_whitespace()).map_or(end, |at| end - at);
+    let tail = part(&chars[chars.len() - end..]);
+    let with = |start: usize| format!("{}…{tail}", part(&chars[..start]).trim_end());
+    // The most from the start that fits beside it.
+    let (mut fits, mut over) = (0, chars.len() - end);
+    while fits + 1 < over {
+        let try_ = (fits + over) / 2;
+        if wide(&with(try_)) <= width { fits = try_ } else { over = try_ }
+    }
+    with(fits)
+}
+
+/// A name at most `width` wide: a longer one is cut in its middle (see
+/// `shorten`), with all of it on hover, so what comes after it keeps its place.
+pub(super) fn short_label(ui: &mut egui::Ui, text: RichText, width: f32) -> egui::Response {
+    let width = width.max(40.0);
+    let whole = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body);
+    let Some(format) = whole.job.sections.first().map(|s| s.format.clone()).filter(|_| whole.size().x > width) else {
+        return ui.add(egui::Label::new(whole));
+    };
+    let shown = shorten(ui, whole.text(), format.font_id.clone(), width);
+    let cut = ui.painter().layout_job(egui::text::LayoutJob::single_section(shown, format));
+    ui.add(egui::Label::new(cut)).on_hover_text(whole.text())
+}
+
+/// A dropdown of names, `width` wide or a little more (`most`) for a long
+/// one, which is then cut (see `shorten`) with all of it on hover. (On its own a
+/// dropdown grows with the name, and pushes what's after it away.)
+pub(super) fn dropdown<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, picked: &str, width: f32, most: f32, list: impl FnOnce(&mut egui::Ui) -> R) -> egui::Response {
+    let (width, most) = (fit(ui, width), fit(ui, most));
+    let shown = dropdown_text(ui, picked, most);
+    let cut = shown != picked;
+    let r = egui::ComboBox::from_id_salt(id).selected_text(shown).width(width).show_ui(ui, list).response;
+    if cut { r.on_hover_text(picked) } else { r }
+}
+
+/// What a dropdown at most `most` wide shows of the name picked in it.
+fn dropdown_text(ui: &egui::Ui, picked: &str, most: f32) -> String {
+    let s = ui.spacing();
+    let room = most - s.button_padding.x * 2.0 - s.icon_width - s.icon_spacing * 2.0;
+    shorten(ui, picked, egui::TextStyle::Button.resolve(ui.style()), room)
+}
+
+/// The file picked in a row, before its Choose… and Clear buttons: a long
+/// name is cut to leave them room.
+pub(super) fn file_text(ui: &mut egui::Ui, name: String) {
+    let room = ui.available_width() - 170.0;
+    short_label(ui, RichText::new(name), room);
+}
+
+/// Names to tick in a table's cell, side by side, on as many lines as they
+/// need. (Straight in the cell, only the first line counts towards the
+/// row's height and the rest is drawn over the next row.) `body` is given
+/// the most a name can take, for `tick_name`.
+pub(super) fn tick_names(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui, f32)) {
+    ui.vertical(|ui| {
+        let room = ui.available_width() - ui.spacing().icon_width - ui.spacing().icon_spacing * 2.0;
+        ui.horizontal_wrapped(|ui| body(ui, room));
+    });
+}
+
+pub(super) fn tick_name(ui: &mut egui::Ui, on: &mut bool, name: &str, room: f32) -> egui::Response {
+    let shown = shorten(ui, name, egui::TextStyle::Button.resolve(ui.style()), room);
+    let cut = shown != name;
+    let r = ui.tick_box(on, shown);
+    if cut { r.on_hover_text(name) } else { r }
+}
+
+/// For a grey card (a frame filled with RAISED): the fill of buttons and
+/// dropdowns is that same grey, so on the card they get a lighter one. Call
+/// it first thing inside the frame.
+pub(super) fn on_card(ui: &mut egui::Ui) {
+    let v = &mut ui.visuals_mut().widgets.inactive;
+    v.weak_bg_fill = LINE();
+}
+
+/// What a list's row says, laid out `width` wide (with a button's
+/// margins), so the row can be made to fit it.
+pub(super) fn row_text(ui: &egui::Ui, text: RichText, width: f32) -> Arc<egui::Galley> {
+    egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), width - ui.spacing().button_padding.x * 2.0, egui::TextStyle::Button)
+}
+
+/// A slider for a share (0.4) shown as a percentage by `show` (given 40).
+/// Its box reads what's typed the same way, so typing 40 means 40%.
+fn shown_as_percent<'a, N: egui::emath::Numeric>(value: &'a mut N, range: std::ops::RangeInclusive<N>, show: impl Fn(f64) -> String + 'a) -> egui::Slider<'a> {
+    let now = value.to_f64();
+    // (Clicking in the box and out again reads its text too: untouched, it
+    // means the value as it is, not the rounded one it shows.)
+    let untouched = show(now * 100.0);
+    egui::Slider::new(value, range)
+        .custom_formatter(move |v, _| show(v * 100.0))
+        // (Given as it will be kept: were it a hair off the kept value, the box
+        // would rewrite its text after every key, and the next key land in that.)
+        .custom_parser(move |text| if text == untouched { Some(now) } else { typed_percent(text).map(|v| N::from_f64(v).to_f64()) })
+}
+
+/// What's typed in a percentage's box, as a share: "40", "40%" and "40% of
+/// the picture" are all 0.4. A comma is a decimal point ("12,5"): no
+/// percentage here gets to a thousand.
+fn typed_percent(text: &str) -> Option<f64> {
+    let number: String = text.chars().filter(|c| !c.is_whitespace()).map(|c| match c { '\u{2212}' => '-', ',' => '.', c => c }).take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')).collect();
+    number.parse::<f64>().ok().map(|v| v / 100.0)
+}
+
+/// A share as a whole percentage, with `after` following it: "40%", or "40%
+/// of the picture".
+pub(super) fn percent<'a, N: egui::emath::Numeric>(value: &'a mut N, range: std::ops::RangeInclusive<N>, after: &'a str) -> egui::Slider<'a> {
+    shown_as_percent(value, range, move |v| format!("{v:.0}%{after}"))
+}
+
+/// The same for places and amounts set finely: "40%", or "12.5%".
+pub(super) fn fine_percent<'a, N: egui::emath::Numeric>(value: &'a mut N, range: std::ops::RangeInclusive<N>) -> egui::Slider<'a> {
+    shown_as_percent(value, range, |v| {
+        let v = (v * 10.0).round() / 10.0;
+        format!("{v}%")
+    })
+}
+
+/// A share either side of none: "+20", "-20".
+pub(super) fn plus_minus<'a, N: egui::emath::Numeric>(value: &'a mut N, range: std::ops::RangeInclusive<N>) -> egui::Slider<'a> {
+    shown_as_percent(value, range, |v| format!("{v:+.0}"))
+}
+
 /// A part of a page that folds away, with how it's set when folded.
 pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, name: &str, state: &str, open: bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
     let mut job = egui::text::LayoutJob::default();
@@ -2324,16 +2655,35 @@ pub(super) fn part<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::De
     if !state.is_empty() {
         job.append(&format!("   {state}"), 0.0, egui::TextFormat::simple(egui::FontId::proportional(TEXT_BODY), TEXT_DIM()));
     }
-    let mut header = egui::CollapsingHeader::new(job).default_open(open);
+    // (Kept to the page's width: how it's set can be a long list of names.)
+    job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - ui.spacing().indent - ui.spacing().button_padding.x).max(100.0));
+    let heading = ui.painter().layout_job(job);
+    let cut = heading.elided;
+    let mut header = egui::CollapsingHeader::new(heading).default_open(open);
+    let opening = ui.make_persistent_id(("opening", &id));
     if help::take_open_part(&format!("{id:?}")) {
         header = header.open(Some(true));
+        ui.data_mut(|d| d.insert_temp(opening, true));
     }
     let r = header.id_salt(id).show(ui, |ui| {
         ui.add_space(4.0);
+        FOLDS.set(FOLDS.get() + 1);
         let r = body(ui);
+        FOLDS.set(FOLDS.get() - 1);
         ui.add_space(6.0);
         r
     });
+    // Asked for from somewhere else: the page scrolls to it, all the while
+    // it unfolds (it can only scroll as far as there's a page yet).
+    if ui.data(|d| d.get_temp::<bool>(opening)).is_some() {
+        r.header_response.scroll_to_me(Some(Align::TOP));
+        if r.openness >= 1.0 && !ui.ctx().will_discard() {
+            ui.data_mut(|d| d.remove::<bool>(opening));
+        }
+    }
+    if cut {
+        r.header_response.on_hover_text(state);
+    }
     ui.add_space(4.0);
     r.body_returned
 }
@@ -2359,26 +2709,202 @@ pub(super) fn subtitle(ui: &mut egui::Ui, text: &str) {
     ui.add_space(2.0);
 }
 
-/// The width every setting's name takes, so rows line up down a page.
-const LABEL_W: f32 = 196.0;
+/// The width every setting's name takes, so rows line up down a page and
+/// from page to page. (In a fold it's less by what the fold is set in, so the
+/// settings themselves still start at the same place.)
+const LABEL_W: f32 = 214.0;
+
+/// How wide the list on the left of a page is.
+const LIST_W: f32 = 220.0;
+
+/// The list's width here: a narrow page leaves more for what's beside it.
+pub(super) fn list_width() -> f32 {
+    if narrow_page() && !stacked_page() { 170.0 } else { LIST_W }
+}
+
+thread_local! {
+    /// How many folds (`part`) what's being drawn is inside.
+    static FOLDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+thread_local! {
+    /// How wide the page being drawn is.
+    static PAGE_W: std::cell::Cell<f32> = const { std::cell::Cell::new(1000.0) };
+}
+
+/// Notes how wide the page about to be drawn is: a small window at a big
+/// interface size has room for only two thirds of what the pages were laid
+/// out for (about 908, in the smallest window at 100%).
+pub(crate) fn note_page_width(ui: &egui::Ui) {
+    PAGE_W.set(ui.available_width());
+}
+
+/// How wide the page is.
+pub(super) fn page_width() -> f32 {
+    PAGE_W.get()
+}
+
+/// The page is narrower than it was laid out for: a setting's row goes on to
+/// another line where it would run past the edge.
+pub(crate) fn narrow_page() -> bool {
+    PAGE_W.get() < 890.0
+}
+
+/// So narrow that the settings go under the page's list, not beside it.
+fn stacked_page() -> bool {
+    PAGE_W.get() < 700.0
+}
+
+/// A row of controls: on one line, or on as many as a narrow page needs.
+pub(crate) fn row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    if narrow_page() {
+        // (From the top of its place in a table: centred there, a second line
+        // would run into the setting below.)
+        ui.vertical(|ui| ui.horizontal_wrapped(add)).inner
+    } else {
+        ui.horizontal(add)
+    }
+}
+
+/// Words in a table's last column, on more lines where a narrow page ends.
+/// (Not on a wide one: the first time a table is drawn it hasn't its columns'
+/// widths yet, and they would wrap to a sliver for a moment.)
+pub(crate) fn cell_words(ui: &mut egui::Ui, words: &str) {
+    if narrow_page() {
+        ui.add(egui::Label::new(words).wrap());
+    } else {
+        ui.label(words);
+    }
+}
+
+/// Between two sliders in a `row`: a narrow page puts the second under the
+/// first. (egui doesn't move a slider to the next line by itself.)
+pub(super) fn or_below(ui: &mut egui::Ui) {
+    if narrow_page() {
+        ui.end_row();
+    }
+}
+
+/// How wide a dropdown is: `width`, or what a narrow page has left for it.
+pub(super) fn fit(ui: &egui::Ui, width: f32) -> f32 {
+    if narrow_page() { width.min(ui.available_width().max(80.0)) } else { width }
+}
+
+/// A table that can't wrap: on a narrow page it scrolls sideways, with its
+/// bar always in view, so its last columns can be reached.
+pub(super) fn wide_table<R>(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    if !narrow_page() {
+        return add(ui);
+    }
+    // (In it, everything is as on a wide page.)
+    let page = PAGE_W.replace(1000.0);
+    let r = ui.scope(|ui| {
+        ui.spacing_mut().scroll = always_shown_bar();
+        egui::ScrollArea::horizontal()
+            .id_salt(id)
+            .show(ui, |ui| {
+                ui.set_max_width(890.0);
+                add(ui)
+            })
+            .inner
+    });
+    PAGE_W.set(page);
+    r.inner
+}
+
+/// A page's list and the settings of what's picked in it: side by side, or
+/// one over the other on a very narrow page.
+pub(super) fn list_and_settings<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    if stacked_page() {
+        ui.vertical(add)
+    } else {
+        ui.horizontal_top(add)
+    }
+}
+
+/// The list in `list_and_settings`. (Over the settings it scrolls in a low
+/// box, so they start in view.)
+pub(super) fn page_list<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    if !stacked_page() {
+        return ui.vertical(add).inner;
+    }
+    ui.scope(|ui| {
+        ui.spacing_mut().scroll = always_shown_bar();
+        egui::ScrollArea::vertical().id_salt("page_list").max_height(170.0).show(ui, add).inner
+    })
+    .inner
+}
+
+fn label_width(ui: &egui::Ui) -> f32 {
+    // (On a narrow page a longer name takes two lines.)
+    (if narrow_page() { LABEL_W * 0.8 } else { LABEL_W }) - ui.spacing().indent * FOLDS.get() as f32
+}
 
 /// How much larger Settings' text is than the main window's.
 const TEXT_SCALE: f32 = 1.12;
+
+/// Settings' look: the window's, with larger text, and rows as tall as a
+/// button from the start. (egui starts a row lower than that, so whatever
+/// came before the first button or number in it sat 3 or 4 pixels too high.)
+fn page_style(ctx: &egui::Context, normal: &egui::Style) -> egui::Style {
+    let mut s = normal.clone();
+    for f in s.text_styles.values_mut() {
+        f.size = (f.size * TEXT_SCALE * 2.0).round() / 2.0;
+    }
+    s.spacing.interact_size.y = button_height(ctx, &s);
+    // A slider's knob grows with its row: narrower for its height, it's as
+    // wide as everywhere else.
+    s.visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.55 };
+    // Long lists show as much as fits above or below any place in the window.
+    s.spacing.combo_height = (ctx.content_rect().height() * 0.5 - 40.0).clamp(200.0, 420.0);
+    s
+}
+
+/// How tall a button (a dropdown, a number, a box to type in) is.
+pub(crate) fn button_height(ctx: &egui::Context, s: &egui::Style) -> f32 {
+    let font = egui::TextStyle::Button.resolve(s);
+    (ctx.fonts_mut(|f| f.row_height(&font)) + s.spacing.button_padding.y * 2.0).ceil()
+}
+
+/// A scroll bar that's there whenever there's more to see, not only under
+/// the mouse.
+pub(super) fn always_shown_bar() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle { floating_width: 5.0, floating_allocated_width: 9.0, dormant_background_opacity: 0.4, dormant_handle_opacity: 0.6, ..egui::style::ScrollStyle::floating() }
+}
+
+/// The size of a box to type in, `width` wide and as tall as its row.
+pub(super) fn box_size(ui: &egui::Ui, width: f32) -> egui::Vec2 {
+    let width = if narrow_page() { width.min(ui.available_width().max(60.0)) } else { width };
+    vec2(width, ui.spacing().interact_size.y)
+}
+
+/// A tick box with no words of its own. (It's as wide as it's tall: as tall
+/// as a row, its box would start to the right of the others.)
+pub(super) fn tick(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let row = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 20.0);
+    let r = ui.tick_box(on, "");
+    ui.spacing_mut().interact_size.y = row;
+    r
+}
 
 /// A setting's name, with an ⓘ that explains it (on hover) when there's
 /// more to say.
 pub(super) fn label(ui: &mut egui::Ui, text: &str) {
     let help = help::get(text);
-    ui.allocate_ui_with_layout(vec2(LABEL_W, 20.0), Layout::left_to_right(Align::Center), |ui| {
-        ui.set_min_width(LABEL_W);
+    let width = label_width(ui);
+    ui.allocate_ui_with_layout(box_size(ui, width), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_width(width);
         ui.spacing_mut().item_spacing.x = 5.0;
-        let r = ui.add(egui::Label::new(RichText::new(text).color(TEXT_LABEL())).selectable(false).sense(egui::Sense::hover()));
+        let words = RichText::new(text).color(TEXT_LABEL());
+        // (A narrow page has less room for it: a long one takes two lines.)
+        let words = if narrow_page() { egui::WidgetText::from(words).into_galley(ui, Some(egui::TextWrapMode::Wrap), width - 20.0, egui::TextStyle::Body).into() } else { egui::WidgetText::from(words) };
+        let r = ui.add(egui::Label::new(words).selectable(false).sense(egui::Sense::hover()));
         if let Some((glow, first)) = help::lit(text) {
             // Found with ⌘K search: scrolled to, and lit for a moment.
             if first {
                 r.scroll_to_me(Some(Align::Center));
             }
-            ui.painter().rect_filled(r.rect.expand2(vec2(6.0, 3.0)), 4.0, ACCENT().gamma_multiply(0.45 * glow));
+            ui.painter().rect_filled(r.rect.expand2(vec2(6.0, 3.0)), CORNER_SMALL, ACCENT().gamma_multiply(0.45 * glow));
             ui.ctx().request_repaint();
         }
         if let Some(h) = help {
@@ -2414,7 +2940,7 @@ pub(super) fn column_head(ui: &mut egui::Ui, text: &str) {
 /// A small ⓘ.
 pub(super) fn info_icon(ui: &mut egui::Ui) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(15.0, 15.0), egui::Sense::hover());
-    let c = if resp.hovered() { ACCENT() } else { legacy(Color32::from_rgb(120, 128, 142), PLACEHOLDER()) };
+    let c = if resp.hovered() { ACCENT() } else { PLACEHOLDER() };
     let p = ui.painter();
     p.circle_stroke(rect.center(), 6.5, egui::Stroke::new(1.1, c));
     p.text(rect.center() + vec2(0.0, 0.5), egui::Align2::CENTER_CENTER, "i", egui::FontId::proportional(TEXT_SMALL), c);
@@ -2425,7 +2951,7 @@ pub(super) fn info_icon(ui: &mut egui::Ui) -> egui::Response {
 pub(super) fn check(ui: &mut egui::Ui, value: &mut bool, text: impl Into<egui::WidgetText>) -> egui::Response {
     let text: egui::WidgetText = text.into();
     let help = help::get(text.text());
-    let r = ui.checkbox(value, text);
+    let r = ui.tick_box(value, text);
     match help {
         Some(h) => r.on_hover_ui(|ui| help_text(ui, h)),
         None => r,
@@ -2459,7 +2985,7 @@ pub(super) fn short_device(device: &str) -> String {
         d if d.starts_with("guest:") => "Remote guest (link)".into(),
         d if d.starts_with("guest-screen:") => "Guest's screen".into(),
         d if d.starts_with("phone:") => "Phone camera".into(),
-        d if d.starts_with("srt-in:") => format!("SRT input :{}", &d[7..]),
+        d if d.starts_with("srt-in:") => format!("SRT input :{}", d[7..].split('?').next().unwrap_or("")),
         d if d.starts_with("rtmp-in:") => format!("RTMP input :{}", d[8..].split('/').next().unwrap_or("")),
         d => d.chars().take(28).collect(),
     }
@@ -2479,21 +3005,20 @@ pub(super) enum RowEdit {
 }
 
 /// The same small buttons at the end of every row that can move or go
-/// (row `i` of `n`): ↑, ↓ (when `movable`) and ✕.
+/// (row `i` of `n`): ↑, ↓ (when `movable`) and ✕, in that order in a row
+/// filled from the right too.
 pub(super) fn row_buttons(ui: &mut egui::Ui, i: usize, n: usize, movable: bool) -> Option<RowEdit> {
     let mut edit = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if movable {
-            if ui.add_enabled(i > 0, egui::Button::new("↑").small()).on_hover_text("Move up").clicked() {
-                edit = Some(RowEdit::Up);
-            }
-            if ui.add_enabled(i + 1 < n, egui::Button::new("↓").small()).on_hover_text("Move down").clicked() {
-                edit = Some(RowEdit::Down);
-            }
+        let mut buttons = [(RowEdit::Up, "↑", "Move up", i > 0), (RowEdit::Down, "↓", "Move down", i + 1 < n), (RowEdit::Remove, "✕", "Remove", true)];
+        if ui.layout().prefer_right_to_left() {
+            buttons.reverse();
         }
-        if ui.add(egui::Button::new("✕").small()).on_hover_text("Remove").clicked() {
-            edit = Some(RowEdit::Remove);
+        for (what, text, tip, can) in buttons {
+            if (movable || what == RowEdit::Remove) && ui.add_enabled(can, egui::Button::new(text).small()).on_hover_text(tip).clicked() {
+                edit = Some(what);
+            }
         }
     });
     edit
@@ -2537,6 +3062,11 @@ pub(super) fn list_buttons(ui: &mut egui::Ui, n: usize, sel: usize, add: Option<
     if ui.add_enabled(n > 0, egui::Button::new("Remove")).on_hover_text("Undo puts it back").clicked() {
         edit = Some(ListEdit::Remove);
     }
+    // (↑ and ↓ stay together: both go to the next line when there's only room for one.)
+    let arrow = |t: &str| ui.painter().layout_no_wrap(t.to_string(), egui::TextStyle::Button.resolve(ui.style()), Color32::WHITE).size().x + ui.spacing().button_padding.x * 2.0;
+    if ui.layout().main_wrap() && ui.available_size_before_wrap().x < arrow("↑") + arrow("↓") + ui.spacing().item_spacing.x {
+        ui.end_row();
+    }
     if ui.add_enabled(n > 0 && sel > 0, egui::Button::new("↑")).on_hover_text("Move up").clicked() {
         edit = Some(ListEdit::Up);
     }
@@ -2551,11 +3081,11 @@ pub(super) fn list_buttons(ui: &mut egui::Ui, n: usize, sel: usize, add: Option<
 /// Some(false): keep it.
 pub(super) fn remove_question(ui: &mut egui::Ui, name: &str, used: &str) -> Option<bool> {
     let mut answer = None;
-    egui::Frame::new().fill(legacy(Color32::from_rgb(52, 30, 34), PANEL().lerp_to_gamma(ERROR(), 0.15))).corner_radius(6).inner_margin(10).show(ui, |ui| {
+    egui::Frame::new().fill(ERROR_SOFT()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
         ui.label(RichText::new(format!("Remove {name}?")).strong().color(TEXT_STRONG()));
         hint(ui, used);
         ui.horizontal(|ui| {
-            if ui.add(egui::Button::new(RichText::new("Remove").color(Color32::WHITE)).fill(ERROR())).on_hover_text("Undo puts it back").clicked() {
+            if ui.add(egui::Button::new(RichText::new("Remove").color(Color32::WHITE)).fill(ERROR_FILL())).on_hover_text("Undo puts it back").clicked() {
                 answer = Some(true);
             }
             if ui.button("Cancel").clicked() {
@@ -2617,7 +3147,7 @@ pub(super) fn video_device_combo(ui: &mut egui::Ui, value: &mut String, id: &mut
     let current = crate::devices::chosen(value, id, devices);
     let shown = current.map(|d| d.name.clone()).unwrap_or_else(|| short_device(value));
     let before = value.clone();
-    egui::ComboBox::from_id_salt("video_device").selected_text(shown).width(300.0).show_ui(ui, |ui| {
+    dropdown(ui, "video_device", &shown, 300.0, 420.0, |ui| {
         if devices.is_empty() {
             ui.label(RichText::new("No cameras or capture cards found").color(TEXT_DIM()));
         }
@@ -2646,7 +3176,8 @@ pub(super) fn audio_device_combo(ui: &mut egui::Ui, value: &mut String, id: &mut
     let current = crate::devices::chosen(value, id, devices);
     let shown = current.map(|d| d.name.clone()).unwrap_or_else(|| short_audio_device(value));
     let before = value.clone();
-    let r = egui::ComboBox::from_id_salt("audio_device").selected_text(shown).width(300.0).height(420.0).show_ui(ui, |ui| {
+    let text = dropdown_text(ui, &shown, 420.0);
+    let r = egui::ComboBox::from_id_salt("audio_device").selected_text(&text).width(fit(ui, 300.0)).height(420.0).show_ui(ui, |ui| {
         if devices.is_empty() {
             ui.label(RichText::new("No audio inputs found").color(TEXT_DIM()));
         }
@@ -2671,7 +3202,7 @@ pub(super) fn audio_device_combo(ui: &mut egui::Ui, value: &mut String, id: &mut
             ui.label(RichText::new("Sound from an app").color(TEXT_DIM()).size(TEXT_BODY));
             match apps {
                 None => {
-                    ui.spinner();
+                    ui.add(egui::Spinner::new().size(20.0));
                 }
                 Some([]) => {
                     ui.label(RichText::new("No apps found").color(TEXT_DIM()));
@@ -2687,6 +3218,9 @@ pub(super) fn audio_device_combo(ui: &mut egui::Ui, value: &mut String, id: &mut
     // Not a device any more: no device ID.
     if *value != before && !devices.iter().any(|d| d.name == *value) {
         id.clear();
+    }
+    if text != shown {
+        r.response.on_hover_text(shown);
     }
     r.inner.is_some()
 }
@@ -2704,7 +3238,7 @@ fn mode_fps(rates: &[u32], current: u32) -> u32 {
 pub(super) fn mode_combo(ui: &mut egui::Ui, modes: &[Mode], src: &mut SourceConfig) {
     let current = modes.iter().find(|m| m.width == src.width && m.height == src.height);
     let text = current.map(|m| m.label()).unwrap_or_else(|| "custom".into());
-    egui::ComboBox::from_id_salt("device_modes").selected_text(text).width(300.0).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt("device_modes").selected_text(text).width(fit(ui, 300.0)).show_ui(ui, |ui| {
         for m in modes {
             if ui.selectable_label(current == Some(m), m.label()).clicked() {
                 src.width = m.width;
@@ -2723,7 +3257,7 @@ pub(super) fn size_combo(ui: &mut egui::Ui, id: &str, w: &mut u32, h: &mut u32, 
     let preset = RESOLUTIONS.iter().find(|r| r.0 == *w && r.1 == *h);
     let custom = preset.is_none() || asked == Some((*w, *h));
     let text = preset.filter(|_| !custom).map(|r| r.2.to_string()).unwrap_or_else(|| "Custom…".into());
-    ui.horizontal(|ui| {
+    row(ui, |ui| {
         egui::ComboBox::from_id_salt(id).selected_text(text).width(190.0).show_ui(ui, |ui| {
             for &(rw, rh, label) in RESOLUTIONS {
                 if ui.selectable_label(!custom && *w == rw && *h == rh, label).clicked() {
@@ -2749,7 +3283,7 @@ pub(super) fn size_combo(ui: &mut egui::Ui, id: &str, w: &mut u32, h: &mut u32, 
 }
 
 pub(super) fn fps_picker(ui: &mut egui::Ui, id: &str, fps: &mut u32, allowed: Option<&[u32]>) {
-    ui.horizontal(|ui| {
+    row(ui, |ui| {
         let options: Vec<u32> = allowed.map(|a| a.to_vec()).unwrap_or_else(|| RATES.to_vec());
         let key = ui.make_persistent_id(("custom_fps", id));
         let asked: Option<u32> = ui.data(|d| d.get_temp(key));
@@ -2795,7 +3329,7 @@ pub(super) fn encoder_combo(ui: &mut egui::Ui, id: &str, value: &mut String, det
     } else {
         format!("{value}{}", if crate::engine::encode::is_hardware(value) { "  (hardware)" } else { "" })
     };
-    egui::ComboBox::from_id_salt(id).selected_text(shown).width(260.0).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).selected_text(shown).width(fit(ui, 260.0)).show_ui(ui, |ui| {
         ui.selectable_value(value, "auto".to_string(), "Automatic (best available)");
         match detected {
             None => {
@@ -2815,9 +3349,9 @@ pub(super) fn encoder_combo(ui: &mut egui::Ui, id: &str, value: &mut String, det
 }
 
 pub(super) fn bitrate_field(ui: &mut egui::Ui, value: &mut u32, auto_hint: &str) {
-    ui.horizontal(|ui| {
+    row(ui, |ui| {
         let mut auto = *value == 0;
-        if ui.checkbox(&mut auto, "Automatic").changed() {
+        if ui.tick_box(&mut auto, "Automatic").changed() {
             *value = if auto { 0 } else { 20_000 };
         }
         if auto {
@@ -2848,15 +3382,28 @@ fn list_names(names: &[String]) -> String {
     }
 }
 
+/// What reopening `inputs` does to their own WAVs (`wavs`: those that have
+/// one) in the recording being made.
+fn wav_ends(inputs: &[String], wavs: &[String]) -> Option<String> {
+    let whose = match (wavs.len(), inputs.len()) {
+        (0, _) => return None,
+        (1, 1) => "Its own WAV file ends".to_string(),
+        (w, i) if w == i => "Their own WAV files end".to_string(),
+        (1, _) => format!("{}'s own WAV file ends", list_names(wavs)),
+        _ => format!("The WAV files of {} end", list_names(wavs)),
+    };
+    Some(format!("{whose} there for this recording; the next recording has {} again.", if wavs.len() == 1 { "it" } else { "them" }))
+}
+
 /// Rough, commonly published ranges for live streaming bitrates.
 /// Twitch's advice for most channels (its own help pages).
 const TWITCH_KBPS: u32 = 6000;
 
 /// An AAC bitrate in the list: Windows' encoder tops out at 192 kbps, so
-/// higher ones say what's really sent there.
-fn aac_label(kbps: u32) -> String {
+/// higher ones say what's really `done` ("sent", "recorded") there.
+fn aac_label(kbps: u32, done: &str) -> String {
     if cfg!(windows) && kbps > 192 {
-        format!("AAC {kbps} kbps (sent as 192 on Windows)")
+        format!("AAC {kbps} kbps ({done} as 192 on Windows)")
     } else {
         format!("AAC {kbps} kbps")
     }
@@ -2901,31 +3448,32 @@ pub(crate) fn display_map_with(ui: &mut egui::Ui, displays: &[crate::platform::d
         let r = Rect::from_min_size(pos2(area.left() + (d.x - min_x) * scale, area.top() + (d.y - min_y) * scale), vec2(d.w * scale, d.h * scale)).shrink(3.0);
         let resp = ui.interact(r, ui.scope_id().with(("display", i)), Sense::click());
         let chosen = selected == Some(i);
-        let fill = if chosen { ACCENT().gamma_multiply(0.35) } else if resp.hovered() { RAISED().gamma_multiply(1.4) } else { RAISED() };
-        painter.rect_filled(r, 6.0, fill);
+        let fill = if chosen { ACCENT().gamma_multiply(0.35) } else if resp.hovered() { HOVER() } else { RAISED() };
+        painter.rect_filled(r, CORNER, fill);
+        let on_picture = matches!(pictures.get(i), Some(Some(_)));
         if let Some(Some(tex)) = pictures.get(i) {
             let pic = r.shrink(4.0);
             painter.image(*tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             // Darker, so the number and name read over it.
-            painter.rect_filled(pic, 3.0, Color32::from_black_alpha(if chosen { 70 } else { 120 }));
+            painter.rect_filled(pic, CORNER_SMALL, Color32::from_black_alpha(if chosen { 70 } else { 120 }));
         }
-        painter.rect_stroke(r, 6.0, Stroke::new(if chosen { 2.5 } else { 1.0 }, if chosen { ACCENT() } else { LINE() }), StrokeKind::Inside);
+        painter.rect_stroke(r, CORNER, Stroke::new(if chosen { 2.5 } else { 1.0 }, if chosen { ACCENT() } else { LINE() }), StrokeKind::Inside);
         if d.main {
             // The menu bar / taskbar side.
             let bar = if cfg!(windows) { Rect::from_min_max(pos2(r.left() + 6.0, r.bottom() - 9.0), pos2(r.right() - 6.0, r.bottom() - 5.0)) } else { Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 5.0), pos2(r.right() - 6.0, r.top() + 9.0)) };
-            painter.rect_filled(bar, 2.0, Color32::from_white_alpha(60));
+            painter.rect_filled(bar, 2.0, if on_picture { Color32::WHITE } else { TEXT_STRONG() }.gamma_multiply(0.24));
         }
         let small = r.height() < 70.0 || r.width() < 110.0;
-        painter.text(r.center() - vec2(0.0, if small { 0.0 } else { 14.0 }), Align2::CENTER_CENTER, format!("{}", i + 1), FontId::proportional(if small { 16.0 } else { 22.0 }), Color32::WHITE);
+        painter.text(r.center() - vec2(0.0, if small { 0.0 } else { 14.0 }), Align2::CENTER_CENTER, format!("{}", i + 1), FontId::proportional(if small { TEXT_HEADING } else { TEXT_TITLE }), if on_picture { Color32::WHITE } else { TEXT_STRONG() });
         if !small {
             let mut name = d.name.clone();
             let max_chars = ((r.width() - 12.0) / 6.5).max(4.0) as usize;
             if name.chars().count() > max_chars {
                 name = name.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…";
             }
-            painter.text(r.center() + vec2(0.0, 8.0), Align2::CENTER_CENTER, name, FontId::proportional(TEXT_SMALL), Color32::from_gray(225));
+            painter.text(r.center() + vec2(0.0, 8.0), Align2::CENTER_CENTER, name, FontId::proportional(TEXT_SMALL), if on_picture { DARK.text_label } else { TEXT_SOFT() });
             let note = if ours == Some(i) { format!("{}×{} · Cutaway is here", d.pixels.0, d.pixels.1) } else { format!("{}×{}", d.pixels.0, d.pixels.1) };
-            painter.text(r.center() + vec2(0.0, 23.0), Align2::CENTER_CENTER, note, FontId::proportional(TEXT_SMALL), TEXT_DIM());
+            painter.text(r.center() + vec2(0.0, 23.0), Align2::CENTER_CENTER, note, FontId::proportional(TEXT_SMALL), if on_picture { DARK.text_label } else { TEXT_DIM() });
         }
         let resp = resp.on_hover_text(format!("{} {}: {}×{}{}", i + 1, d.name, d.pixels.0, d.pixels.1, if d.main { " (main display)" } else { "" }));
         if resp.clicked() {
@@ -2961,15 +3509,15 @@ pub fn ndi_offer(ui: &mut egui::Ui) {
             hint(ui, "Downloads NDI's free runtime from NDI and opens its installer, which asks for your password. Cutaway picks NDI up as soon as it's installed.");
         }
         Stage::Downloading { got, total } => {
-            ui.horizontal(|ui| {
-                ui.spinner();
+            row(ui, |ui| {
+                ui.add(egui::Spinner::new().size(20.0));
                 ui.label(format!("Downloading NDI… {}", ndi_install::progress_text(got, total)));
             });
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         }
         Stage::Opened(_) => {
             hint(ui, "NDI's installer is open: follow its steps (it asks for your password). Cutaway picks NDI up as soon as it's installed.");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 if ui.small_button("Open the installer again").clicked() {
                     ndi_install::open_again();
                 }
@@ -2981,7 +3529,7 @@ pub fn ndi_offer(ui: &mut egui::Ui) {
         }
         Stage::Failed(e) => {
             ui.add(egui::Label::new(RichText::new(format!("Couldn't get NDI: {e}")).color(AMBER())).wrap());
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 if ui.button("Try again").clicked() {
                     ndi_install::start();
                 }
@@ -3025,10 +3573,10 @@ pub(super) fn input_channels<'a>(applied: &Config, levels: &'a [Vec<f32>], uid: 
 /// A level meter (dB) filling `rect` as far as the level reaches: green, amber near the top, red at the limit.
 fn paint_level(ui: &egui::Ui, rect: egui::Rect, db: f32) {
     let p = ui.painter();
-    p.rect_filled(rect, 2.0, Color32::from_black_alpha(90));
+    p.rect_filled(rect, 2.0, METER_BACK());
     let frac = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
     if frac > 0.0 {
-        let colour = if db > -3.0 { ERROR() } else if db > -12.0 { AMBER_BRIGHT() } else { GREEN_BRIGHT() };
+        let colour = if db > -3.0 { METER_RED() } else if db > -12.0 { AMBER_BRIGHT() } else { GREEN_BRIGHT() };
         p.rect_filled(egui::Rect::from_min_size(rect.min, vec2(rect.width() * frac, rect.height())), 2.0, colour);
     }
 }
@@ -3038,14 +3586,14 @@ fn paint_level(ui: &egui::Ui, rect: egui::Rect, db: f32) {
 pub fn qr_code(ui: &mut egui::Ui, text: &str, size: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
     let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else {
-        ui.painter().rect_filled(rect, 4.0, egui::Color32::from_gray(40));
+        ui.painter().rect_filled(rect, CORNER_SMALL, LINE());
         return resp;
     };
     let n = code.width();
     let quiet = 2.0;
     let cell = size / (n as f32 + quiet * 2.0);
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 6.0, egui::Color32::WHITE);
+    p.rect_filled(rect, CORNER, egui::Color32::WHITE);
     let colors = code.to_colors();
     for y in 0..n {
         let mut x = 0;
@@ -3072,6 +3620,51 @@ mod tests {
 
     /// A mode that lists no frame rates doesn't crash the menu.
     #[test]
+    fn importing_and_resetting_say_what_becomes_of_the_open_show() {
+        let import = Some(("Friday.toml".to_string(), "Friday 2".to_string()));
+        let (h, l) = replace_words(import.as_ref(), "Friday", Some("My setup"), None);
+        assert_eq!(h, "Import Friday.toml as a new show?");
+        let all = l.join(" ");
+        assert!(all.contains("a new show called \"Friday 2\"") && all.contains("\"Friday\" isn't changed") && !all.contains("My setup"), "{all}");
+        let all = replace_words(import.as_ref(), "", Some("My setup"), None).1.join(" ");
+        assert!(all.contains("first saves it as \"My setup\""), "{all}");
+        let all = replace_words(None, "Friday", None, Some("Cameras")).1.join(" ");
+        assert!(all.contains("carry on as \"No show\"") && all.contains("\"Friday\" isn't changed") && all.contains("(Cameras)"), "{all}");
+        let all = replace_words(None, "", None, None).1.join(" ");
+        assert!(all.contains("isn't saved as a show") && !all.contains("Apply"), "{all}");
+    }
+
+    #[test]
+    fn an_import_is_named_after_its_file_and_never_after_a_saved_show() {
+        let dir = std::env::temp_dir().join(format!("cutaway-ask-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let shows = dir.join("profiles");
+        crate::control::profiles::save(&shows, "Friday", &Config::default()).unwrap();
+        let file = dir.join("friday.toml");
+        std::fs::write(&file, toml::to_string_pretty(&Config::default()).unwrap()).unwrap();
+        let mut win = SettingsUi::new(Config::default());
+        win.ask_import(&file, Some(&shows));
+        let asked = win.confirm_replace.clone().unwrap();
+        assert_eq!(asked.import, Some(("friday.toml".into(), "friday 2".into())));
+        assert_eq!(win.unnamed.as_deref(), Some("My setup"));
+        // A file with the name this setup is about to be saved under.
+        let mine = dir.join("My setup.toml");
+        std::fs::copy(&file, &mine).unwrap();
+        win.ask_import(&mine, Some(&shows));
+        let asked = win.confirm_replace.clone().unwrap();
+        let said = replace_words(asked.import.as_ref(), "", win.unnamed.as_deref(), None).1.join(" ");
+        assert!(said.contains("a new show called \"My setup 2\"") && said.contains("first saves it as \"My setup\""), "{said}");
+        // Once the open show is deleted, nothing on the page has its name.
+        win.draft.ui.profile = "Friday".into();
+        win.original.ui.profile = "Friday".into();
+        win.page_start = Some((Section::General, win.original.clone()));
+        win.shows_edited(Ok("Deleted".into()), &Config::default());
+        let start = &win.page_start.as_ref().unwrap().1;
+        assert_eq!([&win.draft.ui.profile, &win.original.ui.profile, &start.ui.profile], ["", "", ""]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn picking_a_mode_keeps_a_sensible_rate() {
         assert_eq!(mode_fps(&[25, 30, 60], 30), 30);
         assert_eq!(mode_fps(&[25, 50, 120], 30), 50);
@@ -3079,7 +3672,24 @@ mod tests {
         assert_eq!(mode_fps(&[], 30), 30);
     }
 
-    fn ctx(recording: bool) -> SettingsContext {
+    /// Reopening a mic mid-recording: the question says its own WAV ends.
+    #[test]
+    fn reopening_a_mic_says_its_wav_ends() {
+        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(wav_ends(&n(&["Host"]), &n(&["Host"])).unwrap(), "Its own WAV file ends there for this recording; the next recording has it again.");
+        assert_eq!(wav_ends(&n(&["Host"]), &[]), None);
+        assert!(wav_ends(&n(&["Host", "Guest"]), &n(&["Host", "Guest"])).unwrap().starts_with("Their own WAV files end"));
+        assert!(wav_ends(&n(&["Host", "Guest"]), &n(&["Guest"])).unwrap().starts_with("\u{201c}Guest\u{201d}'s own WAV file ends"));
+        let mut cfg = Config::default();
+        cfg.audio = vec![crate::config::AudioConfig { name: "Host".into(), uid: 4, ..Default::default() }, crate::config::AudioConfig { name: "Room".into(), uid: 5, record: false, ..Default::default() }];
+        let mut s = SettingsUi::new(cfg);
+        for a in &mut s.draft.audio {
+            a.delay_ms = 40;
+        }
+        assert_eq!(s.reopening_inputs(), (n(&["Host", "Room"]), n(&["Host"])));
+    }
+
+    pub(super) fn ctx(recording: bool) -> SettingsContext {
         SettingsContext {
             recording,
             streaming: false,
@@ -3094,6 +3704,7 @@ mod tests {
             osc_port: None,
             captions_status: None,
             vcam_on: false,
+            cut_pads: Vec::new(),
             input_levels: Vec::new(),
             input_meters: Vec::new(),
             input_on: Vec::new(),
@@ -3116,6 +3727,543 @@ mod tests {
             graphics_now: Vec::new(),
             rotations_now: Vec::new(),
         }
+    }
+
+    /// Runs `body` in a page `width` wide until its tables have settled;
+    /// gives what the last pass gave.
+    fn drawn<R>(ctx: &egui::Context, width: f32, events: Vec<egui::Event>, mut body: impl FnMut(&mut egui::Ui) -> R) -> R {
+        let mut out = None;
+        let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 4000.0))), events, ..Default::default() };
+        for _ in 0..4 {
+            let mut o = ctx.run_ui(std::mem::take(&mut input), |ui| out = Some(body(ui)));
+            o.textures_delta.clear();
+            input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 4000.0)));
+        }
+        out.unwrap()
+    }
+
+    /// Clicks `at`, types `text` over what's there and presses Enter.
+    fn type_over(ctx: &egui::Context, at: egui::Pos2, text: &str, mut body: impl FnMut(&mut egui::Ui)) {
+        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let enter = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        drawn(ctx, 900.0, vec![egui::Event::PointerMoved(at)], &mut body);
+        drawn(ctx, 900.0, vec![click(true)], &mut body);
+        drawn(ctx, 900.0, vec![click(false)], &mut body);
+        // (One key at a time, as people type.)
+        for c in text.chars() {
+            drawn(ctx, 900.0, vec![egui::Event::Text(c.into())], &mut body);
+        }
+        drawn(ctx, 900.0, vec![enter(true), enter(false)], &mut body);
+    }
+
+    /// Three of the same capture card stay tellable apart on a small button
+    /// (audit L3): the end of the name, where they differ, is what stays.
+    #[test]
+    fn a_long_name_keeps_its_end() {
+        let wide = |t: &str| t.chars().count() as f32;
+        let cut = |t: &str, w: f32| cut_middle(t, w, &wide);
+        let cards = ["CamStream 4K", "CamStream 4K 2", "CamStream 4K 3"];
+        assert_eq!(cards.map(|c| cut(c, 8.0)), ["CamS… 4K", "CamSt… 2", "CamSt… 3"]);
+        assert_eq!(cards.map(|c| cut(c, 14.0)), cards, "all of it where it fits");
+        for w in 5..14 {
+            let shown = cards.map(|c| cut(c, w as f32));
+            assert!(shown.iter().all(|s| wide(s) <= w as f32), "{shown:?}");
+            assert!(shown[0] != shown[1] && shown[1] != shown[2], "{w}: {shown:?}");
+        }
+        // No words: its last letters. A long last word: some of it.
+        assert_eq!(cut("Friday_2026-12-30_Program.mp4", 13.0), "Friday_…m.mp4");
+        assert_eq!(cut("Guest and Host side by side", 14.0), "Guest an… side");
+        // Hardly any room, and none.
+        assert_eq!(cut("CamStream 4K 2", 2.0), "C…");
+        assert_eq!(cut("CamStream 4K 2", 0.0), "…");
+        assert_eq!(cut("", 0.0), "");
+    }
+
+    /// A percentage's box takes a percentage: 40 is 40%, not the most there
+    /// is (it used to be read as 40 times the whole picture, on air).
+    #[test]
+    fn typing_40_in_a_percentage_box_means_40_percent() {
+        for (text, want) in [("40", 0.4), ("40%", 0.4), ("12.5", 0.125), ("12,5", 0.125), ("40% of the picture", 0.4), ("7 %", 0.07), ("400", 1.0), ("0.4", 0.02), ("nothing", 0.11), ("", 0.11)] {
+            let ctx = egui::Context::default();
+            let mut v = 0.11_f32;
+            let r = drawn(&ctx, 900.0, vec![], |ui| ui.add(percent(&mut v, 0.02..=1.0, " of the picture")).rect);
+            type_over(&ctx, r.right_center() - vec2(12.0, 0.0), text, |ui| {
+                ui.add(percent(&mut v, 0.02..=1.0, " of the picture"));
+            });
+            assert!((v - want).abs() < 1e-6, "typed {text:?}: {v}, not {want}");
+        }
+        for (text, want) in [("20", 0.2), ("+20", 0.2), ("-20", -0.2), ("\u{2212}20", -0.2)] {
+            assert_eq!(typed_percent(text), Some(want), "{text}");
+        }
+        assert_eq!(typed_percent("never"), None);
+    }
+
+    /// Typed a key at a time, a percentage is what was typed. (Kept as 32
+    /// bits, "2" isn't quite 0.02, so the box rewrote itself as "+2" before
+    /// the next key: 15 in Warmth became +51, and 12.5 across became 12.)
+    #[test]
+    fn a_percentage_typed_key_by_key_is_what_was_typed() {
+        fn typed(text: &str, slider: impl for<'a> Fn(&'a mut f32) -> egui::Slider<'a>) -> f32 {
+            let ctx = egui::Context::default();
+            let mut v = 0.11_f32;
+            let r = drawn(&ctx, 900.0, vec![], |ui| ui.add(slider(&mut v)).rect);
+            type_over(&ctx, r.right_center() - vec2(12.0, 0.0), text, |ui| {
+                ui.add(slider(&mut v));
+            });
+            v
+        }
+        let mut bad = Vec::new();
+        for (text, want) in [("15", 0.15), ("20", 0.2), ("12", 0.12), ("+20", 0.2), ("-20", -0.2), ("-7.5", -0.075)] {
+            let v = typed(text, |v| plus_minus(v, -1.0..=1.0));
+            if (v - want).abs() > 1e-6 {
+                bad.push(format!("either side of none, {text}: {v}"));
+            }
+        }
+        for (text, want) in [("12.5", 0.125), ("33.3", 0.333), ("8.5", 0.085), ("62.5", 0.625), ("40", 0.4)] {
+            let v = typed(text, |v| fine_percent(v, 0.0..=1.0));
+            if (v - want).abs() > 1e-6 {
+                bad.push(format!("fine, {text}: {v}"));
+            }
+        }
+        for (text, want) in [("12.5", 0.125), ("3.5", 0.035), ("40%", 0.4)] {
+            let v = typed(text, |v| percent(v, 0.02..=1.0, " of the picture"));
+            if (v - want).abs() > 1e-6 {
+                bad.push(format!("whole, {text}: {v}"));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    fn settings_look(ui: &mut egui::Ui) {
+        let style = page_style(ui.ctx(), &egui::Style { spacing: egui::style::Spacing { item_spacing: vec2(8.0, 6.0), button_padding: vec2(10.0, 5.0), ..Default::default() }, ..Default::default() });
+        ui.set_style(style);
+    }
+
+    /// The words drawn by `body` in a window `size` big, in Settings' look:
+    /// each with where it is.
+    pub(super) fn words(ctx: &egui::Context, size: egui::Vec2, mut body: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Rect)> {
+        fn gather(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match s {
+                egui::Shape::Text(t) if !t.galley.text().trim().is_empty() => out.push((t.galley.rows.first().map(|r| r.text()).unwrap_or_default(), t.galley.rect.translate(t.pos.to_vec2()))),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| gather(s, out)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for _ in 0..5 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                settings_look(ui);
+                body(ui)
+            });
+            out.textures_delta.clear();
+            found.clear();
+            out.shapes.iter().for_each(|s| gather(&s.shape, &mut found));
+        }
+        found
+    }
+
+    /// "A real PTZ camera ›" goes to a camera that can be one, with its PTZ
+    /// part open. (With close-ups in the show it went to the first of those.)
+    #[test]
+    fn a_real_ptz_camera_opens_its_ptz_part() {
+        let ctx = egui::Context::default();
+        let source = |name: &str, device: &str| SourceConfig { name: name.into(), device: device.into(), ..Default::default() };
+        let mut cfg = Config::default();
+        cfg.sources = vec![source("Bars", "test:smpte"), source("Close", "vptz:Bars"), source("Stage", "srt-in:9000")];
+        let info = self::ctx(false);
+        let mut win = SettingsUi::new(cfg).open_at(Section::Sources);
+        win.view = SourcesView::CloseUps;
+        let size = vec2(900.0, 4000.0);
+        let button = words(&ctx, size, |ui| win.sources(ui, &info)).into_iter().find(|(t, _)| t.starts_with("A real PTZ camera")).expect("its button").1;
+        type_over(&ctx, button.center(), "", |ui| {
+            settings_look(ui);
+            win.sources(ui, &info);
+        });
+        assert!(matches!(win.pending, Some(SettingsAction::Go("sources/cameras/list"))));
+        assert_eq!(win.sel_source, 2);
+        win.pending = None;
+        win.view = SourcesView::Cameras;
+        let page = words(&ctx, size, |ui| win.sources(ui, &info));
+        assert!(page.iter().any(|(t, _)| t == "Controlled by"), "{page:?}");
+    }
+
+    /// A part that opens because it was asked for elsewhere is scrolled to:
+    /// in a small window it was under the bottom edge.
+    #[test]
+    fn a_part_asked_for_is_scrolled_to() {
+        let ctx = egui::Context::default();
+        let size = vec2(900.0, 400.0);
+        let page = |ui: &mut egui::Ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space(700.0);
+                part(ui, ("ptz", 1), "PTZ camera", "off", false, |ui| {
+                    ui.label("Controlled by");
+                    ui.add_space(200.0);
+                });
+                ui.add_space(20.0);
+            });
+        };
+        let at = |t: &str| {
+            // (Over a second or so: it unfolds, and glides there.)
+            let mut found = Vec::new();
+            for _ in 0..12 {
+                found = words(&ctx, size, page);
+            }
+            found.into_iter().find(|w| w.0.starts_with(t)).map(|w| w.1)
+        };
+        assert!(at("PTZ camera").is_none_or(|r| r.top() > size.y));
+        help::open_part(("ptz", 1));
+        let (heading, inside) = (at("PTZ camera").expect("in view"), at("Controlled by").expect("open"));
+        assert!(heading.top() >= 0.0 && inside.bottom() < size.y - 150.0, "{heading:?} {inside:?}");
+    }
+
+    /// Tables know their widths before anything of them is shown: a page's
+    /// very first frame has no words over each other.
+    #[test]
+    fn a_page_opens_without_words_on_top_of_each_other() {
+        fn gather(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match s {
+                // (Row by row: a link can follow on the last row of a long line.)
+                egui::Shape::Text(t) => out.extend(t.galley.rows.iter().filter(|r| !r.text().trim().is_empty()).map(|r| (r.text(), r.rect_without_leading_space().translate(t.pos.to_vec2())))),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| gather(s, out)),
+                _ => {}
+            }
+        }
+        // How many pairs of words are drawn over each other.
+        let clashes = |out: &egui::FullOutput| {
+            let mut words = Vec::new();
+            for s in &out.shapes {
+                let from = words.len();
+                gather(&s.shape, &mut words);
+                // (A long name in a box is cut at the box's edges.)
+                words[from..].iter_mut().for_each(|w| w.1 = w.1.intersect(s.clip_rect));
+            }
+            let over = |a: &egui::Rect, b: &egui::Rect| {
+                let both = a.intersect(*b);
+                both.width() > 3.0 && both.height() > 3.0
+            };
+            (0..words.len()).flat_map(|i| (0..i).map(move |j| (i, j))).filter(|&(i, j)| over(&words[i].1, &words[j].1)).map(|(i, j)| format!("{} / {}", words[i].0, words[j].0)).collect::<Vec<_>>()
+        };
+        let mut bad = Vec::new();
+        for cfg in [Config::default(), long_names()] {
+            for s in Section::ALL {
+                let ctx = egui::Context::default();
+                let info = self::ctx(false);
+                let mut win = SettingsUi::new(cfg.clone()).open_at(s);
+                // The first frame is before the page is opened; the second is the page's first.
+                for frame in 0..4 {
+                    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 3000.0))), time: Some(frame as f64), ..Default::default() };
+                    let out = ctx.run_ui(input, |ui| {
+                        if frame > 0 {
+                            settings_look(ui);
+                            win.page(ui, &info);
+                        }
+                    });
+                    let found = clashes(&out);
+                    if !found.is_empty() {
+                        bad.push(format!("{s:?}, frame {frame}: {found:?}"));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// Everything in a row is on one line: its name, the sliders' numbers,
+    /// the words after them and any button (each used to step down from the
+    /// one before by 3 or 4 pixels).
+    #[test]
+    fn a_row_with_sliders_is_level() {
+        let ctx = egui::Context::default();
+        let (mut x, mut y, mut name) = (0.85_f32, 0.04_f32, String::from("Clock"));
+        let mut slider = egui::Rect::NOTHING;
+        let found = words(&ctx, vec2(900.0, 600.0), |ui| {
+            egui::Grid::new("row").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
+                let first = "Position";
+                label(ui, first);
+                ui.horizontal(|ui| {
+                    slider = ui.add(fine_percent(&mut x, 0.0..=1.0).text("across").show_value(false)).rect;
+                    ui.add(fine_percent(&mut y, 0.0..=1.0).text("down"));
+                    let _ = ui.button("Choose…");
+                });
+                ui.end_row();
+                label(ui, "Name");
+                ui.horizontal(|ui| {
+                    ui.add_sized(box_size(ui, 240.0), egui::TextEdit::singleline(&mut name));
+                    ui.label("beside it");
+                });
+                ui.end_row();
+            });
+        });
+        let mid = |w: &str| found.iter().find(|(t, _)| t == w).unwrap_or_else(|| panic!("no {w:?} in {found:?}")).1.center().y;
+        for w in ["across", "4%", "down", "Choose…"] {
+            assert!((mid(w) - mid("Position")).abs() < 1.1, "{w}: {} beside {}", mid(w), mid("Position"));
+        }
+        assert!((slider.center().y - mid("Position")).abs() < 1.1, "the slider: {slider:?}");
+        for w in ["Clock", "beside it"] {
+            assert!((mid(w) - mid("Name")).abs() < 1.1, "{w}: {} beside {}", mid(w), mid("Name"));
+        }
+    }
+
+    /// A setting starts at the same place in a fold and out of it.
+    #[test]
+    fn settings_start_at_the_same_place_in_a_fold() {
+        let ctx = egui::Context::default();
+        let found = words(&ctx, vec2(900.0, 600.0), |ui| {
+            let row = |ui: &mut egui::Ui, id: &str| {
+                egui::Grid::new(id).num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
+                    label(ui, id);
+                    ui.label(format!("{id} is here"));
+                    ui.end_row();
+                });
+            };
+            row(ui, "Before");
+            part(ui, "p", "Fold", "", true, |ui| row(ui, "Inside"));
+            row(ui, "After");
+        });
+        let left = |w: &str| found.iter().find(|(t, _)| t == w).unwrap_or_else(|| panic!("no {w:?} in {found:?}")).1.left();
+        assert_eq!((left("Before is here"), left("Before is here")), (left("Inside is here"), left("After is here")));
+        assert!(left("Inside") > left("Before"), "the fold is still set in");
+    }
+
+    /// No setting's name is wider than its column, which would push that
+    /// page's settings to the right of every other page's.
+    #[test]
+    fn every_setting_has_room_for_its_name() {
+        let ctx = egui::Context::default();
+        let mut bad = Vec::new();
+        words(&ctx, vec2(900.0, 600.0), |ui| {
+            bad.clear();
+            for e in help::entries() {
+                let fold = if help::part_of(e.page, &e.label).is_some() { ui.spacing().indent } else { 0.0 };
+                let w = ui.painter().layout_no_wrap(e.label.to_string(), egui::TextStyle::Body.resolve(ui.style()), Color32::WHITE).size().x + 5.0 + 15.0;
+                if w > LABEL_W - fold {
+                    bad.push(format!("{:?} {}: {w}", e.page, e.label));
+                }
+            }
+        });
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// A long teleprompter script scrolls in its box: the settings under it
+    /// stay in the window, the smallest one too.
+    #[test]
+    fn a_long_script_leaves_its_settings_in_view() {
+        for h in [640.0, 800.0, 920.0] {
+            let ctx = egui::Context::default();
+            let mut win = SettingsUi::new(Config::default()).open_at(Section::Prompter);
+            win.draft.prompter.script = "A line for the presenters to read out.\n".repeat(400);
+            let found = words(&ctx, vec2(908.0, h), |ui| win.prompter(ui));
+            let colours = found.iter().find(|(t, _)| t == "Colours").expect("the last setting").1;
+            // (Above it: the top bar and the tabs. Under it: the bar with Undo.)
+            assert!(colours.bottom() < h - 160.0, "{h}: {colours:?}");
+        }
+    }
+
+    /// Long lists show as much as the window has room for, and say there's more.
+    #[test]
+    fn long_lists_are_as_tall_as_the_window_allows() {
+        let ctx = egui::Context::default();
+        for (h, most) in [(640.0, 280.0), (920.0, 420.0), (1080.0, 420.0)] {
+            words(&ctx, vec2(1280.0, h), |ui| assert_eq!(ui.spacing().combo_height, most, "{h}"));
+        }
+        assert!(always_shown_bar().dormant_handle_opacity > 0.5);
+    }
+
+    /// Clicking in the box and out again leaves the value alone, though the
+    /// box shows it rounded (captions at 3.5% show as 4%).
+    #[test]
+    fn looking_at_a_percentage_doesnt_round_it() {
+        let ctx = egui::Context::default();
+        let mut v = 0.035_f32;
+        let r = drawn(&ctx, 900.0, vec![], |ui| ui.add(percent(&mut v, 0.025..=0.08, " of the height")).rect);
+        type_over(&ctx, r.right_center() - vec2(12.0, 0.0), "", |ui| {
+            ui.add(percent(&mut v, 0.025..=0.08, " of the height"));
+        });
+        assert_eq!(v, 0.035);
+        // The finer ones say so.
+        let shown = |v: f32| format!("{}%", (v as f64 * 1000.0).round() / 10.0);
+        assert_eq!((shown(0.85), shown(0.125), shown(1.0)), ("85%".into(), "12.5%".into(), "100%".into()));
+    }
+
+    /// A show with everything named at length.
+    fn long_names() -> Config {
+        const NAME: &str = "The whole of the panel from the left of the stage, by the door";
+        let source = |n: &str, device: String| SourceConfig { name: format!("{n}: {NAME}"), device, person: "Bartholomew Featherstonehaugh-Cholmondeley".into(), role: "Senior presenter and executive producer of the show".into(), ..Default::default() };
+        let mut cfg = Config::default();
+        cfg.sources = vec![source("1", "test".into()), source("2", format!("vptz:1: {NAME}")), source("3", format!("frame:1: {NAME}")), source("4", "media".into()), source("5", "srt-in:9000".into()), source("6", "phone:abc".into()), source("7", format!("ndi:STUDIO-MACBOOK-PRO-16.LOCAL ({NAME})")), source("8", format!("vptz:1: {NAME}")), source("9", NAME.into())];
+        // (A close-up kept as a crop of a camera that isn't recorded: it has a ⚠ at the end.)
+        cfg.sources[0].record = false;
+        (cfg.sources[7].record, cfg.sources[7].save_as_crop) = (true, true);
+        for (i, s) in cfg.sources.iter_mut().enumerate() {
+            s.uid = i as u64 + 1;
+            s.look.lut = Some(format!("/looks/{NAME}.cube").into());
+            s.media.files = vec![format!("/films/{NAME}.mp4").into(), "/films/a.mp4".into()];
+        }
+        cfg.audio = (1..=3).map(|i| AudioConfig { name: format!("{i}: {NAME}"), device: "test".into(), uid: i, automix: true, duck: true, ..Default::default() }).collect();
+        cfg.scenes = (1..=3).map(|i| crate::scene::Scene { name: format!("Scene {i}: {NAME}"), layers: vec![crate::scene::Layer::at(0, 0.0, 0.0, 1.0, 1.0), crate::scene::Layer::at(1, 0.6, 0.6, 0.3, 0.3)], ..Default::default() }).collect();
+        cfg.mix.automix = true;
+        cfg.mix.ducking = true;
+        cfg.mix.talkback_input = cfg.audio[0].name.clone();
+        cfg.mix.outputs = vec![crate::config::AudioOutput { name: format!("Headphones: {NAME}"), ..Default::default() }];
+        cfg.auto_switch.rules = (1..=3).map(|i| crate::config::AutoRule { input: format!("{i}: {NAME}"), channel: 0, scene: format!("Scene {i}: {NAME}") }).collect();
+        cfg.graphics = vec![crate::config::Graphic::title(NAME, NAME, NAME), crate::config::Graphic::ticker(&format!("Ticker: {NAME}"), NAME, NAME), crate::config::Graphic::clock(&format!("Clock: {NAME}"), crate::config::ClockKind::Time, NAME)];
+        cfg.rotations = vec![crate::config::Rotation { name: NAME.into(), graphics: vec![NAME.into(), format!("Ticker: {NAME}"), format!("Gone: {NAME}")], ..Default::default() }];
+        cfg.macros = vec![crate::config::Macro { name: NAME.into(), commands: vec![format!("scene:Scene 1: {NAME}"), format!("graphic:{NAME}:on"), format!("not a command: {NAME}")], ..Default::default() }];
+        cfg.rundown.segments = vec![crate::config::Segment { name: NAME.into(), scene: format!("Scene 1: {NAME}"), cues: vec![format!("graphic:{NAME}:on")], ..Default::default() }];
+        cfg.keys.custom = vec![crate::config::CustomKey { key: "G".into(), command: format!("graphic:{NAME}:toggle") }];
+        cfg.midi.enabled = true;
+        cfg.midi.mappings = vec![crate::config::MidiMapping { message: "note 36".into(), action: format!("scene:Scene 1: {NAME}") }];
+        cfg.streaming.destinations = [Service::Youtube, Service::Twitch].map(|service| StreamDestination { name: NAME.into(), service, ..Default::default() }).to_vec();
+        cfg.vertical.enabled = true;
+        cfg.vertical.layouts = vec![crate::config::VerticalLayout { scene: format!("Scene 1: {NAME}"), mode: crate::config::VerticalMode::One, source: format!("1: {NAME}") }];
+        cfg
+    }
+
+    /// No page is wider than the smallest window, whatever things are
+    /// called: a page can't be scrolled sideways, so what's past the edge
+    /// can't be read or pressed.
+    #[test]
+    fn long_names_fit_every_page_in_the_smallest_window() {
+        let cfg = long_names();
+        let info = SettingsContext {
+            engine_facts: vec![("Wide angle of the whole panel, stage left, by the door".into(), "whole picture of Wide angle of the whole panel, stage left (couldn't load the library that finds people from its usual place)".into())],
+            config_path: Some("/Users/somebody/Library/Application Support/Cutaway/shows for the whole of the season/settings.toml".into()),
+            ..ctx(false)
+        };
+        // What the page gets in a window as small as it goes, less the rail
+        // and the margins: at 100%, and at 150% in windows of 1280 and 1000.
+        // (There a page's rows wrap, and its list goes over the settings.)
+        const ROOMS: [f32; 3] = [908.0, 751.0, 575.0];
+        let mut bad = Vec::new();
+        for (room, s) in ROOMS.into_iter().flat_map(|r| Section::ALL.into_iter().map(move |s| (r, s))) {
+            let egui = egui::Context::default();
+            // (Every fold open.)
+            egui.memory_mut(|m| m.set_everything_is_visible(true));
+            let mut win = SettingsUi::new(cfg.clone()).open_at(s);
+            let mut views: Vec<(String, Box<dyn Fn(&mut SettingsUi)>)> = vec![(String::new(), Box::new(|_| {}))];
+            if s == Section::Sources {
+                views = (0..cfg.sources.len()).map(|i| (cfg.sources[i].name.clone(), Box::new(move |w: &mut SettingsUi| w.sel_source = i) as Box<dyn Fn(&mut SettingsUi)>)).collect();
+            }
+            if s == Section::Mixing {
+                views = vec![("mixer".into(), Box::new(|w| w.set_mix_view(MixView::Mixer))), ("phones".into(), Box::new(|w| w.set_mix_view(MixView::Phones)))];
+            }
+            if s == Section::Graphics {
+                views = (0..cfg.graphics.len()).map(|i| (cfg.graphics[i].name.clone(), Box::new(move |w: &mut SettingsUi| w.sel_graphic = i) as Box<dyn Fn(&mut SettingsUi)>)).collect();
+                views.push(("turns".into(), Box::new(|w| w.set_graphics_view(GraphicsView::Turns))));
+            }
+            for (name, set) in views {
+                set(&mut win);
+                let w = drawn(&egui, room, vec![], |ui| {
+                    ui.scope(|ui| {
+                        settings_look(ui);
+                        ui.set_max_width(room);
+                        win.page(ui, &info)
+                    })
+                    .response
+                    .rect
+                    .width()
+                });
+                if w > room + 0.5 {
+                    let past = words(&egui, vec2(room, 4000.0), |ui| win.page(ui, &info)).into_iter().filter(|(_, r)| r.right() > room).map(|(t, _)| t);
+                    bad.push(format!("{room} {s:?} {name}: {w} {:?}", past.collect::<Vec<_>>()));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "wider than the window:\n{}", bad.join("\n"));
+    }
+
+    /// What the app does with what a page asked to save, over and over until
+    /// it asks for nothing more (at most `most` times): how many times it asked.
+    fn save_as_you_go(win: &mut SettingsUi, applied: &mut Config, most: usize) -> usize {
+        let ctx = egui::Context::default();
+        for n in 0..most {
+            win.begin_pass(n as u64);
+            win.forget_derived();
+            let Some(SettingsAction::Live { cfg, base, .. }) = win.live_step(&ctx) else { return n };
+            let mut now = applied.with_edits(&base, &cfg);
+            now.assign_uids();
+            now.sync_clock_format();
+            *applied = now;
+            win.applied_live(Ok(()), &cfg, applied);
+        }
+        most
+    }
+
+    /// One press of a page's "＋ …" or Duplicate, or of a choice in the menu
+    /// that opens, is saved once and that's that. (One press of ＋ Segment used
+    /// to add segments for as long as the page was open: review keys 1.)
+    #[test]
+    fn one_press_of_an_add_button_adds_once() {
+        const SIZE: egui::Vec2 = vec2(908.0, 4000.0);
+        let mut cfg = long_names();
+        cfg.assign_uids();
+        cfg.sync_clock_format();
+        let info = self::ctx(false);
+        let mut pages: Vec<(Section, fn(&mut SettingsUi))> = Section::ALL.into_iter().map(|s| (s, (|_| {}) as fn(&mut SettingsUi))).collect();
+        pages.push((Section::Switching, |w| w.set_switch_view(SwitchView::Auto)));
+        pages.push((Section::Mixing, |w| w.set_mix_view(MixView::Phones)));
+        pages.push((Section::Graphics, |w| w.set_graphics_view(GraphicsView::Turns)));
+        // The page opened afresh with these pressed one after another: what it
+        // says then, and the page.
+        let press = |(s, view): (Section, fn(&mut SettingsUi)), at: &[egui::Pos2]| {
+            let egui = egui::Context::default();
+            let mut win = SettingsUi::new(cfg.clone()).open_at(s);
+            view(&mut win);
+            let mut draw = |events: Vec<egui::Event>| {
+                let _ = egui.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)), events, ..Default::default() }, |ui| {
+                    settings_look(ui);
+                    win.page(ui, &info);
+                });
+            };
+            draw(vec![]);
+            draw(vec![]);
+            for &pos in at {
+                let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+                draw(vec![egui::Event::PointerMoved(pos)]);
+                draw(vec![button(true)]);
+                draw(vec![button(false)]);
+            }
+            (words(&egui, SIZE, |ui| win.page(ui, &info)), win)
+        };
+        // (Not those that open the system's own file window.)
+        let adds = |t: &str| (t.starts_with('＋') || t == "Duplicate") && !t.starts_with("＋ Logo") && !t.starts_with("＋ Add sounds");
+        let (mut bad, mut saved, mut pressed) = (Vec::new(), Vec::new(), 0);
+        let mut seen = Vec::new();
+        let mut settle = |page: Section, what: String, win: &mut SettingsUi| {
+            let mut applied = cfg.clone();
+            let n = save_as_you_go(win, &mut applied, 5);
+            if n > 1 {
+                bad.push(format!("{page:?}, {what}: saved {n} times or more"));
+            }
+            if n == 1 {
+                saved.push(what);
+            }
+            if page == Section::Rundown && applied.rundown.segments.len() > 2 {
+                bad.push(format!("{} segments", applied.rundown.segments.len()));
+            }
+        };
+        for page in pages {
+            let before = press(page, &[]).0;
+            for (what, at) in before.iter().filter(|(t, _)| adds(t)) {
+                pressed += 1;
+                seen.push((page.0, what.clone()));
+                let (after, mut win) = press(page, &[at.center()]);
+                let menu: Vec<_> = if win.live_differs() || win.dirty() { vec![] } else { after.into_iter().filter(|(t, r)| !t.contains(['…', '›']) && !before.iter().any(|(b, br)| b == t && br == r)).collect() };
+                settle(page.0, what.clone(), &mut win);
+                for (item, r) in menu.into_iter().take(12) {
+                    let mut win = press(page, &[at.center(), r.center()]).1;
+                    settle(page.0, format!("{what} {item}"), &mut win);
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+        // (It did find them.)
+        for what in ["＋ Segment", "Duplicate", "＋ Macro", "＋ Add a rule", "＋ Headphones", "＋ Add YouTube", "＋ Add graphics that take turns"] {
+            assert!(saved.iter().any(|s| s.starts_with(what)), "{what} saved nothing: {saved:?} {seen:?}");
+        }
+        assert!(pressed > 15, "{pressed}");
     }
 
     /// Apply hands over the settings it was opened on with the edit, so the
@@ -3231,6 +4379,29 @@ mod tests {
         let before = win.draft.sources.len();
         win.split_source(1, 2);
         assert_eq!(win.draft.sources.len(), before);
+    }
+
+    /// Splitting it again keeps who is in each close-up, and what else was
+    /// set on it, where the close-up keeps its name (audit B21).
+    #[test]
+    fn splitting_again_keeps_who_is_in_each_close_up() {
+        let mut cfg = Config::default();
+        cfg.sources = vec![SourceConfig { name: "Wide".into(), device: "test:bars".into(), width: 3840, height: 2160, fps: 30, ..Default::default() }];
+        let mut win = SettingsUi::new(cfg).with_split(0, 2);
+        let left = &mut win.draft.sources[1];
+        (left.person, left.role, left.on_drop_scene) = ("Maya Chen".into(), "Host".into(), "Break".into());
+        (left.record, left.save_as_crop) = (false, true);
+        left.look.brightness = 0.2;
+        left.ptz.speed = 0.3;
+        win.draft.sources[0].fps = 50;
+        win.split_source(0, 3);
+        let left = &win.draft.sources[1];
+        assert_eq!((left.name.as_str(), left.person.as_str(), left.role.as_str(), left.on_drop_scene.as_str()), ("Wide left", "Maya Chen", "Host", "Break"));
+        assert_eq!((left.record, left.save_as_crop, left.look.brightness, left.ptz.speed), (false, true, 0.2, 0.3));
+        // The shot is the new split's.
+        assert_eq!((left.width, left.height, left.fps), (1280, 720, 50));
+        assert_eq!((left.ptz.presets.len(), left.ptz.presets[0].zoom), (1, 3.0));
+        assert!(win.draft.sources[2].person.is_empty() && win.draft.sources[2].record, "the middle one is new");
     }
 
     /// The buttons under every list act the same way.

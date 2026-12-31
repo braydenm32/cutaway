@@ -10,16 +10,19 @@
 //! /cutaway/source/2           source 2 full screen
 //! /cutaway/record 1|0         on / off (no value: toggle); also live, auto,
 //!                             captions, graphic/N, audio/N
+//! /cutaway/ftb/on  /cutaway/ftb/off    fade to black, and back up
 //! /cutaway/marker ["name"]    /cutaway/transition/mix
 //! /cutaway/gain/Mic -6.0      level in dB    /cutaway/fader/Mic 0.75 (0..1)
 //! /cutaway/media/Clips/next
 //! ```
 //!
 //! A button that sends 1 when pressed and 0 when released works for
-//! everything: momentary commands (scene, take, marker...) ignore the 0.
+//! everything: momentary commands (scene, take, marker...) ignore the 0, and
+//! a sound pad set to "while held" and a camera that's moving stop on it.
 
 use super::state::{clock, ShowState};
-use super::{fader_db, Action, Request};
+use super::{fader_db, Action, PadCmd, Request};
+use crate::config::TransitionMode;
 use crate::engine::Waker;
 use anyhow::{Context, Result};
 use crossbeam_channel::Sender;
@@ -197,6 +200,13 @@ pub fn command_for(m: &Message) -> Option<Result<Action, String>> {
             }
             parts.join(":")
         }
+        // A sound pad is pressed and let go, as from MIDI (so one that plays
+        // while held stops), unless the address says what to do with it.
+        "pad" | "sound" if !target.is_empty() && number.is_some() && !target.join(":").rsplit_once(':').is_some_and(|(_, word)| PadCmd::parse(word).is_some()) => {
+            format!("pad:{}:{}", target.join(":"), if number.unwrap_or(0.0) >= 0.5 { "press" } else { "release" })
+        }
+        // A camera moves while the button's down.
+        "ptz" if !target.is_empty() && number.is_some_and(|n| n < 0.5) => return super::shortcuts::release_of(&format!("ptz:{}", target.join(":"))).map(Ok),
         v => {
             // Momentary: a press (or no value) runs it, a release doesn't.
             if target.is_empty() {
@@ -228,6 +238,11 @@ pub fn state_messages(s: &ShowState) -> Vec<Message> {
         msg("/cutaway/live".into(), f(s.live)),
         msg("/cutaway/auto".into(), f(s.auto)),
         msg("/cutaway/captions".into(), f(s.captions)),
+        // (Each address's own button lights: black, or not. Never the plain
+        // address, which switches over: a controller that repeats what it
+        // hears would bring the picture straight back up.)
+        msg("/cutaway/ftb/on".into(), f(s.black)),
+        msg("/cutaway/ftb/off".into(), f(!s.black)),
         msg("/cutaway/transition".into(), Arg::Str(s.transition.clone())),
         msg("/cutaway/rec_time".into(), Arg::Str(if s.recording { clock(s.rec_seconds) } else { String::new() })),
         msg("/cutaway/live_time".into(), Arg::Str(if s.live { clock(s.live_seconds) } else { String::new() })),
@@ -236,7 +251,7 @@ pub fn state_messages(s: &ShowState) -> Vec<Message> {
         msg("/cutaway/stream".into(), Arg::Str(s.stream.state.clone())),
         msg("/cutaway/stream/live".into(), Arg::Str(if s.stream.total > 0 { format!("{} of {}", s.stream.live_count, s.stream.total) } else { String::new() })),
     ];
-    for t in ["cut", "mix", "wipe", "push", "dip"] {
+    for t in TransitionMode::ALL.iter().map(|t| t.name()) {
         v.push(msg(format!("/cutaway/transition/{t}"), f(s.transition == t)));
     }
     for (i, sc) in s.scenes.iter().enumerate() {
@@ -414,6 +429,82 @@ mod tests {
         assert_eq!(cmd("/cutaway/transition/wipe", vec![]), Some(Action::Transition(crate::config::TransitionMode::Wipe)));
         assert_eq!(cmd("/scene/2", vec![]), Some(Action::Scene(Target::Index(1))));
         assert!(command_for(&m("/cutaway/explode", vec![])).unwrap().is_err());
+        // Not a number: refused. Minus infinity is all the way down.
+        for a in ["/cutaway/gain/Room", "/cutaway/fader/Room"] {
+            assert!(command_for(&m(a, vec![Arg::Float(f64::NAN)])).unwrap().is_err(), "{a}");
+            assert_eq!(cmd(a, vec![Arg::Float(f64::NEG_INFINITY)]), Some(Action::Gain(Target::Name("Room".into()), -60.0)));
+        }
+    }
+
+    #[test]
+    fn a_pad_held_over_osc_is_let_go() {
+        let pad = |t: Target, c: PadCmd| Some(Action::Pad(t, c));
+        let (on, off) = (|| vec![Arg::Float(1.0)], || vec![Arg::Float(0.0)]);
+        assert_eq!(cmd("/cutaway/pad/3", on()), pad(Target::Index(2), PadCmd::Press));
+        assert_eq!(cmd("/cutaway/pad/3", off()), pad(Target::Index(2), PadCmd::Release));
+        assert_eq!(cmd("/cutaway/sound/Air horn", off()), pad(Target::Name("Air horn".into()), PadCmd::Release));
+        assert_eq!(cmd("/cutaway/pad", vec![Arg::Str("Air horn".into()), Arg::Int(0)]), pad(Target::Name("Air horn".into()), PadCmd::Release));
+        // No value: a press, as before.
+        assert_eq!(cmd("/cutaway/pad/3", vec![]), pad(Target::Index(2), PadCmd::Press));
+        // Addresses that say what to do go on doing just that, on the press.
+        assert_eq!(cmd("/cutaway/pad/3/stop", on()), pad(Target::Index(2), PadCmd::Stop));
+        assert_eq!(cmd("/cutaway/pad/3/stop", off()), None);
+        assert_eq!(cmd("/cutaway/pad/3/play", on()), pad(Target::Index(2), PadCmd::Play));
+        assert_eq!(cmd("/cutaway/pad/3/release", on()), pad(Target::Index(2), PadCmd::Release));
+        assert_eq!(cmd("/cutaway/pad/all/stop", on()), Some(Action::PadsStop));
+        assert_eq!(cmd("/cutaway/pad/all/stop", off()), None);
+        // A pad called "Stop" is a pad.
+        assert_eq!(cmd("/cutaway/pad/Stop", on()), pad(Target::Name("Stop".into()), PadCmd::Press));
+    }
+
+    #[test]
+    fn black_on_and_black_off_have_addresses_of_their_own() {
+        let (one, zero) = (|| vec![Arg::Float(1.0)], || vec![Arg::Float(0.0)]);
+        // Sent twice, black on is still black. Letting go does nothing.
+        for (addr, does) in [("/cutaway/ftb/on", Toggle::On), ("/cutaway/ftb/off", Toggle::Off)] {
+            assert_eq!(cmd(addr, vec![]), Some(Action::Ftb(does.clone())));
+            assert_eq!(cmd(addr, one()), Some(Action::Ftb(does)));
+            assert_eq!(cmd(addr, zero()), None);
+        }
+        // The plain address as it always was: a push-button that sends 1 and
+        // then 0 fades to black on one press and back up on the next.
+        assert_eq!(cmd("/cutaway/ftb", one()), Some(Action::Ftb(Toggle::Toggle)));
+        assert_eq!(cmd("/cutaway/ftb", zero()), None);
+        assert_eq!(cmd("/cutaway/ftb", vec![]), Some(Action::Ftb(Toggle::Toggle)));
+        // Whether it's black goes back, on those two only.
+        let says = |black: bool, addr: &str| state_messages(&ShowState { black, ..Default::default() }).into_iter().find(|m| m.addr == addr).map(|m| m.args);
+        for (addr, when) in [("/cutaway/ftb/on", true), ("/cutaway/ftb/off", false)] {
+            assert_eq!(says(when, addr), Some(one()), "{addr}");
+            assert_eq!(says(!when, addr), Some(zero()), "{addr}");
+        }
+        assert_eq!((says(true, "/cutaway/ftb"), says(false, "/cutaway/ftb")), (None, None));
+        // A controller that sends all it hears straight back changes nothing.
+        for black in [true, false] {
+            for m in state_messages(&ShowState { black, ..Default::default() }).iter().filter(|m| m.addr.contains("ftb")) {
+                let back = command_for(m).map(Result::unwrap);
+                assert!(back.is_none() || back == Some(Action::Ftb(if black { Toggle::On } else { Toggle::Off })), "{m:?} did {back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_camera_moved_over_osc_stops_when_the_button_is_let_go() {
+        let ptz = |c: &str| Action::parse(c).ok();
+        assert_eq!(cmd("/cutaway/ptz/Cam 2/left", vec![Arg::Float(1.0)]), ptz("ptz:Cam 2:left"));
+        assert_eq!(cmd("/cutaway/ptz/Cam 2/left", vec![Arg::Float(0.0)]), ptz("ptz:Cam 2:stop"));
+        assert_eq!(cmd("/cutaway/ptz/2/in/0.5", vec![Arg::Int(0)]), ptz("ptz:2:stop"));
+        // A preset and home are one press.
+        assert_eq!(cmd("/cutaway/ptz/2/preset/1", vec![Arg::Int(0)]), None);
+        assert_eq!(cmd("/cutaway/ptz/2/home", vec![Arg::Int(0)]), None);
+        assert_eq!(cmd("/cutaway/ptz/2/preset/1", vec![Arg::Int(1)]), ptz("ptz:2:preset:1"));
+    }
+
+    #[test]
+    fn every_transition_says_whether_its_chosen() {
+        let said = state_messages(&ShowState { transition: "stinger".into(), ..Default::default() });
+        let on = |t: &str| said.iter().find(|m| m.addr == format!("/cutaway/transition/{t}")).map(|m| m.args.clone());
+        assert_eq!(on("stinger"), Some(vec![Arg::Float(1.0)]));
+        assert_eq!(on("mix"), Some(vec![Arg::Float(0.0)]));
     }
 
     #[test]

@@ -43,6 +43,7 @@ pub(super) fn left_text(elapsed: f64, planned: f64) -> (String, bool) {
     }
 }
 
+/// (The show's own colour, not the look's.)
 fn color_of(s: &str, fallback: u32) -> Color32 {
     let c = parse_color(s).unwrap_or(fallback);
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
@@ -66,7 +67,7 @@ impl App {
         let lit = ui.rect_contains_pointer(rect) || dragging;
         let p = ui.painter();
         if lit {
-            p.rect_filled(rect, 4.0, RAISED());
+            p.rect_filled(rect, CORNER_SMALL, RAISED());
         }
         // Two rows of three dots, the usual "drag me" sign (faint mid-show,
         // when they don't move anything).
@@ -145,16 +146,22 @@ impl App {
         let segs = self.cfg.rundown.segments.clone();
         let st = self.rundown.status(&segs);
         let mut cmd = None;
-        egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+        egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
             ui.set_width(ui.available_width());
             match st.index {
                 Some(i) => {
                     let (left, over) = left_text(st.elapsed, st.planned);
+                    // (The time first, from the right: the name gets what's left.)
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{}/{}", i + 1, st.count)).color(TEXT_DIM()).monospace());
-                        ui.add(egui::Label::new(RichText::new(&st.name).strong().size(TEXT_HEADING).color(TEXT_STRONG())).truncate());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(RichText::new(left).monospace().size(TEXT_TITLE).strong().color(if over { ERROR() } else { TEXT_STRONG() }));
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                // (Taken out of the list while it runs: it has no number.)
+                                if !st.removed {
+                                    ui.label(RichText::new(format!("{}/{}", i + 1, st.count)).color(TEXT_DIM()).monospace());
+                                }
+                                ui.add(egui::Label::new(RichText::new(&st.name).strong().size(TEXT_HEADING).color(TEXT_STRONG())).truncate());
+                            });
                         });
                     });
                     if st.planned > 0.0 {
@@ -165,7 +172,6 @@ impl App {
                     }
                     ui.horizontal(|ui| {
                         let next = st.next.clone().map(|n| format!("Next: {n}")).unwrap_or_else(|| "Last segment".into());
-                        ui.add(egui::Label::new(RichText::new(next).color(TEXT_DIM()).size(TEXT_BODY)).truncate());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let d = st.drift.round() as i64;
                             let (text, color) = if d.abs() < 5 {
@@ -176,10 +182,13 @@ impl App {
                                 (format!("{} under", crate::engine::timers::fmt_span(Duration::from_secs((-d) as u64), false)), TEXT_DIM())
                             };
                             ui.label(RichText::new(text).color(color).size(TEXT_BODY)).on_hover_text(format!("Show running {}", crate::engine::timers::fmt_span(Duration::from_secs_f64(st.show), false)));
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.add(egui::Label::new(RichText::new(next).color(TEXT_DIM()).size(TEXT_BODY)).truncate());
+                            });
                         });
                     });
-                    if let Some(notes) = segs.get(i).map(|s| s.notes.trim().to_string()).filter(|n| !n.is_empty()) {
-                        ui.add(egui::Label::new(RichText::new(notes).color(legacy(Color32::from_gray(200), TEXT_STRONG())).size(TEXT_BODY)).wrap());
+                    if let Some(notes) = Some(st.notes.trim().to_string()).filter(|n| !n.is_empty()) {
+                        ui.add(egui::Label::new(RichText::new(notes).color(TEXT_LABEL()).size(TEXT_BODY)).wrap());
                     }
                     ui.ctx().request_repaint_after(Duration::from_millis(250));
                 }
@@ -198,7 +207,7 @@ impl App {
                 }
                 let next_text = if running { "Next ▶" } else { "Start ▶" };
                 let can_next = !running || st.next.is_some();
-                if ui.add_enabled(can_next, egui::Button::new(RichText::new(next_text).strong()).fill(if can_next { ACCENT() } else { RAISED() }).min_size(vec2(84.0, 0.0))).on_hover_text(format!("Next segment{}", self.key_hint(crate::control::shortcuts::Builtin::NextSegment))).clicked() {
+                if ui.add_enabled(can_next, egui::Button::new(RichText::new(next_text).strong().color(if can_next { Color32::WHITE } else { TEXT_STRONG() })).fill(if can_next { ACCENT_FILL() } else { RAISED() }).min_size(vec2(84.0, 0.0))).on_hover_text(format!("Next segment{}", self.key_hint(crate::control::shortcuts::Builtin::NextSegment))).clicked() {
                     cmd = Some(RundownCmd::Next);
                 }
                 if ui.add_enabled(running, egui::Button::new("■")).on_hover_text("Stop the rundown").clicked() {
@@ -207,7 +216,7 @@ impl App {
                 ui.menu_button("Go to ▾", |ui| {
                     for (i, s) in segs.iter().enumerate() {
                         let text = format!("{}. {}", i + 1, s.name);
-                        if ui.selectable_label(st.index == Some(i), text).clicked() {
+                        if ui.selectable_label(st.index == Some(i) && !st.removed, text).clicked() {
                             cmd = Some(RundownCmd::Go(crate::control::Target::Index(i)));
                             ui.close();
                         }
@@ -218,8 +227,6 @@ impl App {
         if let Some(c) = cmd {
             self.act(Action::Rundown(c));
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     /// Remote guests: who's on, and their links.
@@ -267,13 +274,15 @@ impl App {
             ui.horizontal(|ui| {
                 let (dot, color) = if g.connected { ("●", GREEN()) } else if g.connecting { ("●", AMBER()) } else { ("○", TEXT_DIM()) };
                 ui.label(RichText::new(dot).color(color));
-                let mut detail = if g.screen {
+                let mut detail = if g.dropped {
+                    if g.screen || g.guest_name.is_empty() { "reconnecting…".to_string() } else { format!("{} reconnecting…", g.guest_name) }
+                } else if g.screen {
                     if g.connected { "sharing" } else if g.connecting { "starting…" } else { "not sharing" }.to_string()
                 } else if g.connected && g.camera {
                     "phone on".to_string()
                 } else if g.connected {
                     let t = g.since.map(|s| crate::engine::timers::fmt_span(s.elapsed(), false)).unwrap_or_default();
-                    format!("{} {t}", if g.guest_name.is_empty() { "on".to_string() } else { g.guest_name.clone() })
+                    format!("{} {t}{}", if g.guest_name.is_empty() { "on".to_string() } else { g.guest_name.clone() }, if g.voice { " · voice" } else { "" })
                 } else if g.connecting {
                     if g.camera { "connecting…" } else { "joining…" }.into()
                 } else if g.camera {
@@ -320,10 +329,13 @@ impl App {
                     }
                     // Who it is gets what's left beside the buttons.
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        // (The bars keep their place after a long name.)
-                        let bars = if g.link.is_some() { 16.0 + ui.spacing().item_spacing.x } else { 0.0 };
+                        // (The bars keep their place after a long name, and
+                        // how they're doing keeps up to half the row.)
+                        let gap = ui.spacing().item_spacing.x;
+                        let bars = if g.link.is_some() { 16.0 + gap } else { 0.0 };
+                        let state = ui.painter().layout_no_wrap(detail.clone(), FontId::proportional(TEXT_BODY), TEXT_DIM()).size().x + gap;
                         ui.scope(|ui| {
-                            ui.set_max_width((ui.available_width() - bars).max(24.0));
+                            ui.set_max_width((ui.available_width() - bars - state.min(ui.available_width() * 0.5)).max(24.0));
                             ui.add(egui::Label::new(RichText::new(&g.source).strong()).truncate());
                         });
                         if let Some((q, note)) = &g.link {
@@ -379,8 +391,6 @@ impl App {
         if let Some(name) = copied {
             self.toast(format!("Copied {name}'s link: send it to them"), false);
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     /// The line under a guest to write them a note in: Enter sends it, Esc
@@ -428,7 +438,7 @@ impl App {
                     }
                 }
                 if people.len() > 1 {
-                    let all = ui.checkbox(&mut note.all, "All guests").on_hover_text("Send it to every guest who's on");
+                    let all = ui.tick_box(&mut note.all, "All guests").on_hover_text("Send it to every guest who's on");
                     // (Back to typing, so Enter still sends.)
                     note.fresh |= all.changed();
                 }
@@ -483,13 +493,13 @@ impl App {
                     let painter = ui.painter_at(rect);
                     let base = color_of(&p.color, 0x3b6fd8);
                     let dim = base.gamma_multiply(0.35);
-                    painter.rect_filled(rect, 6.0, if p.playing { dim } else { RAISED() });
+                    painter.rect_filled(rect, CORNER, if p.playing { dim } else { RAISED() });
                     if p.playing {
                         let w = rect.width() * p.progress.clamp(0.0, 1.0);
-                        painter.rect_filled(Rect::from_min_size(rect.min, vec2(w, rect.height())), 6.0, base);
+                        painter.rect_filled(Rect::from_min_size(rect.min, vec2(w, rect.height())), CORNER, base);
                     }
-                    painter.rect_stroke(rect, 6.0, Stroke::new(if p.playing { 2.0 } else { 1.0 }, base), StrokeKind::Inside);
-                    let name: String = p.name.chars().take(14).collect();
+                    painter.rect_stroke(rect, CORNER, Stroke::new(if p.playing { 2.0 } else { 1.0 }, base), StrokeKind::Inside);
+                    let name = crate::settings::shorten(ui, &p.name, FontId::proportional(TEXT_BODY), rect.width() - 14.0);
                     let text_color = if p.problem.is_some() { AMBER() } else { TEXT_STRONG() };
                     painter.text(rect.left_top() + vec2(7.0, 6.0), Align2::LEFT_TOP, name, FontId::proportional(TEXT_BODY), text_color);
                     let corner = if p.playing {
@@ -556,15 +566,16 @@ impl App {
                     let text = RichText::new(&b.name).size(TEXT_BODY).color(if playing { Color32::BLACK } else if matches!(b.kind, SyrinKind::StopAll) { Color32::WHITE } else { TEXT_STRONG() });
                     let fill = match (b.kind, playing) {
                         (SyrinKind::StopAll, _) => ERROR_DIM(),
-                        (_, true) => Color32::from_rgb(150, 110, 220),
+                        (_, true) => SOUND_ON(),
                         _ => RAISED(),
                     };
                     let what = match b.kind {
                         SyrinKind::Mood => "mood",
+                        SyrinKind::Element if b.oneshot => "sound (plays once at every press)",
                         SyrinKind::Element => "sound (press again to stop)",
                         SyrinKind::StopAll => "stops everything",
                     };
-                    if ui.add(egui::Button::new(text).fill(fill).min_size(vec2(0.0, 28.0))).on_hover_text(format!("{} — {what}", b.name)).clicked() {
+                    if ui.add(egui::Button::new(text).fill(fill).min_size(vec2(0.0, BUTTON))).on_hover_text(format!("{}: {what}", b.name)).clicked() {
                         pressed = Some(i);
                     }
                 }
@@ -592,10 +603,8 @@ impl App {
                 self.talk_held = down;
                 self.act(Action::Talkback(if down { crate::control::Toggle::On } else { crate::control::Toggle::Off }));
             }
-            resp.on_hover_text("Your mic in the presenters' (and guests') ears while held — never in the recording or stream");
+            resp.on_hover_text("Your mic in the presenters' (and guests') ears while held: never in the recording's or the stream's mix (its own WAV file still records it)");
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     /// Keys for the extras: F1–F12 pads, B talkback, N rundown, K clip.
@@ -656,13 +665,13 @@ impl App {
         };
         let mut left = vec![(now.format(crate::engine::timers::time_format(twelve, true)).to_string(), big.clone(), Color32::WHITE)];
         if let Some(r) = recording {
-            left.push((format!("● REC {}", super::fmt_clock(r)), small.clone(), REC_DOT()));
+            left.push((format!("● REC {}", super::fmt_clock(r)), small.clone(), DARK.rec_dot));
         }
         boxed(area.left_top() + vec2(pad, pad), Align2::LEFT_TOP, left);
         if let Some((name, elapsed, planned)) = segment {
             let (t, over) = left_text(elapsed, planned);
             // Left of the full-screen button's corner.
-            boxed(area.right_top() + vec2(-76.0, pad), Align2::RIGHT_TOP, vec![(name, small, Color32::from_gray(220)), (t, big, if over { ERROR() } else { Color32::WHITE })]);
+            boxed(area.right_top() + vec2(-76.0, pad), Align2::RIGHT_TOP, vec![(name, small, DARK.text_label), (t, big, if over { DARK.error } else { Color32::WHITE })]);
         }
     }
 }

@@ -16,8 +16,9 @@ use objc2_av_foundation::{
     AVCaptureSession, AVCaptureVideoDataOutput, AVCaptureVideoDataOutputSampleBufferDelegate, AVMediaType, AVMediaTypeAudio,
     AVMediaTypeVideo,
 };
-use objc2_core_media::{CMSampleBuffer, CMTime, CMTimeFlags, CMVideoFormatDescriptionGetDimensions};
-use objc2_core_video::{kCVPixelBufferHeightKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey};
+use objc2_core_foundation::{CFString, CFType};
+use objc2_core_media::{kCMFormatDescriptionExtension_YCbCrMatrix, CMSampleBuffer, CMTime, CMTimeFlags, CMVideoFormatDescriptionGetDimensions};
+use objc2_core_video::{kCVImageBufferYCbCrMatrixKey, kCVPixelBufferHeightKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey};
 use objc2_foundation::{NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSString};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -224,6 +225,11 @@ fn pick_format(list: &[FormatInfo], w: u32, h: u32, fps: u32) -> Option<&FormatI
 
 struct CamIvars {
     sink: FrameSink,
+    name: String,
+    /// The colour matrix the camera's format gives.
+    matrix: Option<String>,
+    /// What the pictures say about it is in the log.
+    colours_noted: AtomicBool,
 }
 
 define_class!(
@@ -240,15 +246,19 @@ define_class!(
         #[unsafe(method(captureOutput:didOutputSampleBuffer:fromConnection:))]
         fn did_output(&self, _output: &AVCaptureOutput, sample: &CMSampleBuffer, _connection: &AVCaptureConnection) {
             if let Some(frame) = frame_from_sample(sample) {
-                (self.ivars().sink)(frame);
+                let me = self.ivars();
+                if !me.colours_noted.swap(true, Ordering::Relaxed) {
+                    crate::logging::note(&crate::platform::colour_note(&me.name, me.matrix.clone(), picture_matrix(sample)));
+                }
+                (me.sink)(frame);
             }
         }
     }
 );
 
 impl CameraDelegate {
-    fn new(sink: FrameSink) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(CamIvars { sink });
+    fn new(sink: FrameSink, name: String, matrix: Option<String>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(CamIvars { sink, name, matrix, colours_noted: AtomicBool::new(false) });
         unsafe { msg_send![super(this), init] }
     }
 }
@@ -269,6 +279,40 @@ impl Drop for CameraRunning {
             self.session.stopRunning();
             self.output.setSampleBufferDelegate_queue(None, None);
         }
+    }
+}
+
+fn cf_text(v: &CFType) -> Option<String> {
+    v.downcast_ref::<CFString>().map(|s| s.to_string())
+}
+
+/// The colour matrix a picture is tagged with ("ITU_R_709_2", "ITU_R_601_4").
+fn picture_matrix(sample: &CMSampleBuffer) -> Option<String> {
+    // SAFETY: a null pointer means the attachment's mode isn't wanted.
+    let tag = unsafe { sample.image_buffer()?.attachment(kCVImageBufferYCbCrMatrixKey, std::ptr::null_mut()) }?;
+    cf_text(&tag)
+}
+
+/// The colour matrix the device's current format gives.
+fn format_matrix(device: &AVCaptureDevice) -> Option<String> {
+    crate::util::guard("Reading the camera's colours", || Ok(unsafe { device.activeFormat().formatDescription().extension(kCMFormatDescriptionExtension_YCbCrMatrix) }.and_then(|v| cf_text(&v)))).ok().flatten()
+}
+
+/// Note in the log the mode the camera is really running in: macOS may not
+/// have kept the one it was given, and scaling the picture would hide it.
+fn log_mode(info: &DeviceInfo, device: &AVCaptureDevice, w: u32, h: u32, fps: u32) {
+    let read = crate::util::guard("Reading the capture mode", || {
+        let fd = unsafe { device.activeFormat().formatDescription() };
+        let dims = unsafe { CMVideoFormatDescriptionGetDimensions(&fd) };
+        let pixels = unsafe { fd.media_sub_type() }.to_be_bytes().map(|b| if b.is_ascii_graphic() { b as char } else { '?' });
+        let d = unsafe { device.activeVideoMinFrameDuration() };
+        let (value, timescale) = (d.value, d.timescale);
+        let rate = if value > 0 && timescale > 0 { format!("{:.2} fps", timescale as f64 / value as f64) } else { "an unknown frame rate".into() };
+        Ok(format!("{}x{} at {rate}, pixel format {}", dims.width, dims.height, pixels.iter().collect::<String>()))
+    });
+    match read {
+        Ok(mode) => crate::logging::note(&format!("{}: running at {mode} (asked for {w}x{h} at {fps} fps)", info.name)),
+        Err(e) => crate::logging::note(&format!("{}: {e:#}", info.name)),
     }
 }
 
@@ -330,7 +374,7 @@ pub fn open_camera(info: &DeviceInfo, w: u32, h: u32, fps: u32, sink: FrameSink)
     unsafe { output.setAlwaysDiscardsLateVideoFrames(true) };
     let label: String = info.name.chars().filter(|c| *c != '\0').collect();
     let queue = DispatchQueue::new(&format!("cutaway.camera.{label}"), None);
-    let delegate = CameraDelegate::new(sink);
+    let delegate = CameraDelegate::new(sink, info.name.clone(), format_matrix(&device));
     unsafe { output.setSampleBufferDelegate_queue(Some(ProtocolObject::from_ref(&*delegate)), Some(&queue)) };
     if !unsafe { session.canAddOutput(&output) } {
         bail!("{}: can't deliver video in the needed format", info.name);
@@ -343,5 +387,6 @@ pub fn open_camera(info: &DeviceInfo, w: u32, h: u32, fps: u32, sink: FrameSink)
     if !unsafe { session.isRunning() } {
         bail!("{} didn't start (in use by another app?)", info.name);
     }
+    log_mode(info, &device, w, h, fps);
     Ok(Box::new(CameraRunning { session, output, _delegate: delegate, _queue: queue }))
 }

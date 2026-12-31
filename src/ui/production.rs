@@ -3,15 +3,41 @@
 
 use crate::util::LockExt;
 use super::theme::*;
-use super::App;
+use super::{App, NOT_RUNNING};
 use crate::control::{Action, CommentCmd, PrompterCmd, PtzCmd, ReplayAngle, ReplayCmd, Target};
 use crate::settings::Section;
 use eframe::egui::{self, vec2, Color32, Rect, RichText};
 use std::time::{Duration, Instant};
 
+/// (The show's own colour, not the look's.)
 fn color_of(s: &str, fallback: u32) -> Color32 {
     let c = crate::config::parse_color(s).unwrap_or(fallback);
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+/// The highest preset number a camera can be told to save.
+const MOST_PRESETS: usize = 255;
+
+/// Where in the list the preset that's meant is: by its number, unless one
+/// is named that number, or by its name.
+fn find_preset(t: &Target, ptz: &crate::config::PtzConfig) -> Option<usize> {
+    let named = |name: &str| ptz.presets.iter().position(|p| p.name.trim().eq_ignore_ascii_case(name));
+    match t {
+        Target::Index(n) => named(&(n + 1).to_string()).or(ptz.preset_numbered(*n as u32 + 1)),
+        Target::Place(n) => ptz.preset_numbered(*n as u32 + 1),
+        Target::Name(name) => named(name.trim()),
+    }
+}
+
+/// The number of the preset `save` means: one that's there, a new number,
+/// or for a new name the next one. One far too high is a slip of the keys.
+fn preset_to_save(t: &Target, ptz: &crate::config::PtzConfig) -> Result<u32, String> {
+    match (t, find_preset(t, ptz)) {
+        (_, Some(i)) => Ok(ptz.preset_number(i)),
+        (Target::Index(n) | Target::Place(n), None) if *n >= MOST_PRESETS => Err(format!("presets only go up to {MOST_PRESETS}, so {} wasn't saved", n + 1)),
+        (Target::Index(n) | Target::Place(n), None) => Ok(*n as u32 + 1),
+        (Target::Name(_), None) => Ok(ptz.next_preset_number()),
+    }
 }
 
 /// Macros inside macros go this deep at most.
@@ -31,7 +57,7 @@ pub(super) struct Queued {
 
 /// Commands that change the scene (not run as scene or rundown cues).
 fn takes_a_scene(a: &Action) -> bool {
-    matches!(a, Action::Scene(_) | Action::CutTo(_) | Action::Preview(_) | Action::Press(_) | Action::PreviewMode(_) | Action::Take | Action::Cut | Action::Back | Action::Source(_) | Action::Rundown(_))
+    matches!(a, Action::Scene(_) | Action::CutTo(_) | Action::Preview(_) | Action::Press(_) | Action::PreviewMode(_) | Action::Take | Action::Cut | Action::Back | Action::Source(_) | Action::PreviewSource(_) | Action::Rundown(_))
 }
 
 impl App {
@@ -139,7 +165,7 @@ impl App {
                 let fill = color_of(&m.color, 0x6a4fc9);
                 let text = RichText::new(if busy { format!("{} …", m.name) } else { m.name.clone() }).strong().size(TEXT_BODY).color(Color32::WHITE);
                 let tip = if m.commands.is_empty() { "No steps yet (More › Show tools › Macros)".to_string() } else { m.commands.join("\n") };
-                if ui.add(egui::Button::new(text).fill(if busy { fill } else { fill.gamma_multiply(0.75) }).min_size(vec2(64.0, 28.0))).on_hover_text(tip).clicked() {
+                if ui.add(egui::Button::new(text).fill(if busy { fill } else { fill.lerp_to_gamma(DARK.panel, 0.25) }).min_size(vec2(64.0, BUTTON))).on_hover_text(tip).clicked() {
                     run = Some(i);
                 }
             }
@@ -147,8 +173,6 @@ impl App {
         if let Some(i) = run {
             self.act(Action::Macro(Target::Index(i)));
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     pub(super) fn run_macro(&mut self, m: Target) -> Result<String, String> {
@@ -167,10 +191,10 @@ impl App {
         let names: Vec<String> = self.cfg.sources.iter().map(|s| s.name.clone()).collect();
         let i = cam.find(&names).ok_or("there's no such camera")?;
         let name = names[i].clone();
-        let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+        let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
         let p = e.ptz(i).ok_or_else(|| format!("{name} isn't a close-up you aim or a PTZ camera (Sources › Close-ups & PTZ)"))?;
         let virt = p.virt.clone();
-        let presets: Vec<String> = self.cfg.sources[i].ptz.presets.iter().map(|p| p.name.clone()).collect();
+        let ptz = &self.cfg.sources[i].ptz;
         match cmd {
             PtzCmd::Drive { pan, tilt } => p.send(Move::Drive { pan, tilt }),
             PtzCmd::Zoom(z) => p.send(Move::Zoom(z)),
@@ -178,28 +202,27 @@ impl App {
             PtzCmd::Home => p.send(Move::Home),
             PtzCmd::Recall(t) => {
                 // Real cameras: any memory number; virtual ones: saved presets.
-                let n = match (&t, t.find(&presets)) {
-                    (_, Some(n)) => n,
+                let at = find_preset(&t, ptz);
+                let n = match (&t, at) {
+                    (_, Some(at)) => ptz.preset_number(at) as usize - 1,
                     (Target::Index(n) | Target::Place(n), None) if virt.is_none() => *n,
                     _ => return Err(format!("{name} has no preset {t}")),
                 };
                 p.send(Move::Recall(n));
-                let label = presets.get(n).cloned().unwrap_or_else(|| format!("preset {}", n + 1));
+                let label = at.map_or_else(|| format!("preset {}", n + 1), |at| ptz.presets[at].name.clone());
                 return Ok(format!("{name}: {label}"));
             }
             PtzCmd::Store(t) => {
-                let n = match (&t, t.find(&presets)) {
-                    (_, Some(n)) => n,
-                    (Target::Index(n) | Target::Place(n), None) => *n,
-                    (Target::Name(_), None) => presets.len(),
-                };
-                p.send(Move::Store(n));
+                // (Before the camera's told to save anything.)
+                let number = preset_to_save(&t, ptz)?;
+                p.send(Move::Store(number as usize - 1));
                 // Remember it (a virtual camera's position, a real one's name).
-                let list = &mut self.cfg.sources[i].ptz.presets;
-                while list.len() <= n {
-                    let k = list.len();
-                    list.push(crate::config::PtzPreset { name: format!("Preset {}", k + 1), ..Default::default() });
-                }
+                let ptz = &mut self.cfg.sources[i].ptz;
+                let n = match ptz.preset_numbered(number) {
+                    Some(n) => n,
+                    None => ptz.add_preset(number, crate::config::PtzPreset { name: format!("Preset {number}"), ..Default::default() }),
+                };
+                let list = &mut ptz.presets;
                 if let Target::Name(new) = &t {
                     list[n].name = new.clone();
                 }
@@ -230,12 +253,15 @@ impl App {
         if !self.section_heading(ui, "ptz", "CLOSE-UPS & PTZ", Section::Sources) {
             return;
         }
-        let live = self.live_scene().map(|s| s.sources()).unwrap_or_default();
+        let tally = self.tally();
         ui.horizontal_wrapped(|ui| {
             for (i, name) in &cams {
-                let on_air = live.contains(i);
-                let text = RichText::new(name).size(TEXT_BODY).color(if on_air && (palette().dark || self.ptz_cam != *i) { ON_AIR() } else if self.ptz_cam == *i { ON_SELECTION() } else { TEXT_STRONG() });
-                if ui.add(egui::Button::selectable(self.ptz_cam == *i, text)).on_hover_text(if on_air { "On air" } else { "" }).clicked() {
+                let on_air = tally.on_air(*i);
+                let picked = self.ptz_cam == *i;
+                let text = RichText::new(name).size(TEXT_BODY).color(if picked && on_air { Color32::WHITE } else if on_air { ON_AIR_TEXT() } else if picked { ON_SELECTION() } else { TEXT_STRONG() });
+                let button = egui::Button::selectable(picked, text);
+                // (Red on the blue of a picked one can't be read.)
+                if ui.add(if picked && on_air { button.fill(ON_AIR_FILL()) } else { button }).on_hover_text(if on_air { "On air" } else { "" }).clicked() {
                     self.ptz_cam = *i;
                 }
             }
@@ -272,12 +298,12 @@ impl App {
             } else if self.ptz_drive.take().is_some() {
                 send.push(PtzCmd::Stop);
             }
-            painter.circle_filled(knob, 13.0, if resp.dragged() { ACCENT() } else { Color32::from_gray(160) });
+            painter.circle_filled(knob, 13.0, if resp.dragged() { ACCENT() } else { TEXT_DIM() });
             resp.on_hover_text("Drag to pan and tilt; let go to stop");
             ui.vertical(|ui| {
                 // Zoom: hold.
                 for (label, z) in [("＋ Zoom in", 1.0f32), ("－ Zoom out", -1.0)] {
-                    let r = ui.add(egui::Button::new(label).min_size(vec2(96.0, 28.0)).sense(egui::Sense::click_and_drag()));
+                    let r = ui.add(egui::Button::new(label).min_size(vec2(96.0, BUTTON)).sense(egui::Sense::click_and_drag()));
                     let down = r.is_pointer_button_down_on();
                     if down && self.ptz_zoom != Some(z) {
                         self.ptz_zoom = Some(z);
@@ -291,30 +317,34 @@ impl App {
         });
         // Presets: click to go. "Save here" (or a preset's right-click) keeps
         // the current shot in one.
-        let presets: Vec<String> = self.cfg.sources.get(cam).map(|s| s.ptz.presets.iter().map(|p| p.name.clone()).collect()).unwrap_or_default();
+        // (Its number, from 0, and its name.)
+        let presets: Vec<(usize, String)> = self.cfg.sources.get(cam).map(|s| s.ptz.presets.iter().enumerate().map(|(k, p)| (s.ptz.preset_number(k) as usize - 1, p.name.clone())).collect()).unwrap_or_default();
+        let next = self.cfg.sources.get(cam).map_or(1, |s| s.ptz.next_preset_number());
         ui.horizontal_wrapped(|ui| {
-            for (k, name) in presets.iter().enumerate() {
+            for (k, name) in &presets {
+                let k = *k;
                 let r = ui.add(egui::Button::new(RichText::new(name).size(TEXT_BODY)).min_size(vec2(56.0, 26.0))).on_hover_text("Go there. Right-click to save the current shot here.");
                 if r.clicked() {
-                    send.push(PtzCmd::Recall(Target::Index(k)));
+                    send.push(PtzCmd::Recall(Target::Place(k)));
                 }
                 r.context_menu(|ui| {
                     if ui.button(format!("Save the current shot as \"{name}\"")).clicked() {
-                        send.push(PtzCmd::Store(Target::Index(k)));
+                        send.push(PtzCmd::Store(Target::Place(k)));
                         ui.close();
                     }
                 });
             }
             ui.menu_button(RichText::new("Save here ▾").size(TEXT_BODY), |ui| {
                 ui.label(RichText::new("Keep the shot it has now as:").size(TEXT_SMALL).color(TEXT_DIM()));
-                for (k, name) in presets.iter().enumerate() {
+                for (k, name) in &presets {
+                    let k = *k;
                     if ui.button(format!("\"{name}\" (replaces it)")).clicked() {
-                        send.push(PtzCmd::Store(Target::Index(k)));
+                        send.push(PtzCmd::Store(Target::Place(k)));
                         ui.close();
                     }
                 }
                 if ui.button("A new preset").clicked() {
-                    send.push(PtzCmd::Store(Target::Name(format!("Preset {}", presets.len() + 1))));
+                    send.push(PtzCmd::Store(Target::Place(next as usize - 1)));
                     ui.close();
                 }
             })
@@ -324,7 +354,7 @@ impl App {
         // Home: away from Zoom out. While this camera is on air it takes a
         // one-second hold, and a close-up made from a bigger picture can go
         // back with Undo.
-        let on_air = live.contains(&cam);
+        let on_air = tally.on_air(cam);
         let virt = self.engine.as_ref().and_then(|e| e.ptz(cam)).and_then(|p| p.virt.clone());
         let mut home = false;
         ui.horizontal(|ui| {
@@ -332,14 +362,14 @@ impl App {
                 ui.label(RichText::new(&status).color(TEXT_DIM()).size(TEXT_SMALL));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui.add(egui::Button::new(RichText::new(if on_air { "⌂ Home (hold)" } else { "⌂ Home" }).size(TEXT_BODY)).min_size(vec2(84.0, 24.0)).sense(egui::Sense::click_and_drag()));
+                let r = ui.add(egui::Button::new(RichText::new(if on_air { "⌂ Home (hold)" } else { "⌂ Home" }).size(TEXT_BODY)).min_size(vec2(84.0, BUTTON_SMALL)).sense(egui::Sense::click_and_drag()));
                 if on_air {
                     match (r.is_pointer_button_down_on(), self.ptz_home_hold) {
                         (true, None) => self.ptz_home_hold = Some((Instant::now(), false)),
                         (true, Some((since, false))) => {
                             let f = (since.elapsed().as_secs_f32() / super::REC_HOLD_SECS).min(1.0);
                             let fill = Rect::from_min_size(r.rect.min, vec2(r.rect.width() * f, r.rect.height()));
-                            ui.painter().with_clip_rect(fill).rect_filled(r.rect, 4.0, ACCENT().gamma_multiply(0.35));
+                            ui.painter().with_clip_rect(fill).rect_filled(r.rect, CORNER, ACCENT().gamma_multiply(0.35));
                             if f >= 1.0 {
                                 home = true;
                                 self.ptz_home_hold = Some((since, true));
@@ -387,12 +417,10 @@ impl App {
                 Err(e) => self.toast(e, true),
             }
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 
     pub(super) fn run_replay(&mut self, cmd: ReplayCmd) -> Result<String, String> {
-        let e = self.engine.as_ref().ok_or("the engine isn't running")?;
+        let e = self.engine.as_ref().ok_or(NOT_RUNNING)?;
         match cmd {
             ReplayCmd::Stop => {
                 e.replay.stop();
@@ -502,13 +530,13 @@ impl App {
             }
             for m in messages.iter().rev().take(40).rev() {
                 let showing = self.comment_on == Some(m.id);
-                let color = color_of(m.color.as_deref().unwrap_or(m.platform.color()), 0x9b6bff);
+                let color = readable(color_of(m.color.as_deref().unwrap_or(m.platform.color()), 0x9b6bff), if showing { AMBER_BRIGHT() } else if m.id > self.comment_cursor { RAISED() } else { PANEL() });
                 let mut job = egui::text::LayoutJob::default();
                 job.append(&m.author, 0.0, egui::TextFormat { color, font_id: egui::FontId::proportional(TEXT_BODY), ..Default::default() });
-                job.append(&format!("  {}", m.text), 0.0, egui::TextFormat { color: if showing { Color32::BLACK } else { legacy(Color32::from_gray(225), TEXT_STRONG()) }, font_id: egui::FontId::proportional(TEXT_BODY), ..Default::default() });
+                job.append(&format!("  {}", m.text), 0.0, egui::TextFormat { color: if showing { Color32::BLACK } else { TEXT_SOFT() }, font_id: egui::FontId::proportional(TEXT_BODY), ..Default::default() });
                 job.wrap.max_width = ui.available_width() - 8.0;
                 let fill = if showing { AMBER_BRIGHT() } else if m.id > self.comment_cursor { RAISED() } else { Color32::TRANSPARENT };
-                let r = egui::Frame::new().fill(fill).corner_radius(4.0).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
+                let r = egui::Frame::new().fill(fill).corner_radius(CORNER_SMALL).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(egui::Label::new(job).sense(egui::Sense::click()))
                 });
@@ -531,8 +559,6 @@ impl App {
             Some(None) => self.hide_comment(),
             None => {}
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 }
 
@@ -701,7 +727,7 @@ impl App {
         let mut cmd = None;
         ui.horizontal(|ui| {
             let playing = self.prompter.playing;
-            if ui.add(egui::Button::new(RichText::new(if playing { "⏸" } else { "▶" }).size(TEXT_STATE)).min_size(vec2(36.0, 28.0))).on_hover_text("Roll / pause").clicked() {
+            if ui.add(egui::Button::new(RichText::new(if playing { "⏸" } else { "▶" }).size(TEXT_STATE)).min_size(vec2(36.0, BUTTON))).on_hover_text("Roll / pause").clicked() {
                 cmd = Some(PrompterCmd::Toggle);
             }
             if ui.button("⏮").on_hover_text("Back to the top").clicked() {
@@ -732,8 +758,6 @@ impl App {
                 self.toast(e, true);
             }
         }
-        ui.add_space(4.0);
-        ui.separator();
     }
 }
 
@@ -745,6 +769,7 @@ pub(super) fn draw_prompter(ui: &egui::Ui, area: egui::Rect, cfg: &crate::config
     let fg = color_of(&cfg.text_color, 0xffffff);
     painter.rect_filled(area, 0.0, bg);
     if text.trim().is_empty() {
+        // (A grey that reads on black and on white: the prompter has its own colours.)
         painter.text(area.center(), egui::Align2::CENTER_CENTER, "No script (More › Show tools › Teleprompter)", egui::FontId::proportional(TEXT_TITLE), Color32::from_gray(120));
         return;
     }
@@ -788,4 +813,58 @@ pub(super) fn draw_prompter(ui: &egui::Ui, area: egui::Rect, cfg: &crate::config
         AMBER_BRIGHT(),
         egui::Stroke::NONE,
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{PtzConfig, PtzPreset};
+
+    #[test]
+    fn a_mistyped_preset_number_makes_no_presets() {
+        let list = |names: Vec<String>| PtzConfig { presets: names.into_iter().map(|name| PtzPreset { name, ..Default::default() }).collect(), ..Default::default() };
+        let presets = list(vec!["Wide".to_string(), "Left".to_string()]);
+        let save = |n: &str| preset_to_save(&Target::parse(n), &presets);
+        assert_eq!(save("2"), Ok(2));
+        assert_eq!(save("Left"), Ok(2));
+        assert_eq!(save("Close"), Ok(3), "a new name goes at the end");
+        assert_eq!(save("5"), Ok(5));
+        assert_eq!(save("255"), Ok(255));
+        assert!(save("256").is_err());
+        assert!(save("#500").is_err());
+        assert_eq!(save("500").unwrap_err(), "presets only go up to 255, so 500 wasn't saved");
+        // One that's already there can always be saved again.
+        let many = list((1..=300).map(|n| format!("Preset {n}")).collect());
+        assert_eq!(preset_to_save(&Target::parse("300"), &many), Ok(300));
+    }
+
+    /// Removing a preset leaves the others under their numbers, for keys,
+    /// macros, controllers and the camera's own memories (audit B17).
+    #[test]
+    fn removing_a_preset_leaves_the_others_where_they_are() {
+        // As an older version saved it: no numbers.
+        let mut ptz: PtzConfig = toml::from_str("presets = [{ name = \"Wide\" }, { name = \"Left\" }, { name = \"Right\" }, { name = \"Desk\" }]").unwrap();
+        let named = |ptz: &PtzConfig, t: &str| find_preset(&Target::parse(t), ptz).map(|i| (ptz.presets[i].name.clone(), ptz.preset_number(i)));
+        assert_eq!(named(&ptz, "3"), Some(("Right".into(), 3)));
+        assert!(!toml::to_string(&ptz).unwrap().contains("number"), "saved as before until one goes");
+        ptz.remove_preset(1);
+        for (t, want) in [("1", ("Wide", 1)), ("3", ("Right", 3)), ("#4", ("Desk", 4)), ("desk", ("Desk", 4))] {
+            assert_eq!(named(&ptz, t), Some((want.0.to_string(), want.1)), "{t}");
+        }
+        assert_eq!(named(&ptz, "2"), None, "gone, not somewhere else");
+        assert_eq!(ptz.preset_names(), ["Wide", "", "Right", "Desk"]);
+        // Saved and loaded again.
+        let again: PtzConfig = toml::from_str(&toml::to_string(&ptz).unwrap()).unwrap();
+        assert_eq!(again, ptz);
+        // A new one goes after the last; number 2 saved again goes back in its place.
+        assert_eq!(preset_to_save(&Target::parse("Close"), &ptz), Ok(5));
+        assert_eq!(ptz.add_preset(2, PtzPreset { name: "Door".into(), ..Default::default() }), 1);
+        assert_eq!(ptz.preset_names(), ["Wide", "Door", "Right", "Desk"]);
+        // A close-up you aim goes to the same shot by the same number.
+        ptz.remove_preset(0);
+        ptz.presets[1].x = 0.75;
+        let v = crate::engine::ptz::VirtualPtz::new(&ptz);
+        let cam_recall = |n: usize| v.shot_of(n).map(|s| s.x);
+        assert_eq!((cam_recall(0), cam_recall(2)), (None, Some(0.75)));
+    }
 }

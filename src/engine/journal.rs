@@ -16,13 +16,13 @@ use super::switcher::SwitchEvent;
 use crate::config::OutputConfig;
 use crate::media::Ns;
 use crate::util::LockExt;
-use crossbeam_channel::{unbounded, Sender};
+use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::thread::JoinHandle;
+use std::time::Duration;
 
 /// The journal's file name in the take folder.
 pub const FILE: &str = ".take-journal.jsonl";
@@ -63,18 +63,47 @@ pub enum Entry {
     Delete { at: Ns },
     /// A source's file ended `length` into the take (it left the show).
     Ends { source: usize, length: Ns },
+    /// This file (a file name) ended `length` into the take: its encoder
+    /// failed, and another carries on.
+    FileEnds { path: PathBuf, length: Ns },
     /// A file started during the take (path is a file name).
     File(ExportFile),
     /// A close-up saved as a crop moved: its shot from `at` (from the
     /// start of the take), as fractions of the wide picture.
     Shot { source: usize, at: Ns, rect: [f32; 4] },
+    /// The main drive stopped, `at` from the start of the take: from there on
+    /// the backup folder has the whole take.
+    MainStopped(MainStopped),
 }
 
-/// Writes the journal to the take folder (and its backup copy).
+/// See `Entry::MainStopped`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MainStopped {
+    pub at: Ns,
+    #[serde(default)]
+    pub why: String,
+    /// The take's folder on each drive.
+    pub main: PathBuf,
+    pub backup: PathBuf,
+}
+
+/// The longest the end of a take waits for a journal's drive.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Writes the journal to the take folder (and its backup copy), each on a
+/// thread of its own: a drive that hangs doesn't stop the other's.
 pub struct Journal {
-    tx: Mutex<Option<Sender<String>>>,
-    thread: Mutex<Option<JoinHandle<()>>>,
-    paths: Vec<PathBuf>,
+    copies: Mutex<Vec<Copy>>,
+}
+
+struct Copy {
+    path: PathBuf,
+    /// None once nothing more is coming.
+    tx: Option<Sender<String>>,
+    /// Ends when its thread does.
+    over: Receiver<()>,
+    /// Its drive has stopped answering: not waited for.
+    silent: bool,
 }
 
 fn line(e: &Entry) -> Option<String> {
@@ -90,61 +119,75 @@ impl Journal {
     /// a rescue would miss it). None when it couldn't be written anywhere.
     pub fn create(dirs: &[&Path], start: Start) -> Option<Journal> {
         let first = line(&Entry::Start(Box::new(start)))?;
-        let mut files = Vec::new();
-        let mut paths = Vec::new();
+        let mut copies = Vec::new();
         for d in dirs {
-            let p = d.join(FILE);
-            let Ok(mut f) = File::create(&p) else { continue };
-            if f.write_all(first.as_bytes()).is_ok() {
-                let _ = f.sync_data();
-                files.push(f);
-                paths.push(p);
+            let path = d.join(FILE);
+            let Ok(mut f) = File::create(&path) else { continue };
+            if f.write_all(first.as_bytes()).is_err() {
+                continue;
             }
-        }
-        if files.is_empty() {
-            return None;
-        }
-        let (tx, rx) = unbounded::<String>();
-        let thread = std::thread::Builder::new()
-            .name("take journal".into())
-            .spawn(move || {
+            let _ = f.sync_data();
+            let (tx, rx) = unbounded::<String>();
+            let (running, over) = bounded::<()>(1);
+            let write = move || {
+                let _running = running;
                 while let Ok(l) = rx.recv() {
                     let mut batch = l;
                     while let Ok(more) = rx.try_recv() {
                         batch.push_str(&more);
                     }
-                    for f in &mut files {
-                        if f.write_all(batch.as_bytes()).is_ok() {
-                            let _ = f.sync_data();
-                        }
+                    if f.write_all(batch.as_bytes()).is_ok() {
+                        let _ = f.sync_data();
                     }
                 }
-            })
-            .ok()?;
-        Some(Journal { tx: Mutex::new(Some(tx)), thread: Mutex::new(Some(thread)), paths })
+                drop(f); // (closed before it's said to be over)
+            };
+            if std::thread::Builder::new().name("take journal".into()).spawn(write).is_ok() {
+                copies.push(Copy { path, tx: Some(tx), over, silent: false });
+            }
+        }
+        (!copies.is_empty()).then(|| Journal { copies: Mutex::new(copies) })
     }
 
-    /// Adds a line (never waits for the drive).
+    /// Adds a line (never waits for a drive).
     pub fn add(&self, e: &Entry) {
-        if let (Some(tx), Some(l)) = (self.tx.lock_ok().as_ref(), line(e)) {
-            let _ = tx.send(l);
+        let Some(l) = line(e) else { return };
+        for tx in self.copies.lock_ok().iter().filter_map(|c| c.tx.as_ref()) {
+            let _ = tx.send(l.clone());
+        }
+    }
+
+    /// The drive with the journal in `dir` has stopped answering: don't wait
+    /// for it.
+    pub fn give_up(&self, dir: &Path) {
+        for c in self.copies.lock_ok().iter_mut().filter(|c| c.path.parent() == Some(dir)) {
+            c.silent = true;
         }
     }
 
     /// Writes what's waiting and stops.
     pub fn close(&self) {
-        self.tx.lock_ok().take();
-        if let Some(t) = self.thread.lock_ok().take() {
-            let _ = t.join();
+        let mut copies = self.copies.lock_ok();
+        for c in copies.iter_mut() {
+            c.tx = None;
+        }
+        for c in copies.iter_mut().filter(|c| !c.silent) {
+            c.silent = c.over.recv_timeout(PATIENCE) != Err(RecvTimeoutError::Disconnected);
         }
     }
 
     /// The take ended normally and its side files are written: the journal
     /// isn't needed any more.
+    #[cfg(test)]
     pub fn remove(&self) {
+        self.remove_but(None);
+    }
+
+    /// The same, but for the one in `keep`, where a file is still to be mended.
+    pub fn remove_but(&self, keep: Option<&Path>) {
         self.close();
-        for p in &self.paths {
-            let _ = std::fs::remove_file(p);
+        for c in self.copies.lock_ok().iter().filter(|c| !c.silent && (keep.is_none() || c.path.parent() != keep)) {
+            let _ = std::fs::remove_file(&c.path);
         }
     }
 }
@@ -165,6 +208,8 @@ pub struct Replay {
     pub markers: Vec<Marker>,
     /// Every video file, with where each ended, and files started later.
     pub files: Vec<ExportFile>,
+    /// The main drive stopped part way.
+    pub main_stopped: Option<MainStopped>,
 }
 
 /// Reads a take's journal. A last line cut short by the crash is left out.
@@ -177,7 +222,7 @@ pub fn read(dir: &Path) -> Option<Replay> {
 pub fn parse(text: &str) -> Option<Replay> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let Entry::Start(start) = serde_json::from_str::<Entry>(lines.next()?).ok()? else { return None };
-    let mut r = Replay { files: start.files.clone(), start: *start, events: Vec::new(), markers: Vec::new() };
+    let mut r = Replay { files: start.files.clone(), start: *start, events: Vec::new(), markers: Vec::new(), main_stopped: None };
     for l in lines {
         let Ok(e) = serde_json::from_str::<Entry>(l) else { continue };
         match e {
@@ -200,7 +245,24 @@ pub fn parse(text: &str) -> Option<Replay> {
                     f.length = Some(length);
                 }
             }
-            Entry::File(f) => r.files.push(f),
+            Entry::FileEnds { path, length } => {
+                for f in r.files.iter_mut().filter(|f| f.path == path && f.crop.is_none() && f.length.is_none()) {
+                    f.length = Some(length);
+                }
+            }
+            Entry::File(mut f) => {
+                // A close-up following its wide camera into another file:
+                // its shots so far too, as some may be from before it.
+                if let Some(c) = f.crop.as_mut() {
+                    let earlier = r.files.iter().rev().find(|e| e.source == f.source).and_then(|e| e.crop.as_ref());
+                    let mut keys = earlier.map(|e| e.keys.clone()).unwrap_or_default();
+                    let last = keys.last().map_or(Ns::MIN, |k| k.0);
+                    keys.extend(c.keys.iter().filter(|k| k.0 > last).copied());
+                    c.keys = keys;
+                }
+                r.files.push(f);
+            }
+            Entry::MainStopped(m) => r.main_stopped = Some(m),
             Entry::Shot { source, at, rect } => {
                 for c in r.files.iter_mut().filter(|f| f.source == Some(source)).filter_map(|f| f.crop.as_mut()) {
                     c.keys.push((at, rect));
@@ -259,6 +321,69 @@ mod tests {
         assert!(!dir.join(FILE).exists() && !backup.join(FILE).exists());
         assert!(read(&dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A drive that never answers holds up neither the other's journal nor
+    /// the end of the take.
+    #[test]
+    fn a_silent_drive_holds_up_only_its_own_journal() {
+        let dir = std::env::temp_dir().join(format!("cutaway-journal-silent-{}", std::process::id()));
+        let backup = dir.join("backup");
+        std::fs::create_dir_all(&backup).unwrap();
+        let j = Journal::create(&[&dir, &backup], start()).unwrap();
+        // (Its thread stuck for good, as in a write that never comes back.)
+        let (_stuck, over) = bounded::<()>(1);
+        j.copies.lock_ok()[1].over = over;
+        j.give_up(&backup);
+        let gone = MainStopped { at: 9, why: String::new(), main: dir.clone(), backup: backup.clone() };
+        j.add(&Entry::MainStopped(gone.clone()));
+        let started = std::time::Instant::now();
+        j.close();
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(read(&dir).unwrap().main_stopped, Some(gone));
+        j.remove();
+        assert!(!dir.join(FILE).exists() && backup.join(FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Program's encoder failed 60 s in: its file ends there and another
+    /// carries on. A close-up follows its wide camera into the new file, with
+    /// the shots it had before that.
+    #[test]
+    fn files_that_carry_on_read_back() {
+        use crate::engine::export::Crop;
+        let file = |path: &str, source, start| ExportFile { path: path.into(), name: "P".into(), width: 1920, height: 1080, fps: 30, has_audio: false, source, tc_frame: None, length: None, clean: false, start, crop: None };
+        let crop = |path: &str, start, keys| ExportFile { crop: Some(Crop { of: 3, size: (1920, 1080), keys }), ..file(path, Some(7), start) };
+        const S: Ns = 1_000_000_000;
+        let (left, right, top) = ([0.0, 0.0, 0.5, 0.5], [0.5, 0.0, 0.5, 0.5], [0.2, 0.0, 0.5, 0.5]);
+        let mut st = start();
+        st.files = vec![file("Program.mp4", None, 0), file("Cam.mp4", Some(3), 0), crop("Cam.mp4", 0, vec![(0, left)])];
+        let mut text = line(&Entry::Start(Box::new(st))).unwrap();
+        for e in [
+            Entry::Shot { source: 7, at: 20 * S, rect: right },
+            Entry::FileEnds { path: "Program.mp4".into(), length: 60 * S },
+            Entry::File(file("Program (from 00-01-00).mp4", None, 60 * S)),
+            Entry::FileEnds { path: "Cam.mp4".into(), length: 60 * S },
+            Entry::File(file("Cam (from 00-01-00).mp4", Some(3), 60 * S)),
+            Entry::File(crop("Cam (from 00-01-00).mp4", 60 * S, vec![(0, left)])),
+            Entry::Shot { source: 7, at: 80 * S, rect: top },
+        ] {
+            text += &line(&e).unwrap();
+        }
+        let r = parse(&text).unwrap();
+        let got: Vec<_> = r.files.iter().map(|f| (f.path.to_str().unwrap(), f.start / S, f.length.map(|l| l / S), f.crop.is_some())).collect();
+        assert_eq!(
+            got,
+            [
+                ("Program.mp4", 0, Some(60), false),
+                ("Cam.mp4", 0, Some(60), false),
+                ("Cam.mp4", 0, None, true),
+                ("Program (from 00-01-00).mp4", 60, None, false),
+                ("Cam (from 00-01-00).mp4", 60, None, false),
+                ("Cam (from 00-01-00).mp4", 60, None, true),
+            ]
+        );
+        assert_eq!(r.files[5].crop.as_ref().unwrap().keys, [(0, left), (20 * S, right), (80 * S, top)]);
     }
 
     /// A close-up saved as a crop: its shots come back with its entry

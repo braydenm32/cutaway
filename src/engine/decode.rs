@@ -8,7 +8,7 @@
 //!
 //! Decoded audio is converted to 48 kHz stereo, the mixer's format.
 
-use crate::media::{Ns, VideoCodec, VideoFrame};
+use crate::media::{Ns, VideoCodec, VideoFrame, NS_PER_SEC};
 use anyhow::Result;
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType, WindowFunction};
@@ -161,6 +161,11 @@ impl ToMix {
         self.rate == rate && self.channels == channels
     }
 
+    /// How much sound it's holding back (it comes out before what's pushed next).
+    pub fn held(&self) -> Ns {
+        (self.pending.len() / 2) as i64 * NS_PER_SEC / self.rate.max(1) as i64
+    }
+
     /// Interleaved input -> interleaved 48 kHz stereo (may hold some back).
     pub fn push(&mut self, samples: &[f32]) -> Vec<f32> {
         let ch = self.channels.max(1) as usize;
@@ -196,7 +201,7 @@ mod software {
     use super::*;
     use crate::media::h264;
     use anyhow::anyhow;
-    use openh264::decoder::Decoder;
+    use openh264::decoder::{DecodedYUV, Decoder, DecoderConfig, Flush};
     use openh264::formats::YUVSource;
 
     pub struct H264Decoder {
@@ -204,6 +209,9 @@ mod software {
         params: Vec<Vec<u8>>,
         sent_params: bool,
         output: (u32, u32),
+        /// Times of the pictures still inside: they come out in the order
+        /// they're shown, which with B-frames isn't the order they went in.
+        times: BinaryHeap<Reverse<Ns>>,
     }
 
     // The decoder is only used from one thread.
@@ -211,7 +219,10 @@ mod software {
 
     impl H264Decoder {
         pub fn new(s: &DecoderSetup) -> Result<Self> {
-            Ok(H264Decoder { dec: Decoder::new().map_err(|e| anyhow!("OpenH264: {e}"))?, params: s.parameter_sets.clone(), sent_params: false, output: s.output })
+            // (Asked for its pictures after every one, it gives up on B-frames.)
+            let cfg = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
+            let dec = Decoder::with_api_config(openh264::OpenH264API::from_source(), cfg).map_err(|e| anyhow!("OpenH264: {e}"))?;
+            Ok(H264Decoder { dec, params: s.parameter_sets.clone(), sent_params: false, output: s.output, times: BinaryHeap::new() })
         }
     }
 
@@ -225,31 +236,50 @@ mod software {
             }
             self.sent_params = true;
             annexb.extend(h264::to_annexb(nals.iter().copied()));
-            let Some(yuv) = self.dec.decode(&annexb).map_err(|e| anyhow!("OpenH264: {e}"))? else { return Ok(()) };
-            let (w, h) = yuv.dimensions();
-            let (ys, us, _) = yuv.strides();
-            let mut y = vec![0u8; w * h];
-            let mut uv = vec![0u8; w * h / 2];
-            for r in 0..h {
-                y[r * w..r * w + w].copy_from_slice(&yuv.y()[r * ys..r * ys + w]);
+            self.times.push(Reverse(pts));
+            // (More than it can hold: some were lost on the way.)
+            if self.times.len() > 20 {
+                self.times.pop();
             }
-            for r in 0..h / 2 {
-                for c in 0..w / 2 {
-                    uv[r * w + c * 2] = yuv.u()[r * us + c];
-                    uv[r * w + c * 2 + 1] = yuv.v()[r * us + c];
+            match self.dec.decode(&annexb) {
+                Ok(Some(yuv)) => out.push(picture(&yuv, self.times.pop().map_or(pts, |t| t.0), self.output)),
+                Ok(None) => {}
+                Err(e) => {
+                    self.times.retain(|t| t.0 != pts);
+                    return Err(anyhow!("OpenH264: {e}"));
                 }
             }
-            let mut f = VideoFrame::new_nv12(w as u32, h as u32, pts, y, uv, 0);
-            if (f.width, f.height) != self.output {
-                f = f.scaled(self.output.0, self.output.1);
-            }
-            out.push(f);
             Ok(())
         }
 
-        fn flush(&mut self, _out: &mut Vec<VideoFrame>) -> Result<()> {
+        fn flush(&mut self, out: &mut Vec<VideoFrame>) -> Result<()> {
+            for yuv in self.dec.flush_remaining().map_err(|e| anyhow!("OpenH264: {e}"))? {
+                let Some(Reverse(pts)) = self.times.pop() else { break };
+                out.push(picture(&yuv, pts, self.output));
+            }
             Ok(())
         }
+    }
+
+    fn picture(yuv: &DecodedYUV, pts: Ns, output: (u32, u32)) -> VideoFrame {
+        let (w, h) = yuv.dimensions();
+        let (ys, us, _) = yuv.strides();
+        let mut y = vec![0u8; w * h];
+        let mut uv = vec![0u8; w * h / 2];
+        for r in 0..h {
+            y[r * w..r * w + w].copy_from_slice(&yuv.y()[r * ys..r * ys + w]);
+        }
+        for r in 0..h / 2 {
+            for c in 0..w / 2 {
+                uv[r * w + c * 2] = yuv.u()[r * us + c];
+                uv[r * w + c * 2 + 1] = yuv.v()[r * us + c];
+            }
+        }
+        let mut f = VideoFrame::new_nv12(w as u32, h as u32, pts, y, uv, 0);
+        if (f.width, f.height) != output {
+            f = f.scaled(output.0, output.1);
+        }
+        f
     }
 
     pub struct AacDecoder {
@@ -301,6 +331,43 @@ mod software {
 mod tests {
     use super::*;
     use crate::media::demux::{Mp4Reader, TrackKind};
+
+    /// An ordinary H.264 file, with B-frames (they're stored out of order):
+    /// every picture comes out, with its own time.
+    #[test]
+    fn decodes_a_file_with_b_frames() {
+        let dir = std::env::temp_dir().join(format!("cutaway-decode-b-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("clip.mp4");
+        // (Each picture four steps brighter than the one before.)
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=black:size=320x240:rate=25:duration=2,geq=lum='16+N*4':cb=128:cr=128"])
+            .args(["-c:v", "libx264", "-profile:v", "high", "-bf", "3"])
+            .arg(&p)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            eprintln!("skipping: ffmpeg unavailable");
+            return;
+        }
+        let mut r = Mp4Reader::open(&p).unwrap();
+        let vi = r.video().unwrap();
+        assert!(r.tracks[vi].samples.iter().any(|s| s.cts != 0), "it has B-frames");
+        let TrackKind::Video(cfg) = r.tracks[vi].kind.clone() else { unreachable!() };
+        let mut dec = create_video_decoder(&DecoderSetup { codec: cfg.codec, parameter_sets: cfg.parameter_sets.clone(), width: cfg.width, height: cfg.height, output: (320, 240) }).unwrap();
+        let mut frames = Vec::new();
+        for i in 0..r.tracks[vi].samples.len() {
+            let data = r.read(vi, i).unwrap();
+            dec.decode(&data, r.tracks[vi].pts(i), &mut frames).unwrap();
+        }
+        dec.flush(&mut frames).unwrap();
+        frames.sort_by_key(|f| f.pts);
+        let first = frames[0].pts;
+        let seen: Vec<(i64, i32)> = frames.iter().map(|f| ((f.pts - first + 1_000_000) / 40_000_000, f.pixels.with_planes(|p| p.y[50 * p.y_stride + 50] as i32))).collect();
+        assert_eq!(seen.len(), 50, "{seen:?}");
+        assert!(seen.iter().enumerate().all(|(i, (n, luma))| *n == i as i64 && (luma - (16 + 4 * *n as i32)).abs() <= 3), "{seen:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn decodes_a_file() {

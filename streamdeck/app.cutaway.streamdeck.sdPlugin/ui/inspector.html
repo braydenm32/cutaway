@@ -124,7 +124,7 @@
       <option value="source">Show them full screen</option>
       <option value="preview">Put them in preview</option>
     </select></div></div>
-    <div class="hint">Green when the guest is on, with the name they gave; the border shows the tally.</div>
+    <div class="hint">Pick a guest by name and the key keeps to them when others come and go. Until you do, it goes by the place in the list. Green when they're on, with the name they gave; the border shows the tally.</div>
   </div>
   <div data-for="ftb">
     <div class="hint">Fades the program's picture and sound to black, and back up (Scenes › Switching sets how long). Black with an amber edge while it's faded out.</div>
@@ -164,8 +164,15 @@
   <div data-for="command">
     <div class="row"><label for="command">Command</label><div class="field"><input type="text" id="command" data-setting="command" placeholder="e.g. preview:2"></div></div>
     <div class="row"><label for="clabel">Label</label><div class="field"><input type="text" id="clabel" data-setting="label" placeholder="shown on the key"></div></div>
-    <div class="hint">Examples: <code>scene:Interview</code>, <code>cut:3</code>, <code>graphic:Logo:on</code>, <code>mute:Guest</code>, <code>gain:Mic:-6</code>, <code>media:Clips:next</code>, <code>marker:Applause</code>, <code>pads:stop</code>, <code>rundown:3</code>. The full list is in Cutaway's README.</div>
+    <div class="hint">Examples: <code>scene:Interview</code>, <code>cut:3</code>, <code>graphic:Logo:on</code>, <code>mute:Guest</code>, <code>gain:Mic:-6</code>, <code>media:Clips:next</code>, <code>marker:Applause</code>, <code>pads:stop</code>, <code>rundown:3</code>. The full list is in Cutaway's manual, under Remote control: Every command.</div>
   </div>
+
+  <div id="old-step">
+    <div class="row"><label for="multi">This step</label><div class="field"><select id="multi"></select></div></div>
+    <div class="hint">This step is from before you could choose what a step does. Choose here, and it does that every time and needs no hold. Until then it works as it always did.</div>
+  </div>
+  <div class="hint" id="in-multi">In a Multi Action, choose what this step does from the list beside its title. It does that every time, and needs no hold.</div>
+  <div class="hint" id="only-starts">In a Multi Action, a button that both starts and stops only starts.</div>
 
   <!-- Connection (shared by every key). -->
   <h4>Cutaway</h4>
@@ -181,9 +188,10 @@
   <div class="hint">In Cutaway: More › Remote control › Phone remote, turn on Remote control (the phone remote and the Stream Deck both use it). Use 127.0.0.1 on the same computer, or that computer's address from another one.</div>
 
 <script>
-  let ws = null, uuid = null, action = null, settings = {}, global = {}, lists = null;
+  let ws = null, uuid = null, action = null, inMulti = false, settings = {}, global = {}, lists = null;
 
-  const kind = () => (action || "").replace("app.cutaway.streamdeck.", "");
+  // (The keys in the Stream Deck app's list now end in ".v2": see plugin.js.)
+  const kind = () => (action || "").replace("app.cutaway.streamdeck.", "").replace(/\.v2$/, "");
   const send = (obj) => ws && ws.readyState === 1 && ws.send(JSON.stringify(obj));
 
   function fillLists() {
@@ -192,6 +200,7 @@
       const want = settings[key] != null && settings[key] !== "" ? String(settings[key]) : "1";
       const items = (lists && lists[sel.dataset.list]) || [];
       sel.innerHTML = "";
+      if (sel.dataset.list === "guests") return fillGuests(sel, items);
       items.forEach((item, i) => {
         const o = document.createElement("option");
         // Players are named by their source number.
@@ -209,6 +218,71 @@
     });
   }
 
+  // A Guest key is for a person: each name is the spot's mark. The choice at
+  // the top is a place in the list instead: all that a key has from before
+  // names could be picked, or before one has been.
+  function fillGuests(sel, items) {
+    const add = (value, text) => {
+      const o = document.createElement("option");
+      o.value = value;
+      o.textContent = text;
+      sel.appendChild(o);
+      return value;
+    };
+    const now = lists && lists.guest, on = lists && lists.connected;
+    const named = settings.guestId || settings.guestName;
+    let want;
+    if (!named) want = add("", (settings.guest ? `Number ${settings.guest} in the list` : "The first guest") + (now ? ` (now ${now.name})` : on ? " (nobody now)" : ""));
+    items.forEach((g) => add(g.id ? "id " + g.id : "place " + g.place, g.name));
+    if (named && now) want = now.id ? "id " + now.id : "place " + now.place;
+    if (named && !now) want = add("", (settings.guestName || "Guest") + (on ? " (not in Cutaway now)" : ""));
+    sel.value = want;
+  }
+
+  function chooseGuest(sel) {
+    const g = ((lists && lists.guests) || []).find((x) => sel.value === (x.id ? "id " + x.id : "place " + x.place));
+    if (!g) return;
+    delete settings.guest;
+    delete settings.guestId;
+    delete settings.guestName;
+    // (A Cutaway too old to say who's who: its place is all there is.)
+    if (g.id) Object.assign(settings, { guestId: g.id, guestName: g.name });
+    else settings.guest = g.place;
+    lists.guest = g;
+    fillLists();
+  }
+
+  // What a step of a Multi Action can be set to: two ways round, or (one
+  // that starts and stops) only to start.
+  const onOff = ["Turn on", "Turn off"];
+  const steps = {
+    record: ["Start recording", "Stop recording"], live: ["Go live", "End stream"], ftb: ["Fade back up", "Fade to black"],
+    audio: onOff, talkback: onOff, graphic: ["Show", "Hide"], preview: ["Preview on", "Preview off"], auto: onOff, captions: onOff, vcam: onOff,
+    pad: ["Play"], media: ["Play"], timer: ["Start"], prompter: ["Roll"], comment: ["Show the next"], replay: ["Play"],
+  };
+
+  // One from an older plugin is given its choice here: the Stream Deck app
+  // has none for it.
+  function showStep() {
+    const names = steps[kind()] || [], now = (action || "").endsWith(".v2");
+    document.getElementById("in-multi").hidden = !now || names.length !== 2;
+    document.getElementById("only-starts").hidden = !now || names.length !== 1;
+    document.getElementById("old-step").hidden = now || !names.length || !inMulti || (names.length === 1 && (settings.button || "toggle") !== "toggle");
+    const sel = document.getElementById("multi");
+    sel.innerHTML = "";
+    ["Works as it did before", ...names].forEach((name, i) => {
+      const o = document.createElement("option");
+      o.value = i ? String(i - 1) : "";
+      o.textContent = name;
+      sel.appendChild(o);
+    });
+    sel.value = settings.multi || "";
+  }
+  document.getElementById("multi").addEventListener("change", (e) => {
+    settings.multi = e.target.value;
+    send({ event: "setSettings", context: uuid, payload: settings });
+  });
+
   function showSettings() {
     document.querySelectorAll("[data-for]").forEach((el) => (el.hidden = el.dataset.for !== kind()));
     document.querySelectorAll("[data-setting]").forEach((el) => {
@@ -217,6 +291,7 @@
       if (el.type === "checkbox") el.checked = v === undefined ? el.dataset.default === "true" : !!v;
       else if (v !== undefined) el.value = v;
     });
+    showStep();
     fillLists();
   }
 
@@ -238,7 +313,9 @@
 
   document.querySelectorAll("[data-setting]").forEach((el) =>
     el.addEventListener(el.tagName === "INPUT" && el.type === "text" ? "input" : "change", () => {
-      settings[el.dataset.setting] = el.type === "checkbox" ? el.checked : el.value;
+      if (el.dataset.list === "guests") chooseGuest(el);
+      else settings[el.dataset.setting] = el.type === "checkbox" ? el.checked : el.value;
+      showStep();
       send({ event: "setSettings", context: uuid, payload: settings });
     })
   );
@@ -260,6 +337,7 @@
     const a = JSON.parse(actionInfo || "{}");
     action = a.action;
     settings = (a.payload && a.payload.settings) || {};
+    inMulti = !!(a.payload && a.payload.isInMultiAction);
     showSettings();
     ws = new WebSocket("ws://127.0.0.1:" + port);
     ws.onopen = () => {
@@ -277,6 +355,11 @@
         showSettings();
       } else if (m.event === "sendToPropertyInspector" && m.payload && m.payload.kind === "lists") {
         lists = m.payload;
+        // (Stream Deck 6.5 and 6.6 tell only the plugin.)
+        if (lists.multi && !inMulti) {
+          inMulti = true;
+          showStep();
+        }
         if (!Object.keys(global).length && lists.global) {
           global = lists.global;
           showGlobal();

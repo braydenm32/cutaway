@@ -9,7 +9,7 @@ use crate::config::SourceConfig;
 use crate::media::tsdemux::{is_keyframe, parameter_sets, TsDemuxer, TsUnit};
 use crate::media::{h264, VideoCodec};
 use crate::net::rtmp_server::{self, Incoming};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use futures::StreamExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -54,6 +54,18 @@ pub fn parse_spec(device: &str) -> Option<NetSpec> {
     None
 }
 
+/// The password this input should have but that isn't here (it couldn't be
+/// read, or was left out of an imported file), by its name on the page.
+/// Without it, the input stays closed: opening it would let anyone in.
+pub fn missing_secret(spec: &NetSpec) -> Option<&'static str> {
+    let gone = |p: &Option<String>| p.as_deref().is_some_and(crate::secrets::missing);
+    match spec {
+        NetSpec::SrtListen { passphrase, .. } => gone(passphrase).then_some("passphrase"),
+        NetSpec::SrtCall { url } => gone(&url.split_once('?').and_then(|(_, q)| crate::net::srt::passphrase_in(q))).then_some("passphrase"),
+        NetSpec::RtmpListen { key, .. } => crate::secrets::missing(key).then_some("stream key"),
+    }
+}
+
 pub fn is_network(device: &str) -> bool {
     parse_spec(device).is_some()
 }
@@ -70,6 +82,7 @@ pub fn local_ip() -> Option<String> {
 pub fn sender_address(spec: &NetSpec) -> String {
     let ip = local_ip().unwrap_or_else(|| "<this computer>".into());
     match spec {
+        _ if missing_secret(spec).is_some() => "(once that's typed in above)".into(),
         NetSpec::SrtListen { port, passphrase: None } => format!("srt://{ip}:{port}"),
         NetSpec::SrtListen { port, passphrase: Some(p) } => format!("srt://{ip}:{port}?passphrase={}", crate::net::google::encode(p)),
         NetSpec::SrtCall { url } => url.clone(),
@@ -136,6 +149,31 @@ fn feed_ts(feeder: &mut Feeder, units: Vec<TsUnit>, params: &mut Option<Vec<Vec<
     }
 }
 
+/// Where to call. (Looked up here: the library can't read an IPv6 address
+/// written as text, with or without its brackets, and given a name that has
+/// both kinds it can take the wrong one. It takes one ready made.)
+async fn address(u: &crate::net::srt::SrtUrl) -> Result<std::net::SocketAddr> {
+    let found = tokio::net::lookup_host((u.host.as_str(), u.port)).await.with_context(|| format!("can't find {}", u.host))?;
+    either(found).ok_or_else(|| anyhow!("can't find {}", u.host))
+}
+
+/// The one to use of a name's addresses: IPv4 if it has both kinds.
+fn either(found: impl Iterator<Item = std::net::SocketAddr>) -> Option<std::net::SocketAddr> {
+    found.min_by_key(|a| a.is_ipv6())
+}
+
+/// Call an SRT listener.
+async fn call(builder: srt_tokio::SrtSocketBuilder, u: &crate::net::srt::SrtUrl) -> Result<srt_tokio::SrtSocket> {
+    crate::net::srt::with_passphrase(builder, u.passphrase.as_deref())?.call(address(u).await?, u.stream_id.as_deref()).await.map_err(|e| {
+        let why = e.to_string();
+        if why.trim().is_empty() {
+            crate::net::srt::wordless_failure(e.kind(), u)
+        } else {
+            anyhow!("{why}")
+        }
+    })
+}
+
 fn srt_loop(spec: NetSpec, latency_ms: u32, mut feeder: Feeder, stop: Arc<AtomicBool>, state: NetStatus) {
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
@@ -151,8 +189,7 @@ fn srt_loop(spec: NetSpec, latency_ms: u32, mut feeder: Feeder, stop: Arc<Atomic
                 match &spec {
                     NetSpec::SrtListen { port, passphrase } => crate::net::srt::with_passphrase(builder, passphrase.as_deref())?.listen_on(*port).await.map_err(|e| anyhow!("can't listen on port {port}: {e}")),
                     NetSpec::SrtCall { url } => {
-                        let u = crate::net::srt::parse_url(url)?;
-                        crate::net::srt::with_passphrase(builder, u.passphrase.as_deref())?.call(format!("{}:{}", u.host, u.port).as_str(), u.stream_id.as_deref()).await.map_err(|e| anyhow!("{e}"))
+                        call(builder, &crate::net::srt::parse_url(url)?).await
                     }
                     _ => bail!("not SRT"),
                 }
@@ -182,7 +219,7 @@ fn srt_loop(spec: NetSpec, latency_ms: u32, mut feeder: Feeder, stop: Arc<Atomic
                     Ok(Some(Ok((_, data)))) => {
                         feed_ts(&mut feeder, demux.push(&data), &mut params);
                         if let Some(e) = feeder.take_error() {
-                            state.lock_ok().detail = format!("can't decode the stream: {e}");
+                            state.lock_ok().detail = format!("can't show this stream: {e}");
                         }
                     }
                     Ok(Some(Err(e))) => bail!("{e}"),
@@ -224,7 +261,7 @@ fn rtmp_loop(port: u16, key: String, mut feeder: Feeder, stop: Arc<AtomicBool>, 
                 let codec = feeder_codec(&feeder);
                 feeder.video(codec, pts, dts, keyframe, &data);
                 if let Some(e) = feeder.take_error() {
-                    st2.lock_ok().detail = format!("can't decode the stream: {e}");
+                    st2.lock_ok().detail = format!("can't show this stream: {e}");
                 }
             }
             Incoming::AudioConfig { asc } => feeder.audio_config(&asc),
@@ -264,12 +301,16 @@ fn feeder_latency_ms(spec: &NetSpec, buffer_ms: u32) -> u32 {
 pub fn start(cfg: &SourceConfig, slot: Arc<SourceSlot>, hub: Arc<AudioHub>, state: NetStatus) -> Result<(Box<dyn Running>, String)> {
     let spec = parse_spec(&cfg.device).ok_or_else(|| anyhow!("\"{}\" isn't a network input", cfg.device))?;
     let stop = Arc::new(AtomicBool::new(false));
-    let feeder = Feeder::new(&cfg.name, slot, hub, (cfg.width, cfg.height), feeder_latency_ms(&spec, cfg.network_latency_ms), stop.clone());
     let desc = match &spec {
         NetSpec::SrtListen { port, passphrase } => format!("SRT input on port {port}{}", if passphrase.is_some() { " (encrypted)" } else { "" }),
-        NetSpec::SrtCall { url } => format!("SRT from {url}"),
+        NetSpec::SrtCall { url } => format!("SRT from {}", url.split('?').next().unwrap_or(url)),
         NetSpec::RtmpListen { port, .. } => format!("RTMP input on port {port}"),
     };
+    if let Some(what) = missing_secret(&spec) {
+        *state.lock_ok() = NetState { connected: false, detail: format!("nobody can connect until its {what} is typed in again") };
+        return Ok((Box::new(NetRunning { stop, thread: None }), desc));
+    }
+    let feeder = Feeder::new(&cfg.name, slot, hub, (cfg.width, cfg.height), feeder_latency_ms(&spec, cfg.network_latency_ms), stop.clone());
     *state.lock_ok() = NetState { connected: false, detail: "waiting for the sender".into() };
     let s2 = stop.clone();
     let latency = cfg.network_latency_ms;
@@ -295,6 +336,59 @@ mod tests {
         assert_eq!(parse_spec("rtmp-in:1935/abc"), Some(NetSpec::RtmpListen { port: 1935, key: "abc".into() }));
         assert_eq!(parse_spec("rtmp-in:1936"), Some(NetSpec::RtmpListen { port: 1936, key: String::new() }));
         assert_eq!(parse_spec("FaceTime HD Camera"), None);
+    }
+
+    /// A source that calls out and gets no answer says why on its tile.
+    #[test]
+    fn a_call_nobody_answers_says_so() {
+        let quiet = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = quiet.local_addr().unwrap().port();
+        let u = crate::net::srt::parse_url(&format!("srt://127.0.0.1:{port}")).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let e = rt.block_on(call(srt_tokio::SrtSocket::builder(), &u)).err().expect("nobody answers");
+        assert_eq!(e.to_string(), format!("no SRT listener answered at 127.0.0.1:{port}"));
+    }
+
+    /// The SRT library reads "[fe80::1]:9000" as no address at all, so an
+    /// IPv6 one is handed over ready made.
+    #[test]
+    fn calls_ipv6_addresses() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let to = |url: &str| rt.block_on(address(&crate::net::srt::parse_url(url).unwrap()));
+        let six = to("srt://[fe80::1]:9000?streamid=cam").unwrap();
+        assert_eq!(six.to_string(), "[fe80::1]:9000");
+        assert!(srt_tokio::options::CallerOptions::with(six, None, Default::default()).is_ok(), "the library takes it");
+        assert_eq!(to("srt://10.0.0.4:9000").unwrap().to_string(), "10.0.0.4:9000");
+        assert!(to("srt://localhost:9000").unwrap().ip().is_loopback(), "a name is looked up");
+    }
+
+    /// A name with both kinds of address, whichever comes first: the kind
+    /// that works everywhere.
+    #[test]
+    fn a_name_with_both_kinds_of_address_uses_the_ipv4_one() {
+        let (four, six) = ("10.0.0.4:9000".parse().unwrap(), "[fd00::4]:9000".parse().unwrap());
+        assert_eq!(either([six, four].into_iter()), Some(four));
+        assert_eq!(either([four, six].into_iter()), Some(four));
+        assert_eq!(either([six].into_iter()), Some(six));
+        assert_eq!(either([].into_iter()), None);
+    }
+
+    /// An input whose password isn't here starts at once, says what it needs,
+    /// and opens nothing; no input's name has its passphrase in it (E6).
+    #[test]
+    fn an_input_missing_its_password_stays_closed_and_holds_nothing_up() {
+        let port = crate::util::free_udp_port();
+        for (device, what) in [(format!("srt-in:{port}?passphrase=@removed"), "passphrase"), (format!("srt://127.0.0.1:{port}?passphrase=@keychain:0123456789ab"), "passphrase"), (format!("rtmp-in:{port}/@removed"), "stream key")] {
+            let cfg = SourceConfig { name: "In".into(), device: device.clone(), ..Default::default() };
+            let state: NetStatus = Default::default();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let s2 = state.clone();
+            std::thread::spawn(move || tx.send(start(&cfg, SourceSlot::new(0, 0, 0), AudioHub::new(), s2)));
+            let (_running, name) = rx.recv_timeout(Duration::from_secs(30)).expect("starting never waits for it").unwrap();
+            assert!(!name.contains('@'), "{name}");
+            assert_eq!(state.lock_ok().detail, format!("nobody can connect until its {what} is typed in again"));
+            assert!(std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok() && std::net::TcpListener::bind(("0.0.0.0", port)).is_ok(), "{device} is open");
+        }
     }
 
     #[test]

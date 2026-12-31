@@ -150,6 +150,13 @@ pub fn numbered_combo(combo: KeyCombo, physical: Option<Key>) -> KeyCombo {
     }
 }
 
+/// What a held key is remembered by, so letting it go is noticed: its place
+/// on the keyboard, not what it types, which changes if Shift is let go
+/// first (Shift+/ goes down as "?" and comes up as "/").
+pub fn held_place(key: Key, physical: Option<Key>) -> Key {
+    physical.unwrap_or(key)
+}
+
 /// Keys egui names after the symbol they type.
 fn is_symbol(key: Key) -> bool {
     use Key::*;
@@ -254,7 +261,7 @@ impl Builtin {
             Builtin::Redo => "Redo",
             Builtin::Record => "Start / stop recording",
             Builtin::Transition => "Switch between Cut and your transition",
-            Builtin::Edit => "Edit the live layout",
+            Builtin::Edit => "Open or close Edit layout",
             Builtin::Marker => "Add a marker while recording",
             Builtin::Auto => "Automatic switching on / off",
             Builtin::Take => "Take the preview scene to program (preview mode)",
@@ -378,8 +385,8 @@ impl Keymap {
                 map.problems.push(format!("Shortcut {}: \"{}\" isn't a key Cutaway knows", i + 1, k.key));
                 continue;
             };
-            if let Err(e) = Action::parse(&k.command) {
-                map.problems.push(format!("{}: {e}", combo.label()));
+            if let Some(p) = command_problem(&k.key, &k.command) {
+                map.problems.push(p);
                 continue;
             }
             add(&mut map, combo, Binding::Command(k.command.trim().to_string()), format!("\"{}\"", k.command.trim()));
@@ -415,12 +422,13 @@ impl Keymap {
     }
 }
 
-/// A command that's held, like a sound pad: press on the way down, let go
-/// on the way up.
+/// A command that's held, like a sound pad or moving a camera: press on the
+/// way down, let go on the way up.
 pub fn release_of(command: &str) -> Option<Action> {
     match Action::parse(command).ok()? {
         Action::Pad(t, super::PadCmd::Press) => Some(Action::Pad(t, super::PadCmd::Release)),
         Action::Talkback(super::Toggle::On) => Some(Action::Talkback(super::Toggle::Off)),
+        Action::Ptz(t, super::PtzCmd::Drive { .. } | super::PtzCmd::Zoom(_)) => Some(Action::Ptz(t, super::PtzCmd::Stop)),
         _ => None,
     }
 }
@@ -489,9 +497,17 @@ pub fn capture_problem(m: Modifiers) -> Option<&'static str> {
     (cfg!(target_os = "macos") && m.ctrl && !m.command).then_some("Control isn't used for shortcuts on a Mac: use ⌘, ⇧ or ⌥ with the key instead.")
 }
 
-/// A command in words, from the same list Settings offers.
+/// What's wrong with the command one of your own keys runs, as `Keymap::new`
+/// lists it.
+pub fn command_problem(key: &str, command: &str) -> Option<String> {
+    let e = Action::parse(command).err()?;
+    Some(format!("{}: {e}", KeyCombo::parse(key)?.label()))
+}
+
+/// A command in words, from the same list Settings offers. One that was
+/// typed says what it does.
 pub fn describe_command(cfg: &crate::config::Config, command: &str) -> String {
-    super::suggestions(cfg).into_iter().find(|(code, _)| code == command.trim()).map(|(_, words)| words).unwrap_or_else(|| command.trim().to_string())
+    super::held_suggestions(cfg).into_iter().find(|(code, _)| code == command.trim()).map(|(_, words)| words).or_else(|| Action::parse(command).ok().map(|a| a.describe())).unwrap_or_else(|| command.trim().to_string())
 }
 
 #[cfg(test)]
@@ -560,6 +576,15 @@ mod tests {
     }
 
     #[test]
+    fn a_held_key_is_let_go_even_if_shift_went_first() {
+        // Down with Shift ("?"), Shift let go, then up ("/").
+        assert_eq!(held_place(Key::Questionmark, Some(Key::Slash)), held_place(Key::Slash, Some(Key::Slash)));
+        // Another key coming up lets nothing go; no place known: what it types.
+        assert_ne!(held_place(Key::Questionmark, Some(Key::Slash)), held_place(Key::Period, Some(Key::Period)));
+        assert_eq!(held_place(Key::B, None), Key::B);
+    }
+
+    #[test]
     fn yours_and_the_built_in_ones() {
         let mut cfg = KeysConfig::default();
         let map = Keymap::new(&cfg);
@@ -620,6 +645,18 @@ mod tests {
     fn held_commands_let_go() {
         assert_eq!(release_of("pad:Applause"), Some(Action::Pad(crate::control::Target::Name("Applause".into()), crate::control::PadCmd::Release)));
         assert_eq!(release_of("record"), None);
+        assert_eq!(release_of("talkback:on"), Action::parse("talkback:off").ok());
+        // A camera moves for as long as the key is down.
+        for way in ["left:0.5", "right", "up", "down:0.2", "in", "out:1", "zoomin"] {
+            for cam in ["Cam 2", "#2"] {
+                assert_eq!(release_of(&format!("ptz:{cam}:{way}")), Action::parse(&format!("ptz:{cam}:stop")).ok(), "{cam} {way}");
+            }
+        }
+        // These do one thing on the press, or go on until they're told: letting go is nothing.
+        for once in ["ptz:Cam 2:preset:1", "ptz:Cam 2:store:1", "ptz:Cam 2:home", "ptz:Cam 2:stop", "pad:1:play", "pad:1:stop", "talkback", "talkback:off", "syrinscape:1", "replay", "macro:1", "gain:Mic:-6"] {
+            assert!(Action::parse(once).is_ok(), "{once}");
+            assert_eq!(release_of(once), None, "{once}");
+        }
     }
 
     #[test]

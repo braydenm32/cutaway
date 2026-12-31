@@ -21,17 +21,22 @@ pub const EXTENSIONS: &[&str] = &["wav", "wave", "aif", "aiff", "mp3", "m4a", "a
 
 /// The file as interleaved 48 kHz stereo samples.
 pub fn load(path: &Path) -> Result<Vec<f32>> {
-    let (rate, stereo) = decode(path).with_context(|| format!("reading {}", path.display()))?;
-    Ok(if rate == 48_000 { stereo } else { resample_stereo(&stereo, rate) })
+    load_told(path).map(|(s, _)| s)
+}
+
+/// The same, and whether the file went on for longer than is kept.
+pub fn load_told(path: &Path) -> Result<(Vec<f32>, bool)> {
+    let (rate, stereo, cut) = decode(path).with_context(|| format!("reading {}", path.display()))?;
+    Ok((if rate == 48_000 { stereo } else { resample_stereo(&stereo, rate) }, cut))
 }
 
 /// The highest sample rate taken (studio files go up to 192 kHz).
 const MAX_RATE: u32 = 192_000;
 
-/// (sample rate, interleaved stereo samples), up to MAX_SECONDS. Made
+/// (sample rate, interleaved stereo samples, whether there was more), up to MAX_SECONDS. Made
 /// stereo as it's read, and capped by what comes out rather than what the
 /// file says it holds, so a small file can't fill the memory.
-fn decode(path: &Path) -> Result<(u32, Vec<f32>)> {
+fn decode(path: &Path) -> Result<(u32, Vec<f32>, bool)> {
     let file = std::fs::File::open(path)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -50,6 +55,7 @@ fn decode(path: &Path) -> Result<(u32, Vec<f32>)> {
     let mut rate = params.sample_rate.unwrap_or(48_000);
     let mut pcm: Vec<f32> = Vec::new();
     let mut chunk: Vec<f32> = Vec::new();
+    let mut cut = false;
     loop {
         let packet = match reader.next_packet() {
             Ok(Some(p)) => p,
@@ -76,14 +82,18 @@ fn decode(path: &Path) -> Result<(u32, Vec<f32>)> {
             Err(e) => return Err(anyhow!("{e}")),
         }
         // (At most 10 minutes at 96 kHz kept, whatever the rate: under 500 MB.)
-        if pcm.len() / 2 > MAX_SECONDS * rate.min(96_000) as usize {
+        let most = MAX_SECONDS * rate.min(96_000) as usize;
+        if pcm.len() / 2 > most {
+            // (A file of just about that length isn't cut.)
+            cut = pcm.len() / 2 > most + rate as usize / 2 || reader.next_packet().is_ok_and(|p| p.is_some());
+            pcm.truncate(most * 2);
             break;
         }
     }
     if pcm.is_empty() {
         bail!("there's no sound in it");
     }
-    Ok((rate, pcm))
+    Ok((rate, pcm, cut))
 }
 
 /// Mono becomes both sides; more than two channels keep the first two.
@@ -171,6 +181,35 @@ mod tests {
         // About 1000 zero crossings per second per direction: 500 rising in 0.5 s.
         let rising = s.chunks(2).collect::<Vec<_>>().windows(2).filter(|w| w[0][0] < 0.0 && w[1][0] >= 0.0).count();
         assert!((495..=505).contains(&rising), "{rising} rising edges");
+    }
+
+    /// A file longer than is kept says so; one that fits doesn't.
+    #[test]
+    fn a_long_file_says_it_was_cut() {
+        for (seconds, long) in [(620usize, true), (590, false)] {
+            let path = std::env::temp_dir().join(format!("cutaway-long-{seconds}-{}.wav", std::process::id()));
+            // Mono, 8 bits, 8 kHz: small.
+            let n = seconds as u32 * 8_000;
+            let mut f = Vec::new();
+            f.extend_from_slice(b"RIFF");
+            f.extend_from_slice(&(36 + n).to_le_bytes());
+            f.extend_from_slice(b"WAVEfmt ");
+            f.extend_from_slice(&16u32.to_le_bytes());
+            f.extend_from_slice(&1u16.to_le_bytes());
+            f.extend_from_slice(&1u16.to_le_bytes());
+            f.extend_from_slice(&8_000u32.to_le_bytes());
+            f.extend_from_slice(&8_000u32.to_le_bytes());
+            f.extend_from_slice(&1u16.to_le_bytes());
+            f.extend_from_slice(&8u16.to_le_bytes());
+            f.extend_from_slice(b"data");
+            f.extend_from_slice(&n.to_le_bytes());
+            f.resize(f.len() + n as usize, 128);
+            std::fs::write(&path, f).unwrap();
+            let (rate, pcm, cut) = decode(&path).unwrap();
+            let _ = std::fs::remove_file(&path);
+            assert_eq!((rate, cut), (8_000, long), "{seconds} s");
+            assert_eq!(pcm.len() / 2, seconds.min(MAX_SECONDS) * 8_000);
+        }
     }
 
     #[test]

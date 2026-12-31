@@ -17,10 +17,28 @@ enum RowEdit {
     Who(usize, String, String),
 }
 
+/// The two gaps between a row's three boxes, and one before the scroll bar.
+const NAME_GAPS: f32 = 28.0;
+
+/// How wide the page's boxes are (a camera's name, who's in it, their role)
+/// with this much room: they share what's spare, up to long names' needs.
+fn name_widths(room: f32) -> [f32; 3] {
+    const LEAST: [f32; 3] = [160.0, 200.0, 170.0];
+    // (Under 1: a small window at a big interface size.)
+    let more = ((room - NAME_GAPS) / LEAST.iter().sum::<f32>()).clamp(0.6, 1.7);
+    LEAST.map(|w| (w * more).floor())
+}
+
 impl App {
     /// The sources people can be in (not media players).
     pub(super) fn people_sources(&self) -> Vec<usize> {
         self.cfg.sources.iter().enumerate().filter(|(_, s)| !s.device.trim().eq_ignore_ascii_case("media")).map(|(i, _)| i).collect()
+    }
+
+    /// The media players: nobody's in them, but they're renamed here too.
+    fn player_sources(&self) -> Vec<usize> {
+        let people = self.people_sources();
+        (0..self.cfg.sources.len()).filter(|i| !people.contains(i)).collect()
     }
 
     /// Is there a title that names whoever is on air?
@@ -30,14 +48,20 @@ impl App {
 
     /// One row per source: its name, who's in it and their role. Saved when
     /// a box is left (Enter or a click elsewhere), straight away, as one
-    /// Undo step. `max`: rows shown (the guide shows a few).
+    /// Undo step. `max`: rows shown (the guide shows a few). The page
+    /// (`wide`) has the media players last, with only a name to change.
     pub(super) fn people_rows(&mut self, ui: &mut egui::Ui, max: usize, wide: bool) {
-        let rows = self.people_sources();
+        let mut rows = self.people_sources();
+        let people = rows.len();
+        if wide {
+            rows.extend(self.player_sources());
+        }
         let busy = self.engine.as_ref().is_some_and(|e| e.is_recording() || e.is_streaming());
-        let (name_w, who_w, role_w) = if wide { (160.0, 200.0, 170.0) } else { (110.0, 130.0, 110.0) };
+        let [name_w, who_w, role_w] = if wide { name_widths(ui.available_width()) } else { [110.0, 130.0, 110.0] };
         let mut edit = None;
-        for &i in rows.iter().take(max) {
+        for (n, &i) in rows.iter().enumerate().take(max) {
             let s = &self.cfg.sources[i];
+            let player = n >= people;
             let guest = s.guest_id().is_some();
             // A new name is kept beside the row until the box is left, so
             // nothing is renamed (or reopened) at every letter.
@@ -47,7 +71,7 @@ impl App {
             let mut person: String = ui.data_mut(|d| d.get_temp(kp)).unwrap_or_else(|| s.person.clone());
             let mut role: String = ui.data_mut(|d| d.get_temp(kr)).unwrap_or_else(|| s.role.clone());
             ui.horizontal(|ui| {
-                let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut name).desired_width(name_w).background_color(RAISED()).hint_text("camera name"));
+                let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut name).desired_width(name_w).background_color(RAISED()).hint_text(if player { "player name" } else { "camera name" }));
                 // A camera, screen or close-up carries on as it's renamed;
                 // the kinds that bring their own sound start again.
                 let carries_on = crate::engine::sources::keeps_running_when_renamed(s);
@@ -66,6 +90,10 @@ impl App {
                     edit = Some(RowEdit::Rename(i, name.trim().to_string()));
                     name = s.name.clone();
                 }
+                if player {
+                    ui.label(RichText::new("Media player").color(TEXT_DIM()));
+                    return;
+                }
                 let a = ui.add(egui::TextEdit::singleline(&mut person).desired_width(who_w).background_color(RAISED()).hint_text(if guest { "the name they type" } else { "who's in it" }));
                 let b = ui.add(egui::TextEdit::singleline(&mut role).desired_width(role_w).background_color(RAISED()).hint_text("role or handle"));
                 // Who's in it changes live (nothing reopens), so it's saved as typed.
@@ -82,7 +110,7 @@ impl App {
             }
         }
         if busy && wide {
-            ui.label(RichText::new("Camera names can be changed once recording and streaming stop (a new name restarts the camera).").size(TEXT_SMALL).color(TEXT_DIM()));
+            ui.label(RichText::new("Names can be changed once recording and streaming stop (a new name restarts some sources).").size(TEXT_SMALL).color(TEXT_DIM()));
         }
         if rows.len() > max {
             ui.label(RichText::new(format!("and {} more in Sources › People & names", rows.len() - max)).color(TEXT_DIM()));
@@ -139,7 +167,8 @@ impl App {
         let rows = self.people_sources();
         let named = rows.iter().filter(|&&i| !self.cfg.sources[i].person.trim().is_empty()).count();
         egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 44.0).show(ui, |ui| {
-            ui.set_max_width(760.0);
+            let widths = name_widths(ui.available_width());
+            ui.set_max_width(760.0_f32.max(widths.iter().sum::<f32>() + NAME_GAPS).min(ui.available_width()));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Who's in each picture").size(TEXT_HEADING).color(TEXT_STRONG()));
@@ -150,10 +179,10 @@ impl App {
             // A show with no name title yet: make one here (guide #1).
             if !self.has_name_title() {
                 let mut make = false;
-                egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("No name title yet: these names show on screen once there is one.").color(TEXT_DIM()));
-                        let b = egui::Button::new(RichText::new("＋ Make a name title").strong().color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, 28.0));
+                        let b = egui::Button::new(RichText::new("＋ Make a name title").strong().color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, BUTTON));
                         if ui.add(b).on_hover_text("Adds a title that names whoever is on air (Undo takes it away)").clicked() {
                             make = true;
                         }
@@ -165,7 +194,7 @@ impl App {
                 ui.add_space(8.0);
             }
             ui.horizontal(|ui| {
-                for (t, w) in [("CAMERA", 160.0), ("WHO'S IN IT", 200.0), ("ROLE OR HANDLE", 170.0)] {
+                for (t, w) in [("CAMERA", widths[0]), ("WHO'S IN IT", widths[1]), ("ROLE OR HANDLE", widths[2])] {
                     ui.allocate_ui_with_layout(vec2(w, 16.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.set_min_width(w);
                         ui.label(RichText::new(t).size(TEXT_SMALL).color(TEXT_DIM()));
@@ -212,5 +241,24 @@ impl App {
             let text = if typing { "Saves when you press Enter or click elsewhere" } else { "✓ Changes save as you make them" };
             ui.label(RichText::new(text).color(TEXT_DIM()));
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{name_widths, NAME_GAPS};
+
+    /// The name boxes use the page's spare width, up to a limit, and are
+    /// never wider than the page.
+    #[test]
+    fn name_boxes_share_the_spare_width() {
+        assert_eq!(name_widths(300.0), [96.0, 120.0, 102.0]);
+        assert_eq!(name_widths(3000.0), [272.0, 340.0, 289.0]);
+        for room in [350.0, 558.0, 700.0, 888.0, 1168.0, 1800.0] {
+            let w = name_widths(room);
+            assert!(w.iter().sum::<f32>() + NAME_GAPS <= room, "{room}: {w:?}");
+        }
+        // "Guest, author of The Long Way Home" is about 230 wide with its margins.
+        assert!(name_widths(888.0)[2] > 240.0);
     }
 }

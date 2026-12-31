@@ -15,10 +15,15 @@
   .sub { color:var(--dim); margin-bottom:16px; }
   .stage { position:relative; background:#000; border-radius:12px; overflow:hidden; aspect-ratio:16/9; }
   .stage video { width:100%; height:100%; object-fit:cover; display:block; }
-  #self { position:absolute; right:12px; bottom:12px; width:24%; aspect-ratio:16/9; border-radius:8px; border:2px solid #fff6; object-fit:cover; background:#111; transform:scaleX(-1); }
-  #self.big { position:static; width:100%; border:none; border-radius:0; }
+  #self { position:absolute; right:12px; bottom:12px; width:24%; height:auto; aspect-ratio:16/9; border-radius:8px; border:2px solid #fff6; object-fit:cover; background:#111; transform:scaleX(-1); }
+  #self.big { position:static; width:100%; height:100%; border:none; border-radius:0; }
   .badge { position:absolute; left:12px; top:12px; padding:4px 10px; border-radius:6px; font-size:13px; font-weight:700; background:#000a; }
   .badge.on { background:#1f5c3a; }
+  .badge.back { background:var(--amber); color:#1d1300; }
+  .nocam { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; padding:44px 16px 16px; text-align:center; color:var(--dim); background:#12161e; }
+  .nocam b { color:var(--text); font-size:20px; }
+  .problem { margin-top:14px; padding:12px 14px; border:1px solid var(--amber); border-radius:12px; background:var(--panel); }
+  .problem p { margin:0 0 10px; }
   .badge.air { background:var(--red); font-size:20px; padding:6px 16px; letter-spacing:.04em; }
   .stage.air::after { content:''; position:absolute; inset:0; border:6px solid var(--red); border-radius:12px; pointer-events:none; }
   .stage.air #self:not(.big) { border:5px solid var(--red); }
@@ -48,13 +53,15 @@
   <div class="sub" id="subtitle">Check your camera and microphone, then join.</div>
 
   <section id="setup">
-    <div class="stage"><video id="preview" autoplay playsinline muted></video><div class="badge" id="pbadge">Your camera</div></div>
+    <div class="stage"><video id="preview" autoplay playsinline muted></video><div class="nocam" id="nocam" hidden><b>No camera</b></div><div class="badge" id="pbadge">Your camera</div></div>
     <div class="meter"><i id="level"></i></div>
-    <div class="grid">
+    <div class="problem" id="problem" role="alert" hidden><p id="ptext"></p><button id="retry">Try again</button></div>
+    <div class="note warn" id="devstat" role="status" hidden></div>
+    <div class="grid" id="form">
       <div><label for="name">Your name</label><input id="name" maxlength="40" autocomplete="name" placeholder="How you'd like to be introduced"></div>
-      <div><label for="cam">Camera</label><select id="cam"></select></div>
-      <div><label for="mic">Microphone</label><select id="mic"></select></div>
-      <div><label for="spk">Speaker</label><select id="spk"></select></div>
+      <div id="fcam"><label for="cam">Camera</label><select id="cam"></select></div>
+      <div id="fmic"><label for="mic">Microphone</label><select id="mic"></select></div>
+      <div id="fspk"><label for="spk">Speaker</label><select id="spk"></select></div>
     </div>
     <div class="note" id="consent">When you join, the show gets your picture, your voice and the name above. The show may be recorded, streamed live or published later. Only join if you're happy with that, and ask the host if you'd like to know more.</div>
     <div class="row"><button class="primary" id="join" disabled>Join</button><span id="status" class="note"></span></div>
@@ -63,15 +70,18 @@
   </section>
 
   <section id="onair" hidden>
-    <div class="stage" id="stage"><video id="program" autoplay playsinline></video><video id="self" autoplay playsinline muted></video><div class="badge" id="badge">Connecting…</div></div>
+    <div class="stage" id="stage"><video id="program" autoplay playsinline></video><video id="self" autoplay playsinline muted></video><div class="nocam" id="nocam2" hidden><b>You're on by voice only</b>The show hears you and sees your name.</div><div class="badge" id="badge">Connecting…</div></div>
     <div class="meter"><i id="level2"></i></div>
     <div class="row">
       <button id="mute">Mute</button>
       <button id="camoff">Camera off</button>
       <button id="share" hidden>Share screen</button>
+      <button id="devices" aria-expanded="false" aria-controls="swap">Camera &amp; mic</button>
       <button id="leave">Leave</button>
-      <span id="status2" class="note"></span>
     </div>
+    <div class="grid" id="swap" hidden></div>
+    <div id="status2" class="note warn" role="status" hidden></div>
+    <div id="devstat2" class="note warn" role="status" hidden></div>
     <div id="lastnote" class="note" hidden></div>
     <div id="airstat" class="note warn" hidden></div>
     <div id="linkstat" class="note warn" hidden></div>
@@ -80,94 +90,275 @@
     <audio id="ret" autoplay></audio>
     <div id="notepop" role="status" hidden><small>From the show</small><div id="notetext"></div></div>
   </section>
+
+  <section id="ended" hidden><div class="row"><button class="primary" id="rejoin">Join again</button></div></section>
 </main>
 <script>
 const id = location.pathname.split('/').filter(Boolean)[1];
 const base = '/g/' + id;
 let info = { iceServers: [], show: '', slot: '', returnVideo: true };
-let stream = null, pc = null, meterStop = null;
+const randomName = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
+// `connNo`: the number the show gave this page's connection; `page`: what this
+// page calls itself. With them leaving only ever hangs up this page (not one
+// opened since on another device), and the show knows it when it comes back.
+const page = randomName();
+let stream = null, pc = null, connNo = null, meterStop = null;
+// `on`: they pressed Join and the call isn't over (which Join this is, or 0).
+// Only then is anything of theirs recorded or sent.
+let on = 0, joins = 0;
+const mine = (no) => '?page=' + page + (no === null ? '' : '&conn=' + no);
+const leaveUrl = () => base + '/leave' + mine(connNo);
 const $ = (x) => document.getElementById(x);
 const say = (t, warn, where) => { const s = $(where || 'status'); s.textContent = t; s.className = 'note' + (warn ? ' warn' : ''); };
+const line = (where, t) => { $(where).textContent = t; $(where).hidden = !t; };
 
-async function load() {
+// `again`: they pressed Join again.
+async function load(again) {
   try {
     const r = await fetch(base + '/info');
     if (!r.ok) throw new Error(await r.text());
     info = await r.json();
   } catch (e) {
-    $('title').textContent = 'This link isn\'t active';
-    $('subtitle').textContent = 'Ask the host for a new link (the show may not have started yet).';
-    $('setup').hidden = true;
+    $('title').textContent = again ? 'The show can\'t be reached' : 'This link isn\'t active';
+    $('subtitle').textContent = again ? 'Check your internet, then press Join again. If that doesn\'t help, ask the host for a new link.' : 'Ask the host for a new link (the show may not have started yet).';
+    $('setup').hidden = true; $('ended').hidden = !again;
     return;
   }
-  if (info.show) $('title').textContent = 'Join ' + info.show;
+  heading('Join ' + (info.show || 'the show'));
   $('bknote').hidden = !info.backup;
   try { $('name').value = localStorage.getItem('cutaway_guest_name') || ''; } catch (e) {}
   await start();
 }
 
+function heading(t) { $('title').textContent = t; document.title = t; }
+
+// ---- camera and microphone -----------------------------------------------------------
+// Each is got on its own, so one that's missing or busy doesn't take the
+// other with it: someone without a camera can still join with their voice.
+const have = { cam: null, mic: null };
+const word = { cam: 'camera', mic: 'microphone' };
+let camOff = false, muted = false;
+// The microphone wasn't given, but the browser hasn't said no for good: asking
+// for it alone (Join with voice only) may still work.
+let micCanBeAsked = false;
+// Each of these went away while in use, and there was nothing to use instead.
+const missing = { cam: false, mic: false };
+
+const wants = {
+  cam: (dev) => ({ deviceId: dev ? { exact: dev } : undefined, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }),
+  mic: (dev) => ({ deviceId: dev ? { exact: dev } : undefined, echoCancellation: true, noiseSuppression: true, autoGainControl: true }),
+};
+
+async function open(kind, dev) {
+  const s = await navigator.mediaDevices.getUserMedia(kind === 'cam' ? { video: wants.cam(dev) } : { audio: wants.mic(dev) });
+  return s.getTracks()[0];
+}
+
+const refused = (e) => /NotAllowed|Security|Permission/.test(e.name);
+const absent = (e) => /NotFound|Overconstrained/.test(e.name);
+const busy = (e) => /NotReadable|TrackStart|Abort/.test(e.name);
+
+// Why there's no camera or microphone (`what`), in plain words.
+function reason(e, what) {
+  const both = what.includes(' ');
+  if (refused(e)) return 'This page isn\'t allowed to use your ' + what + '. Allow ' + (both ? 'them' : 'it') + ' from the icon beside the page\'s address. If ' + (both ? 'they\'re' : 'it\'s') + ' allowed there, look in this device\'s privacy settings too.';
+  if (absent(e)) return 'No ' + what + ' was found. Plug one in, or switch it on.';
+  if (busy(e)) return 'Your ' + what + (both ? ' are' : ' is') + ' busy in another app, or not answering. Close anything else that may be using ' + (both ? 'them' : 'it') + ' (Zoom or Teams, say).';
+  return 'Your ' + what + ' didn\'t start (' + (e.message || e.name) + ').';
+}
+
+async function allowed(name) {
+  try { return (await navigator.permissions.query({ name })).state; } catch (e) { return ''; }
+}
+
 async function start() {
+  // (Without https, a browser hides the camera and microphone altogether.)
+  if (!window.isSecureContext) {
+    line('ptext', 'This link has to start with https:// before a browser lets it use your camera and microphone. Ask the host for a new one.');
+    $('problem').hidden = false; $('retry').hidden = $('form').hidden = true;
+    layout();
+    return;
+  }
   if (!navigator.mediaDevices || !window.RTCPeerConnection) {
     say('This browser can\'t send video. Try Chrome, Edge, Safari or Firefox.', true);
     return;
   }
+  $('join').disabled = $('retry').disabled = true;
+  $('problem').hidden = true;
+  say('');
+  const why = {};
   try {
-    await openMedia();
+    const s = await navigator.mediaDevices.getUserMedia({ video: wants.cam($('cam').value), audio: wants.mic($('mic').value) });
+    await use('cam', s.getVideoTracks()[0]);
+    await use('mic', s.getAudioTracks()[0]);
   } catch (e) {
-    say('Allow the camera and microphone to join (' + e.message + ').', true);
-    return;
+    // One of the two, or both: each on its own says which. (Not one they've
+    // just said no to: the browser would only ask them again.)
+    const [c, m] = [await allowed('camera'), await allowed('microphone')];
+    for (const [kind, state] of [['cam', c], ['mic', m]]) {
+      if (refused(e) && state !== 'granted' && (state === 'denied' || c === m)) { why[kind] = e; await use(kind, null); continue; }
+      try { await use(kind, await open(kind)); } catch (e2) { why[kind] = e2; await use(kind, null); }
+    }
+    micCanBeAsked = !!why.mic && refused(why.mic) && m !== 'denied';
   }
   await listDevices();
-  $('join').disabled = false;
+  $('retry').disabled = false;
+  showProblem(why);
   // Cutaway takes H.264 video.
   try {
     const ok = RTCRtpSender.getCapabilities('video').codecs.some(c => c.mimeType.toLowerCase() === 'video/h264');
-    if (!ok) say('This browser can\'t send the kind of video the show uses, so you\'d be heard but not seen. Chrome, Edge or Safari work best.', true);
+    if (!ok && have.cam) say('This browser can\'t send the kind of video the show uses, so you\'d be heard but not seen. Chrome, Edge or Safari work best.', true);
   } catch (e) {}
 }
 
-async function openMedia() {
-  const cam = $('cam').value, mic = $('mic').value;
+// What's wrong before joining, and whether they can join anyway.
+function showProblem(why) {
+  const same = why.cam && why.mic && [refused, absent, busy].some(f => f(why.cam) && f(why.mic));
+  let t = same ? reason(why.cam, 'camera ' + (absent(why.cam) ? 'or' : 'and') + ' microphone') : ['cam', 'mic'].filter(k => why[k]).map(k => reason(why[k], word[k])).join(' ');
+  const can = have.mic || micCanBeAsked;
+  if (t) t += have.cam || !can ? ' Then press Try again.' : ' Then press Try again, or join with your voice only.';
+  $('ptext').textContent = t;
+  $('problem').hidden = !t;
+  $('join').disabled = !can;
+  layout();
+}
+$('retry').onclick = start;
+
+// What the page shows, with and without a camera.
+function layout() {
+  const voice = !have.cam;
+  $('preview').hidden = $('pbadge').hidden = voice; $('nocam').hidden = !voice;
+  $('join').textContent = voice && !$('join').disabled ? 'Join with voice only' : 'Join';
+  $('program').hidden = !info.returnVideo;
+  $('self').hidden = voice; $('self').classList.toggle('big', !info.returnVideo);
+  $('nocam2').hidden = !voice || info.returnVideo;
+  $('camoff').hidden = voice;
+  $('camoff').textContent = camOff ? 'Camera on' : 'Camera off'; $('camoff').className = camOff ? 'off' : '';
+  $('mute').hidden = !have.mic;
+  $('mute').textContent = muted ? 'Unmute' : 'Mute'; $('mute').className = muted ? 'off' : '';
+}
+
+// Use this camera or microphone (null: none) from now on, in the call too.
+// The call itself carries on: only what's sent on it changes.
+async function use(kind, track) {
+  const old = have[kind];
+  if (old === track) return;
   // A backup recording carries on in a new part with the new devices.
   if (bk) finishBackup();
-  if (stream) stream.getTracks().forEach(t => t.stop());
-  stream = await navigator.mediaDevices.getUserMedia({
-    video: { deviceId: cam ? { exact: cam } : undefined, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
-    audio: { deviceId: mic ? { exact: mic } : undefined, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-  });
-  $('preview').srcObject = stream;
-  $('self').srcObject = stream;
-  meter(stream);
-  if (pc) {
-    // Swap devices mid-show.
-    for (const s of pc.getSenders()) {
-      const t = stream.getTracks().find(t => s.track && t.kind === s.track.kind);
-      if (t) await s.replaceTrack(t);
+  have[kind] = track;
+  if (old) { old.onended = null; old.stop(); }
+  if (track) {
+    track.enabled = kind === 'cam' ? !camOff : !muted;
+    track.onended = () => turn(() => lost(kind, track));
+    missing[kind] = false;
+  }
+  stream = new MediaStream([have.cam, have.mic].filter(Boolean));
+  $('preview').srcObject = have.cam ? stream : null;
+  $('self').srcObject = have.cam ? stream : null;
+  meter(have.mic && new MediaStream([have.mic]));
+  layout();
+  if (senders[kind]) await senders[kind].replaceTrack(track).catch(() => {});
+  if (joined) sendStats(pc, '');
+  carryOnBackup();
+}
+
+// One change of device at a time.
+let turns = Promise.resolve();
+const turn = (f) => turns = turns.then(f).catch(() => {});
+
+const idOf = (t) => t && t.getSettings().deviceId;
+const devSay = (t) => { line('devstat', t); line('devstat2', t); };
+
+// Another camera or microphone, picked from the list.
+async function swap(kind, dev) {
+  if (!dev || left) return;
+  const old = have[kind], was = idOf(old);
+  let got = null, why = null;
+  try { got = await open(kind, dev); } catch (e) { why = e; }
+  if (!got && old && busy(why)) {
+    // Phones open one camera at a time: the old one has to be let go first.
+    old.onended = null; old.stop();
+    try { got = await open(kind, dev); why = null; } catch (e) { why = e; try { got = await open(kind, was); } catch (e2) {} }
+    if (!got) await use(kind, null);
+  }
+  if (got && left) { got.stop(); return; }
+  if (got) await use(kind, got);
+  devSay(why ? 'That ' + word[kind] + ' couldn\'t be used, so ' + (have[kind] ? 'you\'re still on the one you had' : 'the show can\'t ' + (kind === 'cam' ? 'see' : 'hear') + ' you') + '. ' + reason(why, word[kind]) : '');
+  await listDevices();
+  if (!why && $('onair').hidden && have.mic) { $('join').disabled = false; if (have.cam) $('problem').hidden = true; layout(); }
+}
+
+// The camera or microphone in use went away (a headset unplugged, say): the
+// computer's usual one takes over, and they're told.
+async function lost(kind, track) {
+  if (left || have[kind] !== track) return;
+  const what = word[kind];
+  let got = null;
+  settling = true;
+  await use(kind, null);
+  try { got = await open(kind); } catch (e) {}
+  settling = false;
+  if (left) { if (got) got.stop(); return; }
+  missing[kind] = !got;
+  if (got) await use(kind, got); else carryOnBackup();
+  await listDevices();
+  devSay(got ? 'Your ' + what + ' was disconnected, so you\'re now on ' + (got.label || 'another one') + '. You can pick another under Camera & mic.'
+    : 'Your ' + what + ' was disconnected and no other was found, so the show can\'t ' + (kind === 'cam' ? 'see' : 'hear') + ' you. Plug it back in, or plug in another.');
+  if ($('onair').hidden && !have.mic) $('join').disabled = true;
+  layout();
+}
+
+// Something was plugged in or unplugged. (Not every browser ends the track
+// of a device that has gone, so that's looked at too.)
+async function devicesChanged() {
+  if (left) return;
+  const devs = await listDevices();
+  for (const [kind, list] of [['cam', 'videoinput'], ['mic', 'audioinput']]) {
+    const ids = devs.filter(d => d.kind === list).map(d => d.deviceId);
+    const t = have[kind], id = idOf(t);
+    if (t && id && !ids.includes(id)) await lost(kind, t);
+    else if (!t && missing[kind] && ids.length) {
+      try {
+        const got = await open(kind);
+        if (left) { got.stop(); return; }
+        await use(kind, got);
+        await listDevices();
+        devSay('Your ' + word[kind] + ' is back' + (got.label ? ': ' + got.label : '') + '.');
+      } catch (e) {}
     }
   }
 }
+let changed = null;
+if (navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', () => { clearTimeout(changed); changed = setTimeout(() => turn(devicesChanged), 500); });
 
 async function listDevices() {
   const devs = await navigator.mediaDevices.enumerateDevices();
-  const fill = (sel, kind, current) => {
+  const fill = (sel, kind, name, current, none) => {
     const keep = sel.value;
     sel.innerHTML = '';
-    devs.filter(d => d.kind === kind).forEach((d, i) => {
-      const o = document.createElement('option');
-      o.value = d.deviceId; o.textContent = d.label || (kind + ' ' + (i + 1));
-      sel.appendChild(o);
-    });
-    if (current) sel.value = current; else if (keep) sel.value = keep;
+    const add = (value, text) => { const o = document.createElement('option'); o.value = value; o.textContent = text; sel.appendChild(o); };
+    if (none) add('', none);
+    devs.filter(d => d.kind === kind && (d.deviceId || !none)).forEach((d, i) => add(d.deviceId, d.label || (name + ' ' + (i + 1))));
+    sel.value = none ? '' : current || keep;
+    if (sel.selectedIndex < 0) sel.selectedIndex = 0;
   };
-  const vt = stream && stream.getVideoTracks()[0], at = stream && stream.getAudioTracks()[0];
-  fill($('cam'), 'videoinput', vt && vt.getSettings().deviceId);
-  fill($('mic'), 'audioinput', at && at.getSettings().deviceId);
-  fill($('spk'), 'audiooutput');
-  $('spk').parentElement.hidden = !('setSinkId' in HTMLMediaElement.prototype) || !$('spk').options.length;
+  fill($('cam'), 'videoinput', 'Camera', idOf(have.cam), have.cam ? '' : 'No camera');
+  fill($('mic'), 'audioinput', 'Microphone', idOf(have.mic), have.mic ? '' : 'No microphone');
+  const spk = $('spk').value;
+  fill($('spk'), 'audiooutput', 'Speaker');
+  // (Their speakers went: the sound moves to the ones chosen now.)
+  if ($('spk').value !== spk && spk) hearOn();
+  $('fspk').hidden = !('setSinkId' in HTMLMediaElement.prototype) || !$('spk').options.length;
+  return devs;
 }
+
+function hearOn() { if ($('ret').setSinkId) $('ret').setSinkId($('spk').value).catch(() => {}); }
 
 function meter(s) {
   if (meterStop) meterStop();
+  meterStop = null;
+  $('level').style.width = $('level2').style.width = 0;
+  if (!s) return;
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
     const src = ctx.createMediaStreamSource(s);
@@ -188,73 +379,213 @@ function meter(s) {
   } catch (e) {}
 }
 
-$('cam').onchange = () => openMedia().catch(e => say(e.message, true));
-$('mic').onchange = () => openMedia().catch(e => say(e.message, true));
-$('spk').onchange = () => { if ($('ret').setSinkId) $('ret').setSinkId($('spk').value).catch(() => {}); };
+$('cam').onchange = () => turn(() => swap('cam', $('cam').value));
+$('mic').onchange = () => turn(() => swap('mic', $('mic').value));
+$('spk').onchange = hearOn;
+
+// The same boxes serve before joining and while on.
+function deviceBoxes(where) { for (const f of ['fcam', 'fmic', 'fspk']) $(where).appendChild($(f)); }
+function showDevices(open) { $('swap').hidden = !open; $('devices').setAttribute('aria-expanded', open); }
+$('devices').onclick = () => showDevices($('swap').hidden);
+
+// ---- the call --------------------------------------------------------------------------
+let senders = {};
 
 async function join() {
   $('join').disabled = true;
+  if (!have.mic) {
+    // They said no to the camera and microphone together: the microphone alone.
+    try { await use('mic', await open('mic')); } catch (e) {
+      micCanBeAsked = false;
+      showProblem({ mic: e });
+      return;
+    }
+    await listDevices();
+  }
   const name = $('name').value.trim();
   try { localStorage.setItem('cutaway_guest_name', name); } catch (e) {}
   say('Connecting…');
-  pc = new RTCPeerConnection({ iceServers: info.iceServers });
-  const vt = stream.getVideoTracks()[0], at = stream.getAudioTracks()[0];
-  const audio = pc.addTransceiver(at, { direction: 'sendrecv', streams: [stream] });
-  const video = pc.addTransceiver(vt, { direction: info.returnVideo ? 'sendrecv' : 'sendonly', streams: [stream], sendEncodings: [{ maxBitrate: 2500000, maxFramerate: 30 }] });
-  // H.264 (what Cutaway decodes in hardware), simplest profile first.
-  try {
-    const caps = RTCRtpReceiver.getCapabilities('video').codecs;
-    const h264 = caps.filter(c => c.mimeType.toLowerCase() === 'video/h264' && /packetization-mode=1/.test(c.sdpFmtpLine || ''));
-    h264.sort((a, b) => (/42e01f/.test(b.sdpFmtpLine) ? 1 : 0) - (/42e01f/.test(a.sdpFmtpLine) ? 1 : 0));
-    if (h264.length && video.setCodecPreferences) video.setCodecPreferences(h264);
-  } catch (e) {}
-  pc.ontrack = (e) => {
-    if (e.track.kind === 'audio') {
-      $('ret').srcObject = new MediaStream([e.track]);
-      if ($('spk').value && $('ret').setSinkId) $('ret').setSinkId($('spk').value).catch(() => {});
-    } else {
-      $('program').srcObject = new MediaStream([e.track]);
-    }
-  };
-  pc.onconnectionstatechange = () => {
-    const s = pc.connectionState;
-    if (s === 'connected') { joined = true; word = 'ON THE SHOW'; showAir(); say('', false, 'status2'); }
-    if (s === 'disconnected') say('Connection trouble… trying to recover.', true, 'status2');
-    if (s === 'failed') { joined = false; word = 'Disconnected'; showAir(); say('The connection failed. Reload the page to rejoin.', true, 'status2'); }
-  };
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  // All the ways to reach this browser, in one go.
-  await new Promise((done) => {
-    if (pc.iceGatheringState === 'complete') return done();
-    const t = setTimeout(done, 3000);
-    pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); done(); } };
-  });
-  try {
-    const r = await fetch(base + '/offer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sdp: pc.localDescription.sdp, name }) });
-    const body = await r.json().catch(() => ({ error: 'no answer from the show' }));
-    if (!r.ok || !body.sdp) throw new Error(body.error || ('HTTP ' + r.status));
-    await pc.setRemoteDescription({ type: 'answer', sdp: body.sdp });
-  } catch (e) {
+  on = ++joins; heard = Date.now();
+  try { await call(false); } catch (e) {
+    on = 0;
     say('Couldn\'t join: ' + e.message, true);
-    pc.close(); pc = null; $('join').disabled = false;
+    $('join').disabled = false;
     return;
   }
+  say('');
   $('setup').hidden = true; $('onair').hidden = false;
-  $('self').classList.toggle('big', !info.returnVideo);
-  if (!info.returnVideo) $('program').hidden = true;
+  $('subtitle').textContent = 'Keep this page open while you\'re on.';
+  deviceBoxes('swap'); showDevices(false);
+  devSay('');
+  layout();
   followShow();
-  linkTimer = setInterval(() => { sendStats(pc, ''); if (spc) sendStats(spc, 'screen'); }, 2000);
+  linkTimer = setInterval(() => { stillOn(); sendStats(pc, ''); if (spc) sendStats(spc, 'screen'); }, 2000);
   // Sharing needs a computer: phones and tablets can't.
   $('share').hidden = !info.screen || !(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
 }
 
+// H.264 (what Cutaway decodes in hardware), simplest profile first.
+function preferH264(tr) {
+  try {
+    const caps = RTCRtpReceiver.getCapabilities('video').codecs;
+    const h264 = caps.filter(c => c.mimeType.toLowerCase() === 'video/h264' && /packetization-mode=1/.test(c.sdpFmtpLine || ''));
+    h264.sort((a, b) => (/42e01f/.test(b.sdpFmtpLine) ? 1 : 0) - (/42e01f/.test(a.sdpFmtpLine) ? 1 : 0));
+    if (h264.length && tr.setCodecPreferences) tr.setCodecPreferences(h264);
+  } catch (e) {}
+}
+
+// Offer a connection to the show, and return its answer. (All the ways to
+// reach this browser go in the one offer.)
+async function offer(conn, where, more) {
+  await conn.setLocalDescription(await conn.createOffer());
+  await new Promise((done) => {
+    if (conn.iceGatheringState === 'complete') return done();
+    const t = setTimeout(done, 3000);
+    conn.onicegatheringstatechange = () => { if (conn.iceGatheringState === 'complete') { clearTimeout(t); done(); } };
+  });
+  const r = await fetchFor(25000, base + where, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ sdp: conn.localDescription.sdp, name: $('name').value.trim(), page }, more)) });
+  const body = await r.json().catch(() => ({ error: 'no answer from the show' }));
+  if (!r.ok || !body.sdp) throw Object.assign(new Error(body.error || ('HTTP ' + r.status)), { why: body.why });
+  return body;
+}
+
+// A request that gives up after `ms`.
+async function fetchFor(ms, url, opts) {
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), ms);
+  try { return await fetch(url, Object.assign({ cache: 'no-store', signal: stop.signal }, opts)); } finally { clearTimeout(t); }
+}
+
+// Connect to the show. `again`: getting back after the connection dropped.
+// Nothing there was before is let go of until the show has answered.
+async function call(again) {
+  const me = on;
+  if (!me) throw new Error('left');
+  const next = new RTCPeerConnection({ iceServers: info.iceServers });
+  try {
+    // (Both are there even with nothing to send yet: a camera or microphone
+    // found later then goes straight in.)
+    const audio = next.addTransceiver(have.mic || 'audio', { direction: 'sendrecv', streams: [stream] });
+    const video = next.addTransceiver(have.cam || 'video', { direction: info.returnVideo ? 'sendrecv' : 'sendonly', streams: [stream], sendEncodings: [{ maxBitrate: 2500000, maxFramerate: 30 }] });
+    preferH264(video);
+    next.ontrack = (e) => {
+      if (e.track.kind === 'audio') {
+        $('ret').srcObject = new MediaStream([e.track]);
+        if ($('spk').value) hearOn();
+      } else {
+        $('program').srcObject = new MediaStream([e.track]);
+      }
+    };
+    next.onconnectionstatechange = () => {
+      if (pc !== next) return;
+      const s = next.connectionState;
+      if (s === 'connected') connected();
+      // (A moment's trouble often mends by itself.)
+      if (s === 'disconnected') dropped(4000);
+      if (s === 'failed' || s === 'closed') dropped(0);
+    };
+    const body = await offer(next, '/offer', { again, voice: !have.cam || camOff });
+    if (me !== on || tooLong()) {
+      // They left (or the computer slept) while the show was answering: this
+      // one goes too.
+      fetch(base + '/leave' + mine(body.conn === undefined ? null : body.conn), { method: 'POST' }).catch(() => {});
+      throw new Error('left');
+    }
+    const old = pc;
+    pc = next;
+    connNo = body.conn === undefined ? null : body.conn;
+    senders = { cam: video.sender, mic: audio.sender };
+    if (old) old.close();
+    if (poll) poll.abort();
+    await next.setRemoteDescription({ type: 'answer', sdp: body.sdp });
+    // (Changed while it was connecting.)
+    if (audio.sender.track !== have.mic) await audio.sender.replaceTrack(have.mic);
+    if (video.sender.track !== have.cam) await video.sender.replaceTrack(have.cam);
+  } catch (e) {
+    next.close();
+    if (pc === next) pc = null;
+    throw e;
+  }
+}
+
+// ---- getting back after the connection drops ---------------------------------------
+// `downAt`: since when it's been down; `beenOn`: they got through at least once.
+// `heard`: when they were last known to be on. All by the clock on the wall,
+// which goes on while a computer sleeps: one shut after a show mustn't join a
+// later one by itself when it's opened.
+let downAt = 0, heard = 0, beenOn = false, tries = 0, retry = null, calling = false, gone = false;
+const GIVE_UP = 10 * 60 * 1000;
+const tooLong = () => downAt > 0 && Date.now() - downAt > GIVE_UP;
+// (After a long sleep the connection still looks alive for a moment. Only the
+// show can say that it is: see `followShow`.)
+function stillOn() { if (joined && pc && pc.connectionState === 'connected' && Date.now() - heard < GIVE_UP) heard = Date.now(); }
+
+function connected() {
+  clearTimeout(retry); retry = null;
+  downAt = 0; tries = 0; gone = false; heard = Date.now();
+  joined = beenOn = true;
+  badge = 'ON THE SHOW';
+  heading('You\'re on ' + (info.show || 'the show'));
+  line('status2', '');
+  showAir();
+  sendStats(pc, '');
+}
+
+// The connection dropped, or the show has lost it: get back in `wait` ms.
+function dropped(wait) {
+  if (!on) return;
+  joined = false;
+  downAt = downAt || heard;
+  if (tooLong()) { endCall('lost'); return; }
+  badge = beenOn ? 'Reconnecting…' : 'Connecting…';
+  showAir();
+  $('linkstat').hidden = true;
+  const long = Date.now() - downAt > 45000;
+  line('status2', !beenOn ? 'It\'s taking a while to get through. Still trying… If it doesn\'t work, the network you\'re on may be blocking it (some offices, schools and hotels do): try another Wi-Fi, or a phone\'s hotspot.'
+    : 'Reconnecting… Your connection to the show dropped. It comes back by itself, so keep this page open.' + (long ? ' If it goes on, check your internet, or ask the host for a new link.' : onAir ? ' You may still be on air.' : ''));
+  if (calling) return;
+  clearTimeout(retry);
+  retry = setTimeout(getBack, wait);
+}
+
+async function getBack() {
+  const me = on;
+  if (!me || calling) return;
+  if (tooLong()) { endCall('lost'); return; }
+  calling = true;
+  clearTimeout(retry);
+  let wait = null;
+  try {
+    // (Asked afresh: a relay's login can run out, and settings change.)
+    const r = await fetchFor(8000, base + '/info');
+    if (!r.ok) throw new Error(await r.text());
+    const fresh = await r.json();
+    if (me !== on) return;
+    if (tooLong()) { endCall('lost'); return; }
+    if (pc && pc.connectionState === 'connected' && !gone) { connected(); return; }
+    info = fresh;
+    await call(true);
+    layout();
+    gone = false;
+    // Answered, but nothing gets through: once more from the start.
+    wait = 20000;
+  } catch (e) {
+    if (me !== on) return;
+    if (e.why) { endCall(e.why); return; }
+    wait = Math.min(1000 * 2 ** tries++, 8000);
+  } finally {
+    // (An old call's end says nothing about one they've joined since.)
+    if (me === on) calling = false;
+  }
+  if (wait !== null && me === on && !(pc && pc.connectionState === 'connected' && !gone)) dropped(wait);
+}
+addEventListener('online', () => { if (downAt && on) dropped(0); });
+
 // ---- screen sharing ----------------------------------------------------------------
 // The screen goes on a second connection of its own, so the camera stays on.
-let spc = null, sstream = null;
+let spc = null, sstream = null, screenNo = null, shareRetry = null;
 
 async function share() {
-  if (spc) return stopShare();
+  if (sstream) return stopShare();
   // Cutaway takes H.264 video; without it the screen couldn't reach the show.
   try {
     if (!RTCRtpSender.getCapabilities('video').codecs.some(c => c.mimeType.toLowerCase() === 'video/h264')) {
@@ -263,60 +594,81 @@ async function share() {
     }
   } catch (e) {}
   $('share').disabled = true;
+  const me = on;
+  let picked;
   try {
-    sstream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    picked = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
   } catch (e) {
     $('share').disabled = false;
     if (e.name !== 'NotAllowedError') shareSay('Couldn\'t share the screen (' + e.message + ').', true);
     return;
   }
+  // (The call ended while they were choosing.)
+  if (!on || me !== on) { picked.getTracks().forEach(t => t.stop()); return; }
+  sstream = picked;
   const t = sstream.getVideoTracks()[0];
   // Text and slides: keep them sharp rather than smooth.
   try { t.contentHint = 'detail'; } catch (e) {}
   t.onended = () => stopShare();
   shareSay('Starting to share…');
-  spc = new RTCPeerConnection({ iceServers: info.iceServers });
-  const tr = spc.addTransceiver(t, { direction: 'sendonly', streams: [sstream], sendEncodings: [{ maxBitrate: 4000000, maxFramerate: 30 }] });
-  try {
-    const caps = RTCRtpSender.getCapabilities('video').codecs;
-    const h264 = caps.filter(c => c.mimeType.toLowerCase() === 'video/h264' && /packetization-mode=1/.test(c.sdpFmtpLine || ''));
-    if (h264.length && tr.setCodecPreferences) tr.setCodecPreferences(h264);
-  } catch (e) {}
-  const mine = spc;
-  spc.onconnectionstatechange = () => {
-    if (spc !== mine) return;
-    const s = mine.connectionState;
-    if (s === 'connected') shareSay('● You\'re sharing your screen with the show.');
-    if (s === 'disconnected') shareSay('Screen share: connection trouble… trying to recover.', true);
-    if (s === 'failed') { shareSay('The screen share was cut off. Press Share screen to try again.', true); stopShare(true); }
-  };
-  try {
-    await spc.setLocalDescription(await spc.createOffer());
-    await new Promise((done) => {
-      if (mine.iceGatheringState === 'complete') return done();
-      const tm = setTimeout(done, 3000);
-      mine.onicegatheringstatechange = () => { if (mine.iceGatheringState === 'complete') { clearTimeout(tm); done(); } };
-    });
-    const r = await fetch(base + '/screen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sdp: mine.localDescription.sdp, name: $('name').value.trim() }) });
-    const body = await r.json().catch(() => ({ error: 'no answer from the show' }));
-    if (!r.ok || !body.sdp) throw new Error(body.error || ('HTTP ' + r.status));
-    await mine.setRemoteDescription({ type: 'answer', sdp: body.sdp });
-    // Not through after a while: say so rather than wait quietly.
-    setTimeout(() => { if (spc === mine && mine.connectionState !== 'connected') shareSay('The screen share is taking a while to connect…', true); }, 15000);
-  } catch (e) {
+  try { await sendScreen(sstream, false); } catch (e) {
+    if (sstream !== picked) return;
     shareSay('Couldn\'t share the screen: ' + e.message, true);
     stopShare(true);
     return;
   }
+  if (sstream !== picked) return;
   $('share').disabled = false;
   $('share').textContent = 'Stop sharing'; $('share').className = 'off';
 }
 
+// `again`: the same screen, after its connection dropped.
+async function sendScreen(from, again) {
+  const conn = new RTCPeerConnection({ iceServers: info.iceServers });
+  if (spc) spc.close();
+  spc = conn;
+  const tr = conn.addTransceiver(from.getVideoTracks()[0], { direction: 'sendonly', streams: [from], sendEncodings: [{ maxBitrate: 4000000, maxFramerate: 30 }] });
+  preferH264(tr);
+  conn.onconnectionstatechange = () => {
+    if (spc !== conn) return;
+    const s = conn.connectionState;
+    if (s === 'connected') { clearTimeout(shareRetry); shareSay('● You\'re sharing your screen with the show.'); }
+    if (s === 'disconnected') screenDropped(5000);
+    if (s === 'failed') screenDropped(0);
+  };
+  const body = await offer(conn, '/screen', { again });
+  const no = body.conn === undefined ? null : body.conn;
+  // (Stopped while the show was answering.)
+  if (spc !== conn) { fetch(base + '/screen-stop' + mine(no), { method: 'POST' }).catch(() => {}); return; }
+  screenNo = no;
+  await conn.setRemoteDescription({ type: 'answer', sdp: body.sdp });
+  // Not through after a while: say so rather than wait quietly.
+  setTimeout(() => { if (spc === conn && conn.connectionState !== 'connected') shareSay('The screen share is taking a while to connect…', true); }, 15000);
+}
+
+// Their screen gets back by itself too, once they're on again themselves.
+function screenDropped(wait) {
+  if (!sstream) return;
+  shareSay('Screen share: reconnecting…', true);
+  clearTimeout(shareRetry);
+  shareRetry = setTimeout(async () => {
+    if (!sstream || (spc && spc.connectionState === 'connected')) return;
+    if (!joined) return screenDropped(1000);
+    try { await sendScreen(sstream, true); } catch (e) {
+      if (!sstream) return;
+      if (e.why) { shareSay(e.why === 'taken' ? 'Your screen is being shared from another device now.' : 'The show stopped your screen share.', true); stopShare(true); return; }
+      screenDropped(3000);
+    }
+  }, wait);
+}
+
 function stopShare(keepMessage) {
   const had = spc;
+  clearTimeout(shareRetry);
   if (spc) { spc.close(); spc = null; }
-  if (sstream) { sstream.getTracks().forEach(t => t.stop()); sstream = null; }
-  if (had) fetch(base + '/screen-stop', { method: 'POST' }).catch(() => {});
+  if (sstream) { sstream.getTracks().forEach(t => { t.onended = null; t.stop(); }); sstream = null; }
+  if (had) fetch(base + '/screen-stop' + mine(screenNo), { method: 'POST' }).catch(() => {});
+  screenNo = null;
   $('share').disabled = false;
   $('share').textContent = 'Share screen'; $('share').className = '';
   if (!keepMessage) shareSay('');
@@ -332,12 +684,12 @@ $('share').onclick = share;
 // ---- on air, and notes from the show ------------------------------------------------
 // The page keeps asking the show how things are; each question is answered as
 // soon as something changes (or after a while, and then it's asked again).
-let joined = false, word = 'Connecting…', onAir = false, seen = '', noteSeen = 0, noteTimer = null;
+let joined = false, badge = 'Connecting…', poll = null, onAir = false, seen = '', noteSeen = 0, noteTimer = null;
 
 function showAir() {
   const red = joined && onAir;
-  $('badge').textContent = red ? 'ON AIR' : word;
-  $('badge').className = 'badge' + (red ? ' air' : joined ? ' on' : '');
+  $('badge').textContent = red ? 'ON AIR' : badge;
+  $('badge').className = 'badge' + (red ? ' air' : joined ? ' on' : downAt && beenOn ? ' back' : '');
   $('stage').classList.toggle('air', red);
 }
 
@@ -358,19 +710,26 @@ function showNote(n) {
   }, 12000);
 }
 
+let follow = 0;
 async function followShow() {
+  const me = ++follow;
   let answered = performance.now();
-  while (pc && !left) {
-    const stop = new AbortController(), late = setTimeout(() => stop.abort(), 15000);
+  while (me === follow && !left) {
+    const stop = poll = new AbortController(), late = setTimeout(() => stop.abort(), 15000);
+    const no = connNo;
     let rest = 1500;
     try {
       const t0 = performance.now();
-      const r = await fetch(base + '/state?seen=' + seen, { cache: 'no-store', signal: stop.signal });
+      const r = await fetch(base + '/state' + mine(no) + '&seen=' + seen, { cache: 'no-store', signal: stop.signal });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const s = await r.json();
       const t1 = performance.now();
-      if (left) break;
+      if (left || me !== follow) break;
+      // (Not about a connection that's been replaced meanwhile.)
+      if (no === connNo && (s.you === 'taken' || s.you === 'hungup')) { endCall(s.you); break; }
+      if (no === connNo && s.you === 'gone' && !calling && !gone) { gone = true; dropped(0); }
       answered = t1;
+      if (no === connNo && joined && s.you === 'on') heard = Date.now();
       // (Straight away again, unless the show answered at once with nothing new.)
       if (s.seen !== seen || s.waitedMs > 1000) rest = 0;
       seen = s.seen;
@@ -378,7 +737,7 @@ async function followShow() {
       showAir();
       showNote(s.note);
       if (info.backup) followRecording(s, (t0 + s.waitedMs + t1) / 2);
-    } catch (e) {}
+    } catch (e) { if (no !== connNo) { rest = 0; answered = performance.now(); } }
     clearTimeout(late);
     // A light that's out of touch mustn't pass for "not on air".
     const lost = joined && performance.now() - answered > 5000;
@@ -393,6 +752,9 @@ async function followShow() {
 // microphone capture you, before the internet gets at it) and uploads it to
 // the show in pieces as it goes.
 let bk = null, sending = false, sent = 0, left = false;
+// The show didn't take a piece, so some of the recording is missing there.
+let notTaken = false;
+const SOME_MISSING = 'The show didn\'t get all of your backup recording: some of it is missing. Let the host know.';
 const queue = [];
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -413,8 +775,11 @@ async function sendStats(conn, part) {
       if (s.type === 'remote-inbound-rtp' && s.kind === 'video') remote = s;
       if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s;
     });
-    const vt = part ? null : stream && stream.getVideoTracks()[0];
-    const st = { limited: out ? (out.qualityLimitationReason || 'none') : 'none', camera: part ? false : !!(vt && vt.enabled) };
+    // (With the camera off there's no picture for the upload to be too slow for.)
+    const camera = !part && !!(have.cam && !camOff);
+    const st = { limited: out && (part || camera) ? (out.qualityLimitationReason || 'none') : 'none', camera };
+    // (With the camera off too, the show puts their name up.)
+    if (!part) st.voice = !have.cam || camOff;
     if (out && out.framesPerSecond != null) st.fps = out.framesPerSecond;
     if (pair && pair.currentRoundTripTime != null) st.rtt = pair.currentRoundTripTime * 1000;
     else if (remote && remote.roundTripTime != null) st.rtt = remote.roundTripTime * 1000;
@@ -432,8 +797,8 @@ async function sendStats(conn, part) {
       }
     }
     if (out) linkPrev.set(conn, { at: now, bytes: out.bytesSent, packets: out.packetsSent, lost: remote ? remote.packetsLost : null, nacks: out.nackCount });
-    const r = await fetch(base + '/stats' + (part ? '?part=' + part : ''), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(st) });
-    if (r.ok && !part) showLink(await r.json());
+    const r = await fetch(base + '/stats' + mine(null) + (part ? '&part=' + part : ''), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(st) });
+    if (r.ok && !part && joined) showLink(await r.json());
   } catch (e) {}
 }
 
@@ -454,18 +819,28 @@ function recType() {
 }
 
 // (`at`: when the show answered, on this page's clock.)
+let take = null;
 function followRecording(s, at) {
+  take = s.recording ? { take: s.take, began: at - s.elapsedMs } : null;
   if (s.recording && bk && bk.take !== s.take) finishBackup();
-  if (s.recording && !bk) startBackup(s.take, s.elapsedMs, at);
+  if (s.recording && !bk && !settling) startBackup(s.take, s.elapsedMs, at);
   if (!s.recording && bk) finishBackup();
 }
 
+// A new part straight away with a camera or microphone they've just changed
+// to. (`settling`: one went away, and what takes over is still being found.)
+let settling = false;
+function carryOnBackup() {
+  if (take && !settling && !bk && stream.getTracks().length) { const now = performance.now(); startBackup(take.take, now - take.began, now); }
+}
+
 function startBackup(take, elapsedMs, at) {
+  if (!on) return;
   const type = recType();
-  if (!type || !stream) { showBackup('This browser can\'t record a backup of you; the show still records you as usual.'); return; }
+  if (!type || !stream || !stream.getTracks().length) { showBackup('This browser can\'t record a backup of you; the show still records you as usual.'); return; }
   let rec;
   try { rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 5000000, audioBitsPerSecond: 160000 }); } catch (e) { showBackup('Couldn\'t start the backup recording (' + e.message + ').'); return; }
-  const part = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
+  const part = randomName();
   const b = { rec, take, part, seq: 0, ext: type.startsWith('video/mp4') ? 'mp4' : 'webm', at: 0 };
   rec.ondataavailable = (e) => { if (e.data && e.data.size) { queue.push({ b, seq: b.seq++, blob: e.data, last: false }); upload(); } };
   rec.onstop = () => { queue.push({ b, seq: b.seq++, blob: new Blob([]), last: true }); if (bk === b) bk = null; upload(); };
@@ -490,8 +865,11 @@ async function upload() {
     const url = base + '/backup?take=' + p.b.take + '&part=' + p.b.part + '&seq=' + p.seq + '&ext=' + p.b.ext + (p.seq === 0 ? '&at=' + Math.round(p.b.at) : '') + (p.last ? '&last=1' : '');
     try {
       const r = await fetch(url, { method: 'POST', body: p.blob, headers: { 'Content-Type': 'application/octet-stream' } });
-      if (r.ok) { queue.shift(); sent += p.blob.size; }
-      else if (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429) { queue.shift(); }
+      if (r.ok) { queue.shift(); sent += p.blob.size; p.b.tries = 0; }
+      // (Their spot is missing for a moment while the show's settings change.
+      // Without this piece the rest of the part is no use: it's tried for a minute.)
+      else if (r.status === 404 && (p.b.tries = (p.b.tries || 0) + 1) < 30) await sleep(2000);
+      else if (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429) { queue.shift(); notTaken = true; }
       else await sleep(2000);
     } catch (e) { await sleep(2000); }
     showBackup();
@@ -507,39 +885,65 @@ function showBackup(problem) {
   let t = problem || '';
   if (!t && bk) t = '● Recording a backup of you for the show' + (sent ? ' (' + mb(sent) + ' sent)' : '') + '.';
   else if (!t && waiting > 0) t = 'Sending your backup recording: ' + mb(waiting) + ' to go. Keep this page open until it\'s done.';
+  else if (!t && notTaken) t = SOME_MISSING;
   else if (!t && sent > 0) t = '✓ Your backup recording is with the show.';
   el.textContent = t;
   el.hidden = !t;
-  el.className = 'note' + (waiting > 2e7 && !bk ? ' warn' : '');
+  el.className = 'note' + ((waiting > 2e7 || notTaken) && !bk ? ' warn' : '');
   if (left) {
-    $('subtitle').textContent = waiting > 0 || bk ? 'Sending your backup recording (' + mb(waiting) + ' to go): keep this page open until it\'s done.' : 'You can close this page.';
+    $('subtitle').textContent = waiting > 0 || bk ? (lostTouch ? goodbye + ' ' : '') + 'Sending your backup recording (' + mb(waiting) + ' to go): keep this page open until it\'s done.' : (notTaken ? SOME_MISSING + ' ' : '') + goodbye;
   }
 }
 window.addEventListener('beforeunload', (e) => { if (queue.length || bk) { e.preventDefault(); e.returnValue = ''; } });
 $('join').onclick = join;
 
-$('mute').onclick = () => {
-  const t = stream.getAudioTracks()[0]; t.enabled = !t.enabled;
-  $('mute').textContent = t.enabled ? 'Mute' : 'Unmute'; $('mute').className = t.enabled ? '' : 'off';
-};
-$('camoff').onclick = () => {
-  const t = stream.getVideoTracks()[0]; t.enabled = !t.enabled;
-  $('camoff').textContent = t.enabled ? 'Camera off' : 'Camera on'; $('camoff').className = t.enabled ? '' : 'off';
-};
-$('leave').onclick = () => {
-  fetch(base + '/leave', { method: 'POST' }).catch(() => {});
-  left = true;
+$('mute').onclick = () => { muted = !muted; if (have.mic) have.mic.enabled = !muted; layout(); };
+$('camoff').onclick = () => { camOff = !camOff; if (have.cam) have.cam.enabled = !camOff; layout(); sendStats(pc, ''); };
+
+// The call is over: they left, joined on another device since ("taken"), the
+// show hung up ("hungup"), or it hasn't been reached for a good while ("lost").
+// Either way the camera and microphone go off, and nothing starts again
+// until they press Join.
+let goodbye = 'You can close this page.', lostTouch = false;
+function endCall(why) {
+  if (left) return;
+  if (!why) fetch(leaveUrl(), { method: 'POST' }).catch(() => {});
+  left = true; joined = calling = false; on = 0; take = null; follow++;
   clearTimeout(noteTimer);
   clearInterval(linkTimer);
+  clearTimeout(retry);
+  if (poll) poll.abort();
   finishBackup();
   stopShare();
-  if (pc) pc.close(); pc = null;
-  if (stream) stream.getTracks().forEach(t => t.stop());
-  $('onair').hidden = true; $('setup').hidden = true;
-  $('title').textContent = 'Thanks for joining!'; $('subtitle').textContent = 'You can close this page.';
+  if (pc) pc.close(); pc = null; connNo = null; senders = {};
+  for (const k of ['cam', 'mic']) if (have[k]) { have[k].onended = null; have[k].stop(); have[k] = null; }
+  if (meterStop) meterStop();
+  meterStop = null;
+  for (const s of ['onair', 'setup', 'notepop', 'lastnote', 'airstat', 'linkstat']) $(s).hidden = true;
+  heading(why === 'taken' ? 'You\'re on from another device' : why === 'hungup' ? 'The show has ended your call' : why === 'lost' ? 'The show can\'t be reached' : 'Thanks for joining!');
+  lostTouch = why === 'lost';
+  goodbye = why === 'taken' ? 'Your link was opened and joined on another device, so this page has stopped sending. You can close it.'
+    : why === 'lost' ? 'This page couldn\'t get through to the show for 10 minutes, so it has stopped trying and turned your camera and microphone off. If you\'re still meant to be on, press Join again.' : 'You can close this page.';
+  $('subtitle').textContent = goodbye;
+  $('rejoin').textContent = why === 'taken' ? 'Use this device instead' : 'Join again';
+  $('ended').hidden = !why;
   showBackup();
+}
+$('leave').onclick = () => endCall();
+$('rejoin').onclick = async () => {
+  left = beenOn = onAir = gone = false; downAt = tries = 0; seen = ''; badge = 'Connecting…';
+  $('ended').hidden = true; $('setup').hidden = false;
+  deviceBoxes('form');
+  showBackup();
+  $('subtitle').textContent = 'Check your camera and microphone, then join.';
+  await load(true);
 };
-window.addEventListener('pagehide', () => { if (pc) navigator.sendBeacon(base + '/leave'); });
+// (The screen by its own number: if they've joined on another device since,
+// leaving hangs up nothing, but this page's share must still go.)
+window.addEventListener('pagehide', () => { if (spc) navigator.sendBeacon(base + '/screen-stop' + mine(screenNo)); if (pc) navigator.sendBeacon(leaveUrl()); });
+// They came back to it with the Back button, and the browser kept the page as
+// it was: leaving was leaving, so it's Join again that puts them back on.
+window.addEventListener('pageshow', (e) => { if (e.persisted && on) endCall('away'); });
 load();
 </script>
 </body>

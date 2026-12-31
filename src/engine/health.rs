@@ -7,12 +7,14 @@ use super::recorder::VideoStats;
 use super::{LogLevel, Status};
 use crate::config::Config;
 use crate::engine::encode;
+use crate::media::mirror::Drives;
+use crate::platform::audio_play::{OutputWatch, Trouble, TroubleKind};
 use crate::util::human_size;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Below this, a take won't start.
 pub const MIN_START_BYTES: u64 = 2_000_000_000;
@@ -116,6 +118,10 @@ fn mac_free_for_important_use(path: &Path) -> Option<u64> {
 /// Free and total bytes on the drive holding `path` (or its nearest
 /// existing parent).
 pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(not(any(target_os = "macos", windows)))]
+    if let Some(made_up) = crate::platform::pretend::disk_space() {
+        return Some(made_up);
+    }
     let mut p = path.to_path_buf();
     while !p.exists() {
         p = p.parent()?.to_path_buf();
@@ -150,6 +156,86 @@ pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
     {
         None
     }
+}
+
+/// How long `disk_space_lately` goes on giving the same answer.
+const SPACE_KEPT: Duration = Duration::from_secs(5);
+
+type SpaceKept = Vec<(PathBuf, Instant, Option<(u64, u64)>)>;
+
+/// `disk_space`, asked again only every few seconds: for pages, which are
+/// drawn many times a second (a network drive, or one that's gone to sleep,
+/// is slow to answer, and the whole window waits for it).
+pub fn disk_space_lately(path: &Path) -> Option<(u64, u64)> {
+    static KEPT: std::sync::Mutex<SpaceKept> = std::sync::Mutex::new(Vec::new());
+    kept_space(&mut KEPT.lock_ok(), path, Instant::now, || disk_space(path))
+}
+
+/// How long the once-a-second check waits for a drive's answer.
+const SPACE_WAIT: Duration = Duration::from_millis(500);
+
+/// What a recording's drive says: when it was asked, how big the recording is
+/// so far (while there is one), and the free and total bytes.
+#[derive(Clone, Copy)]
+pub struct DriveNow {
+    at: Instant,
+    size: Option<u64>,
+    space: Option<(u64, u64)>,
+}
+
+/// `disk_space` for a drive that may have stopped answering: it's asked on
+/// a thread of its own, one at a time, and while it doesn't answer the last
+/// answer stands. (Asking waits for ever on a network drive that went away,
+/// and saving a recording waited for whoever was asking.) `Answer`: free and
+/// total bytes, or more.
+pub struct PatientSpace<Answer = (u64, u64)> {
+    asking: Option<(PathBuf, std::sync::mpsc::Receiver<Option<Answer>>)>,
+    last: Option<(PathBuf, Option<Answer>)>,
+}
+
+impl<A> Default for PatientSpace<A> {
+    fn default() -> Self {
+        PatientSpace { asking: None, last: None }
+    }
+}
+
+impl PatientSpace {
+    pub fn ask(&mut self, path: &Path) -> Option<(u64, u64)> {
+        let p = path.to_path_buf();
+        self.ask_with(path, SPACE_WAIT, move || disk_space(&p))
+    }
+}
+
+impl<A: Copy + Send + 'static> PatientSpace<A> {
+    fn ask_with(&mut self, path: &Path, wait: Duration, ask: impl FnOnce() -> Option<A> + Send + 'static) -> Option<A> {
+        if self.asking.as_ref().is_none_or(|(p, _)| p != path) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let _ = std::thread::Builder::new().name("drive space".into()).spawn(move || {
+                let _ = tx.send(ask());
+            });
+            self.asking = Some((path.to_path_buf(), rx));
+        }
+        let answer = self.asking.as_ref().map(|(_, rx)| rx.recv_timeout(wait));
+        match answer {
+            Some(Err(std::sync::mpsc::RecvTimeoutError::Timeout)) | None => {}
+            Some(got) => {
+                self.asking = None;
+                self.last = Some((path.to_path_buf(), got.ok().flatten()));
+            }
+        }
+        self.last.as_ref().filter(|(p, _)| p == path).and_then(|l| l.1)
+    }
+}
+
+fn kept_space(kept: &mut SpaceKept, path: &Path, now: impl Fn() -> Instant, ask: impl FnOnce() -> Option<(u64, u64)>) -> Option<(u64, u64)> {
+    kept.retain(|(_, at, _)| now().duration_since(*at) < SPACE_KEPT);
+    if let Some((_, _, space)) = kept.iter().find(|(p, _, _)| p == path) {
+        return *space;
+    }
+    let space = ask();
+    // (Counted from the answer: a slow drive isn't asked again at once.)
+    kept.push((path.to_path_buf(), now(), space));
+    space
 }
 
 /// Whether the drive holding `path` is FAT (FAT32 and older), where no
@@ -337,7 +423,21 @@ pub struct Health {
     /// While recording (with something to hear): how long the recording
     /// mix has been silent, in seconds (0 while there's sound).
     pub silent_secs: Option<f64>,
+    /// The main recording drive stopped: this recording is only being saved
+    /// to the backup drive.
+    pub on_backup: bool,
+    /// Files of this recording that aren't being written any more, on
+    /// either drive, though the others are.
+    pub stopped: Vec<String>,
+    /// The sound's encoder stopped: the video files are getting none.
+    pub no_sound: bool,
+    /// Headphones, presenters' feeds and returns that aren't being heard,
+    /// and why.
+    pub outputs: Vec<(String, String)>,
 }
+
+/// The headphones and outputs by name, with how each is doing.
+pub type Outputs = Arc<Mutex<Vec<(String, OutputWatch)>>>;
 
 /// Quieter than this (peak, dBFS) counts as no sound at all: well under
 /// any room or mic noise, so it means muted, unplugged or the wrong input.
@@ -434,6 +534,15 @@ impl Health {
     /// Anything that needs attention, in words.
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
+        if self.on_backup {
+            out.push("Recording to the backup drive only: the main drive stopped".into());
+        }
+        for label in &self.stopped {
+            out.push(format!("{label} isn't being recorded any more: it couldn't be saved on either drive"));
+        }
+        if self.no_sound {
+            out.push("The video files are getting no sound".into());
+        }
         for s in &self.sources {
             if !s.alive {
                 out.push(format!("{}: no signal", s.name));
@@ -443,9 +552,9 @@ impl Health {
         }
         for f in &self.files {
             if f.failed {
-                out.push(format!("{}: failed", f.label));
+                out.push(format!("{}: not being recorded right now", f.label));
             } else if f.backlog > 30 {
-                out.push(format!("{}: encoder falling behind", f.label));
+                out.push(format!("{}: the computer can't keep up", f.label));
             }
         }
         for a in &self.audio {
@@ -456,6 +565,9 @@ impl Health {
         if let Some(s) = self.silent_secs.filter(|s| *s >= SILENT_ALERT_SECS) {
             out.push(format!("Recording: no sound for {}", silent_text(s)));
         }
+        for (name, why) in &self.outputs {
+            out.push(format!("{name}: no sound ({why})"));
+        }
         out
     }
 }
@@ -465,6 +577,12 @@ pub struct TakeMonitor {
     pub folder: PathBuf,
     pub backup: Option<PathBuf>,
     pub stats: Vec<(String, Arc<VideoStats>)>,
+    /// How the take's two drives are doing.
+    drives: Arc<Drives>,
+    /// The sound in its video files.
+    sound: Option<Arc<super::parts::SoundFan>>,
+    /// Recording to the backup alone (`folder` is there now).
+    on_backup: bool,
     sizes: VecDeque<(Instant, u64)>,
     warned: u8,
     backup_warned: bool,
@@ -480,20 +598,46 @@ impl TakeMonitor {
         self.recent.push(Default::default());
     }
 
-    pub fn new(folder: PathBuf, backup: Option<PathBuf>, stats: Vec<(String, Arc<VideoStats>)>) -> Self {
+    pub fn new(folder: PathBuf, backup: Option<PathBuf>, stats: Vec<(String, Arc<VideoStats>)>, drives: Arc<Drives>) -> Self {
         let recent = vec![Default::default(); stats.len()];
-        TakeMonitor { folder, backup, stats, sizes: VecDeque::new(), warned: 0, backup_warned: false, started: Instant::now(), recent }
+        TakeMonitor { folder, backup, stats, drives, sound: None, on_backup: false, sizes: VecDeque::new(), warned: 0, backup_warned: false, started: Instant::now(), recent }
     }
 
-    /// Bytes per second written, once there's enough history.
-    fn measured_rate(&mut self) -> Option<f64> {
-        let size = folder_size(&self.folder);
-        let now = Instant::now();
-        self.sizes.push_back((now, size));
-        while self.sizes.len() > 1 && now.duration_since(self.sizes[0].0).as_secs_f64() > 10.0 {
-            self.sizes.pop_front();
+    /// Its video files get this sound.
+    pub fn hearing(self, sound: Arc<super::parts::SoundFan>) -> Self {
+        TakeMonitor { sound: Some(sound), ..self }
+    }
+
+    /// The main drive stopped: the backup's folder is the one to watch now.
+    fn follow_the_drive(&mut self) {
+        if self.on_backup || self.drives.main_stopped().is_none() {
+            return;
         }
-        let (t, s) = *self.sizes.front()?;
+        if let Some(b) = self.backup.clone() {
+            self.folder = b;
+            self.on_backup = true;
+            self.sizes.clear();
+            self.warned = 0;
+        }
+    }
+
+    /// Whether the backup can carry the take alone: it has all of it so
+    /// far, and room for more.
+    fn backup_can_carry_on(&self, space: Option<&DiskStatus>) -> bool {
+        self.backup.is_some() && !self.on_backup && !self.drives.backup_silent() && self.drives.short_backups().is_empty() && space.is_some_and(|b| !almost_full(b))
+    }
+
+    /// Bytes per second written, once there's enough history. `size`: how big
+    /// the recording was, and when. (The same as last time while its drive
+    /// doesn't answer: the rate stays as it was.)
+    fn measured_rate(&mut self, size: Option<(Instant, u64)>) -> Option<f64> {
+        if let Some((now, size)) = size.filter(|(at, _)| self.sizes.back().is_none_or(|(last, _)| at > last)) {
+            self.sizes.push_back((now, size));
+            while self.sizes.len() > 1 && now.duration_since(self.sizes[0].0).as_secs_f64() > 10.0 {
+                self.sizes.pop_front();
+            }
+        }
+        let ((t, s), (now, size)) = (*self.sizes.front()?, *self.sizes.back()?);
         let dt = now.duration_since(t).as_secs_f64();
         (dt >= 4.0).then(|| (size.saturating_sub(s)) as f64 / dt)
     }
@@ -519,6 +663,10 @@ pub fn folder_size(dir: &Path) -> u64 {
     walk(dir, 0)
 }
 
+fn almost_full(d: &DiskStatus) -> bool {
+    d.free < STOP_BYTES || d.seconds_left().unwrap_or(f64::MAX) < STOP_SECONDS
+}
+
 /// Runs every second on the watchdog thread.
 pub struct HealthMonitor {
     pub cfg: Arc<Mutex<Config>>,
@@ -530,9 +678,75 @@ pub struct HealthMonitor {
     pub last_frames: Vec<(Instant, u64)>,
     pub seen: u64,
     pub silence: SilenceWatch,
+    /// The drive being recorded to, and the backup's.
+    pub space: PatientSpace<DriveNow>,
+    pub backup_space: PatientSpace,
+    pub outputs: Outputs,
+    /// Those that aren't being heard, as already said in the log.
+    pub outputs_down: HashSet<String>,
+    /// Those that follow the system's output, and what they've been on.
+    pub outputs_on: HashMap<String, Followed>,
+}
+
+/// An output that follows the system's: which one it is, the device it was on
+/// first, and the one it's on now.
+pub struct Followed {
+    id: u64,
+    first: String,
+    now: String,
+}
+
+/// What to say when the system's output changed under an output that follows
+/// it. Headphones pulled out can move the sound to the computer's speakers,
+/// near live mics.
+fn moved_news(name: &str, on: (u64, String), was: &mut HashMap<String, Followed>) -> Option<(LogLevel, String)> {
+    let (id, now) = on;
+    let f = was.entry(name.to_string()).or_insert_with(|| Followed { id, first: now.clone(), now: now.clone() });
+    if f.id != id {
+        // (Another device was picked in Settings.)
+        *f = Followed { id, first: now.clone(), now: now.clone() };
+    }
+    if f.now == now {
+        return None;
+    }
+    f.now = now;
+    Some(if f.now == f.first {
+        (LogLevel::Info, format!("{name}: back on {}", f.now))
+    } else {
+        (LogLevel::Warning, format!("{name}: now playing on {}, as the computer's sound output changed. If those are speakers, the mics can hear them. To stay on your headphones, choose them by name in Sound › Other › Headphones & talkback", f.now))
+    })
+}
+
+/// What to say as an output goes or comes back, given what's wrong with it
+/// now (`down`: those already said). True: it goes on screen, not just in
+/// the log.
+fn output_news(name: &str, trouble: Option<&Trouble>, down: &mut HashSet<String>) -> Option<(LogLevel, String, bool)> {
+    let Some(t) = trouble else {
+        return down.remove(name).then(|| (LogLevel::Info, format!("{name}: the sound is back"), false));
+    };
+    if !down.insert(name.to_string()) {
+        return None;
+    }
+    Some(match t.kind {
+        TroubleKind::Lost => (LogLevel::Warning, format!("{name}: the sound stopped ({}). It comes back by itself when the device does", t.why), true),
+        TroubleKind::Waiting => (LogLevel::Warning, format!("{name}: no sound yet ({}). It starts by itself when the device is there", t.why), false),
+        TroubleKind::Channels => (LogLevel::Warning, format!("{name}: no sound ({}). Pick other channels in Sound › Other › Headphones & talkback", t.why), false),
+    })
 }
 
 impl HealthMonitor {
+    /// How much room the drive with `folder` has, and how big the recording
+    /// there is: what it said last, while it doesn't answer.
+    fn ask_drive(&mut self, folder: &Path, recording: bool) -> Option<DriveNow> {
+        let p = folder.to_path_buf();
+        self.space.ask_with(folder, SPACE_WAIT, move || {
+            #[cfg(test)]
+            tests::may_hang(&p);
+            let size = recording.then(|| folder_size(&p));
+            Some(DriveNow { at: Instant::now(), size, space: disk_space(&p) })
+        })
+    }
+
     pub fn tick(&mut self) {
         let (generation, sources, audio): (u64, Vec<Arc<VideoInput>>, Vec<Arc<AudioInputDev>>) = {
             let l = self.lineup.lock_ok();
@@ -567,10 +781,60 @@ impl HealthMonitor {
             health.audio.push(AudioHealth { name: a.cfg.name.clone(), alive: a.alive() || a.from_source(), resyncs: a.shared.resyncs() });
         }
 
-        // The take: files and disk.
-        let mut take = self.take.lock_ok();
+        // Headphones and the other outputs (each opens again by itself).
+        // Two with the same name are taken as one.
+        let mut outputs: Vec<(String, Option<Trouble>)> = Vec::new();
+        let mut news = Vec::new();
+        for (name, w) in self.outputs.lock_ok().iter() {
+            if let Some((level, text)) = w.followed().and_then(|on| moved_news(name, on, &mut self.outputs_on)) {
+                news.push((level, text, false));
+            }
+            match outputs.iter_mut().find(|(n, _)| n == name) {
+                Some((_, t)) => *t = t.take().or_else(|| w.trouble()),
+                None => outputs.push((name.clone(), w.trouble())),
+            }
+        }
+        self.outputs_down.retain(|d| outputs.iter().any(|(n, _)| n == d));
+        for (name, trouble) in outputs {
+            news.extend(output_news(&name, trouble.as_ref(), &mut self.outputs_down));
+            if let Some(t) = trouble {
+                health.outputs.push((name, t.why));
+            }
+        }
+
+        // The drives are asked with nothing locked: one that went away may
+        // never answer, and saving the recording (so quitting too) waits for
+        // whoever has the take.
+        let (folder, backup_folder, recording) = match self.take.lock_ok().as_mut() {
+            // The drive the take is filling (the folder setting may have been
+            // changed since it started), and its own backup. Once that's the
+            // only drive left, it's the one that's filling.
+            Some(t) => {
+                t.follow_the_drive();
+                // (One that stopped answering isn't asked again.)
+                (t.folder.clone(), t.backup.clone().filter(|_| !t.on_backup && !t.drives.backup_silent()), true)
+            }
+            None => (out_folder, backup_folder, false),
+        };
+        let now = self.ask_drive(&folder, recording);
+        let backup_space = backup_folder.filter(|p| !p.as_os_str().is_empty()).and_then(|p| self.backup_space.ask(&p).map(|space| (p, space)));
+
+        // The take: files and disk. (Not one that began or ended meanwhile:
+        // it's looked at next time.)
+        let mut guard = self.take.lock_ok();
+        let mut take = guard.as_mut().filter(|t| recording && t.folder == folder);
         let mut stop_reason = None;
+        let mut leave_main = None;
+        let mut nothing_saved = false;
         let mut warnings = Vec::new();
+        if let Some(t) = take.as_mut() {
+            health.on_backup = t.on_backup;
+            health.stopped = t.drives.still_stopped();
+            health.no_sound = t.sound.as_ref().is_some_and(|s| s.silent.load(Ordering::Relaxed));
+            // (The files that stop say so themselves, and the last one
+            // stops the recording: unless what's left has nothing to write.)
+            nothing_saved = t.drives.nothing_goes_on();
+        }
         let (main_rate, measured) = match take.as_mut() {
             Some(t) => {
                 let at = t.started.elapsed().as_secs_f64();
@@ -589,22 +853,19 @@ impl HealthMonitor {
                         failed: s.failed.load(Ordering::Relaxed),
                     });
                 }
-                let measured = t.measured_rate();
+                let measured = t.measured_rate(now.and_then(|n| Some((n.at, n.size?))));
                 pick_rate(measured, t.started.elapsed().as_secs_f64(), estimate)
             }
             None => (estimate, false),
         };
-        // The drive the take is filling (the folder setting may have been
-        // changed since it started).
-        let folder = take.as_ref().map(|t| t.folder.clone()).unwrap_or(out_folder);
-        let disk = disk_space(&folder).map(|(free, total)| DiskStatus { path: folder.clone(), free, total, rate: main_rate, measured });
-        let backup = backup_folder
-            .as_ref()
-            .filter(|p| !p.as_os_str().is_empty())
-            .and_then(|p| disk_space(p).map(|(free, total)| DiskStatus { path: p.clone(), free, total, rate: main_rate, measured }));
+        let disk = now.and_then(|n| n.space).map(|(free, total)| DiskStatus { path: folder.clone(), free, total, rate: main_rate, measured });
+        let backup = backup_space.map(|(path, (free, total))| DiskStatus { path, free, total, rate: main_rate, measured });
         if let (Some(t), Some(d)) = (take.as_mut(), &disk) {
             let left = d.seconds_left().unwrap_or(f64::MAX);
-            if d.free < STOP_BYTES || left < STOP_SECONDS {
+            if almost_full(d) && t.backup_can_carry_on(backup.as_ref()) {
+                // The files leave it while there's still room to close them.
+                leave_main = Some(t.drives.clone());
+            } else if almost_full(d) {
                 stop_reason = Some(format!("the drive for {} is almost full", d.path.display()));
             } else if left < 10.0 * 60.0 && t.warned < 2 {
                 t.warned = 2;
@@ -620,7 +881,11 @@ impl HealthMonitor {
                 }
             }
         }
-        drop(take);
+        drop(guard);
+        // (With nothing locked: it tells the window.)
+        if let Some(drives) = leave_main {
+            drives.leave_main("it's almost full".into());
+        }
         let mut st = self.status.lock_ok();
         // No sound in the recording (muted, unplugged, the wrong input).
         let since = match &st.rec {
@@ -637,11 +902,20 @@ impl HealthMonitor {
             st.alerts.push(w);
         }
         st.health = health;
+        for (level, text, on_screen) in news {
+            st.push(level, text.clone());
+            if on_screen {
+                st.alerts.push(text);
+            }
+        }
         st.disk = disk;
         st.backup_disk = backup;
         for w in warnings {
             st.push(LogLevel::Warning, w.clone());
             st.alerts.push(w);
+        }
+        if nothing_saved && matches!(st.rec, super::RecState::Recording { .. }) {
+            stop_reason.get_or_insert_with(|| "nothing more was reaching either drive".to_string());
         }
         if let Some(r) = stop_reason {
             if st.rec_failed.is_none() {
@@ -656,6 +930,88 @@ impl HealthMonitor {
 mod tests {
     use super::*;
 
+    /// A folder called this is on a drive that never answers.
+    const NEVER: &str = "never-answers";
+
+    pub(super) fn may_hang(p: &Path) {
+        while p.ends_with(NEVER) {
+            std::thread::park();
+        }
+    }
+
+    fn monitor(cfg: Config, status: &Arc<Mutex<Status>>, take: &Arc<Mutex<Option<TakeMonitor>>>) -> HealthMonitor {
+        HealthMonitor {
+            cfg: Arc::new(Mutex::new(cfg)),
+            status: status.clone(),
+            take: take.clone(),
+            lineup: Default::default(),
+            compositor_skips: Default::default(),
+            last_frames: Vec::new(),
+            seen: 0,
+            silence: Default::default(),
+            space: Default::default(),
+            backup_space: Default::default(),
+            outputs: Default::default(),
+            outputs_down: Default::default(),
+            outputs_on: Default::default(),
+        }
+    }
+
+    /// The only drive left goes without an error, and never answers again.
+    /// The check goes on, and doesn't keep the recording: saving it waits for
+    /// that, and quitting for the saving.
+    #[test]
+    fn a_drive_that_never_answers_doesnt_keep_the_recording() {
+        use super::super::RecState;
+        let dir = std::env::temp_dir().join(format!("cutaway-health-hangs-{}", std::process::id()));
+        let backup = dir.join(NEVER);
+        std::fs::create_dir_all(&backup).unwrap();
+        let mut cfg = Config::default();
+        cfg.output.folder = dir.clone();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let drives = Arc::new(Drives::default());
+        let take = Arc::new(Mutex::new(Some(TakeMonitor::new(dir.clone(), Some(backup.clone()), Vec::new(), drives.clone()))));
+        status.lock_ok().rec = RecState::Recording { since: Instant::now(), folder: dir.clone() };
+        drives.leave_main("gone".into());
+        let mut monitor = monitor(cfg, &status, &take);
+        let (tx, ticked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while tx.send(()).is_ok() {
+                monitor.tick();
+            }
+        });
+        for _ in 0..4 {
+            ticked.recv_timeout(Duration::from_secs(30)).expect("the check goes on");
+        }
+        // (As saving does.)
+        let (t2, (tx, taken)) = (take.clone(), std::sync::mpsc::channel());
+        std::thread::spawn(move || {
+            *t2.lock_ok() = None;
+            let _ = tx.send(());
+        });
+        taken.recv_timeout(Duration::from_secs(30)).expect("the recording can be taken");
+        let st = status.lock_ok();
+        assert!(st.health.on_backup || st.disk.is_some(), "and says how things are");
+        drop((st, ticked));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The write rate comes from what the drive said, whenever that was, and
+    /// stays as it is while it says nothing new.
+    #[test]
+    fn a_drive_that_doesnt_answer_keeps_its_rate() {
+        let mut t = TakeMonitor::new(PathBuf::new(), None, Vec::new(), Default::default());
+        let t0 = Instant::now();
+        let at = |s: u64| Some((t0 + Duration::from_secs(s), s * 1000));
+        assert_eq!(t.measured_rate(None), None);
+        assert_eq!((t.measured_rate(at(0)), t.measured_rate(at(3))), (None, None), "too early to say");
+        assert_eq!(t.measured_rate(at(5)), Some(1000.0));
+        for _ in 0..20 {
+            assert_eq!((t.measured_rate(at(5)), t.measured_rate(None)), (Some(1000.0), Some(1000.0)));
+        }
+        assert_eq!(t.measured_rate(Some((t0 + Duration::from_secs(10), 15_000))), Some(1500.0));
+    }
+
     /// The backup drive is checked for FAT32 too.
     #[test]
     fn fat_backup_is_warned_about() {
@@ -667,6 +1023,106 @@ mod tests {
         assert!(w[0].starts_with("The backup drive (/Volumes/USB) is formatted as FAT32"), "{w:?}");
         assert_eq!(fat_warnings(usb, Some(main), fat).len(), 1);
         assert!(fat_warnings(main, Some(Path::new("")), |_| true).len() == 1, "no backup set");
+    }
+
+    /// A backup drive that never answers holds nothing up.
+    #[test]
+    fn a_drive_that_doesnt_say_how_full_it_is_is_asked_once() {
+        let mut space = PatientSpace::default();
+        let (wait, p) = (Duration::from_secs(20), Path::new("/backup"));
+        assert_eq!(space.ask_with(p, wait, || Some((5, 10))), Some((5, 10)));
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        // The last answer stands, and nobody asks again meanwhile.
+        assert_eq!(space.ask_with(p, Duration::ZERO, move || gone.recv().ok().map(|_| (4, 10))), Some((5, 10)));
+        assert_eq!(space.ask_with(p, Duration::ZERO, || panic!("asked twice")), Some((5, 10)));
+        go.send(()).unwrap();
+        assert_eq!(space.ask_with(p, wait, || panic!("asked twice")), Some((4, 10)));
+        // Another drive's answer isn't this one's.
+        assert_eq!(space.ask_with(Path::new("/other"), wait, || None), None);
+    }
+
+    /// A main drive that's about to fill hands over to the backup drive,
+    /// as long as that has everything so far and room for more.
+    #[test]
+    fn a_full_main_drive_hands_over_only_to_a_good_backup() {
+        let (main, backup) = (PathBuf::from("/main/Take"), PathBuf::from("/backup/Take"));
+        let roomy = DiskStatus { path: backup.clone(), free: 500_000_000_000, total: 1_000_000_000_000, rate: 1e6, measured: false };
+        let full = DiskStatus { free: STOP_BYTES - 1, ..roomy.clone() };
+        let slow = DiskStatus { free: 2_000_000_000, rate: 1e8, ..roomy.clone() };
+        let take = |b: Option<PathBuf>, d: &Arc<Drives>| TakeMonitor::new(main.clone(), b, Vec::new(), d.clone());
+        let drives = Arc::new(Drives::default());
+        let mut t = take(Some(backup.clone()), &drives);
+        assert!(t.backup_can_carry_on(Some(&roomy)));
+        assert!(!t.backup_can_carry_on(Some(&full)) && !t.backup_can_carry_on(Some(&slow)), "it would only fill as well");
+        assert!(!t.backup_can_carry_on(None), "it isn't there");
+        assert!(!take(None, &drives).backup_can_carry_on(Some(&roomy)), "no backup at all");
+        // Nothing moved yet.
+        t.follow_the_drive();
+        assert_eq!(t.folder, main);
+        t.warned = 2;
+        drives.leave_main("it's almost full".into());
+        t.follow_the_drive();
+        assert!(t.folder == backup && t.on_backup && t.warned == 0, "the backup's room is watched now, with its own warnings");
+        assert!(!t.backup_can_carry_on(Some(&roomy)), "there's nowhere to go from there");
+        let h = Health { on_backup: true, ..Default::default() };
+        assert_eq!(h.problems(), vec!["Recording to the backup drive only: the main drive stopped".to_string()]);
+
+        let drives = Arc::new(Drives::default());
+        drives.backup_short(Path::new("/main/Take/Cam.mp4"));
+        assert!(!take(Some(backup), &drives).backup_can_carry_on(Some(&roomy)), "a file there is cut short");
+    }
+
+    /// A file that stopped for good, while the others carry on, keeps the
+    /// status light from saying all is well until the recording stops. When
+    /// none of the others has anything to write either, the recording stops.
+    #[test]
+    fn a_file_that_stopped_stays_a_problem() {
+        use super::super::RecState;
+        use crate::media::mirror::MirrorFile;
+        let dir = std::env::temp_dir().join(format!("cutaway-health-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = Config::default();
+        cfg.output.folder = dir.clone();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let drives = Arc::new(Drives::default());
+        let take = Arc::new(Mutex::new(Some(TakeMonitor::new(dir.clone(), None, Vec::new(), drives.clone()))));
+        let mut monitor = monitor(cfg, &status, &take);
+        let mut tick = || {
+            monitor.tick();
+            let mut st = status.lock_ok();
+            // (This machine's own drive may be filling up: not what's tested.)
+            let failed = st.rec_failed.take().filter(|f| f.contains("either drive"));
+            (st.health.problems(), failed)
+        };
+        status.lock_ok().rec = RecState::Recording { since: Instant::now(), folder: dir.clone() };
+        let other = MirrorFile::create_on(&dir.join("a"), Some(&dir.join("b")), Some(drives.clone())).unwrap();
+        assert_eq!(tick(), (vec![], None));
+        drives.file_stopped("Program");
+        let said = vec!["Program isn't being recorded any more: it couldn't be saved on either drive".to_string()];
+        assert_eq!(tick(), (said.clone(), None));
+        assert_eq!(tick(), (said.clone(), None), "still there");
+        // Until it's recorded again, in another file.
+        drives.file_starts("Program, from 00-01-00");
+        assert_eq!(tick(), (vec![], None));
+        drives.file_stopped("Program");
+        assert_eq!(tick(), (said.clone(), None));
+        drives.all_idle();
+        assert!(tick().1.is_some_and(|f| f.contains("nothing more was reaching either drive")));
+        // Not once Stop was pressed: the files close one after another.
+        status.lock_ok().rec = RecState::Finalizing { folder: dir.clone(), step: String::new(), done: 0.0, left_mb: 0 };
+        assert_eq!(tick().1, None);
+        // The sound's encoder stopped, until it's started again.
+        let sound = Arc::new(super::super::parts::SoundFan::default());
+        *take.lock_ok() = Some(TakeMonitor::new(dir.clone(), None, Vec::new(), Default::default()).hearing(sound.clone()));
+        assert_eq!(tick().0, Vec::<String>::new());
+        sound.silent.store(true, Ordering::Relaxed);
+        assert_eq!(tick().0, vec!["The video files are getting no sound".to_string()]);
+        sound.silent.store(false, Ordering::Relaxed);
+        assert_eq!(tick().0, Vec::<String>::new());
+        *take.lock_ok() = None;
+        assert_eq!(tick(), (vec![], None));
+        drop(other);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Files still open for writing count at their size so far, in
@@ -717,7 +1173,46 @@ mod tests {
         assert!(h.problems().is_empty());
         let h = Health { silent_secs: Some(130.0), ..Default::default() };
         assert_eq!(h.problems(), vec!["Recording: no sound for 2 min".to_string()]);
+        // A file whose encoder stopped, for now or for good.
+        let h = Health { files: vec![FileHealth { label: "Program".into(), failed: true, ..Default::default() }], ..Default::default() };
+        assert_eq!(h.problems(), vec!["Program: not being recorded right now".to_string()]);
         assert_eq!(silent_text(45.9), "45 s");
+    }
+
+    /// Headphones that go are said once in the log and on screen, stay in
+    /// the status light while they're gone, and are said again when back.
+    #[test]
+    fn an_output_that_goes_is_said_once() {
+        let mut down = HashSet::new();
+        let t = |kind| Trouble { why: "Desk phones isn't connected".into(), kind };
+        assert_eq!(output_news("Headphones", None, &mut down), None);
+        let (level, text, on_screen) = output_news("Headphones", Some(&t(TroubleKind::Lost)), &mut down).unwrap();
+        assert_eq!((level, on_screen), (LogLevel::Warning, true));
+        assert_eq!(text, "Headphones: the sound stopped (Desk phones isn't connected). It comes back by itself when the device does");
+        assert_eq!(output_news("Headphones", Some(&t(TroubleKind::Lost)), &mut down), None);
+        assert_eq!(output_news("Headphones", None, &mut down).unwrap().1, "Headphones: the sound is back");
+        assert_eq!(output_news("Headphones", None, &mut down), None);
+        assert!(!output_news("Caller", Some(&t(TroubleKind::Waiting)), &mut down).unwrap().2, "never there: the log only");
+        let h = Health { outputs: vec![("Headphones".into(), "Desk phones isn't connected".into())], ..Default::default() };
+        assert_eq!(h.problems(), vec!["Headphones: no sound (Desk phones isn't connected)".to_string()]);
+    }
+
+    /// Headphones on "System output" are pulled out and the computer moves the
+    /// sound to its speakers: said once, for the status light. Back again is
+    /// only noted, and picking another device in Settings says nothing.
+    #[test]
+    fn sound_that_moves_to_the_speakers_is_said() {
+        let mut was = HashMap::new();
+        let mut on = |id: u64, device: &str| moved_news("Headphones", (id, device.to_string()), &mut was);
+        assert_eq!(on(1, "USB headset"), None);
+        assert_eq!(on(1, "USB headset"), None);
+        let (level, text) = on(1, "Laptop speakers").unwrap();
+        assert_eq!(level, LogLevel::Warning);
+        assert!(text.starts_with("Headphones: now playing on Laptop speakers, as the computer's sound output changed"), "{text}");
+        assert_eq!(on(1, "Laptop speakers"), None, "once");
+        assert_eq!(on(1, "USB headset"), Some((LogLevel::Info, "Headphones: back on USB headset".into())));
+        assert_eq!(on(2, "Desk phones"), None, "another output, picked in Settings");
+        assert!(on(2, "Laptop speakers").is_some());
     }
 
     /// Health: no false "0 fps" before there's anything to measure, and
@@ -775,5 +1270,27 @@ mod tests {
         assert!(DiskStatus { rate: 412_000_000_000.0 / (20.0 * 60.0), ..d.clone() }.low());
         assert_eq!(DiskStatus { rate: 0.0, ..d }.describe(), "412 GB free");
         assert!(disk_space(Path::new("/tmp/does/not/exist/yet")).is_some_and(|(f, t)| f <= t && t > 0));
+    }
+
+    #[test]
+    fn a_page_asks_a_drive_for_its_space_only_now_and_then() {
+        let start = Instant::now();
+        let asked = std::cell::Cell::new(0);
+        let mut kept = SpaceKept::new();
+        let mut at = |folder: &str, after: f32| {
+            kept_space(&mut kept, Path::new(folder), || start + Duration::from_secs_f32(after), || {
+                asked.set(asked.get() + 1);
+                Some((asked.get(), 100))
+            })
+        };
+        // Frame after frame, one question.
+        assert_eq!((at("/a", 0.0), at("/a", 0.1), at("/a", 4.9)), (Some((1, 100)), Some((1, 100)), Some((1, 100))));
+        // Another folder may be on another drive.
+        assert_eq!((at("/b", 4.9), at("/a", 4.95)), (Some((2, 100)), Some((1, 100))));
+        assert_eq!(at("/a", 5.1), Some((3, 100)), "asked again after a while");
+        // A drive that isn't there is only asked now and then too.
+        let mut gone = SpaceKept::new();
+        assert_eq!(kept_space(&mut gone, Path::new("/x"), || start, || None), None);
+        assert_eq!(kept_space(&mut gone, Path::new("/x"), || start, || panic!("asked again")), None);
     }
 }

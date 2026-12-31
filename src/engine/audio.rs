@@ -8,7 +8,7 @@
 //! capture timestamps.
 
 use crate::util::LockExt;
-use super::dsp::{Leveller, Limiter, LoudnessMeter, VoiceChain};
+use super::dsp::{Leveller, Limiter, LoudnessMeter, VoiceStrip};
 use super::{Meter, Status};
 use crate::config::VoiceProcessing;
 use crate::media::{clock, AudioBlock, Ns, NS_PER_SEC};
@@ -258,6 +258,17 @@ pub fn select_stereo(block: &AudioBlock, left: u32, right: u32) -> Vec<f32> {
     out
 }
 
+/// The same as the two channels change (put in the middle, or put back):
+/// from one pair to the other over the block, as a jump could click.
+fn change_sides(block: &AudioBlock, from: (u32, u32), to: (u32, u32)) -> Vec<f32> {
+    let mut out = select_stereo(block, from.0, from.1);
+    let n = block.frames().max(1) as f32;
+    for (k, (a, b)) in out.iter_mut().zip(select_stereo(block, to.0, to.1)).enumerate() {
+        *a += (b - *a) * ((k / 2 + 1) as f32 / n);
+    }
+    out
+}
+
 /// Where an input's raw audio goes while recording.
 pub struct RawTap {
     pub tx: Sender<AudioBlock>,
@@ -296,6 +307,67 @@ pub struct InputShared {
     automix: AtomicBool,
     /// How far the automatic mixer has it down right now (dB, for the UI).
     automix_db: AtomicU32,
+    /// The channels heard left and right (1-based, left in the high half), if
+    /// changed since it was opened (0: those it was opened with).
+    sides: AtomicU64,
+    /// Which of the two has had someone talking.
+    one_side: Mutex<OneSide>,
+}
+
+/// Notices sound on only one of the two channels an input puts left and
+/// right (one mic plugged into a two-input interface: heard in one ear).
+#[derive(Default)]
+struct OneSide {
+    /// How long (seconds) someone has talked on the left only, on the right
+    /// only, and with both sides having sound of their own.
+    left: f32,
+    right: f32,
+    both: f32,
+}
+
+/// Louder than this (dB) is someone talking.
+const TALKING_DB: f32 = -40.0;
+/// This much quieter, the other side has nothing plugged in (a second mic in
+/// the room would pick up more).
+const NOTHING_THERE_DB: f32 = 30.0;
+/// The other side has a sound of its own when it's nearer than that and over
+/// this: an empty input's hiss is under it, and a word dying away over that
+/// hiss isn't someone else.
+const SOUND_THERE_DB: f32 = -50.0;
+/// This much talking on one side only.
+const ONE_SIDE_SECS: f32 = 30.0;
+/// And no more than this on the other (a knock, a cable going in). Past it,
+/// it's two mics, or music: stereo on purpose, and never asked about.
+const OTHER_SIDE_SECS: f32 = 5.0;
+
+impl OneSide {
+    /// `secs` more, with these levels (dB) on the left and the right.
+    fn step(&mut self, left: f32, right: f32, secs: f32) {
+        let (loud, quiet) = (left.max(right), left.min(right));
+        if loud < TALKING_DB {
+            return;
+        }
+        if loud - quiet < NOTHING_THERE_DB {
+            if quiet > SOUND_THERE_DB {
+                self.both += secs;
+            }
+        } else if left > right {
+            self.left += secs;
+        } else {
+            self.right += secs;
+        }
+    }
+
+    /// The side with all the talking (true: the left), once there's been
+    /// enough of it.
+    fn only(&self) -> Option<bool> {
+        let alone = |a: f32, b: f32| a >= ONE_SIDE_SECS && b + self.both < OTHER_SIDE_SECS;
+        if alone(self.left, self.right) {
+            Some(true)
+        } else {
+            alone(self.right, self.left).then_some(false)
+        }
+    }
 }
 
 impl InputShared {
@@ -317,6 +389,8 @@ impl InputShared {
             duck: AtomicBool::new(cfg.duck),
             automix: AtomicBool::new(cfg.automix),
             automix_db: AtomicU32::new(0f32.to_bits()),
+            sides: AtomicU64::new(0),
+            one_side: Default::default(),
         });
         s.set_gain_db(cfg.gain_db);
         s
@@ -334,6 +408,8 @@ impl InputShared {
         self.raw_tap.lock_ok().take().map_or(0, |t| t.dropped)
     }
     pub fn set_gain_db(&self, db: f64) {
+        // (Not a number would silence every mix it's in.)
+        let db = if db.is_nan() { 0.0 } else { db };
         self.gain.store((10f64.powf(db / 20.0) as f32).to_bits(), Ordering::Relaxed);
     }
     /// Turn on or off now (with a short fade so it doesn't click).
@@ -369,6 +445,35 @@ impl InputShared {
         if *cur != *p {
             *cur = p.clone();
             self.processing_version.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    /// Hear these channels (1-based) left and right, from now on.
+    pub fn set_sides(&self, left: u32, right: u32) {
+        self.sides.store((left as u64) << 32 | right as u64, Ordering::Relaxed);
+        *self.one_side.lock_ok() = Default::default();
+    }
+    /// The channels heard left and right, given those it was opened with.
+    fn sides(&self, left: u32, right: u32) -> (u32, u32) {
+        match self.sides.load(Ordering::Relaxed) {
+            0 => (left, right),
+            s => ((s >> 32) as u32, s as u32),
+        }
+    }
+    /// Someone's been talking for a good while on one side only, and nothing
+    /// is on the other: true for the left.
+    pub fn one_sided(&self) -> Option<bool> {
+        self.one_side.lock_ok().only()
+    }
+    /// Looks at the two channels it puts left and right (after
+    /// `update_levels`).
+    fn note_sides(&self, b: &AudioBlock, left: u32, right: u32) {
+        if left == right {
+            return;
+        }
+        let levels = self.levels_db();
+        let at = |c: u32| levels.get(c.max(1) as usize - 1).copied();
+        if let (Some(l), Some(r)) = (at(left), at(right)) {
+            self.one_side.lock_ok().step(l, r, b.frames() as f32 / b.rate.max(1) as f32);
         }
     }
     pub fn resyncs(&self) -> u64 {
@@ -620,9 +725,9 @@ pub struct MixLoudness {
 }
 
 /// How far behind real time the mix runs, so every input has delivered.
-pub fn mix_latency(max_delay: Ns) -> Ns {
-    60_000_000 + max_delay
-}
+/// (An input's own delay needs no more: it's given a later time, so its
+/// sound is ready early.)
+pub const MIX_LATENCY: Ns = 60_000_000;
 
 /// Master section of one mix.
 struct Master {
@@ -658,12 +763,16 @@ impl Master {
 /// Per-input state inside the mixer.
 struct Strip {
     aligner: Option<Aligner>,
-    chain: Option<VoiceChain>,
+    chain: VoiceStrip,
     chain_version: u64,
     /// On/off fader position (0..1) and where it's heading.
     level: f32,
     target: f32,
     step: f32,
+    /// The fader's gain at the end of the last block (a move slides from it).
+    gain: f32,
+    /// The channels it heard left and right in the last block it was sent.
+    sides: Option<(u32, u32)>,
     realigns: u64,
     warned_at: Option<std::time::Instant>,
     meter: MeterAcc,
@@ -678,13 +787,16 @@ impl Strip {
     fn new(shared: &InputShared) -> Strip {
         let on = if shared.is_on() { 1.0 } else { 0.0 };
         shared.changes.lock_ok().clear();
+        let chain_version = shared.processing_version.load(Ordering::Relaxed);
         Strip {
             aligner: None,
-            chain: None,
-            chain_version: 0,
+            chain: VoiceStrip::new(&shared.processing.lock_ok()),
+            chain_version,
             level: on,
             target: on,
             step: 0.0,
+            gain: shared.gain(),
+            sides: None,
             realigns: 0,
             warned_at: None,
             meter: MeterAcc::default(),
@@ -763,6 +875,13 @@ fn db_to_gain(db: f32) -> f32 {
     }
 }
 
+/// A block with its level sliding from one gain to another (a fader that's
+/// moving would click if it jumped).
+fn slide(buf: &[f32], from: f32, to: f32) -> Vec<f32> {
+    let n = (buf.len() / 2).max(1) as f32;
+    buf.iter().enumerate().map(|(k, s)| s * (from + (to - from) * ((k / 2) as f32 / n))).collect()
+}
+
 /// Gain sharing (the way Dan Dugan's automixer works): each mic's share of
 /// how loud all of them are, as a level in dB. One person talking gets
 /// (nearly) all of it; two at once split it; nobody talking leaves every
@@ -830,8 +949,16 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                     if strip.aligner.as_ref().is_none_or(|a| a.in_rate != b.rate) {
                         strip.aligner = Some(Aligner::new(b.rate));
                     }
-                    strip.aligner.as_mut().unwrap().push(b.pts, &select_stereo(&b, inp.left, inp.right));
+                    let (left, right) = inp.shared.sides(inp.left, inp.right);
+                    let stereo = match strip.sides.replace((left, right)) {
+                        Some(was) if was != (left, right) => change_sides(&b, was, (left, right)),
+                        _ => select_stereo(&b, left, right),
+                    };
+                    strip.aligner.as_mut().unwrap().push(b.pts, &stereo);
                     inp.shared.update_levels(&b);
+                    if !inp.gaps_expected {
+                        inp.shared.note_sides(&b, left, right);
+                    }
                     fresh.push(b);
                 }
                 if !fresh.is_empty() {
@@ -869,11 +996,12 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                 while strip.history.len() > 1 && strip.history.back().map(|b| b.pts).unwrap_or(0) - strip.history[1].pts > keep {
                     strip.history.pop_front();
                 }
-                // Processing settings changed?
+                // Processing settings changed? (One change at a time: each
+                // takes a moment to fade in.)
                 let v = inp.shared.processing_version.load(Ordering::Relaxed);
-                if v != strip.chain_version {
+                if v != strip.chain_version && !strip.chain.changing() {
                     strip.chain_version = v;
-                    strip.chain = VoiceChain::new(&inp.shared.processing.lock_ok());
+                    strip.chain.change(&inp.shared.processing.lock_ok());
                 }
                 // On/off changes due by now.
                 let mut changes = inp.shared.changes.lock_ok();
@@ -906,17 +1034,15 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                         strip.warned_at = Some(std::time::Instant::now());
                         status.lock_ok().push(
                             crate::engine::LogLevel::Warning,
-                            format!("{}: audio arrived late and had to be re-synced (possible click). Is the computer overloaded?", names.get(i).map(String::as_str).unwrap_or("Audio")),
+                            format!("{}: the sound arrived late and was put back in time, so there may be a click. The computer may be doing too much.", names.get(i).map(String::as_str).unwrap_or("Audio")),
                         );
                     }
                 }
                 if !ok {
                     continue;
                 }
-                if let Some(c) = strip.chain.as_mut() {
-                    c.process(&mut buf);
-                    inp.shared.reduction.store(c.reduction_db().to_bits(), Ordering::Relaxed);
-                }
+                strip.chain.process(&mut buf);
+                inp.shared.reduction.store(strip.chain.reduction_db().to_bits(), Ordering::Relaxed);
                 strip.meter.add(&buf, 2);
                 processed[i] = Some(buf.clone());
             }
@@ -974,10 +1100,11 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
             let mut talkback_sig: Option<Vec<f32>> = None;
             for (i, inp) in inputs.iter().enumerate() {
                 let strip = &mut strips[i];
-                let Some(buf) = processed[i].as_ref() else { continue };
                 let g = inp.shared.gain();
+                let g_from = std::mem::replace(&mut strip.gain, g);
+                let Some(buf) = processed[i].as_ref() else { continue };
                 if wanted.contains(&MixKind::Input(i)) {
-                    solos.push((i, buf.iter().map(|s| s * g).collect()));
+                    solos.push((i, slide(buf, g_from, g)));
                 }
                 if wanted.contains(&MixKind::Track { input: i, post_fader: false }) {
                     tracks.push((i, false, buf.clone()));
@@ -986,7 +1113,7 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                 if Some(i) == talkback_input {
                     // Talkback: only ever in feeds with talkback, while pressed.
                     if talkback_on {
-                        talkback_sig = Some(buf.iter().map(|s| s * g).collect());
+                        talkback_sig = Some(slide(buf, g_from, g));
                     }
                     if post {
                         tracks.push((i, true, vec![0.0; buf.len()]));
@@ -1013,7 +1140,9 @@ pub fn run_mixer(mut inputs: Vec<MixInput>, mut names: Vec<String>, taps: MixTap
                     }
                     let duck = if ducked { duck_from + (duck_to - duck_from) * (k as f32 / frames as f32) } else { 1.0 };
                     let am = am_a + (am_b - am_a) * (k as f32 / frames as f32);
-                    let gl = g * strip.level * duck * am;
+                    // (A fader that's moving slides too, or it would click.)
+                    let fader = g_from + (g - g_from) * (k as f32 / frames as f32);
+                    let gl = fader * strip.level * duck * am;
                     let (l, r) = (f[0] * gl, f[1] * gl);
                     if post {
                         post_buf[2 * k] = l;
@@ -1460,6 +1589,207 @@ mod tests {
         // Switched off: nothing changes.
         let out = mix(&[0.3, 0.003], vec![mic(), mic()], tracks, |_| {});
         assert!((out[1][100] - 0.003).abs() < 1e-4, "{}", out[1][100]);
+    }
+
+    /// An input with a lip sync delay is heard that much later, to the
+    /// sample, and is whole with the usual wait: its sound is ready early.
+    #[test]
+    fn a_delayed_input_is_whole_without_a_longer_wait() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (now, later) = (InputShared::new(&input(false)), InputShared::new(&input(false)));
+        // Clicks every half second, arriving as they're captured.
+        let ((tx_a, rx_a), (tx_b, rx_b)) = (crossbeam_channel::unbounded(), crossbeam_channel::unbounded());
+        let s1 = stop.clone();
+        std::thread::spawn(move || {
+            let mut t = clock::now() / BLOCK_NS * BLOCK_NS;
+            while !s1.load(Ordering::Relaxed) {
+                clock::sleep_until(t + BLOCK_NS);
+                let b = AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: vec![if t % (NS_PER_SEC / 2) == 0 { 0.5 } else { 0.0 }; BLOCK * 2] };
+                let _ = (tx_a.send(b.clone()), tx_b.send(b));
+                t += BLOCK_NS;
+            }
+        });
+        let inputs = [(rx_a, 0, &now), (rx_b, 150_000_000, &later)].map(|(rx, delay, s)| MixInput { rx, left: 1, right: 2, delay, shared: s.clone(), gaps_expected: false });
+        let taps: MixTaps = Arc::new(Mutex::new(Vec::new()));
+        let rxs = [0, 1].map(|i| {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            taps.lock_ok().push((i as u64, MixKind::Track { input: i, post_fader: true }, tx));
+            rx
+        });
+        let master = MixShared::new(&crate::config::MixConfig { limiter: false, ..Default::default() });
+        let s2 = stop.clone();
+        let th = std::thread::spawn(move || run_mixer(inputs.into(), vec!["Now".into(), "Later".into()], taps, master, Arc::new(Mutex::new(Status::default())), s2, 60_000_000));
+        std::thread::sleep(std::time::Duration::from_millis(2_600));
+        stop.store(true, Ordering::Relaxed);
+        th.join().unwrap();
+        // Where each click starts, in samples since the clock's zero.
+        let clicks = rxs.map(|r| {
+            let (mut found, mut up) = (Vec::new(), false);
+            for b in r.try_iter() {
+                for (k, f) in b.samples.chunks_exact(2).enumerate() {
+                    if (f[0] > 0.25) != up {
+                        up = !up;
+                        if up {
+                            found.push(b.pts * MIX_RATE as i64 / NS_PER_SEC + k as i64);
+                        }
+                    }
+                }
+            }
+            found
+        });
+        let apart: Vec<i64> = clicks[1].iter().filter_map(|c| clicks[0].iter().find(|a| (c - *a - 7_200).abs() < 1_000).map(|a| c - a)).collect();
+        assert!(apart.len() >= 3, "every click in both: {clicks:?}");
+        assert!(apart.iter().all(|d| (d - 7_200).abs() <= 24), "150 ms is 7200 samples: {apart:?}");
+        // (A busy computer can make both late.)
+        assert!(later.resyncs() <= now.resyncs(), "{} {}", later.resyncs(), now.resyncs());
+    }
+
+    /// Riding a fader slides the level rather than jumping it a hundred
+    /// times a second. Nothing fades in when the mixer starts.
+    #[test]
+    fn a_moving_fader_leaves_no_steps_in_the_mix() {
+        ride_a_fader(MixKind::Recording, false);
+    }
+
+    /// Nor in the headphones with that input soloed, or in the presenters'
+    /// ears while it's the talkback mic.
+    #[test]
+    fn a_moving_fader_leaves_no_steps_in_solo_or_talkback() {
+        ride_a_fader(MixKind::Input(0), false);
+        ride_a_fader(MixKind::Feed { stream: false, minus: 0, talkback: true }, true);
+    }
+
+    fn ride_a_fader(kind: MixKind, talkback: bool) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let shared = InputShared::new(&crate::config::AudioConfig { gain_db: -6.0, ..input(false) });
+        let (audio, rx) = crossbeam_channel::unbounded();
+        let now = clock::now();
+        for t in (now - 300_000_000..now + 8 * NS_PER_SEC).step_by(BLOCK_NS as usize) {
+            audio.send(AudioBlock { pts: t, rate: MIX_RATE, channels: 2, samples: vec![0.5; BLOCK * 2] }).unwrap();
+        }
+        let inputs = vec![MixInput { rx, left: 1, right: 2, delay: 0, shared: shared.clone(), gaps_expected: false }];
+        let taps: MixTaps = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = crossbeam_channel::unbounded();
+        taps.lock_ok().push((1, kind, tx));
+        let master = MixShared::new(&crate::config::MixConfig { limiter: false, ..Default::default() });
+        if talkback {
+            master.set_talkback_input(Some(0));
+            master.set_talkback(true);
+        }
+        let s2 = stop.clone();
+        let th = std::thread::spawn(move || run_mixer(inputs, vec!["Music".into()], taps, master, Arc::new(Mutex::new(Status::default())), s2, 60_000_000));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let at = |db: f32| 0.5 * 10f32.powf(db / 20.0);
+        let start: Vec<f32> = rx.try_iter().flat_map(|b| b.samples).step_by(2).collect();
+        let peak = start.iter().fold(0f32, |a, b| a.max(*b));
+        assert!((peak - at(-6.0)).abs() < 0.01, "starts at its own level: {peak}");
+        // Down 30 dB and back up again, a decibel or so at a time; then all at once.
+        for db in (0..60).map(|k| -6.0 - (30 - i32::abs(30 - k)) as f64) {
+            shared.set_gain_db(db);
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        shared.set_gain_db(-60.0);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        stop.store(true, Ordering::Relaxed);
+        th.join().unwrap();
+        let ride: Vec<f32> = rx.try_iter().flat_map(|b| b.samples).step_by(2).collect();
+        let step = ride.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(step < 0.002, "the biggest step between two samples: {step}");
+        let end = *ride.last().unwrap();
+        assert!((end - at(-60.0)).abs() < 1e-4, "and ends where the fader is: {end}");
+    }
+
+    /// One mic in a two-input interface: noticed after enough talking, and
+    /// heard on both sides once it's put in the middle. Two mics, a one-mic
+    /// input and a quiet room aren't.
+    #[test]
+    fn a_mic_on_one_side_only_is_noticed() {
+        let block = |l: f32, r: f32| AudioBlock { pts: 0, rate: MIX_RATE, channels: 2, samples: [l, r].repeat(BLOCK) };
+        let hear = |s: &InputShared, secs: usize, l: f32, r: f32| {
+            for _ in 0..secs * 100 {
+                let b = block(l, r);
+                s.update_levels(&b);
+                s.note_sides(&b, 1, 2);
+            }
+        };
+        let heard = |secs: usize, l: f32, r: f32| {
+            let s = InputShared::new(&input(false));
+            hear(&s, secs, l, r);
+            s
+        };
+        assert_eq!(heard(31, 0.1, 0.0001).one_sided(), Some(true));
+        assert_eq!(heard(31, 0.0, 0.1).one_sided(), Some(false));
+        assert_eq!(heard(20, 0.1, 0.0).one_sided(), None, "not long enough");
+        assert_eq!(heard(60, 0.1, 0.02).one_sided(), None, "the other mic hears them too");
+        assert_eq!(heard(60, 0.001, 0.0).one_sided(), None, "nobody talking");
+        // A guest on the other side who's silent for the first half minute:
+        // once they've talked it's stereo on purpose, however long the host
+        // goes on alone after that.
+        let s = heard(31, 0.1, 0.0);
+        hear(&s, 6, 0.0, 0.1);
+        assert_eq!(s.one_sided(), None);
+        hear(&s, 300, 0.1, 0.0);
+        assert_eq!(s.one_sided(), None);
+        // In the middle: that channel on both sides, and no more to say. Then
+        // put back.
+        let s = heard(31, 0.0, 0.1);
+        s.set_sides(2, 2);
+        assert_eq!((s.sides(1, 2), s.one_sided()), ((2, 2), None));
+        assert_eq!(select_stereo(&block(0.0, 0.1), 2, 2)[..4], [0.1; 4]);
+        s.set_sides(1, 2);
+        assert_eq!(s.sides(1, 2), (1, 2));
+    }
+
+    /// Real talking: words that rise and die away, with an empty input
+    /// hissing beside them. The end of each word mustn't start the count
+    /// again, and neither does a knock or two on the empty side.
+    #[test]
+    fn a_hissing_empty_input_is_still_noticed() {
+        for hiss in [-65.0f32, -58.0, -52.0] {
+            let s = InputShared::new(&input(false));
+            let mut noticed = None;
+            for k in 0..120 * 100 {
+                // A word a second: 0.6 s of voice, then a pause.
+                let t = (k % 100) as f32 / 100.0;
+                let voice = if t < 0.6 { 0.14 * (t / 0.6 * std::f32::consts::PI).sin() } else { 0.0 };
+                let knock = if k == 700 || k == 1900 { 0.3 } else { 0.0 };
+                let b = AudioBlock { pts: 0, rate: MIX_RATE, channels: 2, samples: [voice, db_to_gain(hiss) + knock].repeat(BLOCK) };
+                s.update_levels(&b);
+                s.note_sides(&b, 1, 2);
+                if s.one_sided().is_some() {
+                    noticed.get_or_insert(k / 100);
+                }
+            }
+            assert_eq!(s.one_sided(), Some(true), "with the empty input at {hiss} dB");
+            assert!(noticed.unwrap() < 100, "noticed after {noticed:?} s, at {hiss} dB");
+        }
+    }
+
+    /// A mic put in the middle while someone talks: its silent side comes up
+    /// smoothly, where a jump would click. The same going back.
+    #[test]
+    fn putting_a_mic_in_the_middle_doesnt_click() {
+        let mut tone = (0..).map(|k| (k as f32 * 220.0 * std::f32::consts::TAU / MIX_RATE as f32).cos() * 0.5);
+        let mut block = || AudioBlock { pts: 0, rate: MIX_RATE, channels: 2, samples: tone.by_ref().take(BLOCK).flat_map(|s| [s, 0.0]).collect() };
+        let mut heard = select_stereo(&block(), 1, 2);
+        heard.extend(change_sides(&block(), (1, 2), (1, 1)));
+        heard.extend(select_stereo(&block(), 1, 1));
+        heard.extend(change_sides(&block(), (1, 1), (1, 2)));
+        heard.extend(select_stereo(&block(), 1, 2));
+        let right: Vec<f32> = heard.iter().skip(1).step_by(2).copied().collect();
+        let step = right.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(step < 0.02, "the biggest step between two samples: {step}");
+        assert_eq!(right[BLOCK * 2 - 1], heard[(BLOCK * 2 - 1) * 2], "all the way there by the end of the block");
+        assert_eq!(right[BLOCK * 4 - 1], 0.0, "and all the way back");
+    }
+
+    /// A level that isn't a number plays as 0 dB rather than silencing the
+    /// whole mix. Minus infinity is still all the way down.
+    #[test]
+    fn a_level_that_isnt_a_number_doesnt_silence_the_mix() {
+        let level = |db: f64| crate::config::AudioConfig { gain_db: db, ..Default::default() };
+        let out = mix(&[0.1, 0.2, 0.4], vec![input(false), level(f64::NAN), level(f64::NEG_INFINITY)], vec![MixKind::Recording], |_| {});
+        assert!((out[0][100] - 0.3).abs() < 0.01, "{}", out[0][100]);
     }
 
     #[test]

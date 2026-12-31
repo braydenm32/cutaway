@@ -45,14 +45,14 @@ impl SettingsUi {
         part(ui, "transition", "Transition and Preview", &state, true, |ui| {
             egui::Grid::new("transitions").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Transition");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     for m in TransitionMode::ALL {
                         ui.selectable_value(&mut t.mode, m, m.label()).on_hover_text(m.describe());
                     }
                 });
                 ui.end_row();
                 label(ui, "Length");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     let fixed = t.mode.fixed_length();
                     let r = ui.add_enabled(fixed.is_none(), egui::DragValue::new(&mut t.duration_ms).range(0..=3000).speed(10).suffix(" ms"));
                     if let Some(why) = fixed {
@@ -62,14 +62,14 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "Wipes and pushes go");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     for d in Direction::ALL {
                         ui.selectable_value(&mut t.direction, d, d.label());
                     }
                 });
                 ui.end_row();
                 label(ui, "Dip through");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     let mut rgb = crate::config::parse_color(&t.dip_color).map(|c| [(c >> 16) as u8, (c >> 8) as u8, c as u8]).unwrap_or([0, 0, 0]);
                     if ui.color_edit_button_srgb(&mut rgb).changed() {
                         t.dip_color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
@@ -83,7 +83,7 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "Preview, then take");
-                ui.checkbox(&mut t.preview_mode, "a preview monitor, then Take (Space) or Cut (Enter)");
+                ui.tick_box(&mut t.preview_mode, "a preview monitor, then Take (Space) or Cut (Enter)");
                 ui.end_row();
             });
         });
@@ -100,28 +100,29 @@ impl SettingsUi {
         part(ui, "stinger", "Stinger", &state, false, |ui| {
             egui::Grid::new("stinger").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Video");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     let shown = st.file.as_ref().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "none".into());
-                    ui.label(shown);
+                    file_text(ui, shown);
                     if ui.button("Choose…").clicked() {
-                        if let Some(f) = rfd::FileDialog::new().add_filter("Video", &["mp4", "mov", "m4v"]).pick_file() {
-                            st.file = Some(f);
-                        }
+                        super::picks::start(ui.ctx(), "stinger-video", super::picks::What::File, Some(("Video", &["mp4", "mov", "m4v"])));
                     }
-                    if st.file.is_some() && ui.small_button("Clear").clicked() {
+                    if let Some(f) = super::picks::take_one("stinger-video") {
+                        st.file = Some(f);
+                    }
+                    if st.file.is_some() && ui.button("Clear").clicked() {
                         st.file = None;
                     }
                 });
                 ui.end_row();
                 label(ui, "See-through parts");
-                egui::ComboBox::from_id_salt("matte").selected_text(st.matte.label()).width(240.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("matte").selected_text(st.matte.label()).width(fit(ui, 240.0)).show_ui(ui, |ui| {
                     for m in crate::config::Matte::ALL {
                         ui.selectable_value(&mut st.matte, m, m.label());
                     }
                 });
                 ui.end_row();
                 label(ui, "Change scenes at");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     ui.add(egui::DragValue::new(&mut st.cut_ms).range(0..=10_000).speed(10).suffix(" ms"));
                     hint(ui, if st.cut_ms == 0 { "0 = halfway" } else { "from the start, when the video covers the screen" });
                 });
@@ -155,7 +156,7 @@ impl SettingsUi {
                 ui.add(egui::DragValue::new(&mut t.ftb_ms).range(0..=10_000).speed(20).suffix(" ms"));
                 ui.end_row();
                 label(ui, "Sound fades too");
-                ui.checkbox(&mut t.ftb_audio, "the recording and the stream");
+                ui.tick_box(&mut t.ftb_audio, "the recording and the stream");
                 ui.end_row();
             });
         });
@@ -173,7 +174,7 @@ impl SettingsUi {
                 ui.add(egui::Slider::new(&mut r.seconds, 2.0..=30.0).step_by(1.0).suffix(" s"));
                 ui.end_row();
                 label(ui, "Slow motion");
-                ui.add(egui::Slider::new(&mut r.slow_speed, 0.25..=0.75).step_by(0.05).custom_formatter(|v, _| format!("{:.0}% speed", v * 100.0)));
+                ui.add(percent(&mut r.slow_speed, 0.25..=0.75, " speed").step_by(0.05));
                 ui.end_row();
                 label(ui, "Plays back");
                 let shown = match crate::control::ReplayAngle::parse(&r.angle) {
@@ -192,7 +193,7 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "Label");
-                ui.checkbox(&mut r.label, "REPLAY in the corner");
+                ui.tick_box(&mut r.label, "REPLAY in the corner");
                 ui.end_row();
             });
         });
@@ -230,15 +231,16 @@ impl SettingsUi {
         part(ui, "auto", "Auto-switching", &state, true, |ui| {
             egui::Grid::new("auto_on").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "When Cutaway starts");
-                ui.checkbox(&mut a.enabled, "on (AUTO and the A key turn it on and off)");
+                ui.tick_box(&mut a.enabled, "on (AUTO and the A key turn it on and off)");
                 ui.end_row();
             });
             ui.add_space(6.0);
             ui.label(RichText::new("When this mic talks, show this scene:").strong());
             let mut remove = None;
-            egui::Grid::new("rules").num_columns(5).spacing(TABLE_GAP).show(ui, |ui| {
+            wide_table(ui, "rules", |ui| egui::Grid::new("rules").num_columns(5).spacing(TABLE_GAP).show(ui, |ui| {
                 for (i, r) in a.rules.iter_mut().enumerate() {
-                    egui::ComboBox::from_id_salt(("rule_in", i)).selected_text(if r.input.is_empty() { "input…" } else { &r.input }).width(150.0).show_ui(ui, |ui| {
+                    let picked = if r.input.is_empty() { "input…".to_string() } else { r.input.clone() };
+                    dropdown(ui, ("rule_in", i), &picked, 150.0, 220.0, |ui| {
                         for (n, _) in &inputs {
                             ui.selectable_value(&mut r.input, n.clone(), n);
                         }
@@ -251,7 +253,8 @@ impl SettingsUi {
                         }
                     });
                     ui.label("→");
-                    egui::ComboBox::from_id_salt(("rule_scene", i)).selected_text(if r.scene.is_empty() { "scene…" } else { &r.scene }).width(170.0).show_ui(ui, |ui| {
+                    let picked = if r.scene.is_empty() { "scene…".to_string() } else { r.scene.clone() };
+                    dropdown(ui, ("rule_scene", i), &picked, 170.0, 330.0, |ui| {
                         for s in &scenes {
                             ui.selectable_value(&mut r.scene, s.clone(), s);
                         }
@@ -260,7 +263,7 @@ impl SettingsUi {
                     // switcher hears it. An OFF mic never counts as talking.
                     let now = running.iter().find(|x| x.0 == r.input).and_then(|x| x.1.as_ref());
                     let level = now.map(|(lv, on)| (if r.channel == 0 { lv.iter().copied().fold(-120.0, f32::max) } else { lv.get(r.channel as usize - 1).copied().unwrap_or(-120.0) }, *on));
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         match level {
                             Some((_, false)) => {
                                 ui.label(RichText::new(" off").monospace().color(TEXT_DIM())).on_hover_text("This mic is OFF, so it never counts as talking");
@@ -277,7 +280,7 @@ impl SettingsUi {
                     });
                     ui.end_row();
                 }
-            });
+            }));
             if let Some(i) = remove {
                 a.rules.remove(i);
             }
@@ -296,7 +299,7 @@ impl SettingsUi {
                 ui.add(egui::DragValue::new(&mut a.min_shot_s).range(0.5..=30.0).speed(0.1).suffix(" s"));
                 ui.end_row();
                 label(ui, "Wide shot");
-                egui::ComboBox::from_id_salt("wide").selected_text(if a.wide_scene.is_empty() { "none" } else { &a.wide_scene }).width(200.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("wide").selected_text(if a.wide_scene.is_empty() { "none" } else { &a.wide_scene }).width(fit(ui, 200.0)).show_ui(ui, |ui| {
                     ui.selectable_value(&mut a.wide_scene, String::new(), "none");
                     for s in &scenes {
                         ui.selectable_value(&mut a.wide_scene, s.clone(), s);
@@ -304,17 +307,17 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "When several talk at once");
-                ui.checkbox(&mut a.wide_on_crosstalk, "go to the wide shot (otherwise: the loudest)");
+                ui.tick_box(&mut a.wide_on_crosstalk, "go to the wide shot (otherwise: the loudest)");
                 ui.end_row();
                 label(ui, "After one person for");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     ui.add(egui::DragValue::new(&mut a.max_shot_s).range(0.0..=600.0).speed(0.5).custom_formatter(|v, _| if v == 0.0 { "never".into() } else { format!("{v:.0} s") }));
                     ui.label("show the wide shot for");
                     ui.add(egui::DragValue::new(&mut a.wide_for_s).range(1.0..=60.0).speed(0.1).suffix(" s"));
                 });
                 ui.end_row();
                 label(ui, "After you switch by hand");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     ui.label("wait");
                     ui.add(egui::DragValue::new(&mut a.manual_pause_s).range(0.0..=120.0).speed(0.1).suffix(" s"));
                     hint(ui, "before switching automatically again");

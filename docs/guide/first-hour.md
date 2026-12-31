@@ -28,18 +28,22 @@ doesn't work there, the log and a problem report (below) are the best help.
 
 ## Opening Cutaway the first time
 
+Download it from the
+[Releases page](https://github.com/braydenm32/cutaway/releases/latest) first.
+[Installing Cutaway](install.md) has every step.
+
 - **Mac:** unzip, move **Cutaway.app** to Applications and open it. It's
-  signed and checked by Apple, so it opens straight away. (Versions before
-  0.9.12 weren't: for those, macOS refuses the first time, and **System
-  Settings → Privacy & Security → Open Anyway** lets it in.)
+  signed and checked by Apple, so macOS only asks whether you're sure you want
+  to open an app downloaded from the internet: click **Open**.
 - **Windows:** the Windows app isn't signed yet, so Windows warns you once.
-  Unzip the whole folder anywhere (running it from inside the
-  zip doesn't work) and run **Cutaway.exe**. When Windows says it "protected
-  your PC", choose **More info → Run anyway**.
+  Unzip the whole folder somewhere of your own, such as Documents (running it
+  from inside the zip doesn't work) and run **Cutaway.exe**. When **Windows protected your
+  PC** appears, click **More info**, then **Run anyway**.
   - **No "Run anyway" button:** Smart App Control is on (**Windows Security
     → App & browser control → Smart App Control**). It blocks every unsigned
-    app. Turning it off lets Cutaway run, but Windows can't turn it back on
-    without a reset, so decide whether that's right for this PC.
+    app. Turning it off lets Cutaway run, but some versions of Windows can't
+    turn it back on without being reset, so decide whether that's right for
+    this PC.
   - **Cutaway.exe vanished, or "contains a virus":** Microsoft Defender
     sometimes flags new, unsigned apps. Open **Windows Security → Virus &
     threat protection → Protection history**, check it's Cutaway, choose
@@ -64,6 +68,7 @@ doesn't break anything else, and you can change your mind later.
 |---|---|---|
 | Recordings (each in a folder of its own) | `Movies/Cutaway` | `Videos\Cutaway` |
 | Settings | `~/Library/Application Support/Cutaway/config.toml` | `%APPDATA%\Cutaway\config.toml` |
+| This computer's own settings (the remote: on or off, port and PIN; the MIDI controller; the headphones) | `this-computer.toml`, beside the settings | the same |
 | Log | `~/Library/Logs/Cutaway/Cutaway.log` | `%LOCALAPPDATA%\Cutaway\Logs\Cutaway.log` |
 | Upload queue | `uploads.json`, beside the settings | the same |
 | Updates being put in | `Updates`, beside the settings | the same |
@@ -78,7 +83,7 @@ Remove my settings and keys…** closes Cutaway and removes the settings,
 saved shows, stream keys and passwords, and the log (your recordings stay).
 To remove Cutaway itself, also delete the app (or the Windows folder). On
 Windows, remove the virtual camera first if you installed it (**Record &
-stream › Screens & virtual camera → Remove**). More in [Privacy](privacy.md).
+stream › Other ▾ › Screens & virtual camera → Remove**). More in [Privacy](privacy.md).
 
 ## What Cutaway sends over the internet
 
@@ -109,8 +114,9 @@ whole list, and what to tell the people you record.
 
 ## The first hour's common problems
 
-1. **A camera isn't listed.** Check the permission above, then **More ›
-   App › Diagnostics → List devices again**. A camera another app is using
+1. **A camera isn't listed.** Check the permission above, then press
+   **Rescan devices** at the top of **Sources › All sources**, the page where
+   you add cameras. A camera another app is using
    (Zoom, FaceTime, OBS) may not open until that app lets go of it.
 2. **A source says "no signal".** It's unplugged, asleep, or in use by
    another app. Cutaway reconnects by itself when it comes back. The status
@@ -122,7 +128,9 @@ whole list, and what to tell the people you record.
 4. **A screen source is black (Mac).** Turn Cutaway on in **Screen
    Recording** (above), then quit and reopen Cutaway.
 5. **Keys do nothing.** If the top bar says **⌨ Typing**, a box has the
-   keyboard: press Esc. On a MacBook, F1–F12 change brightness and volume
+   keyboard: press Esc. An open menu has it too (Esc closes
+   it), and so does a page of settings while an outline from the Tab key is on
+   it: click elsewhere. On a MacBook, F1–F12 change brightness and volume
    unless you hold **Fn**.
 6. **The phone remote won't connect.** The phone must be on the same Wi-Fi.
    Allow Local Network and the firewall (above), and type the PIN shown in

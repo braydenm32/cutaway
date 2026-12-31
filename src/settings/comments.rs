@@ -33,16 +33,17 @@ impl SettingsUi {
         subtitle(ui, "On screen");
         egui::Grid::new("comment_style").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Position");
-            ui.horizontal(|ui| {
-                ui.add(egui::Slider::new(&mut c.x, 0.0..=1.0).text("across"));
-                ui.add(egui::Slider::new(&mut c.y, 0.0..=1.0).text("down"));
+            row(ui, |ui| {
+                ui.add(fine_percent(&mut c.x, 0.0..=1.0).text("across"));
+                or_below(ui);
+                ui.add(fine_percent(&mut c.y, 0.0..=1.0).text(if c.y_is_bottom { "down, to its lower edge" } else { "down" }));
             });
             ui.end_row();
             label(ui, "Width");
-            ui.add(egui::Slider::new(&mut c.width, 0.15..=0.9).custom_formatter(|v, _| format!("{:.0}% of the picture", v * 100.0)));
+            ui.add(percent(&mut c.width, 0.15..=0.9, " of the picture"));
             ui.end_row();
             label(ui, "Colours");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 for (txt, value, fallback) in [("text", &mut c.text_color, [255u8, 255, 255]), ("box", &mut c.box_color, [27, 31, 42])] {
                     let mut rgb = crate::config::parse_color(value).map(|v| [(v >> 16) as u8, (v >> 8) as u8, v as u8]).unwrap_or(fallback);
                     if ui.color_edit_button_srgb(&mut rgb).changed() {
@@ -50,14 +51,15 @@ impl SettingsUi {
                     }
                     ui.label(txt);
                 }
-                ui.add(egui::Slider::new(&mut c.box_opacity, 0.0..=1.0).text("box opacity"));
+                or_below(ui);
+                ui.add(fine_percent(&mut c.box_opacity, 0.0..=1.0).text("box opacity"));
             });
             ui.end_row();
             label(ui, "Fade");
             ui.add(egui::DragValue::new(&mut c.fade_ms).range(0..=3000).speed(10).suffix(" ms"));
             ui.end_row();
             label(ui, "Hide after");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.add(egui::DragValue::new(&mut c.hide_after_s).range(0..=600).suffix(" s"));
                 hint(ui, if c.hide_after_s == 0 { "0 = stays until hidden" } else { "then it hides by itself" });
             });

@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -50,7 +50,11 @@ pub struct RemoteShared {
     /// Tally per source ("program", "preview", "off").
     pub tally: Mutex<Vec<String>>,
     pub program: Mutex<Option<Arc<FrameSlot>>>,
-    pub pin: Mutex<String>,
+    /// Changed with `set_pin`, which also ends the connections made with the old one.
+    pin: Mutex<String>,
+    /// Moves when the PIN changes or the server stops: a connection made
+    /// before that is over.
+    session: AtomicU64,
     pub requests: Sender<Request>,
     pub waker: Waker,
     /// The program picture as JPEG: its frame generation, when it was
@@ -161,6 +165,7 @@ impl RemoteShared {
             tally: Mutex::new(Vec::new()),
             program: Mutex::new(None),
             pin: Mutex::new(String::new()),
+            session: AtomicU64::new(0),
             requests,
             waker,
             jpeg: Mutex::new(None),
@@ -177,6 +182,18 @@ impl RemoteShared {
             prompter: Mutex::new("{}".into()),
             wrong: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// The PIN from settings. A new one ends every connection made with the
+    /// old one (the same one again, as when something else in settings
+    /// changes, leaves them be).
+    pub fn set_pin(&self, new: &str) {
+        let mut pin = self.pin.lock_ok();
+        if *pin != new {
+            *pin = new.to_string();
+            // (After the PIN: a device let in just before has the older number.)
+            self.session.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     /// New state from the app; wakes WebSocket clients if anything changed.
@@ -276,7 +293,9 @@ impl RemoteShared {
         any
     }
 
-    /// Lets go of holds whose page has gone quiet. Runs on its own thread.
+    /// Lets go of holds whose page has gone quiet, and of all of them when
+    /// the server stops (their page can't say so any more). Runs on its own
+    /// thread.
     fn watch_holds(&self, stop: &AtomicBool) {
         let mut h = self.holds.lock_ok();
         while !stop.load(Ordering::Relaxed) {
@@ -295,6 +314,11 @@ impl RemoteShared {
             // Nothing held: sleep until something is; held: look again soon.
             let wait = if h.is_empty() { Duration::from_secs(3600) } else { Duration::from_millis(500) };
             h = self.holds_changed.wait_timeout(h, wait).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        let left: Vec<(String, String)> = h.drain().map(|(k, _)| k).collect();
+        drop(h);
+        for (_, up) in left {
+            let _ = self.run(&up);
         }
     }
 
@@ -413,6 +437,9 @@ pub struct RemoteServer {
 
 impl Drop for RemoteServer {
     fn drop(&mut self) {
+        // First, so a hold filed after the holds thread has ended is seen to
+        // be over by the request that filed it, which lets go itself.
+        self.shared.session.fetch_add(1, Ordering::SeqCst);
         self.stop.store(true, Ordering::Relaxed);
         self.shared.holds_changed.notify_all();
         // The accept below waits for a connection: make one.
@@ -420,6 +447,9 @@ impl Drop for RemoteServer {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        // Nobody new now: whoever is still connected is dropped (they see
+        // to it themselves within half a second).
+        self.shared.session.fetch_add(1, Ordering::SeqCst);
         // (The holds thread isn't waited for: it may be waiting on the app,
         // which may be waiting for this drop. It stops by itself.)
         self.holds.take();
@@ -456,9 +486,11 @@ impl RemoteServer {
                         }
                         clients.fetch_add(1, Ordering::Relaxed);
                         let sh = shared.clone();
+                        // (Read before the PIN is checked, and before `Drop` moves it.)
+                        let session = shared.session.load(Ordering::SeqCst);
                         let count = clients.clone();
                         let spawned = std::thread::Builder::new().name("remote client".into()).spawn(move || {
-                            let _ = handle(conn, &sh);
+                            let _ = handle(conn, &sh, session);
                             count.fetch_sub(1, Ordering::Relaxed);
                         });
                         if spawned.is_err() {
@@ -534,7 +566,7 @@ fn respond(conn: &mut TcpStream, status: &str, ctype: &str, body: &[u8], extra: 
     conn.write_all(body)
 }
 
-fn handle(mut conn: TcpStream, sh: &RemoteShared) -> std::io::Result<()> {
+fn handle(mut conn: TcpStream, sh: &RemoteShared, session: u64) -> std::io::Result<()> {
     conn.set_read_timeout(Some(Duration::from_secs(5)))?;
     conn.set_nodelay(true).ok();
     let mut buf = Vec::with_capacity(2048);
@@ -625,9 +657,16 @@ fn handle(mut conn: TcpStream, sh: &RemoteShared) -> std::io::Result<()> {
     if !authed {
         return respond(&mut conn, "401 Unauthorized", "text/plain", b"PIN needed", "");
     }
+    // The remote was turned off (or the PIN changed) while this request was
+    // still arriving. Closed without an answer: "PIN needed" would have a
+    // page with the right PIN say it's wrong.
+    let over = || sh.session.load(Ordering::SeqCst) != session;
+    if over() {
+        return Ok(());
+    }
     if path == "/api/ws" {
         return match (upgrade, ws_key) {
-            (true, Some(key)) => websocket(conn, &key, sh, param("mode").as_deref() == Some("tally")),
+            (true, Some(key)) => websocket(conn, &key, sh, session, param("mode").as_deref() == Some("tally")),
             _ => respond(&mut conn, "426 Upgrade Required", "text/plain", b"WebSocket only", ""),
         };
     }
@@ -688,6 +727,13 @@ fn handle(mut conn: TcpStream, sh: &RemoteShared) -> std::io::Result<()> {
                 // (A page that says who it is gets its holds let go if it
                 // stops saying it's still holding.)
                 sh.note_hold(&param("who").unwrap_or_default(), &cmd);
+                // Turned off while it was being done: nobody watches the
+                // holds any more, and the page can't get through to let go.
+                if over() {
+                    if let Some(up) = let_go_of(&cmd.trim().to_ascii_lowercase()) {
+                        let _ = sh.run(&up);
+                    }
+                }
             }
             match result {
                 Ok(msg) => respond(&mut conn, "200 OK", "text/plain", msg.as_bytes(), ""),
@@ -720,7 +766,8 @@ fn tally_message(s: &ShowState) -> String {
 
 /// A WebSocket client: state pushed as it changes, commands answered. A
 /// `tally` client (a tally light page) gets only the tally, not the show.
-fn websocket(conn: TcpStream, key: &str, sh: &RemoteShared, tally_only: bool) -> std::io::Result<()> {
+/// It's over when the PIN changes or the server stops (`session` moves on).
+fn websocket(conn: TcpStream, key: &str, sh: &RemoteShared, session: u64, tally_only: bool) -> std::io::Result<()> {
     let mut w = conn.try_clone()?;
     write!(w, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", ws::accept_key(key))?;
     // The server pings every 15 s and a live client answers, so 40 s of
@@ -732,6 +779,7 @@ fn websocket(conn: TcpStream, key: &str, sh: &RemoteShared, tally_only: bool) ->
     let _client = Client::new(&sh.clients);
     let writer = Arc::new(Mutex::new(w));
     let closed = Arc::new(AtomicBool::new(false));
+    let over = || sh.session.load(Ordering::SeqCst) != session;
     let send_json = |writer: &Mutex<TcpStream>, json: &str| -> std::io::Result<()> {
         let msg = format!(r#"{{"type":"state","state":{json}}}"#);
         ws::write_text(&mut *writer.lock_ok(), &msg)
@@ -747,6 +795,7 @@ fn websocket(conn: TcpStream, key: &str, sh: &RemoteShared, tally_only: bool) ->
             let mut held: Vec<String> = Vec::new();
             loop {
                 match ws::read_message(&mut r) {
+                    Ok(_) if over() => break,
                     Ok(ws::Message::Text(t)) => {
                         let (cmd, id) = match serde_json::from_str::<serde_json::Value>(&t) {
                             Ok(v) if v.is_object() => {
@@ -800,7 +849,7 @@ fn websocket(conn: TcpStream, key: &str, sh: &RemoteShared, tally_only: bool) ->
         let mut last_tally = String::new();
         let mut last_ping = Instant::now();
         let mut last_sent = Instant::now();
-        while !closed.load(Ordering::Relaxed) {
+        while !closed.load(Ordering::Relaxed) && !over() {
             let generation = sh.wait_change(seen, Duration::from_millis(500));
             if generation != seen {
                 seen = generation;
@@ -1055,6 +1104,34 @@ mod tests {
         assert_eq!(who(mapped), "192.168.1.5".parse::<IpAddr>().unwrap());
     }
 
+    /// Both pages work in a browser that blocks storage, and forget a kept PIN
+    /// that's refused (two old ones on every load would soon be a lock-out).
+    #[test]
+    fn the_pages_guard_storage_and_forget_an_old_pin() {
+        for page in [PAGE, PROMPTER_PAGE] {
+            for line in page.lines().filter(|l| l.contains("localStorage.") || l.contains("document.cookie")) {
+                assert!(line.contains("try {"), "not guarded: {line}");
+            }
+            assert!(page.contains("forget(pin);") && page.contains("localStorage.removeItem('cutaway_pin')") | page.contains("localStorage.removeItem(\"cutaway_pin\")"));
+        }
+        // A tally light whose source has gone doesn't stay red or green.
+        let gone = PAGE.lines().find(|l| l.contains("'No source '")).unwrap();
+        assert!(gone.contains("style.background"), "{gone}");
+    }
+
+    /// As on the desk: an error is an orange red, never the red of on air.
+    #[test]
+    fn errors_on_the_phone_arent_in_the_on_air_red() {
+        let hex = |c: eframe::egui::Color32| format!("--error:#{:02x}{:02x}{:02x};", c.r(), c.g(), c.b());
+        let (dark, light) = PAGE.split_once("@media (prefers-color-scheme: light)").unwrap();
+        assert!(dark.contains(&hex(crate::ui::theme::DARK.error)));
+        assert!(light.contains(&hex(crate::ui::theme::LIGHT.error)));
+        for what in [".failtext {", ".d-failed::before {", ".segline .over {", ".segment .big.over {"] {
+            let line = PAGE.lines().find(|l| l.contains(what)).unwrap();
+            assert!(line.split(what).nth(1).unwrap().trim_start().starts_with("color:var(--error);"), "{line}");
+        }
+    }
+
     #[test]
     fn a_page_from_another_site_cant_guess_or_lock_out() {
         let (tx, _rx) = crossbeam_channel::unbounded::<Request>();
@@ -1086,6 +1163,135 @@ mod tests {
         assert!(get(port, "/api/state").0.contains("401"));
         assert!(get(port, "/api/state?pin=").0.contains("401"));
         drop(server);
+    }
+
+    /// The app's side: answer everything, remember what it was asked.
+    fn answer_all(rx: crossbeam_channel::Receiver<Request>) -> Arc<Mutex<Vec<Action>>> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        std::thread::spawn(move || {
+            while let Ok(r) = rx.recv() {
+                seen2.lock_ok().push(r.action);
+                if let Some(reply) = r.reply {
+                    let _ = reply.send(Ok("ok".into()));
+                }
+            }
+        });
+        seen
+    }
+
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn ws_open(port: u16, pin: &str) -> TcpStream {
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(c, "GET /api/ws?pin={pin} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").unwrap();
+        let mut head = Vec::new();
+        let mut b = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            c.read_exact(&mut b).unwrap();
+            head.push(b[0]);
+        }
+        assert!(head.starts_with(b"HTTP/1.1 101"), "{}", String::from_utf8_lossy(&head));
+        c
+    }
+
+    /// Whether a command sent on a WebSocket is answered (false: it's been closed).
+    fn ws_run(c: &mut TcpStream, cmd: &str) -> bool {
+        let _ = c.write_all(&ws::client_frame(0x1, cmd.as_bytes()));
+        loop {
+            match ws::read_message(c) {
+                Ok(ws::Message::Text(t)) if t.contains("reply") => return true,
+                Ok(ws::Message::Close) | Err(_) => return false,
+                Ok(_) => {}
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_pin_or_turning_it_off_drops_devices_already_connected() {
+        let (tx, rx) = crossbeam_channel::unbounded::<Request>();
+        let sh = RemoteShared::new(tx, Arc::new(|| {}));
+        let seen = answer_all(rx);
+        let offs = || seen.lock_ok().iter().filter(|a| **a == Action::Talkback(super::super::Toggle::Off)).count();
+        let takes = || seen.lock_ok().iter().filter(|a| **a == Action::Take).count();
+        sh.set_pin("1111");
+        let port = crate::util::free_tcp_port();
+        let server = RemoteServer::start(port, sh.clone()).unwrap();
+        let mut c = ws_open(port, "1111");
+        assert!(ws_run(&mut c, "talkback:on"));
+        // Something else in settings changed: the same PIN again.
+        sh.set_pin("1111");
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(ws_run(&mut c, "take"), "still connected");
+        // A new PIN: nothing more is done, and what it held is let go.
+        sh.set_pin("2222");
+        assert!(!ws_run(&mut c, "take"), "closed");
+        assert_eq!(takes(), 1);
+        // (Let go on the connection's own thread, a moment after it closes.)
+        wait_for("the held talkback let go", || offs() == 1);
+        assert!(get(port, "/api/state?pin=1111").0.contains("401"));
+        // Turned off: the same, for a device with the right PIN, even one
+        // that only listens, and for talkback held over plain HTTP.
+        let mut c = ws_open(port, "2222");
+        assert!(ws_run(&mut c, "take"));
+        assert!(get(port, "/api/action?do=talkback%3Aon&who=a&pin=2222").0.contains("200"));
+        drop(server);
+        let asked = Instant::now();
+        while ws::read_message(&mut c).is_ok_and(|m| m != ws::Message::Close) {}
+        assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+        assert!(!ws_run(&mut c, "take"));
+        assert_eq!(takes(), 2);
+        wait_for("the talkback held over plain HTTP let go", || offs() == 2);
+    }
+
+    #[test]
+    fn a_request_still_arriving_when_the_remote_is_turned_off_does_nothing() {
+        let (tx, rx) = crossbeam_channel::unbounded::<Request>();
+        let sh = RemoteShared::new(tx, Arc::new(|| {}));
+        let seen = answer_all(rx);
+        sh.set_pin("1111");
+        let port = crate::util::free_tcp_port();
+        let server = RemoteServer::start(port, sh.clone()).unwrap();
+        let mut slow = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        slow.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(slow, "GET /api/action?do=take&pin=11").unwrap();
+        // (Taken in turn: once this one is answered, the slow one is being read.)
+        assert!(get(port, "/api/action?do=marker&pin=1111").0.contains("200"));
+        drop(server);
+        let _ = write!(slow, "11 HTTP/1.1\r\nHost: x\r\n\r\n");
+        let mut answer = String::new();
+        let _ = slow.read_to_string(&mut answer);
+        assert_eq!(answer, "", "closed without an answer");
+        assert!(!seen.lock_ok().contains(&Action::Take), "{:?}", seen.lock_ok());
+    }
+
+    #[test]
+    fn talkback_pressed_as_the_remote_is_turned_off_is_let_go() {
+        let (tx, rx) = crossbeam_channel::unbounded::<Request>();
+        let sh = RemoteShared::new(tx, Arc::new(|| {}));
+        sh.set_pin("1111");
+        let port = crate::util::free_tcp_port();
+        let mut server = RemoteServer::start(port, sh.clone()).unwrap();
+        let holds = server.holds.take().unwrap();
+        let phone = std::thread::spawn(move || get(port, "/api/action?do=talkback%3Aon&who=a&pin=1111"));
+        // The desk is busy turning the remote off when it's asked, so the
+        // hold is filed after the thread that watches holds has ended.
+        let on = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(on.action, Action::Talkback(super::super::Toggle::On));
+        drop(server);
+        holds.join().unwrap();
+        on.reply.unwrap().send(Ok("Talkback on".into())).unwrap();
+        let off = rx.recv_timeout(Duration::from_secs(5)).expect("talkback is let go");
+        assert_eq!(off.action, Action::Talkback(super::super::Toggle::Off));
+        off.reply.unwrap().send(Ok("Talkback off".into())).unwrap();
+        phone.join().unwrap();
     }
 
     #[test]

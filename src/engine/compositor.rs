@@ -16,8 +16,11 @@ use crate::config::{BackgroundMode, parse_color, FrameStyle, Matte, SourceLook, 
 use crate::media::{Ns, Pixels, VideoFrame};
 use crate::scene::PadState;
 use anyhow::{anyhow, bail, Context, Result};
-use std::collections::HashMap;
+use crate::util::LockExt;
+use crossbeam_channel::{unbounded, Receiver, Sender};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
 /// Uniforms for one draw (see `U` in compositor.wgsl).
@@ -99,6 +102,11 @@ impl From<&SourceLook> for LookGpu {
     }
 }
 
+/// How much smaller than the picture a frame is before it has its whole
+/// style (corners, border, shadow): it fades in as a frame shrinks from full
+/// screen, and every layout's frames are past it, however tall they are.
+const STYLE_FROM: f32 = 0.015;
+
 /// Frame style in canvas pixels.
 #[derive(Clone, Copy, Default)]
 struct StyleGpu {
@@ -109,8 +117,9 @@ struct StyleGpu {
 }
 
 impl StyleGpu {
-    fn from(s: &FrameStyle) -> Self {
-        StyleGpu { radius: s.corner_radius.max(0.0), border: s.border_width.max(0.0), border_rgb: rgb01(&s.border_color, 0xffffff), shadow: s.shadow.clamp(0.0, 1.0) }
+    fn from(s: &FrameStyle, canvas: (u32, u32)) -> Self {
+        let k = if s.for_1080 { FrameStyle::scale(canvas) } else { 1.0 };
+        StyleGpu { radius: s.corner_radius.max(0.0) * k, border: s.border_width.max(0.0) * k, border_rgb: rgb01(&s.border_color, 0xffffff), shadow: s.shadow.clamp(0.0, 1.0) }
     }
 }
 
@@ -132,6 +141,144 @@ struct BgGpu {
     aspect: f32,
 }
 
+/// The size a picture for behind a source's people is kept at: at most 1920
+/// wide, and no taller than a graphics card can take.
+fn bg_size((w, h): (u32, u32)) -> (u32, u32) {
+    let (w, h) = if w > 1920 { (1920, (h as u64 * 1920 / w as u64).max(1) as u32) } else { (w, h) };
+    super::graphics::fit_within((w, h), 4096)
+}
+
+/// A picture for behind a source's people.
+fn load_bg(device: &wgpu::Device, queue: &wgpu::Queue, path: &std::path::Path) -> Result<BgGpu> {
+    let mut img = image::open(path).with_context(|| format!("can't open {}", path.display()))?.to_rgba8();
+    let (w, h) = bg_size(img.dimensions());
+    if (w, h) != img.dimensions() {
+        img = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
+    }
+    let tex = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("source background"),
+            size: wgpu::Extent3d { width: img.width(), height: img.height(), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        img.as_raw(),
+    );
+    let view = tex.create_view(&Default::default());
+    Ok(BgGpu { path: path.to_path_buf(), _tex: tex, view, aspect: img.width() as f32 / img.height().max(1) as f32 })
+}
+
+/// A .cube LUT, on the GPU.
+fn load_lut(device: &wgpu::Device, queue: &wgpu::Queue, path: &std::path::Path) -> Result<LutGpu> {
+    let lut = crate::media::cube::Lut3d::load(path)?;
+    let n = lut.size;
+    let tex = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("lut"),
+            size: wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        bytemuck::cast_slice(&lut.rgba_f16()),
+    );
+    let view = tex.create_view(&Default::default());
+    Ok(LutGpu { path: path.to_path_buf(), _tex: tex, view, points: n as f32, domain: [lut.domain_min[0], lut.domain_max[0]] })
+}
+
+/// A file a source's look uses: its colour LUT, or the picture behind its people.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum LookFile {
+    Lut,
+    Background,
+}
+
+type LookKey = (LookFile, std::path::PathBuf);
+
+enum LoadedLook {
+    Lut(Arc<LutGpu>),
+    Background(Arc<BgGpu>),
+}
+
+/// Reads look files on a thread of its own: a big picture or a slow drive
+/// would hold up the frames otherwise.
+struct LookLoader {
+    ask: Option<Sender<LookKey>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    loaded: Receiver<(LookKey, Result<LoadedLook>)>,
+    /// Asked for, not here yet.
+    waiting: HashSet<LookKey>,
+    /// Couldn't be used (said once): not tried again until it's chosen again.
+    failed: HashSet<LookKey>,
+}
+
+impl LookLoader {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<LookLoader> {
+        let (ask, asked) = unbounded::<LookKey>();
+        let (tx, loaded) = unbounded();
+        let (device, queue) = (device.clone(), queue.clone());
+        // (It ends with the compositor, when nobody can ask any more.)
+        let thread = std::thread::Builder::new().name("look files".into()).spawn(move || {
+            for key in asked {
+                let r = crate::util::guard("Opening the file", || match key.0 {
+                    LookFile::Lut => load_lut(&device, &queue, &key.1).map(|l| LoadedLook::Lut(Arc::new(l))),
+                    LookFile::Background => load_bg(&device, &queue, &key.1).map(|b| LoadedLook::Background(Arc::new(b))),
+                });
+                if tx.send((key, r)).is_err() {
+                    return;
+                }
+            }
+        })?;
+        Ok(LookLoader { ask: Some(ask), thread: Some(thread), loaded, waiting: HashSet::new(), failed: HashSet::new() })
+    }
+
+    /// Have `key` read, unless it's on its way or can't be used.
+    fn want(&mut self, key: &LookKey) {
+        if !self.failed.contains(key) && self.waiting.insert(key.clone()) {
+            if let Some(ask) = &self.ask {
+                let _ = ask.send(key.clone());
+            }
+        }
+    }
+}
+
+impl Drop for LookLoader {
+    fn drop(&mut self) {
+        self.ask = None;
+        // (Not while it's still reading: a drive that has gone could take minutes.)
+        if let Some(t) = self.thread.take().filter(|_| self.waiting.is_empty()) {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Look files chosen (again) in the settings, for the compositor.
+static CHOSEN: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// A look file was picked: if it couldn't be used before, it's tried again
+/// (it may have been put right since).
+pub fn look_file_chosen(path: &std::path::Path) {
+    CHOSEN.lock_ok().push(path.to_path_buf());
+}
+
+/// The look files `l` uses: its LUT, and the picture behind the people.
+fn look_files(l: &SourceLook) -> [Option<LookKey>; 2] {
+    let some = |p: &Option<std::path::PathBuf>| p.clone().filter(|p| !p.as_os_str().is_empty());
+    let bg = some(&l.background_image).filter(|_| l.remove_background && l.background == BackgroundMode::Replace);
+    [some(&l.lut).map(|p| (LookFile::Lut, p)), bg.map(|p| (LookFile::Background, p))]
+}
+
 /// Which copy of a source's uniforms a draw uses (a source can appear in
 /// several renders of one frame).
 const SLOT_A: usize = 0;
@@ -146,6 +293,10 @@ fn align(n: u32) -> u32 {
     n.div_ceil(COPY_ALIGN) * COPY_ALIGN
 }
 
+/// Tells `fs_rgba` that a picture's colours are multiplied by its alpha
+/// (every graphic's are, see `graphics::multiply`).
+const MULTIPLIED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
 /// Taps per axis to cover a reduction factor, and the footprint in uv.
 fn reduction(src: (u32, u32), dst: (u32, u32)) -> (f32, [f32; 2]) {
     let fx = src.0 as f32 / dst.0 as f32;
@@ -153,6 +304,58 @@ fn reduction(src: (u32, u32), dst: (u32, u32)) -> (f32, [f32; 2]) {
     let f = fx.max(fy);
     let taps = if f <= 1.25 { 1.0 } else { f.ceil().min(4.0) };
     (taps, [1.0 / dst.0 as f32, 1.0 / dst.1 as f32])
+}
+
+/// `reduction` for a whole canvas made exactly 2, 4, 6 or 8 times smaller: a
+/// tap where four pixels meet is their average already, so half as many per
+/// axis give the very same picture.
+fn canvas_reduction(src: (u32, u32), dst: (u32, u32)) -> (f32, [f32; 2]) {
+    let (taps, foot) = reduction(src, dst);
+    let k = src.0 / dst.0;
+    if k % 2 == 0 && k <= 8 && src == (dst.0 * k, dst.1 * k) {
+        return ((k / 2) as f32, foot);
+    }
+    (taps, foot)
+}
+
+/// How a source's picture is read where it's drawn smaller than it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shrink {
+    /// Taps per axis: 1 (full size or bigger) or 2.
+    taps: f32,
+    /// How much of the output pixel's footprint they spread over.
+    spread: f32,
+    /// Which of its smaller copies they read (0: the picture itself, 1: half
+    /// the size, 2: a quarter...), or how far between two of them.
+    copy: f32,
+}
+
+/// The most copies a source has, itself included (the last: 1/32 the size).
+const MOST_COPIES: u32 = 6;
+/// Over how much of the way to the next copy one turns into the other (in
+/// doublings), so a frame that glides past there doesn't change in a step.
+const COPY_BLEND: f32 = 0.125;
+
+/// The same for a source's picture, `src` pixels of it drawn `dst` pixels
+/// big. (Shrunk only a little, the taps start close together, so a frame
+/// that glides from full size to small softens smoothly rather than in a step.)
+/// Two taps per axis cover up to 2.4 pixels: one blends two pixels across, so
+/// they can be a little further apart than one (at two they'd miss every other
+/// line). Smaller than that, they read a copy already averaged down to where
+/// they cover it, so a small frame costs no more than a big one.
+fn shrink(src: [f32; 2], dst: [f32; 2], copies: u32) -> Shrink {
+    let f = (src[0] / dst[0].max(1.0)).max(src[1] / dst[1].max(1.0));
+    if f <= 1.02 {
+        return Shrink { taps: 1.0, spread: 0.0, copy: 0.0 };
+    }
+    let past = (f / 1.2).log2().max(0.0);
+    let on = ((past.fract() - (1.0 - COPY_BLEND)) / COPY_BLEND).max(0.0);
+    Shrink { taps: 2.0, spread: ((f - 1.0) / 0.5).min(1.0), copy: (past.floor() + on).min(copies as f32 - 1.0) }
+}
+
+/// How many copies a source of this size has, itself included.
+fn copies(width: u32, height: u32) -> u32 {
+    (width.min(height) / 2).max(2).ilog2().min(MOST_COPIES)
 }
 
 /// A render target that can be read back.
@@ -175,7 +378,7 @@ impl Target {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let stride = align(width * bpp);
@@ -221,10 +424,20 @@ struct SourceGpu {
     height: u32,
     y: wgpu::Texture,
     uv: wgpu::Texture,
+    /// Its smaller copies (kept as the textures' mip levels), made only when
+    /// it's drawn small, once per picture: what draws each (Y, CbCr).
+    copies: Vec<[(wgpu::TextureView, wgpu::BindGroup); 2]>,
+    /// How many of them have this picture, and how many this frame needs.
+    copied: u32,
+    need: u32,
     /// Uniforms per slot (SLOT_A, SLOT_B, SLOT_PREVIEW).
     slots: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     thumb: Option<(Target, wgpu::Buffer, wgpu::BindGroup)>,
+    /// The smaller copies its thumbnail is made from.
+    thumb_copies: u32,
     serial: Option<u64>,
+    /// Restarting: it shows its last picture until then, or its first new one.
+    held_until: Option<Instant>,
     /// The picture its thumbnail was last made from.
     thumb_serial: Option<u64>,
     /// Person mask (background removal): texture and size, and the
@@ -235,6 +448,19 @@ struct SourceGpu {
     lut: Option<Arc<LutGpu>>,
     /// The picture behind the people, if the background is replaced.
     bg: Option<Arc<BgGpu>>,
+}
+
+impl SourceGpu {
+    /// How the part `uv` of its picture is read in a frame at `px`.
+    fn read_at(&self, uv: [f32; 4], px: [f32; 4]) -> Shrink {
+        let shown = [(uv[2] - uv[0]).abs() * self.width as f32, (uv[3] - uv[1]).abs() * self.height as f32];
+        shrink(shown, [px[2] - px[0], px[3] - px[1]], copies(self.width, self.height))
+    }
+
+    /// Some of this frame is drawn from smaller copy `copy` (or between two).
+    fn needs(&mut self, copy: f32) {
+        self.need = self.need.max(copy.ceil() as u32);
+    }
 }
 
 struct GraphicGpu {
@@ -266,6 +492,19 @@ struct SceneTex {
     _tex: wgpu::Texture,
     view: wgpu::TextureView,
 }
+
+/// The sources a layout draws, bottom first (their uniforms are written).
+enum Plan {
+    One(Vec<usize>),
+    /// Two scenes, blended.
+    Two(Vec<usize>, Vec<usize>),
+    /// The kept picture, blended with this scene.
+    Kept(Vec<usize>),
+}
+
+/// How long a source that's restarting shows its last picture, waiting for
+/// its first new one (a capture card can take a few seconds to open).
+const HOLD: Duration = Duration::from_secs(10);
 
 /// Results of one render.
 #[derive(Default)]
@@ -322,9 +561,14 @@ pub struct Compositor {
     out_y_pipe: wgpu::RenderPipeline,
     out_uv_pipe: wgpu::RenderPipeline,
     layer_pipe: wgpu::RenderPipeline,
+    /// Make a source's smaller copies (Y, CbCr).
+    copy_pipes: [wgpu::RenderPipeline; 2],
     trans_pipe: wgpu::RenderPipeline,
     sources: Vec<SourceGpu>,
     looks: Vec<LookGpu>,
+    /// The files each source's look uses, and what reads them.
+    look_files: Vec<[Option<LookKey>; 2]>,
+    loader: LookLoader,
     style: StyleGpu,
     background: [f64; 3],
     bg_image: Option<(wgpu::Texture, wgpu::BindGroup)>,
@@ -333,7 +577,7 @@ pub struct Compositor {
     /// The stream's own canvas, for graphics only the stream gets
     /// (captions): a copy of the program with those on top.
     stream_canvas: Option<StreamCanvas>,
-    /// The program drawn again without graphics, and its NV12 output.
+    /// The program without graphics, and its NV12 output.
     clean: Option<(Target, NvOut)>,
     preview: (Target, wgpu::BindGroup),
     preview_bus: Option<Target>,
@@ -343,6 +587,10 @@ pub struct Compositor {
     scene_a: Option<SceneTex>,
     scene_b: Option<SceneTex>,
     trans: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// The picture on screen when a transition was cut short by another, and
+    /// what mixes it with the scene coming in; and the one kept before it.
+    kept: Option<(SceneTex, (wgpu::Buffer, wgpu::BindGroup))>,
+    kept_spare: Option<SceneTex>,
     /// The stinger's picture (and its matte), and whether to draw it.
     stinger: Option<SourceGpu>,
     stinger_pipe: wgpu::RenderPipeline,
@@ -417,7 +665,7 @@ pub fn create_device() -> Result<(wgpu::Device, wgpu::Queue, String)> {
         Err(_) if backends != wgpu::Backends::all() && wgpu::Backends::from_env().is_none() => request(wgpu::Backends::all()),
         Err(e) => Err(e),
     }
-    .map_err(|e| anyhow!("no usable GPU: {e}"))?;
+    .map_err(|e| anyhow!("there's no graphics card Cutaway can use: {e}"))?;
     let info = adapter.get_info();
     let name = format!("{} ({:?})", info.name, info.backend);
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -428,7 +676,7 @@ pub fn create_device() -> Result<(wgpu::Device, wgpu::Queue, String)> {
         memory_hints: wgpu::MemoryHints::Performance,
         trace: wgpu::Trace::Off,
     }))
-    .context("opening the GPU")?;
+    .context("opening the graphics card")?;
     // A GPU error while running is logged rather than ending the app.
     device.on_uncaptured_error(Arc::new(|e| eprintln!("GPU error: {e}")));
     Ok((device, queue, name))
@@ -449,7 +697,7 @@ impl Compositor {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let c = Self::build(s, device, queue, adapter_name)?;
         if let Some(e) = pollster::block_on(scope.pop()) {
-            bail!("the GPU rejected the compositor setup: {e}");
+            bail!("the graphics card couldn't be set up: {e}");
         }
         Ok(c)
     }
@@ -536,12 +784,14 @@ impl Compositor {
         let stinger_pipe = pipe("fs_stinger", rgba, blend);
         let out_y_pipe = pipe("fs_out_y", wgpu::TextureFormat::R8Unorm, None);
         let out_uv_pipe = pipe("fs_out_uv", wgpu::TextureFormat::Rg8Unorm, None);
+        let copy_pipes = [pipe("fs_copy", wgpu::TextureFormat::R8Unorm, None), pipe("fs_copy", wgpu::TextureFormat::Rg8Unorm, None)];
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("linear"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
 
@@ -599,6 +849,7 @@ impl Compositor {
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&white) },
             ],
         });
+        let loader = LookLoader::new(&device, &queue)?;
         let mut c = Compositor {
             program_out: NvOut::placeholder(&device),
             preview: (Target::new(&device, "preview", 2, 2, rgba, 4), Self::dummy_bind(&device, &queue, &layout, &sampler)),
@@ -617,15 +868,20 @@ impl Compositor {
             out_y_pipe,
             out_uv_pipe,
             layer_pipe,
+            copy_pipes,
             trans_pipe,
             sources: Vec::new(),
             looks: Vec::new(),
+            look_files: Vec::new(),
+            loader,
             style: StyleGpu::default(),
             preview_bus: None,
             graphics: HashMap::new(),
             scene_a: None,
             scene_b: None,
             trans: None,
+            kept: None,
+            kept_spare: None,
             stinger: None,
             stinger_pipe,
             stinger_draw: false,
@@ -761,55 +1017,6 @@ impl Compositor {
         (0..4).map(|_| self.bind_mask(Quad::full(0.0, 1.0, [0.0, 0.0]), &yv, &uvv, mask_view, lut_view, bg_view)).collect()
     }
 
-    /// Load a picture for behind a source's people (at most 1920 wide).
-    fn load_bg(&self, path: &std::path::Path) -> Result<BgGpu> {
-        let mut img = image::open(path).with_context(|| format!("can't open {}", path.display()))?.to_rgba8();
-        if img.width() > 1920 {
-            let h = (img.height() as u64 * 1920 / img.width() as u64).max(1) as u32;
-            img = image::imageops::resize(&img, 1920, h, image::imageops::FilterType::Triangle);
-        }
-        let tex = self.device.create_texture_with_data(
-            &self.queue,
-            &wgpu::TextureDescriptor {
-                label: Some("source background"),
-                size: wgpu::Extent3d { width: img.width(), height: img.height(), depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            img.as_raw(),
-        );
-        let view = tex.create_view(&Default::default());
-        Ok(BgGpu { path: path.to_path_buf(), _tex: tex, view, aspect: img.width() as f32 / img.height().max(1) as f32 })
-    }
-
-    /// Load a .cube LUT onto the GPU.
-    fn load_lut(&self, path: &std::path::Path) -> Result<LutGpu> {
-        let lut = crate::media::cube::Lut3d::load(path)?;
-        let n = lut.size;
-        let tex = self.device.create_texture_with_data(
-            &self.queue,
-            &wgpu::TextureDescriptor {
-                label: Some("lut"),
-                size: wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D3,
-                format: wgpu::TextureFormat::Rgba16Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            bytemuck::cast_slice(&lut.rgba_f16()),
-        );
-        let view = tex.create_view(&Default::default());
-        Ok(LutGpu { path: path.to_path_buf(), _tex: tex, view, points: n as f32, domain: [lut.domain_min[0], lut.domain_max[0]] })
-    }
-
     /// Fade to black: 0 = the program, 1 = black.
     pub fn set_black(&mut self, amount: f32) {
         let a = amount.clamp(0.0, 1.0);
@@ -832,8 +1039,8 @@ impl Compositor {
     fn nv_out_sized(&self, view: &wgpu::TextureView, canvas: (u32, u32), w: u32, h: u32) -> NvOut {
         let y = Target::new(&self.device, "out y", w, h, wgpu::TextureFormat::R8Unorm, 1);
         let uv = Target::new(&self.device, "out uv", w / 2, h / 2, wgpu::TextureFormat::Rg8Unorm, 2);
-        let (ty, fy) = reduction(canvas, (w, h));
-        let (tc, fc) = reduction(canvas, (w / 2, h / 2));
+        let (ty, fy) = canvas_reduction(canvas, (w, h));
+        let (tc, fc) = canvas_reduction(canvas, (w / 2, h / 2));
         let y_bind = self.bind(Quad::full(1.0, ty, fy), view, view).1;
         let uv_bind = self.bind(Quad::full(1.0, tc, fc), view, view).1;
         NvOut { y, uv, y_bind, uv_bind }
@@ -862,7 +1069,7 @@ impl Compositor {
         let ph = self.preview.0.height.max(2);
         let pw = ((ph as u64 * w as u64 / h as u64) as u32).max(2) & !1;
         let pt = Target::new(&self.device, "tall preview", pw, ph, wgpu::TextureFormat::Rgba8Unorm, 4);
-        let (taps, foot) = reduction((w, h), (pw, ph));
+        let (taps, foot) = canvas_reduction((w, h), (pw, ph));
         let pbind = self.bind(Quad::full(1.0, taps, foot), &canvas.view, &canvas.view).1;
         let bg = self.bg_view.as_ref().map(|(view, (iw, ih))| {
             let c = vertical::crop(*iw as f32 / *ih as f32, w as f32 / h as f32, [0.5, 0.5], 1.0);
@@ -890,15 +1097,19 @@ impl Compositor {
 
     /// Sources added, removed or moved while running: `from[new] = Some(old)`
     /// keeps a source's textures (and its picture until the next frame
-    /// arrives); new ones start empty at `sizes[new]`. Looks follow with
-    /// `set_looks`.
-    pub fn set_lineup(&mut self, from: &[Option<usize>], sizes: &[(u32, u32)]) {
+    /// arrives); new ones start empty at `sizes[new]`, except those that are
+    /// a source restarting (`restarting[new] = Some(old)`): they show its
+    /// last picture meanwhile, for a while (counted from the first restart,
+    /// if it's restarted again before it's back). Looks follow with `set_looks`.
+    pub fn set_lineup(&mut self, from: &[Option<usize>], restarting: &[Option<usize>], sizes: &[(u32, u32)]) {
         let mut old: Vec<Option<SourceGpu>> = std::mem::take(&mut self.sources).into_iter().map(Some).collect();
         let mut fresh = Vec::with_capacity(from.len());
         for (i, f) in from.iter().enumerate() {
-            match f.and_then(|j| old.get_mut(j)).and_then(Option::take) {
-                Some(s) => fresh.push(s),
-                None => {
+            let last = f.or(restarting.get(i).copied().flatten());
+            match last.and_then(|j| old.get_mut(j)).and_then(Option::take) {
+                Some(s) if f.is_some() => fresh.push(s),
+                Some(s) if s.serial.is_some() => fresh.push(SourceGpu { held_until: s.held_until.or(Some(Instant::now() + HOLD)), ..s }),
+                _ => {
                     let (w, h) = sizes.get(i).copied().unwrap_or((1920, 1080));
                     fresh.push(self.make_source(w, h, None, None));
                 }
@@ -914,11 +1125,11 @@ impl Compositor {
             self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                mip_level_count: 1,
+                mip_level_count: copies(width, height),
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             })
         };
@@ -929,8 +1140,10 @@ impl Compositor {
         let tw = self.thumb_width.min(width) & !1;
         let th = ((tw as u64 * height as u64 / width as u64) as u32).max(2) & !1;
         let thumb = Target::new(&self.device, "thumb", tw, th, wgpu::TextureFormat::Rgba8Unorm, 4);
-        let (tbuf, tbind) = self.bind(Quad::full(1.0, 1.0, [0.0, 0.0]), &yv, &uvv);
-        SourceGpu { width, height, y, uv, slots, thumb: Some((thumb, tbuf, tbind)), serial: None, thumb_serial: None, mask: None, mask_pts: None, lut, bg }
+        let s = shrink([width as f32, height as f32], [tw as f32, th as f32], copies(width, height));
+        let q = Quad { style2: [0.0, 0.0, 0.0, s.copy], ..Quad::full(1.0, s.taps, [s.spread / tw as f32, s.spread / th as f32]) };
+        let (tbuf, tbind) = self.bind(q, &yv, &uvv);
+        SourceGpu { width, height, y, uv, copies: Vec::new(), copied: 0, need: 0, slots, thumb: Some((thumb, tbuf, tbind)), thumb_copies: s.copy.ceil() as u32, serial: None, held_until: None, thumb_serial: None, mask: None, mask_pts: None, lut, bg }
     }
 
     /// A person mask for source `index` (from a picture captured at `pts`):
@@ -977,54 +1190,117 @@ impl Compositor {
 
     /// Crop, mirror, colour and key for each source; corners, border and
     /// shadow for frames that don't fill the screen.
-    /// Returns LUTs that couldn't be loaded: (source, why).
-    pub fn set_looks(&mut self, looks: &[SourceLook], style: &FrameStyle) -> Vec<(usize, String)> {
+    /// A LUT or picture it hasn't yet is read in the background: until it's
+    /// here (`take_loaded`), the source keeps the one it had.
+    pub fn set_looks(&mut self, looks: &[SourceLook], style: &FrameStyle) {
         self.looks = looks.iter().map(LookGpu::from).collect();
-        self.style = StyleGpu::from(style);
-        let mut problems = Vec::new();
-        for (i, l) in looks.iter().enumerate() {
-            let Some(s) = self.sources.get(i) else { break };
-            let want = l.lut.as_ref().filter(|p| !p.as_os_str().is_empty());
-            let want_bg = l.background_image.as_ref().filter(|p| !p.as_os_str().is_empty() && l.remove_background && l.background == BackgroundMode::Replace);
-            let lut_same = s.lut.as_ref().map(|g| &g.path) == want;
-            let bg_same = s.bg.as_ref().map(|g| &g.path) == want_bg;
-            if lut_same && bg_same {
-                continue;
+        self.style = StyleGpu::from(style, (self.canvas.width, self.canvas.height));
+        self.look_files = looks.iter().map(look_files).collect();
+        let used = |k: &LookKey| self.look_files.iter().flatten().flatten().any(|u| u == k);
+        self.loader.failed.retain(used);
+        for i in 0..self.sources.len() {
+            self.fit_looks(i);
+        }
+    }
+
+    /// Source `i`'s LUT and background picture as its look has them: taken
+    /// away, shared with a source that has them, or sent for.
+    fn fit_looks(&mut self, i: usize) {
+        let [lut, bg] = self.look_files.get(i).cloned().unwrap_or_default();
+        let s = &self.sources[i];
+        let has_lut = s.lut.as_ref().map(|g| &g.path) == lut.as_ref().map(|k| &k.1);
+        let has_bg = s.bg.as_ref().map(|g| &g.path) == bg.as_ref().map(|k| &k.1);
+        if has_lut && has_bg {
+            return;
+        }
+        let (mut new_lut, mut new_bg) = (s.lut.clone(), s.bg.clone());
+        if !has_lut {
+            match &lut {
+                Some(k) if !self.loader.failed.contains(k) => match self.sources.iter().filter_map(|s| s.lut.as_ref()).find(|g| g.path == k.1) {
+                    Some(g) => new_lut = Some(g.clone()),
+                    None => self.loader.want(k),
+                },
+                _ => new_lut = None,
             }
-            let lut = if lut_same {
-                s.lut.clone()
-            } else {
-                match want {
-                    Some(p) => match self.load_lut(p) {
-                        Ok(g) => Some(Arc::new(g)),
-                        Err(e) => {
-                            problems.push((i, format!("the LUT wasn't used: {e:#}")));
-                            None
+        }
+        if !has_bg {
+            match &bg {
+                Some(k) if !self.loader.failed.contains(k) => match self.sources.iter().filter_map(|s| s.bg.as_ref()).find(|g| g.path == k.1) {
+                    Some(g) => new_bg = Some(g.clone()),
+                    None => self.loader.want(k),
+                },
+                _ => new_bg = None,
+            }
+        }
+        self.put_looks(i, new_lut, new_bg);
+    }
+
+    /// Give source `i` this LUT and background picture.
+    fn put_looks(&mut self, i: usize, lut: Option<Arc<LutGpu>>, bg: Option<Arc<BgGpu>>) {
+        let s = &self.sources[i];
+        let same = |a: Option<*const ()>, b: Option<*const ()>| a == b;
+        let at = |l: &Option<Arc<LutGpu>>| l.as_ref().map(|a| Arc::as_ptr(a) as *const ());
+        let bg_at = |b: &Option<Arc<BgGpu>>| b.as_ref().map(|a| Arc::as_ptr(a) as *const ());
+        if same(at(&s.lut), at(&lut)) && same(bg_at(&s.bg), bg_at(&bg)) {
+            return;
+        }
+        let slots = self.source_slots(&s.y, &s.uv, s.mask.as_ref().map(|m| &m.0), lut.as_deref(), bg.as_deref());
+        let s = &mut self.sources[i];
+        s.slots = slots;
+        s.lut = lut;
+        s.bg = bg;
+    }
+
+    /// LUTs and background pictures that have been read since last time go
+    /// to their sources. Returns the ones that couldn't be: (source, why).
+    pub fn take_loaded(&mut self) -> Vec<(usize, String)> {
+        let mut problems = Vec::new();
+        while let Ok((key, r)) = self.loader.loaded.try_recv() {
+            self.loader.waiting.remove(&key);
+            let kind = key.0 as usize;
+            let mine: Vec<usize> = (0..self.sources.len()).filter(|&i| self.look_files.get(i).is_some_and(|f| f[kind].as_ref() == Some(&key))).collect();
+            match r {
+                Ok(l) => {
+                    for i in mine {
+                        let (lut, bg) = (self.sources[i].lut.clone(), self.sources[i].bg.clone());
+                        match &l {
+                            LoadedLook::Lut(g) => self.put_looks(i, Some(g.clone()), bg),
+                            LoadedLook::Background(g) => self.put_looks(i, lut, Some(g.clone())),
                         }
-                    },
-                    None => None,
+                    }
                 }
-            };
-            let bg = if bg_same {
-                s.bg.clone()
-            } else {
-                match want_bg {
-                    Some(p) => match self.load_bg(p) {
-                        Ok(g) => Some(Arc::new(g)),
-                        Err(e) => {
-                            problems.push((i, format!("the background picture couldn't be used, so the background is blurred instead: {e:#}")));
-                            None
-                        }
-                    },
-                    None => None,
+                Err(e) => {
+                    self.loader.failed.insert(key.clone());
+                    for i in mine {
+                        problems.push((i, match key.0 {
+                            LookFile::Lut => format!("the LUT wasn't used: {e:#}"),
+                            LookFile::Background => format!("the background picture couldn't be used, so the background is blurred instead: {e:#}"),
+                        }));
+                        self.fit_looks(i);
+                    }
                 }
-            };
-            let s = &self.sources[i];
-            let slots = self.source_slots(&s.y, &s.uv, s.mask.as_ref().map(|m| &m.0), lut.as_deref(), bg.as_deref());
-            let s = &mut self.sources[i];
-            s.slots = slots;
-            s.lut = lut;
-            s.bg = bg;
+            }
+        }
+        // (Checked rather than waited for: the settings may be adding to it.)
+        let chosen = CHOSEN.try_lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default();
+        if !chosen.is_empty() {
+            self.loader.failed.retain(|k| !chosen.contains(&k.1));
+            for i in 0..self.sources.len() {
+                self.fit_looks(i);
+            }
+        }
+        problems
+    }
+
+    /// Wait (up to `most`) for the files the looks need: before the first
+    /// picture, when there's nothing on air to hold up. Returns what
+    /// `take_loaded` does.
+    pub fn wait_for_looks(&mut self, most: Duration) -> Vec<(usize, String)> {
+        let until = Instant::now() + most;
+        let mut problems = self.take_loaded();
+        while !self.loader.waiting.is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            problems.extend(self.take_loaded());
         }
         problems
     }
@@ -1039,7 +1315,7 @@ impl Compositor {
         }
         let ph = ((pw as u64 * ch as u64 / cw as u64) as u32).max(2) & !1;
         let preview = Target::new(&self.device, "preview", pw, ph, wgpu::TextureFormat::Rgba8Unorm, 4);
-        let (taps, foot) = reduction((cw, ch), (pw, ph));
+        let (taps, foot) = canvas_reduction((cw, ch), (pw, ph));
         let bind = self.bind(Quad::full(1.0, taps, foot), &self.canvas.view, &self.canvas.view).1;
         self.preview = (preview, bind);
         self.preview_bus = None;
@@ -1082,7 +1358,7 @@ impl Compositor {
         let px = [st.x as f32 * k, st.y as f32 * k, (st.x + st.w) as f32 * k, (st.y + st.h) as f32 * k];
         // Style fades in as a frame shrinks from full screen.
         let gap = 1.0 - (st.w as f32 / cw).max(st.h as f32 / ch);
-        let amount = (gap / 0.05).clamp(0.0, 1.0);
+        let amount = (gap / STYLE_FROM).clamp(0.0, 1.0);
         let s = self.style;
         let shadow_off = [0.004 * cw * k, 0.006 * cw * k];
         let blur = 0.012 * cw * k;
@@ -1093,13 +1369,14 @@ impl Compositor {
         // The part of the (already cropped) picture this frame shows.
         let (lu, c) = (look.uv, st.crop);
         let uv = [lu[0] + (lu[2] - lu[0]) * c[0], lu[1] + (lu[3] - lu[1]) * c[1], lu[0] + (lu[2] - lu[0]) * c[2], lu[1] + (lu[3] - lu[1]) * c[3]];
+        let read = self.sources[i].read_at(uv, px);
         Quad {
             rect: [a[0], a[1], b[0], b[1]],
             uv,
-            params: [st.alpha as f32, 1.0, 0.0, 0.0],
+            params: [st.alpha as f32, read.taps, read.spread, read.spread],
             px,
             style: [s.radius * k, s.border * k, s.shadow, amount],
-            style2: [shadow_off[0], shadow_off[1], blur, 0.0],
+            style2: [shadow_off[0], shadow_off[1], blur, read.copy],
             border: [s.border_rgb[0], s.border_rgb[1], s.border_rgb[2], 0.0],
             color: look.color,
             key: look.key,
@@ -1132,7 +1409,12 @@ impl Compositor {
         // program's sizes, scaled to this picture's width).
         let k = tw / self.canvas.width as f32;
         let gap = 1.0 - f.rect[2].max(f.rect[3]);
-        let amount = if f.rect[2] >= 0.999 || f.rect[3] >= 0.999 { 0.0 } else { (gap / 0.05).clamp(0.0, 1.0) };
+        let amount = if f.rect[2] >= 0.999 || f.rect[3] >= 0.999 { 0.0 } else { (gap / STYLE_FROM).clamp(0.0, 1.0) };
+        // No round corners where frames sit edge to edge with each other and
+        // the picture's side: what's behind would show between them.
+        let [x, y, w, h] = f.rect;
+        let clear = x.min(y).min(1.0 - x - w).min(1.0 - y - h);
+        let rounded = (clear / STYLE_FROM).clamp(0.0, 1.0);
         let st = self.style;
         let cw = self.canvas.width as f32;
         let shadow_off = [0.004 * cw * k, 0.006 * cw * k];
@@ -1141,13 +1423,14 @@ impl Compositor {
         let to_clip = |x: f32, y: f32| [x / tw * 2.0 - 1.0, 1.0 - y / th * 2.0];
         let a = to_clip(px[0] - margin, px[1] - margin);
         let b = to_clip(px[2] + margin, px[3] + margin);
+        let read = src.read_at(uv, px);
         Quad {
             rect: [a[0], a[1], b[0], b[1]],
             uv,
-            params: [f.alpha, 1.0, 0.0, 0.0],
+            params: [f.alpha, read.taps, read.spread, read.spread],
             px,
-            style: [st.radius * k, st.border * k, st.shadow, amount],
-            style2: [shadow_off[0], shadow_off[1], blur, 0.0],
+            style: [st.radius * k * rounded, st.border * k, st.shadow, amount],
+            style2: [shadow_off[0], shadow_off[1], blur, read.copy],
             border: [st.border_rgb[0], st.border_rgb[1], st.border_rgb[2], 0.0],
             color: look.color,
             key: look.key,
@@ -1163,16 +1446,55 @@ impl Compositor {
     }
 
     /// Sources to draw for a layout, bottom first, with their uniforms written to `slot`.
-    fn prepare_layers(&self, states: &[PadState], slot: usize, target: (u32, u32)) -> Vec<usize> {
+    fn prepare_layers(&mut self, states: &[PadState], slot: usize, target: (u32, u32)) -> Vec<usize> {
         let mut order: Vec<usize> = (0..states.len().min(self.sources.len()))
             .filter(|&i| states[i].alpha > 0.001 && self.sources[i].serial.is_some())
             .collect();
         order.sort_by_key(|&i| states[i].zorder);
         for &i in &order {
             let q = self.layer_quad(i, &states[i], target);
+            self.sources[i].needs(q.style2[3]);
             self.queue.write_buffer(&self.sources[i].slots[slot].0, 0, bytemuck::bytes_of(&q));
         }
         order
+    }
+
+    /// Make the smaller copies this frame needs of its pictures (unless they
+    /// were made for an earlier frame): each half the size of the one before.
+    fn make_copies(&mut self, enc: &mut wgpu::CommandEncoder) {
+        for i in 0..self.sources.len() {
+            let need = std::mem::take(&mut self.sources[i].need);
+            if need <= self.sources[i].copied {
+                continue;
+            }
+            if self.sources[i].copies.is_empty() {
+                let s = &self.sources[i];
+                let level = |t: &wgpu::Texture, k| t.create_view(&wgpu::TextureViewDescriptor { base_mip_level: k, mip_level_count: Some(1), ..Default::default() });
+                let one = |t: &wgpu::Texture, k| {
+                    let from = level(t, k - 1);
+                    (level(t, k), self.bind(Quad::full(1.0, 1.0, [0.0, 0.0]), &from, &from).1)
+                };
+                let all = (1..copies(s.width, s.height)).map(|k| [one(&s.y, k), one(&s.uv, k)]).collect();
+                self.sources[i].copies = all;
+            }
+            let s = &self.sources[i];
+            for planes in &s.copies[s.copied as usize..need as usize] {
+                for ((view, bind), pipe) in planes.iter().zip(&self.copy_pipes) {
+                    let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("smaller copy"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    rp.set_pipeline(pipe);
+                    rp.set_bind_group(0, bind, &[]);
+                    rp.draw(0..4, 0..1);
+                }
+            }
+            self.sources[i].copied = need;
+        }
     }
 
     fn scene_tex(&self, label: &str) -> SceneTex {
@@ -1241,6 +1563,7 @@ impl Compositor {
                     rect: [x * 2.0 - 1.0, 1.0 - y * 2.0, (x + w) * 2.0 - 1.0, 1.0 - (y + h) * 2.0],
                     params: [alpha, taps, foot[0], foot[1]],
                     uv: l.uv,
+                    style: MULTIPLIED,
                     ..Default::default()
                 };
                 self.queue.write_buffer(buf, 0, bytemuck::bytes_of(&q));
@@ -1257,6 +1580,7 @@ impl Compositor {
                     rect: [r[0] * 2.0 - 1.0, 1.0 - r[1] * 2.0, (r[0] + r[2]) * 2.0 - 1.0, 1.0 - (r[1] + r[3]) * 2.0],
                     params: [alpha, taps, foot[0] * uw, foot[1] * vh],
                     uv: l.uv,
+                    style: MULTIPLIED,
                     ..Default::default()
                 };
                 self.queue.write_buffer(buf, 0, bytemuck::bytes_of(&q));
@@ -1275,7 +1599,8 @@ impl Compositor {
     /// Upload a source's newest frame (skipped if it's already there).
     pub fn upload(&mut self, index: usize, frame: &VideoFrame) {
         let Some(s) = self.sources.get(index) else { return };
-        if s.serial == Some(frame.serial) || frame.width < 2 || frame.height < 2 {
+        // (A source that restarted counts its pictures from one again.)
+        if (s.serial == Some(frame.serial) && s.held_until.is_none()) || frame.width < 2 || frame.height < 2 {
             return;
         }
         if frame.width & !1 != s.width || frame.height & !1 != s.height {
@@ -1286,6 +1611,8 @@ impl Compositor {
         }
         let s = &mut self.sources[index];
         s.serial = Some(frame.serial);
+        s.held_until = None;
+        s.copied = 0;
         Self::write_frame(&self.queue, s, frame);
     }
 
@@ -1432,10 +1759,176 @@ impl Compositor {
         (tex, bind)
     }
 
+    /// What `layout` draws, with the uniforms for it written.
+    fn plan(&mut self, layout: &Layout) -> Plan {
+        let canvas = (self.canvas.width, self.canvas.height);
+        let uniforms = |mode: TransitionMode, t: f32, direction: &[f32; 2], dip: &[f32; 3]| {
+            let kind = match mode {
+                TransitionMode::Wipe => 2.0,
+                TransitionMode::Push => 3.0,
+                TransitionMode::Mix | TransitionMode::Cut => 5.0,
+                _ => 4.0,
+            };
+            Quad { trans: [kind, t, direction[0], direction[1]], dip: [dip[0], dip[1], dip[2], 0.0], ..Quad::full(1.0, 1.0, [0.0, 0.0]) }
+        };
+        match layout {
+            Layout::One(states) => Plan::One(self.prepare_layers(states, SLOT_A, canvas)),
+            Layout::Stinger { under, .. } => self.plan(under),
+            Layout::Two { from, to, mode, t, direction, dip } => {
+                let a = self.prepare_layers(from, SLOT_A, canvas);
+                let b = self.prepare_layers(to, SLOT_B, canvas);
+                self.make_scene_textures();
+                self.queue.write_buffer(&self.trans.as_ref().unwrap().0, 0, bytemuck::bytes_of(&uniforms(*mode, *t, direction, dip)));
+                Plan::Two(a, b)
+            }
+            Layout::Kept { to, mode, t, direction, dip, .. } => {
+                // (Nothing kept isn't expected: then just the scene.)
+                let Some((_, (buf, _))) = &self.kept else { return Plan::One(self.prepare_layers(to, SLOT_A, canvas)) };
+                self.queue.write_buffer(buf, 0, bytemuck::bytes_of(&uniforms(*mode, *t, direction, dip)));
+                Plan::Kept(self.prepare_layers(to, SLOT_B, canvas))
+            }
+        }
+    }
+
+    /// The off-screen scenes a transition blends, once one needs them.
+    fn make_scene_textures(&mut self) {
+        if self.scene_a.is_none() {
+            let (sa, sb) = (self.scene_tex("scene a"), self.scene_tex("scene b"));
+            let bind = self.bind(Quad::full(1.0, 1.0, [0.0, 0.0]), &sa.view, &sb.view);
+            self.scene_a = Some(sa);
+            self.scene_b = Some(sb);
+            self.trans = Some(bind);
+        }
+    }
+
+    /// Keep the picture `was` draws (with its stinger, without graphics): the
+    /// transition that comes next starts from it. It's drawn from the pictures
+    /// each source showed last, so it's the one that was on screen.
+    pub fn keep_picture(&mut self, was: &Layout) {
+        // (That one may start from a kept picture itself.)
+        if let Some(before) = was.to_keep() {
+            self.keep_picture(before);
+        }
+        self.make_scene_textures();
+        let plan = self.plan(was);
+        let next = self.kept_spare.take().unwrap_or_else(|| self.scene_tex("kept"));
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        self.make_copies(&mut enc);
+        self.draw_plan(&mut enc, &next.view, &plan, None);
+        if let (true, true, Some(s)) = (self.stinger_draw, matches!(was, Layout::Stinger { .. }), &self.stinger) {
+            let mut rp = self.over_pass(&mut enc, "stinger", &next.view);
+            rp.set_pipeline(&self.stinger_pipe);
+            rp.set_bind_group(0, &s.slots[SLOT_A].1, &[]);
+            rp.draw(0..4, 0..1);
+        }
+        self.queue.submit([enc.finish()]);
+        let bind = self.bind(Quad::full(1.0, 1.0, [0.0, 0.0]), &next.view, &self.scene_b.as_ref().unwrap().view);
+        self.kept_spare = self.kept.replace((next, bind)).map(|(t, _)| t);
+    }
+
+    fn clear_color(&self) -> wgpu::Color {
+        wgpu::Color { r: self.background[0], g: self.background[1], b: self.background[2], a: 1.0 }
+    }
+
+    /// A pass that draws over what's on `view`.
+    fn over_pass<'e>(&self, enc: &'e mut wgpu::CommandEncoder, label: &str, view: &wgpu::TextureView) -> wgpu::RenderPass<'e> {
+        enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
+    }
+
+    /// The program: one scene, or a transition's two pictures blended.
+    fn draw_plan(&self, enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, plan: &Plan, graphics: Option<&[(usize, u64)]>) {
+        match plan {
+            Plan::One(order) => self.scene_pass(enc, view, order, SLOT_A, graphics.map(|g| (g, true))),
+            Plan::Two(a, b) => {
+                self.scene_pass(enc, &self.scene_a.as_ref().unwrap().view, a, SLOT_A, None);
+                self.scene_pass(enc, &self.scene_b.as_ref().unwrap().view, b, SLOT_B, None);
+                self.blend_pass(enc, view, &self.trans.as_ref().unwrap().1, graphics);
+            }
+            Plan::Kept(b) => {
+                self.scene_pass(enc, &self.scene_b.as_ref().unwrap().view, b, SLOT_B, None);
+                self.blend_pass(enc, view, &self.kept.as_ref().unwrap().1 .1, graphics);
+            }
+        }
+    }
+
+    /// One scene (background + sources) onto a target, with its graphics
+    /// (true: at the program's size, false: at the preview's).
+    fn scene_pass(&self, enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, order: &[usize], slot: usize, graphics: Option<(&[(usize, u64)], bool)>) {
+        let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("scene"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(self.clear_color()), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        if let Some((_, bind)) = &self.bg_image {
+            rp.set_pipeline(&self.rgba_pipe);
+            rp.set_bind_group(0, bind, &[]);
+            rp.draw(0..4, 0..1);
+        }
+        rp.set_pipeline(&self.layer_pipe);
+        for &i in order {
+            rp.set_bind_group(0, &self.sources[i].slots[slot].1, &[]);
+            rp.draw(0..4, 0..1);
+        }
+        if let Some((keys, program)) = graphics {
+            rp.set_pipeline(&self.rgba_pipe);
+            for k in keys {
+                if let Some(g) = self.graphics.get(k) {
+                    rp.set_bind_group(0, if program { &g.program.1 } else { &g.preview.1 }, &[]);
+                    rp.draw(0..4, 0..1);
+                }
+            }
+        }
+    }
+
+    /// Two whole pictures (in `bind`) blended onto a target, with the graphics on top.
+    fn blend_pass(&self, enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, bind: &wgpu::BindGroup, graphics: Option<&[(usize, u64)]>) {
+        let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("transition"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(self.clear_color()), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rp.set_pipeline(&self.trans_pipe);
+        rp.set_bind_group(0, bind, &[]);
+        rp.draw(0..4, 0..1);
+        rp.set_pipeline(&self.rgba_pipe);
+        for k in graphics.unwrap_or_default() {
+            if let Some(g) = self.graphics.get(k) {
+                rp.set_bind_group(0, &g.program.1, &[]);
+                rp.draw(0..4, 0..1);
+            }
+        }
+    }
+
     /// Draw the program (and the preview bus) and produce what's wanted.
     pub fn render(&mut self, layout: &Layout, preview_bus: Option<&[PadState]>, graphics: &[GraphicLayer], pts: Ns, serial: u64, wants: &Wants) -> Result<Rendered> {
         crate::media::trim_readback_buffers();
-        let canvas = (self.canvas.width, self.canvas.height);
+        // Sources that didn't come back in time have no picture any more.
+        for s in self.sources.iter_mut().filter(|s| s.held_until.is_some_and(|t| t <= Instant::now())) {
+            (s.serial, s.thumb_serial, s.held_until) = (None, None, None);
+        }
         if let Some((w, h)) = wants.stream {
             let fits = self.stream_out.as_ref().is_some_and(|o| o.y.width == w && o.y.height == h);
             if !fits {
@@ -1463,33 +1956,7 @@ impl Compositor {
         }
 
         // Uniforms for this frame.
-        enum Plan {
-            One(Vec<usize>),
-            Two(Vec<usize>, Vec<usize>),
-        }
-        let plan = match layout {
-            Layout::One(states) => Plan::One(self.prepare_layers(states, SLOT_A, canvas)),
-            Layout::Stinger { states, .. } => Plan::One(self.prepare_layers(states, SLOT_A, canvas)),
-            Layout::Two { from, to, mode, t, direction, dip } => {
-                let a = self.prepare_layers(from, SLOT_A, canvas);
-                let b = self.prepare_layers(to, SLOT_B, canvas);
-                if self.scene_a.is_none() {
-                    let (sa, sb) = (self.scene_tex("scene a"), self.scene_tex("scene b"));
-                    let bind = self.bind(Quad::full(1.0, 1.0, [0.0, 0.0]), &sa.view, &sb.view);
-                    self.scene_a = Some(sa);
-                    self.scene_b = Some(sb);
-                    self.trans = Some(bind);
-                }
-                let kind = match mode {
-                    TransitionMode::Wipe => 2.0,
-                    TransitionMode::Push => 3.0,
-                    _ => 4.0,
-                };
-                let q = Quad { trans: [kind, *t, direction[0], direction[1]], dip: [dip[0], dip[1], dip[2], 0.0], ..Quad::full(1.0, 1.0, [0.0, 0.0]) };
-                self.queue.write_buffer(&self.trans.as_ref().unwrap().0, 0, bytemuck::bytes_of(&q));
-                Plan::Two(a, b)
-            }
-        };
+        let plan = self.plan(layout);
         let want_bus = wants.preview_bus && preview_bus.is_some();
         let bus_order = match (want_bus, preview_bus) {
             (true, Some(states)) => {
@@ -1502,73 +1969,29 @@ impl Compositor {
             _ => Vec::new(),
         };
 
+        for &i in &wants.thumbs {
+            if let Some(s) = self.sources.get_mut(i).filter(|s| s.serial.is_some() && s.thumb_serial != s.serial) {
+                s.needs(s.thumb_copies as f32);
+            }
+        }
+
         let mut enc = self.device.create_command_encoder(&Default::default());
-        let clear = wgpu::Color { r: self.background[0], g: self.background[1], b: self.background[2], a: 1.0 };
-        // One scene (background + sources) onto a target.
-        let draw_scene = |enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, order: &[usize], slot: usize, graphics: Option<bool>| {
-            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("scene"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            if let Some((_, bind)) = &self.bg_image {
+        let clear = self.clear_color();
+        self.make_copies(&mut enc);
+        match (&plan, wants.clean, &self.clean) {
+            // At rest, the program without graphics is the same scene: it's
+            // drawn once and copied before the graphics go on.
+            (Plan::One(_), true, Some((clean, _))) => {
+                self.draw_plan(&mut enc, &self.canvas.view, &plan, None);
+                enc.copy_texture_to_texture(self.canvas.tex.as_image_copy(), clean.tex.as_image_copy(), self.canvas.tex.size());
+                let mut rp = self.over_pass(&mut enc, "graphics", &self.canvas.view);
                 rp.set_pipeline(&self.rgba_pipe);
-                rp.set_bind_group(0, bind, &[]);
-                rp.draw(0..4, 0..1);
-            }
-            rp.set_pipeline(&self.layer_pipe);
-            for &i in order {
-                rp.set_bind_group(0, &self.sources[i].slots[slot].1, &[]);
-                rp.draw(0..4, 0..1);
-            }
-            // Some(true): program graphics; Some(false): preview-size graphics.
-            if let Some(program) = graphics {
-                rp.set_pipeline(&self.rgba_pipe);
-                for k in &graphic_keys {
-                    if let Some(g) = self.graphics.get(k) {
-                        rp.set_bind_group(0, if program { &g.program.1 } else { &g.preview.1 }, &[]);
-                        rp.draw(0..4, 0..1);
-                    }
+                for g in graphic_keys.iter().filter_map(|k| self.graphics.get(k)) {
+                    rp.set_bind_group(0, &g.program.1, &[]);
+                    rp.draw(0..4, 0..1);
                 }
             }
-        };
-        match &plan {
-            Plan::One(order) => draw_scene(&mut enc, &self.canvas.view, order, SLOT_A, Some(true)),
-            Plan::Two(a, b) => {
-                draw_scene(&mut enc, &self.scene_a.as_ref().unwrap().view, a, SLOT_A, None);
-                draw_scene(&mut enc, &self.scene_b.as_ref().unwrap().view, b, SLOT_B, None);
-                let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("transition"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.canvas.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                rp.set_pipeline(&self.trans_pipe);
-                rp.set_bind_group(0, &self.trans.as_ref().unwrap().1, &[]);
-                rp.draw(0..4, 0..1);
-                rp.set_pipeline(&self.rgba_pipe);
-                for k in &graphic_keys {
-                    if let Some(g) = self.graphics.get(k) {
-                        rp.set_bind_group(0, &g.program.1, &[]);
-                        rp.draw(0..4, 0..1);
-                    }
-                }
-            }
+            _ => self.draw_plan(&mut enc, &self.canvas.view, &plan, Some(&graphic_keys)),
         }
         // The stinger over everything.
         if self.stinger_draw && matches!(layout, Layout::Stinger { .. }) {
@@ -1636,29 +2059,14 @@ impl Compositor {
             rp.set_bind_group(0, &self.black_bind.1, &[]);
             rp.draw(0..4, 0..1);
         }
-        // The program again without graphics: the same scenes, transition,
-        // stinger, replay (without its label) and fade to black.
+        // The program without graphics: the same scenes (copied above) or
+        // transition, stinger, replay (without its label) and fade to black.
         if let (true, Some((clean, _))) = (wants.clean, &self.clean) {
             match &plan {
-                Plan::One(order) => draw_scene(&mut enc, &clean.view, order, SLOT_A, None),
-                Plan::Two(..) => {
-                    let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("clean transition"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &clean.view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    rp.set_pipeline(&self.trans_pipe);
-                    rp.set_bind_group(0, &self.trans.as_ref().unwrap().1, &[]);
-                    rp.draw(0..4, 0..1);
-                }
+                Plan::One(_) => {}
+                // (The two pictures to blend are drawn already.)
+                Plan::Two(..) => self.blend_pass(&mut enc, &clean.view, &self.trans.as_ref().unwrap().1, None),
+                Plan::Kept(_) => self.blend_pass(&mut enc, &clean.view, &self.kept.as_ref().unwrap().1 .1, None),
             }
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("clean over"),
@@ -1691,19 +2099,25 @@ impl Compositor {
         }
         if want_bus {
             let t = self.preview_bus.as_ref().unwrap();
-            draw_scene(&mut enc, &t.view, &bus_order, SLOT_PREVIEW, Some(false));
+            self.scene_pass(&mut enc, &t.view, &bus_order, SLOT_PREVIEW, Some((&graphic_keys, false)));
             t.copy(&mut enc);
         }
         // The vertical version: its own canvas, from the same sources.
         let tall_now = self.tall.is_some() && (wants.tall || wants.tall_preview);
         if tall_now {
+            for n in 0..self.tall_frames.len() {
+                let f = &self.tall_frames[n];
+                let i = f.source;
+                if f.alpha > 0.001 && self.sources.get(i).is_some_and(|s| s.serial.is_some()) {
+                    let q = self.tall_quad(f, self.tall.as_ref().unwrap().size);
+                    self.queue.write_buffer(&self.sources[i].slots[SLOT_TALL].0, 0, bytemuck::bytes_of(&q));
+                    self.sources[i].needs(q.style2[3]);
+                }
+            }
+            self.make_copies(&mut enc);
             let t = self.tall.as_ref().unwrap();
             let mut frames: Vec<&TallFrame> = self.tall_frames.iter().filter(|f| f.alpha > 0.001 && self.sources.get(f.source).is_some_and(|s| s.serial.is_some())).collect();
             frames.sort_by_key(|f| f.z);
-            for f in &frames {
-                let q = self.tall_quad(f, t.size);
-                self.queue.write_buffer(&self.sources[f.source].slots[SLOT_TALL].0, 0, bytemuck::bytes_of(&q));
-            }
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("tall"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2044,6 +2458,592 @@ mod tests {
         assert_eq!((r.thumbs.len(), r.thumbs_same.len()), (1, 0));
     }
 
+    /// Rounded corners with no border have none of its colour in them
+    /// (audit M8: white specks on every framed camera).
+    #[test]
+    fn rounded_corners_without_a_border_are_clean() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (320, 180), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        c.add_source(64, 36);
+        c.upload(0, &solid(64, 36, (0.0, 0.0, 0.0), 1));
+        c.set_looks(&[SourceLook::default()], &FrameStyle { corner_radius: 16.0, border_width: 0.0, border_color: "#ffffff".into(), shadow: 0.0, for_1080: false });
+        let tile = PadState { x: 80, y: 45, w: 160, h: 90, alpha: 1.0, zorder: 2, crop: PadState::WHOLE };
+        let r = c.render(&Layout::One(vec![tile]), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+        let brightest = r.program.unwrap().pixels.with_planes(|p| p.y.iter().copied().max().unwrap());
+        assert!(brightest <= 17, "a black picture on black, at its brightest: {brightest}");
+    }
+
+    /// Fine detail in a picture shrunk into a small frame averages out: it
+    /// isn't skipped (which draws false patterns that crawl as things move),
+    /// and at full size it's untouched.
+    #[test]
+    fn a_shrunk_picture_has_no_false_patterns() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (640, 360), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 90 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        // Stripes one pixel wide, black and white, from a camera twice and four times the canvas.
+        for (i, (w, h)) in [(640u32, 360u32), (1280, 720), (2560, 1440)].into_iter().enumerate() {
+            c.add_source(w, h);
+            let y: Vec<u8> = (0..w * h).map(|p| if p % w % 2 == 0 { 16 } else { 235 }).collect();
+            c.upload(i, &VideoFrame::new_nv12(w, h, 0, y, vec![128; (w * h / 2) as usize], 1));
+        }
+        c.set_looks(&[SourceLook::default(), SourceLook::default(), SourceLook { mirror: true, ..Default::default() }], &FrameStyle { corner_radius: 0.0, border_width: 0.0, shadow: 0.0, ..Default::default() });
+        // The darkest and brightest inside its frame.
+        let mut range = |i: usize, w: i32, h: i32, crop: [f32; 4]| {
+            let mut states = vec![PadState::HIDDEN; 3];
+            states[i] = PadState { x: 40, y: 30, w, h, alpha: 1.0, zorder: 1, crop };
+            if w == 640 {
+                (states[i].x, states[i].y) = (0, 0);
+            }
+            let r = c.render(&Layout::One(states), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+            r.program.unwrap().pixels.with_planes(|p| {
+                let inside: Vec<u8> = (36..30 + h - 6).flat_map(|y| (46..40 + w - 6).map(move |x| (x, y))).filter(|(x, y)| *x < 640 && *y < 360).map(|(x, y)| p.y[y as usize * p.y_stride + x as usize]).collect();
+                (*inside.iter().min().unwrap(), *inside.iter().max().unwrap())
+            })
+        };
+        assert_eq!(range(0, 640, 360, PadState::WHOLE), (16, 235), "full size: every line as it was");
+        for (i, w, h) in [(1, 173, 97), (1, 230, 129), (1, 400, 225), (2, 173, 97), (2, 311, 175)] {
+            let (low, high) = range(i, w, h, PadState::WHOLE);
+            println!("source {i} into {w}x{h}: {low} to {high}");
+            assert!(high - low < 80, "source {i} into {w}x{h}: {low} to {high}");
+        }
+        // Zoomed in to where it's nearly full size, it stays sharp.
+        let (low, high) = range(1, 320, 180, [0.375, 0.375, 0.625, 0.625]);
+        assert!(high - low > 200, "part of it, full size: {low} to {high}");
+        // And its tile in the window.
+        let r = c.render(&Layout::One(vec![PadState::HIDDEN; 3]), None, &[], 0, 1, &Wants { thumbs: vec![2], ..Default::default() }).unwrap();
+        let t = &r.thumbs[0].3;
+        let (low, high) = (t.chunks(4).map(|p| p[0]).min().unwrap(), t.chunks(4).map(|p| p[0]).max().unwrap());
+        assert!(high - low < 60, "the tile: {low} to {high}");
+    }
+
+    /// What was cropped off a source doesn't show as a faint line at the edge
+    /// of a small frame of it: white outside the crop, black inside, on black.
+    #[test]
+    fn a_small_frame_has_none_of_what_was_cropped_off() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (640, 360), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        let (w, h) = (1280u32, 720u32);
+        c.add_source(w, h);
+        let y: Vec<u8> = (0..w * h).map(|p| if (128..w - 128).contains(&(p % w)) && (72..h - 72).contains(&(p / w)) { 16 } else { 235 }).collect();
+        c.upload(0, &VideoFrame::new_nv12(w, h, 0, y, vec![128; (w * h / 2) as usize], 1));
+        for mirror in [false, true] {
+            let look = SourceLook { crop_left: 10.0, crop_right: 10.0, crop_top: 10.0, crop_bottom: 10.0, mirror, ..Default::default() };
+            c.set_looks(&[look], &FrameStyle { corner_radius: 0.0, border_width: 0.0, shadow: 0.0, ..Default::default() });
+            for (w, h) in [(480, 270), (425, 239), (400, 225), (330, 186), (300, 169), (247, 139), (128, 72)] {
+                let tile = PadState { x: 40, y: 30, w, h, alpha: 1.0, zorder: 1, crop: PadState::WHOLE };
+                let r = c.render(&Layout::One(vec![tile]), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+                let brightest = r.program.unwrap().pixels.with_planes(|p| p.y.iter().copied().max().unwrap());
+                println!("{w}x{h}: {brightest}");
+                assert!(brightest < 24, "{w}x{h}, mirrored {mirror}: a line of what was cropped off, {brightest}");
+            }
+        }
+    }
+
+    /// The taps for a picture shrunk by more and more never thin out so far
+    /// that detail is skipped, never blur more than they need to, and change
+    /// little by little, so a frame gliding to a small one doesn't change in a
+    /// step.
+    #[test]
+    fn shrinking_starts_gently() {
+        let by = |f: f32| shrink([f * 200.0, f * 100.0], [200.0, 100.0], MOST_COPIES);
+        let as_it_is = Shrink { taps: 1.0, spread: 0.0, copy: 0.0 };
+        assert_eq!((by(1.0), by(0.5)), (as_it_is, as_it_is), "full size, or made bigger: one spot, as before");
+        assert!(by(1.03).taps == 2.0 && by(1.03).spread < 0.1, "together at first: {:?}", by(1.03));
+        assert_eq!(by(2.07), Shrink { taps: 2.0, spread: 1.0, copy: 0.0 }, "four cameras in a grid: from the picture itself");
+        let mut last = by(1.03).copy;
+        for k in 1030..=60_000 {
+            let f = k as f32 / 1000.0;
+            let s = by(f);
+            // (In pixels of the copies it reads.)
+            for copy in [s.copy.floor(), s.copy.ceil()] {
+                let apart = f / 2.0f32.powf(copy) * s.spread / s.taps;
+                assert!(apart <= 1.2 + 1e-3 && (copy == 0.0 || apart >= 0.54), "{f}: {apart} apart, {s:?}");
+            }
+            assert!(s.copy >= last && s.copy - last < 0.02, "{f}: {last} to {s:?}");
+            last = s.copy;
+        }
+        assert_eq!((copies(3840, 2160), copies(64, 36), copies(2, 2)), (6, 4, 1));
+    }
+
+    /// What a picture reads of its source for each of its own pixels, as
+    /// `sample_picture` does (between two copies the card reads both).
+    fn reads(q: &Quad) -> f64 {
+        let each = if q.params[1] > 1.0 { 5.0 } else { 2.0 };
+        if q.style2[3].fract() > 0.0 { each * 2.0 } else { each }
+    }
+
+    /// Audit A12: averaging shrunk pictures mustn't cost so much that a modest
+    /// laptop drops frames. The most a frame can ask for (a 4K program of
+    /// eight 4K sources in a grid, with "program without graphics", the
+    /// preview and the tiles) reads the pictures at most half as often again
+    /// as before they were averaged, and one full size exactly as often.
+    #[test]
+    fn small_frames_cost_little_more_than_big_ones() {
+        let _gpu = super::test_gpu_turn();
+        let canvas = (3840u32, 2160u32);
+        let settings = CompositorSettings { canvas, background_rgb: [0, 0, 0], background_image: None, preview_width: 960, thumb_width: 480 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        for _ in 0..8 {
+            c.add_source(3840, 2160);
+        }
+        let area = |w: u32, h: u32| w as f64 * h as f64;
+        let (monitor, tile) = ((c.preview.0.width, c.preview.0.height), (480, 270));
+        // (reads of the sources now, before A12) for a scene on a target, and the copies it needs.
+        let scene = |c: &Compositor, states: &[PadState], target: (u32, u32)| {
+            states.iter().enumerate().filter(|(_, s)| s.alpha > 0.0).fold((0.0, 0.0, 0u32), |(now, was, need), (i, st)| {
+                let q = c.layer_quad(i, st, target);
+                let px = (q.rect[2] - q.rect[0]) as f64 / 2.0 * target.0 as f64 * (q.rect[1] - q.rect[3]) as f64 / 2.0 * target.1 as f64;
+                (now + px * reads(&q), was + px * 2.0, need.max(q.style2[3].ceil() as u32))
+            })
+        };
+        let copying = |need: u32| (1..=need).map(|k| area(3840 >> k, 2160 >> k) + area(1920 >> k, 1080 >> k)).sum::<f64>();
+        // Making NV12 for one file, and the program monitor (now, before A12).
+        let of = |r: (f32, [f32; 2]), to: (u32, u32)| (r.0 * r.0) as f64 * area(to.0, to.1);
+        let half = (canvas.0 / 2, canvas.1 / 2);
+        let file = (of(canvas_reduction(canvas, canvas), canvas) + of(canvas_reduction(canvas, half), half), of(reduction(canvas, canvas), canvas) + of(reduction(canvas, half), half));
+        let screen = (of(canvas_reduction(canvas, monitor), monitor), of(reduction(canvas, monitor), monitor));
+
+        let states = crate::scene::compose(None, &crate::scene::grid(8), 1.0, canvas, &[16.0 / 9.0; 8]);
+        let (program, bus) = (scene(&c, &states, canvas), scene(&c, &states, monitor));
+        let t = shrink([3840.0, 2160.0], [480.0, 270.0], MOST_COPIES);
+        let tiles = 8.0 * area(tile.0, tile.1);
+        let need = program.2.max(bus.2).max(t.copy.ceil() as u32);
+        // (Before, the program without graphics was the whole scene again.)
+        let now = program.0 + 8.0 * copying(need) + bus.0 + tiles * 5.0 + 2.0 * file.0 + screen.0;
+        let was = 2.0 * program.1 + bus.1 + tiles * 2.0 + 2.0 * file.1 + screen.1;
+        println!("eight 4K sources, everything on: {:.1} million reads, {:.1} before ({:.2} times)", now / 1e6, was / 1e6, now / was);
+        assert!(now < was * 1.5, "{now} reads, {was} before");
+
+        // One of them full size: nothing more than before.
+        let full = PadState { x: 0, y: 0, w: 3840, h: 2160, alpha: 1.0, zorder: 1, crop: PadState::WHOLE };
+        let one = scene(&c, &[full], canvas);
+        assert_eq!((one.0, one.2), (one.1, 0), "full size");
+        let bigger = scene(&c, &[PadState { crop: [0.3, 0.3, 0.7, 0.7], ..full }], canvas);
+        assert_eq!((bigger.0, bigger.2), (bigger.1, 0), "zoomed in");
+    }
+
+    /// A source's smaller copies are made when it's drawn small, from its
+    /// newest picture, and not at all while it's full size.
+    #[test]
+    fn small_frames_show_the_newest_picture() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (320, 180), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        c.add_source(320, 180);
+        let full = PadState { x: 0, y: 0, w: 320, h: 180, alpha: 1.0, zorder: 1, crop: PadState::WHOLE };
+        let small = |k: i32| PadState { x: 160 - 160 / k, y: 90 - 90 / k, w: 320 / k, h: 180 / k, ..full };
+        let near = |a: (u8, u8, u8), rgb: (f32, f32, f32)| {
+            let b = rgb_to_yuv(rgb.0, rgb.1, rgb.2);
+            (a.0.abs_diff(b.0)).max(a.1.abs_diff(b.1)).max(a.2.abs_diff(b.2)) <= 3
+        };
+        let draw = |c: &mut Compositor, st: PadState, bus: Option<PadState>, thumbs: Vec<usize>| {
+            let r = c.render(&Layout::One(vec![st]), bus.map(|b| vec![b]).as_deref(), &[], 0, 0, &Wants { program: true, preview_bus: bus.is_some(), thumbs, ..Default::default() }).unwrap();
+            let p = r.program.unwrap().pixels.with_planes(|p| (p.y[90 * p.y_stride + 160], p.uv[45 * p.uv_stride + 160], p.uv[45 * p.uv_stride + 161]));
+            (p, r.preview_bus.map(|(w, h, d)| d[((h / 2 * w + w / 2) * 4) as usize]), r.thumbs.first().map(|t| t.3[0]))
+        };
+        let (red, green, white) = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 1.0, 1.0));
+        c.upload(0, &solid(320, 180, red, 1));
+        assert!(near(draw(&mut c, full, None, vec![]).0, red));
+        assert_eq!(c.sources[0].copied, 0, "full size: no copies");
+        assert!(near(draw(&mut c, small(4), None, vec![]).0, red));
+        assert_eq!(c.sources[0].copied, 1);
+        // The next picture: from that one, however small, and each time only as many as it needs.
+        c.upload(0, &solid(320, 180, green, 2));
+        assert!(near(draw(&mut c, small(8), None, vec![]).0, green), "the newest picture");
+        assert_eq!(c.sources[0].copied, 2);
+        assert!(near(draw(&mut c, small(4), None, vec![]).0, green) && near(draw(&mut c, full, None, vec![]).0, green));
+        // Small only in the preview, and in its tile.
+        c.upload(0, &solid(320, 180, white, 3));
+        let r = draw(&mut c, full, Some(small(4)), vec![]);
+        assert!(r.1.unwrap() > 250 && c.sources[0].copied == 2, "the preview: {r:?}");
+        c.upload(0, &solid(320, 180, red, 4));
+        assert_eq!(draw(&mut c, full, None, vec![0]).2.map(|r| r > 250), Some(true), "its tile");
+        c.upload(0, &solid(320, 180, white, 5));
+        // And in the vertical version.
+        c.set_tall(Some((90, 160)), false);
+        c.set_tall_frames(vec![TallFrame { source: 0, rect: [0.25, 0.25, 0.5, 0.1], focus: [0.5, 0.5], zoom: 1.0, alpha: 1.0, z: 1 }]);
+        let t = c.render(&Layout::One(vec![full]), None, &[], 0, 0, &Wants { tall: true, ..Default::default() }).unwrap().tall.unwrap();
+        let y = t.pixels.with_planes(|p| p.y[48 * p.y_stride + 45]);
+        assert!(y > 230 && c.sources[0].copied > 0, "the vertical version: {y}");
+    }
+
+    /// The monitor and the colour of a file are the plain average of the
+    /// pixels each of theirs covers, whichever way that's worked out.
+    #[test]
+    fn a_smaller_canvas_is_its_average() {
+        let _gpu = super::test_gpu_turn();
+        assert_eq!(canvas_reduction((3840, 2160), (1920, 1080)).0, 1.0);
+        assert_eq!(canvas_reduction((3840, 2160), (960, 540)).0, 2.0);
+        assert_eq!(canvas_reduction((1920, 1080), (1920, 1080)).0, 1.0);
+        for dst in [(1280, 720), (854, 480), (426, 240)] {
+            assert_eq!(canvas_reduction((1920, 1080), dst), reduction((1920, 1080), dst), "not a whole number of pairs");
+        }
+        for (w, k) in [(320, 2usize), (160, 4)] {
+            let settings = CompositorSettings { canvas: (640, 360), background_rgb: [0, 0, 0], background_image: None, preview_width: w, thumb_width: 64 };
+            let mut c = match Compositor::new(&settings) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("skipping GPU test: {e:#}");
+                    return;
+                }
+            };
+            // Greys that look like noise.
+            let y: Vec<u8> = (0..640 * 360u32).map(|i| 16 + (i.wrapping_mul(2_654_435_761) >> 16) as u8 % 220).collect();
+            c.add_source(640, 360);
+            c.upload(0, &VideoFrame::new_nv12(640, 360, 0, y.clone(), vec![128; 640 * 180], 1));
+            let full = PadState { x: 0, y: 0, w: 640, h: 360, alpha: 1.0, zorder: 1, crop: PadState::WHOLE };
+            let (pw, ph, px) = c.render(&Layout::One(vec![full]), None, &[], 0, 0, &Wants { preview: true, ..Default::default() }).unwrap().preview.unwrap();
+            assert_eq!((pw as usize, ph as usize), (640 / k, 360 / k));
+            for (i, p) in px.chunks(4).enumerate() {
+                let (x, row) = (i % pw as usize * k, i / pw as usize * k);
+                let sum: f32 = (0..k * k).map(|j| (y[(row + j / k) * 640 + x + j % k] as f32 - 16.0) * 255.0 / 219.0).sum();
+                assert!((p[0] as f32 - sum / (k * k) as f32).abs() <= 1.6, "{k} times smaller, at {x}, {row}: {} instead of {}", p[0], sum / (k * k) as f32);
+            }
+        }
+    }
+
+    /// A transition cut short: the next one starts from the very picture
+    /// that was on screen, whichever kinds they are, a stinger's included,
+    /// and one after another. Graphics aren't in it (they carry on on top).
+    #[test]
+    fn a_new_transition_starts_from_the_picture_on_screen() {
+        use super::super::switcher::Switcher;
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (320, 180), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        let colours = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 1.0, 1.0)];
+        for (i, rgb) in colours.into_iter().enumerate() {
+            c.add_source(64, 36);
+            c.upload(i, &solid(64, 36, rgb, 1));
+        }
+        let names: Vec<String> = ["Red", "Green", "Blue", "White"].iter().map(|s| s.to_string()).collect();
+        let p = crate::scene::presets(&names);
+        let pip = p.iter().find(|s| s.name == "Picture in picture").unwrap();
+        // (As the program's loop draws one.)
+        let mut serial = 0;
+        let mut draw = |c: &mut Compositor, l: &Layout| {
+            if let Some(was) = l.to_keep() {
+                c.keep_picture(was);
+            }
+            serial += 1;
+            let r = c.render(l, None, &[], 0, serial, &Wants { program: true, clean: true, ..Default::default() }).unwrap();
+            let whole = |f: VideoFrame| f.pixels.with_planes(|p| (0..180 * 320).map(|i| p.y[i / 320 * p.y_stride + i % 320]).chain((0..90 * 320).map(|i| p.uv[i / 320 * p.uv_stride + i % 320])).collect::<Vec<u8>>());
+            let (program, clean) = (whole(r.program.unwrap()), whole(r.clean.unwrap()));
+            assert_eq!(program, clean, "the program without graphics is the same");
+            program
+        };
+        let far = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        let modes = [TransitionMode::Mix, TransitionMode::Wipe, TransitionMode::Push, TransitionMode::Dip];
+        for first in modes {
+            for second in modes {
+                let sw = Switcher::new((320, 180), vec![16.0 / 9.0; 4], p[0].clone());
+                // (Not minutes: Windows counts from when the PC started.)
+                sw.take(p[1].clone(), first, 6_000);
+                sw.skip(Duration::from_millis(2_100));
+                sw.take(p[2].clone(), second, 3_600_000);
+                let l = sw.layout();
+                // (What was on screen, drawn as it was then.)
+                let was = draw(&mut c, l.to_keep().expect("cut short"));
+                let now = draw(&mut c, &l);
+                assert!(far(&was, &now) <= 2, "{first:?} then {second:?}: {}", far(&was, &now));
+                assert!(sw.layout().to_keep().is_none(), "kept once");
+                let still = draw(&mut c, &sw.layout());
+                assert!(far(&was, &still) <= 2, "and it goes on from there");
+                // Back to the first before that has finished: from this one.
+                sw.take(p[0].clone(), TransitionMode::Mix, 3_600_000);
+                let again = draw(&mut c, &sw.layout());
+                assert!(far(&was, &again) <= 3, "{first:?}, {second:?}, then a Mix: {}", far(&was, &again));
+            }
+        }
+        // A frame gliding to its corner, cut short.
+        let sw = Switcher::new((320, 180), vec![16.0 / 9.0; 4], p[1].clone());
+        sw.take(pip.clone(), TransitionMode::Mix, 6_000);
+        sw.skip(Duration::from_millis(2_400));
+        sw.take(p[3].clone(), TransitionMode::Mix, 3_600_000);
+        let l = sw.layout();
+        let was = draw(&mut c, l.to_keep().unwrap());
+        assert!(far(&was, &draw(&mut c, &l)) <= 2, "from the middle of a glide");
+        // A stinger while a mix is going: the mix finishes under it.
+        let sw = Switcher::new((320, 180), vec![16.0 / 9.0; 4], p[0].clone());
+        sw.take(p[1].clone(), TransitionMode::Mix, 3_600_000);
+        sw.take_stinger(p[2].clone(), 7_200_000_000_000, 3_600_000_000_000, 0);
+        match sw.layout() {
+            Layout::Stinger { under, .. } => assert!(matches!(*under, Layout::Two { .. }), "still mixing"),
+            _ => panic!("a stinger"),
+        }
+        // A mix while a stinger is playing: from the stinger's picture.
+        let half = |rgb: (f32, f32, f32), serial| solid(320, 180, rgb, serial);
+        c.set_stinger(Some(&half((0.0, 1.0, 1.0), 9)), Matte::Solid);
+        let playing = draw(&mut c, &sw.layout());
+        sw.take(p[3].clone(), TransitionMode::Mix, 3_600_000);
+        let l = sw.layout();
+        assert!(!matches!(l, Layout::Stinger { .. }));
+        assert!(far(&playing, &draw(&mut c, &l)) <= 2, "from the stinger's picture");
+    }
+
+    /// The border is as thick and the corners as round in every layout,
+    /// whatever its frames' shape, and the same part of the picture in 4K as
+    /// in 1080p.
+    #[test]
+    fn borders_are_the_same_in_every_layout() {
+        let _gpu = super::test_gpu_turn();
+        let names: Vec<String> = ["A", "B", "C", "D"].map(String::from).to_vec();
+        let mut scenes = crate::scene::presets(&names);
+        scenes.push(crate::scene::grid(4));
+        for (canvas, wide, cut) in [((1280u32, 720u32), 6, 8), ((1920, 1080), 9, 12), ((3840, 2160), 18, 23)] {
+            let settings = CompositorSettings { canvas, background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+            let mut c = match Compositor::new(&settings) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("skipping GPU test: {e:#}");
+                    return;
+                }
+            };
+            for i in 0..4 {
+                c.add_source(64, 36);
+                c.upload(i, &solid(64, 36, (0.0, 0.0, 0.0), 1));
+            }
+            c.set_looks(&vec![SourceLook::default(); 4], &FrameStyle { corner_radius: 40.0, border_width: 9.0, shadow: 0.0, ..Default::default() });
+            let mut seen = 0;
+            for scene in &scenes {
+                let states = crate::scene::compose(None, scene, 1.0, canvas, &[16.0 / 9.0; 4]);
+                let top = states.iter().filter(|s| s.alpha > 0.5).max_by_key(|s| s.zorder).copied().unwrap();
+                if top.w as u32 >= canvas.0 && top.h as u32 >= canvas.1 {
+                    continue;
+                }
+                let r = c.render(&Layout::One(states), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+                let (x, y) = ((top.x + top.w / 2) as usize, (top.y.max(0) + top.h / 2) as usize);
+                let (left, up) = (top.x.max(0) as usize, top.y.max(0) as usize);
+                let (thick, dark) = r.program.unwrap().pixels.with_planes(|p| {
+                    let lit = |x: usize, y: usize| p.y[y * p.y_stride + x] > 125;
+                    ((up..y).filter(|y| lit(x, *y)).count() as i32, (0..200).take_while(|i| !lit(left + i, up + i)).count() as i32)
+                });
+                assert!((thick - wide).abs() <= 1, "{} at {canvas:?}: {thick} instead of {wide}", scene.name);
+                // How far in from the corner the border starts.
+                assert!((dark - cut).abs() <= 1, "{} at {canvas:?}: cut {dark} instead of {cut}", scene.name);
+                seen += 1;
+            }
+            assert!(seen >= 4, "{seen} layouts");
+        }
+    }
+
+    /// Four cameras fill the vertical picture edge to edge: nothing behind
+    /// them shows where they meet.
+    #[test]
+    fn vertical_tiles_meet_without_a_gap() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (1920, 1080), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        for i in 0..4 {
+            c.add_source(64, 36);
+            c.upload(i, &solid(64, 36, (1.0, 1.0, 1.0), 1));
+        }
+        c.set_looks(&vec![SourceLook::default(); 4], &FrameStyle { corner_radius: 40.0, border_width: 0.0, shadow: 0.0, ..Default::default() });
+        let (tw, th) = (540u32, 960u32);
+        c.set_tall(Some((tw, th)), false);
+        for n in 2..=4 {
+            c.set_tall_frames(vertical::frames(&crate::scene::grid(n), crate::config::VerticalMode::Auto, None, tw as f32 / th as f32, &vec![([0.5, 0.5], 1.0); 4], &[]));
+            let t = c.render(&Layout::One(Vec::new()), None, &[], 0, n as u64, &Wants { tall: true, ..Default::default() }).unwrap().tall.unwrap();
+            let darkest = t.pixels.with_planes(|p| (0..th as usize).flat_map(|y| &p.y[y * p.y_stride..][..tw as usize]).copied().min().unwrap());
+            assert!(darkest > 225, "{n} cameras: {darkest}");
+        }
+    }
+
+    #[test]
+    fn a_very_tall_background_fits_a_graphics_card() {
+        assert_eq!(bg_size((1000, 20_000)), (205, 4096));
+        assert_eq!(bg_size((4000, 3000)), (1920, 1440));
+        assert_eq!(bg_size((30_000, 2)), (1920, 1));
+        assert_eq!(bg_size((1920, 1080)), (1920, 1080));
+    }
+
+    /// Reading a LUT or a picture doesn't hold up the frames: the source
+    /// keeps the look it had until it's here. One that can't be used is said
+    /// once, and tried again only when it's chosen again.
+    #[cfg(unix)]
+    #[test]
+    fn look_files_are_read_in_the_background() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (320, 180), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        let dir = std::env::temp_dir().join(format!("cutaway-looks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Two LUTs: all red, and all green (from a "drive" that doesn't answer until it's written to).
+        let cube = |rgb: &str| format!("LUT_3D_SIZE 2\n{}", format!("{rgb}\n").repeat(8));
+        let (quick, slow) = (dir.join("quick.cube"), dir.join("slow.cube"));
+        std::fs::write(&quick, cube("1 0 0")).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&slow).status().is_ok_and(|s| s.success()));
+        c.add_source(64, 36);
+        c.upload(0, &solid(64, 36, (0.5, 0.5, 0.5), 1));
+        let full = PadState { x: 0, y: 0, w: 320, h: 180, alpha: 1.0, zorder: 1, crop: PadState::WHOLE };
+        let luma = |c: &mut Compositor| {
+            let r = c.render(&Layout::One(vec![full]), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+            r.program.unwrap().pixels.with_planes(|p| p.y[90 * p.y_stride + 160] as i32)
+        };
+        let of = |p: &std::path::Path| [SourceLook { lut: Some(p.to_path_buf()), ..Default::default() }];
+        let (red, green) = (rgb_to_yuv(1.0, 0.0, 0.0).0 as i32, rgb_to_yuv(0.0, 1.0, 0.0).0 as i32);
+        c.set_looks(&of(&quick), &FrameStyle::default());
+        assert!(c.wait_for_looks(Duration::from_secs(30)).is_empty());
+        assert!((luma(&mut c) - red).abs() <= 3);
+        // The slow one: nothing waits for it, and the old look stays.
+        c.set_looks(&of(&slow), &FrameStyle::default());
+        assert!(c.take_loaded().is_empty() && !c.loader.waiting.is_empty(), "still reading");
+        assert!((luma(&mut c) - red).abs() <= 3, "the look it had, meanwhile");
+        std::fs::write(&slow, cube("0 1 0")).unwrap();
+        assert!(c.wait_for_looks(Duration::from_secs(30)).is_empty());
+        assert!((luma(&mut c) - green).abs() <= 3, "and then the new one");
+        // One that isn't a LUT: said once, however often the look changes.
+        let bad = dir.join("bad.cube");
+        std::fs::write(&bad, "not a LUT").unwrap();
+        c.set_looks(&of(&bad), &FrameStyle::default());
+        assert_eq!(c.wait_for_looks(Duration::from_secs(30)).len(), 1);
+        for k in 0..5 {
+            let mut l = of(&bad);
+            l[0].brightness = k as f32 * 0.01;
+            c.set_looks(&l, &FrameStyle::default());
+            assert!(c.loader.waiting.is_empty(), "not read again");
+        }
+        assert!(c.take_loaded().is_empty());
+        // Put right, and chosen again: used.
+        std::fs::write(&bad, cube("1 0 0")).unwrap();
+        c.set_looks(&of(&bad), &FrameStyle::default());
+        look_file_chosen(&bad);
+        assert!(c.wait_for_looks(Duration::from_secs(30)).is_empty());
+        assert!((luma(&mut c) - red).abs() <= 3);
+        // Another source with the same LUT shares it.
+        c.add_source(64, 36);
+        let l = of(&bad)[0].clone();
+        c.set_looks(&[l.clone(), l], &FrameStyle::default());
+        assert!(c.loader.waiting.is_empty() && c.sources[1].lut.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A source that restarts shows its last picture until its first new one
+    /// (whatever number that has), or until it has been gone too long.
+    #[test]
+    fn a_restarting_source_holds_its_picture_for_a_while() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (320, 180), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        let full = PadState { x: 0, y: 0, w: 320, h: 180, alpha: 1.0, zorder: 1, crop: PadState::WHOLE };
+        let luma = |c: &mut Compositor| {
+            let r = c.render(&Layout::One(vec![full]), None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+            r.program.unwrap().pixels.with_planes(|p| p.y[90 * p.y_stride + 160] as i32)
+        };
+        let (white, grey) = (rgb_to_yuv(1.0, 1.0, 1.0).0 as i32, rgb_to_yuv(0.5, 0.5, 0.5).0 as i32);
+        c.add_source(64, 36);
+        // (It hadn't shown anything yet: nothing to hold.)
+        c.set_lineup(&[None], &[Some(0)], &[(64, 36)]);
+        assert!(luma(&mut c) <= 17);
+        c.upload(0, &solid(64, 36, (1.0, 1.0, 1.0), 1));
+        c.set_lineup(&[None], &[Some(0)], &[(128, 72)]);
+        assert!((luma(&mut c) - white).abs() <= 3, "its last picture");
+        c.upload(0, &solid(128, 72, (0.5, 0.5, 0.5), 1));
+        assert!((luma(&mut c) - grey).abs() <= 3, "its first new one, though it's number 1 as well");
+        // The same size, too.
+        c.set_lineup(&[None], &[Some(0)], &[(128, 72)]);
+        c.upload(0, &solid(128, 72, (1.0, 1.0, 1.0), 1));
+        assert!((luma(&mut c) - white).abs() <= 3);
+        // It never comes back.
+        c.set_lineup(&[None], &[Some(0)], &[(128, 72)]);
+        // (Changed again before it's back: the time goes on from the first.)
+        let until = c.sources[0].held_until;
+        c.set_lineup(&[None], &[Some(0)], &[(64, 36)]);
+        assert!(c.sources[0].held_until == until && (luma(&mut c) - white).abs() <= 3, "still its last picture");
+        c.sources[0].held_until = Some(Instant::now());
+        assert!(luma(&mut c) <= 17, "the background after a while");
+        // One that was lost already, or a new one, starts empty.
+        c.upload(0, &solid(128, 72, (1.0, 1.0, 1.0), 2));
+        c.set_lineup(&[None], &[None], &[(128, 72)]);
+        assert!(luma(&mut c) <= 17);
+    }
+
+    /// A white logo with black where it's see-through, made smaller over
+    /// grey: no pixel darker than the grey (audit M9), and white
+    /// still white.
+    #[test]
+    fn logos_have_no_dark_edge() {
+        let _gpu = super::test_gpu_turn();
+        let settings = CompositorSettings { canvas: (320, 180), background_rgb: [128, 128, 128], background_image: None, preview_width: 160, thumb_width: 64 };
+        let mut c = match Compositor::new(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping GPU test: {e:#}");
+                return;
+            }
+        };
+        let img = image::RgbaImage::from_fn(300, 300, |x, y| {
+            let d = ((x as f32 - 150.0).powi(2) + (y as f32 - 150.0).powi(2)).sqrt();
+            let a = (120.5 - d).clamp(0.0, 1.0) * 255.0;
+            if a > 0.0 { image::Rgba([255, 255, 255, a as u8]) } else { image::Rgba([0, 0, 0, 0]) }
+        });
+        let g = GraphicLayer { key: (0, 1), image: Arc::new(crate::engine::graphics::multiply(img)), rect: [0.21, 0.13, 0.25, 0.25 * 16.0 / 9.0], alpha: 1.0, stream_only: false, uv: [0.0, 0.0, 1.0, 1.0] };
+        let r = c.render(&Layout::One(Vec::new()), None, std::slice::from_ref(&g), 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+        let (least, most) = r.program.unwrap().pixels.with_planes(|p| {
+            let seen = || p.y.chunks(p.y_stride).flat_map(|row| &row[..320]);
+            (*seen().min().unwrap(), *seen().max().unwrap())
+        });
+        let grey = rgb_to_yuv(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0).0;
+        assert!(least + 2 >= grey && most >= 233, "darkest {least} on {grey}, brightest {most}");
+    }
+
     /// Sources moved, removed and added while it runs keep their pictures.
     #[test]
     fn keeps_pictures_when_sources_move() {
@@ -2063,7 +3063,7 @@ mod tests {
         c.upload(1, &solid(64, 36, (0.0, 1.0, 0.0), 1));
         c.upload(2, &solid(64, 36, (0.0, 0.0, 1.0), 1));
         // The first goes, the others move up, a new one joins at the end.
-        c.set_lineup(&[Some(1), Some(2), None], &[(64, 36), (64, 36), (128, 72)]);
+        c.set_lineup(&[Some(1), Some(2), None], &[Some(1), Some(2), None], &[(64, 36), (64, 36), (128, 72)]);
         let full = PadState { x: 0, y: 0, w: 320, h: 180, alpha: 1.0, zorder: 1, crop: PadState::WHOLE };
         let draw = |c: &mut Compositor, which: usize| {
             let mut states = vec![PadState::HIDDEN; 3];
@@ -2155,7 +3155,7 @@ mod tests {
         let wants = Wants { tall: true, tall_preview: true, ..Default::default() };
         let tall = |c: &mut Compositor, scene: &crate::scene::Scene, focus: f32| {
             let framing = vec![([focus, 0.5], 1.0); 2];
-            c.set_tall_frames(vertical::frames(scene, VerticalMode::Auto, None, tw as f32 / th as f32, &framing));
+            c.set_tall_frames(vertical::frames(scene, VerticalMode::Auto, None, tw as f32 / th as f32, &framing, &[]));
             c.render(&Layout::One(Vec::new()), None, &[], 0, 1, &wants).unwrap()
         };
         // Side by side becomes a over b.
@@ -2215,7 +3215,8 @@ mod tests {
         let wants = || Wants { program: true, ..Default::default() };
         let render = |c: &mut Compositor| c.render(&Layout::One(states.to_vec()), None, &[], 0, 0, &wants()).unwrap().program.unwrap();
 
-        let problems = c.set_looks(&[SourceLook { lut: Some(path.clone()), ..Default::default() }], &FrameStyle::default());
+        c.set_looks(&[SourceLook { lut: Some(path.clone()), ..Default::default() }], &FrameStyle::default());
+        let problems = c.wait_for_looks(Duration::from_secs(30));
         assert!(problems.is_empty(), "{problems:?}");
         let p = render(&mut c);
         assert!(near(px(&p, 100, 100), rgb_to_yuv(0.0, 1.0, 0.0), 4), "red through the LUT is green: {:?}", px(&p, 100, 100));
@@ -2226,7 +3227,8 @@ mod tests {
         // A broken LUT is reported, and the picture is untouched.
         let bad = path.with_extension("bad.cube");
         std::fs::write(&bad, "LUT_3D_SIZE 4\n0 0 0\n").unwrap();
-        let problems = c.set_looks(&[SourceLook { lut: Some(bad.clone()), ..Default::default() }], &FrameStyle::default());
+        c.set_looks(&[SourceLook { lut: Some(bad.clone()), ..Default::default() }], &FrameStyle::default());
+        let problems = c.wait_for_looks(Duration::from_secs(30));
         assert_eq!(problems.len(), 1);
         let p = render(&mut c);
         assert!(near(px(&p, 100, 100), rgb_to_yuv(1.0, 0.0, 0.0), 4));
@@ -2282,7 +3284,7 @@ mod tests {
         let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| (*x as i32 - y as i32).abs() <= 12);
         let wants = Wants { preview: true, ..Default::default() };
         let full = PadState { x: 0, y: 0, w: 320, h: 180, alpha: 1.0, zorder: 2, crop: PadState::WHOLE };
-        let layout = Layout::Stinger { states: vec![full], elapsed: 0 };
+        let layout = Layout::Stinger { under: Box::new(Layout::One(vec![full])), elapsed: 0 };
         let (green, red) = ([0, 255, 0], [255, 0, 0]);
 
         c.set_stinger(Some(&sting), Matte::Right);
@@ -2374,7 +3376,7 @@ mod tests {
 
         // Rounded corners, border and shadow on a picture-in-picture.
         looks[0] = SourceLook::default();
-        let style = FrameStyle { corner_radius: 16.0, border_width: 4.0, border_color: "#ffffff".into(), shadow: 1.0 };
+        let style = FrameStyle { corner_radius: 16.0, border_width: 4.0, border_color: "#ffffff".into(), shadow: 1.0, for_1080: false };
         c.set_looks(&looks, &style);
         let r = c.render(&Layout::One(vec![full, pip]), None, &[], 0, 4, &wants).unwrap();
         let corner = rgb(&r, 161, 91);
@@ -2411,13 +3413,15 @@ mod tests {
         let pic = std::env::temp_dir().join(format!("cutaway-bg-test-{}.png", std::process::id()));
         image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 255, 255])).save(&pic).unwrap();
         looks[1] = SourceLook { remove_background: true, background: BackgroundMode::Replace, background_image: Some(pic.clone()), ..Default::default() };
-        assert!(c.set_looks(&looks, &FrameStyle::default()).is_empty());
+        c.set_looks(&looks, &FrameStyle::default());
+        assert!(c.wait_for_looks(Duration::from_secs(30)).is_empty());
         let r = c.render(&Layout::One(vec![full, full_top]), None, &[], 0, 54, &wants).unwrap();
         assert!(near(rgb(&r, 40, 90), [255, 0, 255]), "background replaced: {:?}", rgb(&r, 40, 90));
         assert!(near(rgb(&r, 280, 90), [0, 255, 0]), "person kept: {:?}", rgb(&r, 280, 90));
         let _ = std::fs::remove_file(&pic);
         looks[1].background_image = Some(std::path::PathBuf::from("/nowhere/at/all.png"));
-        assert_eq!(c.set_looks(&looks, &FrameStyle::default()).len(), 1, "a missing picture is reported");
+        c.set_looks(&looks, &FrameStyle::default());
+        assert_eq!(c.wait_for_looks(Duration::from_secs(30)).len(), 1, "a missing picture is reported");
         let r = c.render(&Layout::One(vec![full, full_top]), None, &[], 0, 55, &wants).unwrap();
         assert!(near(rgb(&r, 40, 90), [0, 255, 0]), "blurred meanwhile: {:?}", rgb(&r, 40, 90));
         c.clear_mask(b);

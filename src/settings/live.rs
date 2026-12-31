@@ -62,10 +62,10 @@ use std::time::{Duration, Instant};
 pub const LIVE: &[Section] = &Section::ALL;
 
 /// Settings applied only once the pointer is let go: each step of a drag
-/// would restart the remote or OSC on another port, or zoom the window
-/// under the slider being dragged.
+/// would restart the remote, the guest page or OSC on another port, or zoom
+/// the window under the slider being dragged.
 fn settles(applied: &Config, now: &Config) -> bool {
-    applied.ui.scale != now.ui.scale || applied.remote.port != now.remote.port || applied.osc.port != now.osc.port || applied.osc.feedback_port != now.osc.feedback_port
+    applied.ui.scale != now.ui.scale || applied.remote.port != now.remote.port || applied.guests.port != now.guests.port || applied.osc.port != now.osc.port || applied.osc.feedback_port != now.osc.feedback_port
 }
 
 /// While a slider is dragged, it's applied at most this often.
@@ -465,6 +465,19 @@ impl SettingsUi {
         self.original = now.clone();
     }
 
+    /// Something typed on the page, and still in its box.
+    #[cfg(test)]
+    pub fn type_in(&mut self, change: impl FnOnce(&mut Config)) {
+        self.forget_derived();
+        change(&mut self.draft);
+    }
+
+    /// "press a key…" pressed on Shortcuts.
+    #[cfg(test)]
+    pub fn wait_for_a_key(&mut self) {
+        self.key_capture = Some(shortcuts::KeyCapture::Builtin(crate::control::shortcuts::Builtin::Marker));
+    }
+
     /// This frame's change to apply, if it's time (see the module's notes).
     pub(super) fn live_step(&mut self, ctx: &egui::Context) -> Option<SettingsAction> {
         // (A clock just added takes the show's 12/24-hour format, as the app
@@ -496,6 +509,8 @@ impl SettingsUi {
 
     /// Leaving: what's waiting to be applied, whatever has the keyboard.
     pub fn take_live(&mut self) -> Option<SettingsAction> {
+        // (Leaving stops waiting for a key.)
+        self.key_capture = None;
         // (A scene's new name still in its box counts.)
         self.commit_scene_rename();
         self.draft.sync_clock_format();
@@ -523,13 +538,24 @@ impl SettingsUi {
                 if self.failed.take().is_some() || self.message.as_ref().is_some_and(|(_, err)| *err) {
                     self.message = None;
                 }
-                self.rebase_any(now);
+                // Compared with what was sent, not with the settings before it:
+                // that's in effect now, and the page has only what it holds
+                // back to put on top. (Compared with before, whatever the app
+                // finished off as it went in, like a new thing's identity,
+                // counts as changed in both places: the page would send its
+                // own again each frame, or add the same thing again.)
+                self.draft = now.with_edits(sent, &self.draft);
+                self.original = now.clone();
             }
             Err(e) => {
                 self.message = Some((e, true));
                 self.failed = Some(Box::new(sent.clone()));
                 // (The draft keeps the change, so it shows as not saved.)
                 self.original = now.clone();
+                // (What's refused goes back, or it would hold up every later change.)
+                self.draft.output.codec = now.output.codec;
+                self.draft.output.encoder = now.output.encoder.clone();
+                self.draft.streaming.encoder = now.streaming.encoder.clone();
             }
         }
     }
@@ -543,12 +569,28 @@ impl SettingsUi {
     /// Everything was replaced (a show loaded, settings imported or reset):
     /// the page starts again from `now`, with nothing held.
     pub fn replaced(&mut self, now: &Config) {
+        // (A file window still open was for the show before.)
+        picks::reset();
         self.forget_derived();
         self.draft = now.clone();
         self.original = now.clone();
         self.failed = None;
         self.page_start = None;
         self.scene_rename = None;
+    }
+
+    /// The app changed the saved shows as More › Shows asked (`now`: the
+    /// settings in effect; the open show's name may be another).
+    pub fn shows_edited(&mut self, result: Result<String, String>, now: &Config) {
+        self.rebase_any(now);
+        // ("Undo changes on this page" doesn't bring back a deleted show.)
+        if let Some((_, start)) = self.page_start.as_mut() {
+            start.ui.profile = now.ui.profile.clone();
+        }
+        self.message = Some(match result {
+            Ok(done) => (done, false),
+            Err(e) => (e, true),
+        });
     }
 
     fn rebase_any(&mut self, now: &Config) {
@@ -658,6 +700,9 @@ impl SettingsUi {
         let typing = ui.ctx().egui_wants_keyboard_input() && self.live_differs();
         let changed = self.page_changed();
         let key = &info.undo_key;
+        let narrow = ui.available_width() < 760.0;
+        // (With changes waiting there's no room beside the buttons there.)
+        let below = narrow && !held.is_empty();
         ui.horizontal(|ui| {
             let undo = ui.add_enabled(info.undo.is_some(), egui::Button::new("↶ Undo")).on_hover_text(match &info.undo {
                 Some(l) if key.is_empty() => format!("Undo: {l}"),
@@ -674,50 +719,36 @@ impl SettingsUi {
             if redo.clicked() {
                 action = Some(SettingsAction::Redo);
             }
-            let back = ui.add_enabled(changed, egui::Button::new("Undo changes on this page"));
+            // (Shorter where the page is narrow: a small window at a big interface size.)
+            let back = ui.add_enabled(changed, egui::Button::new(if narrow { "Undo page" } else { "Undo changes on this page" }));
             let tip = if key.is_empty() { "Put this page back as it was when you opened it (↶ Undo brings the changes back)".to_string() } else { format!("Put this page back as it was when you opened it ({key} or ↶ Undo brings the changes back)") };
             if back.on_hover_text(tip).on_disabled_hover_text("Nothing changed on this page since you opened it").clicked() {
                 self.undo_page();
             }
             ui.add_space(8.0);
-            if let Err(e) = &valid {
-                let r = ui.add(egui::Label::new(RichText::new(format!("⚠ {}", e.message)).color(AMBER())).sense(egui::Sense::click()));
-                if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to go there").clicked() {
-                    use crate::config::ProblemAt;
-                    action = Some(SettingsAction::Go(match e.at {
-                        ProblemAt::Source(i) => {
-                            self.sel_source = i;
-                            "sources/cameras/list"
-                        }
-                        ProblemAt::Audio(i) => {
-                            self.sel_audio = i;
-                            "sound/inputs/inputs"
-                        }
-                        ProblemAt::Program => "scenes/program/picture",
-                        ProblemAt::Recording => "record/recording/quality",
-                        ProblemAt::Streaming => "record/streaming/where",
-                        ProblemAt::Control => "more/control/remote",
-                    }));
-                }
-            } else if let Some((m, err)) = &self.message {
-                // Why the last change didn't save, or what a button did ("Exported to…").
-                ui.add(egui::Label::new(RichText::new(m).color(if *err { ERROR() } else { TEXT_DIM() })).truncate()).on_hover_text(m.clone());
-            } else if typing {
-                ui.label(RichText::new("Saves when you press Enter or click elsewhere").color(TEXT_DIM()));
-            } else if held.is_empty() {
-                ui.label(RichText::new("✓ Changes save as you make them").color(TEXT_DIM()));
+            let apply = match restarts {
+                Restarts::Cameras => "Apply (restarts cameras)",
+                Restarts::Inputs => "Apply (restarts inputs)",
+                Restarts::Nothing => "Apply",
+            };
+            // The words here stop short of Undo these and Apply, which are the
+            // way out of a problem: a long message is cut, with all of it on hover.
+            let buttons = if held.is_empty() {
+                0.0
+            } else {
+                let width = |t: &str| ui.painter().layout_no_wrap(t.to_string(), egui::TextStyle::Button.resolve(ui.style()), Color32::WHITE).size().x + ui.spacing().button_padding.x * 2.0 + ui.spacing().item_spacing.x;
+                width(apply) + width("Undo these") + 8.0
+            };
+            let room = ui.available_width() - buttons;
+            if !below {
+                action = self.bar_words(ui, &valid, typing, held.is_empty(), room).or(action.take());
             }
             if !held.is_empty() {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let blocked = live && self.original.needs_restart(&self.draft);
                     let can = valid.is_ok() && !blocked;
-                    let text = match restarts {
-                        Restarts::Cameras => "Apply (restarts cameras)",
-                        Restarts::Inputs => "Apply (restarts inputs)",
-                        Restarts::Nothing => "Apply",
-                    };
-                    let b = egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, 28.0));
-                    let why = if blocked { "Stop recording and streaming to change the program's size or frame rate" } else { "Fix what's marked first" };
+                    let b = egui::Button::new(RichText::new(apply).color(Color32::WHITE)).fill(ACCENT_FILL()).min_size(vec2(0.0, BUTTON));
+                    let why = if blocked { "Stop recording and streaming to change the program's settings (its size, frame rate or background, or how sharp the monitors are)" } else { "Fix what's marked first" };
                     if ui.add_enabled(can, b).on_hover_text("These changes open, close or restart sources or sound inputs, so they wait for you").on_disabled_hover_text(why).clicked() {
                         action = Some(self.apply(info));
                     }
@@ -725,10 +756,58 @@ impl SettingsUi {
                         self.drop_held();
                     }
                     let what = format!("Waiting: {}", held.join(" · "));
-                    ui.add(egui::Label::new(RichText::new(what.clone()).color(AMBER())).truncate()).on_hover_text(what);
+                    // (Beside a long message there may be no room left for it.)
+                    if !below && ui.available_width() > 60.0 {
+                        ui.add(egui::Label::new(RichText::new(what.clone()).color(AMBER())).truncate()).on_hover_text(what);
+                    }
                 });
             }
         });
+        if below {
+            let room = ui.available_width();
+            if valid.is_err() || self.message.is_some() || typing {
+                action = self.bar_words(ui, &valid, typing, false, room).or(action.take());
+            } else {
+                short_label(ui, RichText::new(format!("Waiting: {}", held.join(" · "))).color(AMBER()), room);
+            }
+        }
+        action
+    }
+
+    /// What the bar says: a problem, what the last button did, or how saving
+    /// is going (nothing, with changes waiting).
+    fn bar_words(&mut self, ui: &mut egui::Ui, valid: &Result<(), crate::config::Problem>, typing: bool, none_held: bool, room: f32) -> Option<SettingsAction> {
+        let mut action = None;
+        if let Err(e) = valid {
+            let what = format!("⚠ {}", e.message);
+            let text = egui::WidgetText::from(RichText::new(&what).color(AMBER())).into_galley(ui, Some(egui::TextWrapMode::Truncate), room.max(24.0), egui::TextStyle::Body);
+            let tip = if text.elided { format!("{what}\nClick to go there") } else { "Click to go there".into() };
+            let r = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                use crate::config::ProblemAt;
+                action = Some(SettingsAction::Go(match e.at {
+                    ProblemAt::Source(i) => {
+                        self.sel_source = i;
+                        "sources/cameras/list"
+                    }
+                    ProblemAt::Audio(i) => {
+                        self.sel_audio = i;
+                        "sound/inputs/inputs"
+                    }
+                    ProblemAt::Program => "scenes/program/picture",
+                    ProblemAt::Recording => "record/recording/quality",
+                    ProblemAt::Streaming => "record/streaming/where",
+                    ProblemAt::Control => "more/control/remote",
+                }));
+            }
+        } else if let Some((m, err)) = &self.message {
+            // Why the last change didn't save, or what a button did ("Exported to…").
+            short_label(ui, RichText::new(m).color(if *err { ERROR() } else { TEXT_DIM() }), room);
+        } else if typing {
+            short_label(ui, RichText::new("Saves when you press Enter or click elsewhere").color(TEXT_DIM()), room);
+        } else if none_held {
+            short_label(ui, RichText::new("✓ Changes save as you make them").color(TEXT_DIM()), room);
+        }
         action
     }
 }
@@ -765,6 +844,35 @@ mod tests {
         assert!(!win.unapplied());
         win.draft.sources[1].device = "test:bars".into();
         assert!(win.unapplied());
+    }
+
+    /// Whatever the bar has to say, Undo these and Apply stay in the
+    /// window and nothing is drawn over them.
+    #[test]
+    fn the_bottom_bar_keeps_its_buttons_clear() {
+        let long = "Phone camera added. Phones join through the guest link, so Guests is now switched on (Sources › Guests).";
+        for case in ["a problem", "a message", "nothing"] {
+            for width in [575.0, 751.0, 908.0, 1188.0, 1388.0] {
+                let ctx = egui::Context::default();
+                let mut win = SettingsUi::new(two()).open_at(Section::Sources);
+                win.draft.sources[1].device = if case == "a problem" { "vptz:".into() } else { "test:bars".into() };
+                win.message = (case == "a message").then(|| (long.to_string(), false));
+                assert_eq!(win.draft.check().is_err(), case == "a problem");
+                let info = crate::settings::tests::ctx(false);
+                let mut bar = egui::Rect::NOTHING;
+                let found = crate::settings::tests::words(&ctx, egui::vec2(width, 200.0), |ui| {
+                    ui.set_max_width(width);
+                    bar = ui.scope(|ui| win.live_bar(ui, &info)).response.rect;
+                });
+                assert!(bar.width() <= width + 0.5, "{case} at {width}: the bar is {} wide", bar.width());
+                let at = |w: &str| found.iter().find(|(t, _)| t.starts_with(w)).unwrap_or_else(|| panic!("{case} at {width}: no {w:?} in {found:?}")).1;
+                let undo = at("Undo these");
+                assert!(at("Apply").right() <= width, "{case} at {width}");
+                for (t, r) in &found {
+                    assert!(t.starts_with("Undo these") || t.starts_with("Apply") || r.top() > undo.bottom() || r.right() < undo.left(), "{case} at {width}: {t:?} runs into the buttons");
+                }
+            }
+        }
     }
 
     fn two() -> Config {
@@ -825,6 +933,30 @@ mod tests {
         assert!(!win.unapplied());
     }
 
+    /// What the app finishes off as it saves a change (the identity of a new
+    /// thing in a list, here) comes back to the page and isn't sent again
+    /// (review keys 1), and what's held for Apply is still held.
+    #[test]
+    fn whats_finished_off_as_its_saved_isnt_sent_again() {
+        use crate::config::Segment;
+        let mut applied = two();
+        applied.rundown.segments = vec![Segment { name: "Intro".into(), ..Default::default() }];
+        applied.assign_uids();
+        let ctx = egui::Context::default();
+        let mut win = SettingsUi::new(applied.clone()).open_at(Section::Rundown);
+        win.draft.sources[1].device = "test:bars".into();
+        win.draft.rundown.segments.push(Segment { name: "Interview".into(), ..Default::default() });
+        let Some(SettingsAction::Live { cfg, base, .. }) = win.live_step(&ctx) else { panic!("nothing to save") };
+        let mut now = applied.with_edits(&base, &cfg);
+        now.assign_uids();
+        win.applied_live(Ok(()), &cfg, &now);
+        assert!(win.live_step(&ctx).is_none(), "sent once");
+        assert_eq!(win.draft.rundown.segments, now.rundown.segments);
+        assert_eq!(now.rundown.segments.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Intro", "Interview"]);
+        assert_eq!(win.draft.sources[1].device, "test:bars");
+        assert!(win.held(Section::Sources));
+    }
+
     /// A change that failed isn't sent again until it changes; leaving
     /// sends what's waiting even while typing.
     #[test]
@@ -839,6 +971,26 @@ mod tests {
         win.draft.sources[0].role = "Hostess".into();
         assert!(win.take_live().is_some());
         assert!(!win.unapplied(), "counted as applied once handed over");
+    }
+
+    /// A codec or encoder that's refused (while recording, or one that isn't
+    /// on this computer) goes back, and later changes save.
+    #[test]
+    fn a_refused_codec_doesnt_hold_up_later_changes() {
+        let applied = two();
+        let mut win = SettingsUi::new(applied.clone()).open_at(Section::Recording);
+        let ctx = egui::Context::default();
+        win.draft.output.codec = crate::config::Codec::H265;
+        win.draft.output.encoder = "nvenc".into();
+        win.draft.streaming.encoder = "nvenc".into();
+        let Some(SettingsAction::Live { cfg, .. }) = win.live_step(&ctx) else { panic!("not sent") };
+        win.applied_live(Err("stop recording first".into()), &cfg, &applied);
+        assert!(win.draft == applied, "back as it was");
+        assert!(win.live_step(&ctx).is_none() && !win.unapplied(), "nothing left waiting");
+        assert!(win.message.as_ref().is_some_and(|(_, err)| *err), "it says why");
+        win.draft.sources[0].role = "Host".into();
+        let Some(SettingsAction::Live { cfg, .. }) = win.live_step(&ctx) else { panic!("the next one isn't sent") };
+        assert_eq!((cfg.sources[0].role.as_str(), cfg.output.codec), ("Host", applied.output.codec));
     }
 
     /// The source picked last time comes back by name (forensics settings
@@ -953,6 +1105,9 @@ mod tests {
         let mut moved = applied.clone();
         moved.remote.port += 1;
         assert!(settles(&applied, &moved));
+        let mut moved = applied.clone();
+        moved.guests.port += 1;
+        assert!(settles(&applied, &moved), "each step would restart the guest page, and its public link with it");
         let mut moved = applied.clone();
         moved.ui.scale = 1.25;
         assert!(settles(&applied, &moved));

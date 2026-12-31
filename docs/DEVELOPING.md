@@ -49,6 +49,8 @@ something asked for it in the last few seconds.
 | `src/engine/mod.rs` | Starts sources, the compositor and mixer; takes and streams |
 | `src/engine/take.rs`, `recorder.rs` | Recording: retiming, encoders, file writers, WAVs, proxies, backups |
 | `src/engine/compositor.rs` | GPU compositor (wgpu): layers, styling, keying, transitions, graphics |
+| `src/engine/graphics.rs`, `title_looks.rs` | Logos, titles, tickers, clocks and comments: what's on, where, and drawing them |
+| `src/engine/text.rs`, `shaping.rs` | Text in graphics: lines and wrapping; other languages and emoji, with the computer's own fonts |
 | `src/engine/audio.rs`, `dsp.rs` | Drift correction, mixes, voice processing, loudness, limiter |
 | `src/engine/switcher.rs`, `autoswitch.rs` | Live scene, preview, transitions; automatic switching |
 | `src/engine/streamer.rs` | Stream encoder, per-destination connections, reconnects |
@@ -66,11 +68,13 @@ something asked for it in the last few seconds.
 | `src/platform/macos/` | AVFoundation, ScreenCaptureKit, VideoToolbox, AudioToolbox, CoreMediaIO, Speech, Vision |
 | `src/platform/win/` | Media Foundation capture, encoders and decoders, Windows Graphics Capture, the virtual camera |
 | `src/platform/audio_*.rs` | Audio devices on both (CoreAudio; WASAPI and ASIO) |
+| `src/platform/pretend.rs` | Pretend cameras, mixer and screen for the manual's pictures (Linux) |
 | `src/platform/whisper.rs`, `onnx.rs` | Captions with Whisper; finding people with ONNX Runtime (Windows) |
 | `assets/logo/` | The logo, and `make_logo.py`, which draws it and every app icon made from it (Mac, Windows, the window, the phone remote, the Stream Deck plugin) |
 | `windows/` | The Windows build script, icon, and the virtual camera source (`windows/vcam`, a Media Foundation media source DLL) |
 | `models/` | The two small models for finding people on Windows, with their licenses |
 | `macos/virtualcam/` | The camera extension (Swift) and its signing script |
+| `src/config.rs`, `src/computer.rs`, `src/secrets.rs` | Every setting, and saving in the background; what stays with the computer whichever show is open (`this-computer.toml`); keys and passwords in the Keychain |
 | `src/ui.rs`, `src/ui/`, `src/settings/` | The director interface: the rail of areas, the desk, and the settings pages (which save as you go, `src/settings/live.rs`) |
 | `streamdeck/` | The Stream Deck plugin (no dependencies), its icons and its test |
 
@@ -95,6 +99,37 @@ cargo check --target aarch64-apple-darwin                               # macOS
 cargo check --target x86_64-pc-windows-msvc --no-default-features        # Windows (without whisper.cpp's C++ build)
 cargo check --target x86_64-pc-windows-msvc --manifest-path windows/vcam/Cargo.toml
 ```
+
+## The manual's pictures
+
+The pictures of Cutaway in the README and the manual come from a made-up show
+in `docs/pictures/`, and one command retakes them all. On Linux:
+
+```sh
+cargo build --release && docs/pictures/retake.sh
+```
+
+It takes a few minutes. It opens the app on a display of its own, joins as the
+guest from a real browser, goes live to a second Cutaway on the same computer,
+and writes each picture in `docs/`, so `git diff --stat` shows what changed.
+Look at every picture afterwards: it says so if something was amiss when it
+took one. Name some to retake only those (`show`, `light`, `charcoal`,
+`streaming`, `check`, `phone`, `keys`, `cutout`). The top of `retake.sh` says
+what it needs installed and what else it can be told: on a busy computer,
+`HURRY=1` as root puts it ahead of everything else.
+
+| File in `docs/pictures/` | What it is |
+|---|---|
+| `demo-show.toml`, `demo-cutout.toml` | The show, and a small one for the picture of cut-outs and close-ups. No real names, keys or addresses go in them |
+| `sources/` | What the cameras, the screen and the guest show, drawn by `draw.mjs` (`node docs/pictures/draw.mjs`) |
+| `sink.toml` | The second Cutaway it goes live to |
+| `guest.mjs`, `phone.mjs`, `keys.mjs` | The guest's browser, the phone remote, and the Stream Deck keys (from the real plugin) |
+
+The cameras, mixer and screen are pretend ones (`src/platform/pretend.rs`),
+in Linux builds only and only while `CUTAWAY_UI_TEST_STUDIO` is set, so
+nothing of the computer that runs it gets into a picture. The free disk space
+and the guest's connection are made up too. The pictures show the inside
+of the window, without the title bar that a Mac or Windows adds.
 
 ## Pinned downloads
 
@@ -129,7 +164,9 @@ key kept off line (never on GitHub):
 2. Each release: the Release workflow then makes a **draft** release. Download
    its `SHA256SUMS.txt`, run `cutaway --sign-update SHA256SUMS.txt --key
    ~/cutaway-update.key`, add the `SHA256SUMS.txt.sig` it writes to the draft,
-   and publish it.
+   and publish it. Running Release again while it's still a draft replaces the
+   files, moves the draft to the new code and takes an earlier signature off:
+   sign the new list again.
 
 From the first version with the public key in it, Cutaway refuses an update
 whose fingerprints aren't signed with that key. Versions before it keep
@@ -140,8 +177,10 @@ updating as they always have.
 The Release workflow signs Cutaway.app with an Apple Developer ID and has
 Apple notarize it, so Macs open it without "Apple could not verify". It only
 does this for releases; builds of ordinary pushes stay ad-hoc signed and never
-see the certificate. Until the secrets below exist, releases are unsigned and
-the workflow says so with a warning.
+see the certificate. If one of the secrets below is missing, the release stops
+with an error before anything is built, naming it: a Mac app never goes out
+unsigned, or without its virtual camera. (Only an empty `MAC_CERT_PASSWORD`
+gets a warning instead, as a certificate can have no password.)
 
 Once (needs the Apple Developer Program):
 
@@ -151,7 +190,7 @@ Once (needs the Apple Developer Program):
 2. App Store Connect → Users and Access → Integrations → App Store Connect
    API → **+**, access **Developer**. Download the `.p8` and note its Key ID
    and the Issuer ID.
-3. Optional, to ship the virtual camera: register the App ID
+3. For the virtual camera: register the App ID
    `app.cutaway.Cutaway` with the **System Extension** capability and make a
    **Developer ID** provisioning profile for it.
 4. Repository → Settings → Secrets and variables → Actions, add (files as
@@ -164,7 +203,7 @@ Once (needs the Apple Developer Program):
 | `MAC_NOTARY_KEY_P8` | the `.p8`, base64 |
 | `MAC_NOTARY_KEY_ID` | the key's Key ID |
 | `MAC_NOTARY_ISSUER` | the Issuer ID |
-| `MAC_PROVISION_PROFILE` | optional: the provisioning profile, base64; adds the virtual camera |
+| `MAC_PROVISION_PROFILE` | the provisioning profile, base64; adds the virtual camera. A release stops without it; signing tried by hand (Actions → macOS → sign) goes on, without the camera |
 
 What it does (`macos/sign.sh`, which also works on your own Mac): signs with
 the hardened runtime, a secure timestamp and `macos/Cutaway.entitlements`
@@ -175,9 +214,8 @@ release, so a half-signed app can't be published. The update fingerprints
 (`SHA256SUMS.txt`) are made from the signed zips, so signing updates works
 the same as before.
 
-When the first signed release goes out, change the "Open Anyway" steps in
-README.md, docs/guide/install.md and docs/guide/first-hour.md for the Mac.
-Existing users see one last Keychain prompt (and may need to allow camera,
+The first signed release was 0.9.12. People updating from an older one see one
+last Keychain prompt (and may need to allow camera,
 microphone and screen recording once more), because to macOS the signed app
 is a new app; after that, updates are quiet.
 

@@ -78,8 +78,10 @@ impl Drop for Cutout {
     }
 }
 
-/// Watcher ids (kept clear of the engine's tap ids and auto-framing's).
-static WATCHER_IDS: AtomicU64 = AtomicU64::new(1 << 49);
+/// Watcher ids (kept clear of the engine's tap ids, auto-framing's, the
+/// aimed close-ups' and the NDI outputs': stopping one would stop the
+/// other's pictures too).
+static WATCHER_IDS: AtomicU64 = AtomicU64::new(1 << 51);
 
 /// Start making masks for `source`. `quality`: 0 fast, 1 balanced, 2 best.
 /// `failed` is told (once) if masks stop coming.
@@ -133,6 +135,20 @@ mod tests {
 
     fn mask(v: u8) -> Mask {
         Mask { width: 2, height: 2, data: vec![v; 4] }
+    }
+
+    /// Stopping a watcher stops every one of that number on the same camera,
+    /// so each feature counts from its own (audit B2: background removal
+    /// turned off froze the close-up).
+    #[test]
+    fn everything_that_watches_a_camera_counts_from_its_own_number() {
+        let start = |a: &AtomicU64| a.load(Ordering::Relaxed) >> 48;
+        // (The engine's own tap ids count from 1.)
+        let all = [0, start(&WATCHER_IDS), start(&crate::engine::ptz::WATCHER_IDS), start(&crate::engine::framing::WATCHER_IDS), crate::engine::NDI_WATCHERS >> 48];
+        let mut different = all.to_vec();
+        different.sort();
+        different.dedup();
+        assert_eq!(different.len(), all.len(), "{all:?}");
     }
 
     #[test]

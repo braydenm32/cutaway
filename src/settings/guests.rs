@@ -13,16 +13,17 @@ impl SettingsUi {
         for &i in &phones {
             let s = &mut self.draft.sources[i];
             let id = s.phone_id().unwrap_or("").to_string();
-            ui.horizontal(|ui| {
-                ui.add_sized([150.0, 22.0], egui::TextEdit::singleline(&mut s.name));
+            row(ui, |ui| {
+                ui.add_sized(box_size(ui, 150.0), egui::TextEdit::singleline(&mut s.name));
                 let (text, color) = match info.guest_status.iter().find(|x| x.id == id) {
+                    Some(st) if st.dropped => ("reconnecting…".to_string(), AMBER()),
                     Some(st) if st.connected => ("● connected".to_string(), GREEN()),
                     Some(st) if st.connecting => ("connecting…".to_string(), AMBER()),
                     Some(_) => ("waiting for a phone".to_string(), TEXT_DIM()),
                     None => ("apply to open it".to_string(), TEXT_DIM()),
                 };
                 ui.label(RichText::new(text).color(color));
-                if ui.small_button("Remove").clicked() {
+                if ui.button("Remove").clicked() {
                     remove = Some(i);
                 }
             });
@@ -30,7 +31,7 @@ impl SettingsUi {
             match info.guest_base.as_ref().filter(|_| applied) {
                 Some(base) => {
                     let link = format!("{base}/g/{id}");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         qr_code(ui, &link, 132.0);
                         ui.vertical(|ui| {
                             ui.add(egui::Label::new(RichText::new(&link).monospace().size(TEXT_BODY)).truncate());
@@ -60,12 +61,12 @@ impl SettingsUi {
         let g = &mut self.draft.guests;
         egui::Grid::new("guests").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Guests");
-            ui.checkbox(&mut g.enabled, "let guests join by link");
+            ui.tick_box(&mut g.enabled, "let guests join by link");
             ui.end_row();
             label(ui, "Reached through");
             ui.vertical(|ui| {
-                ui.radio_value(&mut g.access, GuestAccess::Tunnel, "a free Cloudflare tunnel (nothing to set up)");
-                ui.radio_value(&mut g.access, GuestAccess::Tailscale, "Tailscale Funnel (free, and the links stay the same)");
+                ui.round_value(&mut g.access, GuestAccess::Tunnel, "a free Cloudflare tunnel (nothing to set up)");
+                ui.round_value(&mut g.access, GuestAccess::Tailscale, "Tailscale Funnel (free, and the links stay the same)");
                 if g.access == GuestAccess::Tailscale && crate::net::tunnel::tailscale_exe().is_none() {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Tailscale isn't on this computer yet:").color(AMBER()).size(TEXT_BODY));
@@ -73,7 +74,7 @@ impl SettingsUi {
                         ui.label(RichText::new("and sign in (a free account).").color(TEXT_DIM()).size(TEXT_BODY));
                     });
                 }
-                ui.radio_value(&mut g.access, GuestAccess::Custom, "my own https:// address");
+                ui.round_value(&mut g.access, GuestAccess::Custom, "my own https:// address");
                 if g.access == GuestAccess::Custom {
                     ui.add(egui::TextEdit::singleline(&mut g.public_url).hint_text("https://guests.example.com").desired_width(320.0));
                 }
@@ -83,15 +84,17 @@ impl SettingsUi {
             ui.add(egui::DragValue::new(&mut g.port).range(1024..=65535));
             ui.end_row();
             label(ui, "Guests see");
-            ui.checkbox(&mut g.return_video, "the program");
+            ui.tick_box(&mut g.return_video, "the program");
             ui.end_row();
             label(ui, "Backup recordings");
-            ui.checkbox(&mut g.backup, "their browsers record them too");
+            ui.tick_box(&mut g.backup, "their browsers record them too");
             ui.end_row();
         });
         if g.enabled {
             ui.add_space(4.0);
             match &info.guest_reach {
+                // (Your own address isn't checked from outside, so no tick.)
+                TunnelState::Up(a) if g.access == GuestAccess::Custom => ui.label(RichText::new(format!("Guests' links use {a}")).color(TEXT_DIM())),
                 TunnelState::Up(a) => ui.label(RichText::new(format!("✓ Guests can reach {a}")).color(GREEN())),
                 TunnelState::Starting(s) => ui.label(RichText::new(s).color(TEXT_DIM())),
                 TunnelState::Failed(e) => ui.label(RichText::new(format!("⚠ {e}")).color(AMBER())),
@@ -120,17 +123,18 @@ impl SettingsUi {
         // (link id, guest's name, share their screen)
         let mut screen: Option<(String, String, bool)> = None;
         let screens: Vec<String> = self.draft.sources.iter().filter_map(|s| s.guest_screen_id().map(str::to_string)).collect();
-        egui::Grid::new("guest_spots").num_columns(5).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
+        wide_table(ui, "guest_spots", |ui| egui::Grid::new("guest_spots").num_columns(5).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
             for &i in &guests {
                 let s = &mut self.draft.sources[i];
                 let id = s.guest_id().unwrap_or("").to_string();
                 let before = s.name.clone();
-                ui.add_sized([150.0, 22.0], egui::TextEdit::singleline(&mut s.name));
+                ui.add_sized(box_size(ui, 150.0), egui::TextEdit::singleline(&mut s.name));
                 if s.name != before {
                     rename = Some((before, s.name.clone()));
                 }
                 let status = info.guest_status.iter().find(|x| x.id == id);
                 let (text, color) = match status {
+                    Some(st) if st.dropped => ("reconnecting…".to_string(), AMBER()),
                     Some(st) if st.connected => (format!("● {}", if st.guest_name.is_empty() { "on".to_string() } else { st.guest_name.clone() }), GREEN()),
                     Some(st) if st.connecting => ("joining…".to_string(), AMBER()),
                     Some(_) => ("waiting".to_string(), TEXT_DIM()),
@@ -147,7 +151,7 @@ impl SettingsUi {
                         let link = format!("{base}/g/{id}");
                         ui.horizontal(|ui| {
                             ui.add(egui::Label::new(RichText::new(&link).monospace().size(TEXT_BODY)).truncate());
-                            if ui.small_button("Copy").clicked() {
+                            if ui.button("Copy").clicked() {
                                 ui.ctx().copy_text(link.clone());
                                 self.message = Some((format!("Copied {}'s link", s.name), false));
                             }
@@ -158,15 +162,15 @@ impl SettingsUi {
                     }
                 }
                 let mut on = screens.contains(&id);
-                if ui.checkbox(&mut on, "Screen share").on_hover_text("Adds a source for their screen: they can share it (or one window) from their page, as well as their camera.").changed() {
+                if ui.tick_box(&mut on, "Screen share").on_hover_text("Adds a source for their screen: they can share it (or one window) from their page, as well as their camera.").changed() {
                     screen = Some((id.clone(), s.name.clone(), on));
                 }
-                if ui.small_button("Remove").clicked() {
+                if ui.button("Remove").clicked() {
                     remove = Some(i);
                 }
                 ui.end_row();
             }
-        });
+        }));
         if let Some((id, name, on)) = screen {
             if on {
                 let taken: Vec<String> = self.draft.sources.iter().map(|s| s.name.clone()).collect();
@@ -227,7 +231,8 @@ impl SettingsUi {
             n => format!("{n} phones"),
         };
         part(ui, "phones", "Phone cameras", &state, phones > 0, |ui| self.phone_cameras(ui, info));
-        let state = if self.draft.guests.turn_url.trim().is_empty() { "not needed by most".to_string() } else { "set".to_string() };
+        let problem = crate::engine::guests::turn_problem(&self.draft.guests);
+        let state = if self.draft.guests.turn_url.trim().is_empty() { "not needed by most" } else if problem.is_some() { "needs a look" } else { "set" }.to_string();
         part(ui, "turn", "Strict networks (TURN)", &state, false, |ui| {
             let g = &mut self.draft.guests;
             egui::Grid::new("turn").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
@@ -241,9 +246,12 @@ impl SettingsUi {
                 ui.add(egui::TextEdit::singleline(&mut g.turn_password).password(true).desired_width(200.0));
                 ui.end_row();
                 label(ui, "Logins for guests");
-                ui.checkbox(&mut g.turn_shared_secret, "Made from a shared secret");
+                ui.tick_box(&mut g.turn_shared_secret, "Made from a shared secret");
                 ui.end_row();
             });
+            if let Some(p) = crate::engine::guests::turn_problem(g) {
+                ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
+            }
             if !g.turn_url.trim().is_empty() && !g.turn_password.is_empty() {
                 if g.turn_shared_secret {
                     hint(ui, "Each guest gets a login of their own that stops working after a day; the secret stays here.");

@@ -38,6 +38,17 @@ if (-not (Test-Path $vswhere) -or -not (& $vswhere -latest -products * -requires
 }
 $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 
+# Microsoft's C++ runtime, which Cutaway.exe and onnxruntime.dll need and
+# Windows doesn't come with: it goes beside them. (Building it into Cutaway
+# isn't an option: onnxruntime.dll comes ready made and needs the files.)
+$runtime = "MSVCP140.dll", "MSVCP140_1.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.dll"
+$redist = Get-Item -Path (Join-Path $vs "VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT") |
+    Sort-Object { $_.Parent.Parent.Name -as [version] } | Select-Object -Last 1 -ExpandProperty FullName
+if (-not $redist) { throw "Visual Studio's C++ runtime files weren't found: add 'C++ Redistributable Update' in the Visual Studio Installer." }
+foreach ($dll in $runtime) {
+    if (-not (Test-Path (Join-Path $redist $dll))) { throw "$dll isn't in $redist" }
+}
+
 $features = @()
 if (-not $NoWhisper) {
     # whisper.cpp (live captions) is built with CMake; Visual Studio has one.
@@ -131,8 +142,14 @@ $dml = Get-NuGet "Microsoft.AI.DirectML" "1.15.4" "4e7cb7ddce8cf837a7a75dc029209
 # The virtual camera first: Cutaway carries its fingerprint, and installs
 # (as administrator) only that exact file.
 Say "Building the virtual camera"
+# It carries the C++ runtime inside it: it's installed on its own in Program
+# Files, away from the files beside Cutaway.exe.
+$flags = $env:RUSTFLAGS
+$env:RUSTFLAGS = "$flags -C target-feature=+crt-static".Trim()
 & cargo build --locked --release --manifest-path windows\vcam\Cargo.toml
-if ($LASTEXITCODE -ne 0) { throw "The virtual camera's build failed." }
+$built = $LASTEXITCODE
+$env:RUSTFLAGS = $flags
+if ($built -ne 0) { throw "The virtual camera's build failed." }
 $env:CUTAWAY_VCAM_SHA256 = (Get-FileHash -Algorithm SHA256 -LiteralPath windows\vcam\target\release\cutaway_vcam.dll).Hash.ToLower()
 
 $cargoArgs = @("build", "--locked", "--profile", "dist")
@@ -153,6 +170,7 @@ Copy-Item target\dist\cutaway.exe (Join-Path $dist "Cutaway.exe")
 Copy-Item windows\vcam\target\release\cutaway_vcam.dll $dist
 Copy-Item $ort $dist
 Copy-Item $dml $dist
+foreach ($dll in $runtime) { Copy-Item (Join-Path $redist $dll) $dist }
 New-Item -ItemType Directory -Force -Path (Join-Path $dist "streamdeck") | Out-Null
 Copy-Item streamdeck\Cutaway.streamDeckPlugin (Join-Path $dist "streamdeck")
 Copy-Item README.md, cutaway.example.toml $dist

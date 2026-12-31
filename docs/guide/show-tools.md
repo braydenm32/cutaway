@@ -27,10 +27,17 @@
     change it.
 - **Box opacity** (under **Colours**) is how solid the background is, in
   every look. Raise it if a name is hard to read over a bright picture.
-- **Long names** make the title smaller so they fit, and a very long one
-  ends in "…" (a title in the Box look only gets smaller). Except for Box, a
-  title set too close to the picture's edge is moved in, so nothing is cut
-  off.
+- **Long names** make the box wider, not the words smaller: **Width** is how
+  wide it is for a short name, and it grows away from the side it's on. Only
+  a name too long for the picture gets smaller, never too small to read, and
+  then ends in "…". Except for Box, a title set too close to the picture's
+  edge is moved in, so nothing is cut off.
+- **Any language, and emoji:** names, comments, tickers and clocks' labels
+  can be in any language this computer has a font for (Macs and Windows PCs
+  come with nearly all of them), including ones read from right to left, and
+  can have emoji. A ticker that starts with Arabic or Hebrew moves to the
+  right, so its first word comes on first. The one thing left out is a
+  character no font here has.
 
 ## Replay, macros, ticker, comments and the teleprompter
 
@@ -49,7 +56,7 @@
     own file, so the camera needs **Record to its own file** on (and files
     that aren't ProRes, which are too big to keep in memory).
 - **Macros:** **More › Show tools › Macros:** a name, a colour and a list of commands
-  (any from the table above, with `wait:` between). They're buttons on the
+  (any from the [command list](control.md#every-command), with `wait:` between). They're buttons on the
   Show screen, Stream Deck keys and remote buttons, and can be cues.
 - **Scrolling ticker:** **Graphics › Other ▾ › Tickers & web overlays → ＋ Scrolling ticker:** the text, a label
   and the speed. ✎ on its button changes the text live.
@@ -63,14 +70,17 @@
 - **Viewer comments:** **More › Show tools › Viewer comments:** your Twitch channel
   (no sign-in needed) and/or a YouTube live video, which needs a YouTube API
   key (free; it goes in the [YouTube and Google sign-in](after-the-show.md#youtube-and-google-sign-in)
-  card on **Record & stream › Upload**, and this page says whether it's there).
+  card on **Record & stream › Other ▾ › Upload**, and this page says whether it's there).
   Comments appear in the Show screen's **Comments** panel; click one to put
-  it on screen (styled in those settings), or **Show next**. The Comments panel
+  it on screen (styled in those settings), or **Show next**. In a new show a
+  comment sits just above where titles go, and moves up if one is in its way.
+  The Comments panel
   appears on **Show** once you've set a Twitch channel or a YouTube stream
   here. The page itself is always there, so you can set it up before going live.
-- **Teleprompter:** **More › Show tools › Teleprompter:** type or paste the script, or
+- **Teleprompter:** **More › Show tools › Teleprompter:** type or paste the script
+  (a long one scrolls in its box, so the settings under it stay in view), or
   use the rundown's segment notes (it then jumps to each segment as the
-  rundown moves on). Show it on the second screen (**Record & stream › Screens &
+  rundown moves on). Show it on the second screen (**Record & stream › Other ▾ › Screens &
   virtual camera › The teleprompter**), or open `http://<address>:8790/prompter` on
   a tablet, which needs the remote control on. Mirror it for a glass
   prompter. Roll, pause, speed and jumps work from the Teleprompter panel,
@@ -80,7 +90,8 @@
 ## Sound pads, Syrinscape and talkback
 
 - **Sound pads:** **Sound › Pads → ＋ Add sounds…** (WAV, AIFF,
-  MP3, AAC/M4A, FLAC, Ogg or CAF). Each pad has a name, colour, how it plays
+  MP3, AAC/M4A, FLAC, Ogg or CAF). A pad plays the first 10 minutes of its
+  file (5 for one at 192 kHz), and a longer file says so on its row. Each pad has a name, colour, how it plays
   (once, loop, or while held), a level and a fade-out. Cutaway adds a **Sound
   pads** audio input for them, with its own fader, meter and WAV file (it
   waits for **Apply** on the bar, as a new input does). Tick
@@ -88,15 +99,22 @@
 - **Syrinscape:** **Sound › Other ▾ › Syrinscape:** paste your Syrinscape key (the auth
   token from syrinscape.com/account/auth-token), press **Test**, then **Load my
   soundsets** and **＋ Add** the moods and sounds you want as buttons (or
-  paste a remote-control link). Keep the Syrinscape Online player open. To
+  paste a remote-control link). A sound that goes on is stopped by a second
+  press; one that plays once (a one-shot, like a thunderclap) plays at every
+  press. If an older button, or one from a link, still stops at the second
+  press, choose its soundset once in the list there. Keep the Syrinscape Online player open. To
   hear it in Cutaway, add an audio input set to **Sound from an app** → your
   browser or the Syrinscape app (on a Mac, allow Screen Recording when
   asked), or route the player to a virtual cable. ▶ beside a button plays
   it now (■ stops it), and **Volume** sets Syrinscape's own volume.
 - **Talkback:** **Sound › Other ▾ › Headphones & talkback → Talkback:** choose your
-  mic. Add the presenters' headphones under **More outputs** (tick
-  **Talkback**). Hold **TALK** or `B` to speak to them; guests hear it too
-  unless you untick it.
+  mic: one you use only for talkback, as it's left out of the recording, the
+  stream and what guests hear (its strip says **TB**). Its own WAV file, if it
+  records one, still has everything said on it. Add the presenters' headphones under **More outputs** (tick
+  **Talkback**). Hold **TALK** or `B` to speak to them. Remote guests don't
+  hear it until you tick **remote guests too** (beside **Guests hear it**),
+  best done before they join: a guest who's already on has to reload their page
+  and press **Join** again.
 - **Callers:** **More outputs → ＋ Caller's own mix** (a mix-minus, so they don't hear
   themselves): pick the output channels that go to the phone hybrid or call app, and tick
   the caller's input under **Leave out**.
@@ -128,9 +146,13 @@ Cutaway records from audio *inputs*, so route the DAW's output to one:
   asks for **Speech Recognition** permission; on Windows, press
   **Download** for the speech model (once). Captions appear on the stream,
   and on the recording too if you choose (**Show on**). **CC** (or `C`)
-  shows and hides them during the show.
-  - Recognition runs on the Mac. If a language's on-device model isn't
-    installed, Settings says so: turn on Dictation for it in System Settings
+  shows and hides them during the show. In a new show they never cover a
+  title, a ticker or a comment, nor the middle of the picture, where faces
+  are: they go just above it, on one line if that's what fits, or beside it
+  when there's no room above.
+  (Shows saved before this keep their captions and comments where they are.)
+  - Recognition runs on your computer. On a Mac, if a language isn't
+    installed, the page says so: turn on Dictation for it in System Settings
     → Keyboard, which downloads it.
   - Each recording gets `Transcript.txt`, `Captions.srt` and `Captions.vtt` (for
     YouTube and editors), timed to the recording.
@@ -144,14 +166,16 @@ Cutaway records from audio *inputs*, so route the DAW's output to one:
 
 ## The vertical version
 
-**Record & stream › Vertical version** makes a 9:16 version of the show (1080×1920
+**Record & stream › Other ▾ › Vertical version** makes a 9:16 version of the show (1080×1920
 or 720×1280) alongside the program, from the same sources. It appears as a
 tall monitor beside the program; click it to change its settings.
 
 - **Each scene gets a tall layout:** automatically, a full-screen source
   fills it, picture in picture keeps its inset (at the top right, clear of
   the captions and buttons apps put at the bottom), and side-by-side and
-  grid scenes are stacked top to bottom. Or choose **Stacked** or **One
+  grid scenes are stacked top to bottom, edge to edge. While a logo or clock
+  shows at the top right, the inset moves to the top left, or below them when
+  both corners are taken. Or choose **Stacked** or **One
   source** for any scene.
 - **Each source gets a framing:** which part of its picture fills a tall
   frame (slide it to where the person sits) and how close.

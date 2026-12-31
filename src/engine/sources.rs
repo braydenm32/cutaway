@@ -79,6 +79,10 @@ pub struct SourceSlot {
     /// Frames delivered, repeats included (the health check's frame rate).
     arrivals: AtomicU64,
     last_arrival: Mutex<Option<Instant>>,
+    /// Whoever it's named after is in its picture, as far as can be told
+    /// (always, except for a close-up that follows one person and has lost
+    /// them): name titles leave its name out otherwise.
+    pub named: AtomicBool,
 }
 
 impl SourceSlot {
@@ -93,6 +97,7 @@ impl SourceSlot {
             serial: AtomicU64::new(0),
             arrivals: AtomicU64::new(0),
             last_arrival: Mutex::new(None),
+            named: AtomicBool::new(true),
         })
     }
 
@@ -198,6 +203,13 @@ impl SourceSlot {
     /// No frames for a while.
     pub fn stale(&self, secs: f32) -> bool {
         self.last_arrival.lock_ok().map(|t| t.elapsed().as_secs_f32() > secs).unwrap_or(true)
+    }
+
+    /// As it restarts, its last picture is kept up on air: not one that was
+    /// lost already, but one that's still opening after the restart before
+    /// (a capture card takes seconds) is.
+    pub fn worth_holding(&self) -> bool {
+        self.frames() == 0 || !self.stale(2.0)
     }
 }
 
@@ -439,12 +451,17 @@ pub fn start_audio(index: usize, cfg: &AudioConfig, claimed: &[String], devices:
         let tone = TestTone::new(48_000, channels, 220.0 * (index as f64 + 1.0));
         let stop = Arc::new(AtomicBool::new(false));
         let s2 = stop.clone();
+        // ("test:left": one mic in a two-input interface.)
+        let left_only = lower == "test:left";
         let thread = std::thread::Builder::new().name(format!("test audio {index}")).spawn(move || {
             let block = 10_000_000i64;
             let mut t = (clock::now() / block + 1) * block;
             while !s2.load(Ordering::Relaxed) {
                 clock::sleep_until(t + block); // a block is "captured" once it's complete
-                let samples = tone.render(t, 480);
+                let mut samples = tone.render(t, 480);
+                if left_only {
+                    samples.iter_mut().enumerate().filter(|(k, _)| k % channels as usize != 0).for_each(|(_, s)| *s = 0.0);
+                }
                 let _ = tx.send(AudioBlock { pts: t, rate: 48_000, channels, samples });
                 t += block;
             }
@@ -469,6 +486,18 @@ mod tests {
 
     fn frame(pts: Ns, v: u8) -> VideoFrame {
         VideoFrame::new_nv12(4, 2, pts, vec![v; 8], vec![128; 4], 0)
+    }
+
+    /// A camera changed again while it's still opening after the change
+    /// before keeps its picture on air; one that was lost doesn't.
+    #[test]
+    fn whose_last_picture_is_kept_up() {
+        let s = SourceSlot::new(0, 0, 50_000_000);
+        assert!(s.worth_holding(), "still opening");
+        s.push(frame(0, 1));
+        assert!(s.worth_holding());
+        *s.last_arrival.lock_ok() = Instant::now().checked_sub(std::time::Duration::from_secs(3));
+        assert_eq!(s.worth_holding(), Instant::now().checked_sub(std::time::Duration::from_secs(3)).is_none());
     }
 
     /// A repeated still picture keeps its serial (nothing to upload again)

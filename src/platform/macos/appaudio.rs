@@ -17,7 +17,7 @@ use objc2_core_audio_types::{AudioBuffer, AudioBufferList};
 use objc2_core_foundation::CFRetained;
 use objc2_core_media::{CMBlockBuffer, CMSampleBuffer, CMTime, CMTimeFlags};
 use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol};
-use objc2_screen_capture_kit::{SCContentFilter, SCRunningApplication, SCStream, SCStreamConfiguration, SCStreamOutput, SCStreamOutputType};
+use objc2_screen_capture_kit::{SCContentFilter, SCRunningApplication, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamOutput, SCStreamOutputType};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -43,6 +43,9 @@ pub fn list_apps() -> Vec<String> {
 struct Shared {
     sink: AudioSink,
     last_at: AtomicI64,
+    /// The capture ended by itself (Stop Sharing in the menu bar, its
+    /// display unplugged).
+    stopped: AtomicBool,
 }
 
 struct OutIvars {
@@ -74,6 +77,31 @@ define_class!(
         }
     }
 );
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and this class
+    // doesn't implement Drop.
+    #[unsafe(super(NSObject))]
+    #[name = "CutawayAppAudioDelegate"]
+    #[ivars = OutIvars]
+    struct AppAudioDelegate;
+
+    unsafe impl NSObjectProtocol for AppAudioDelegate {}
+
+    unsafe impl SCStreamDelegate for AppAudioDelegate {
+        #[unsafe(method(stream:didStopWithError:))]
+        fn did_stop(&self, _stream: &SCStream, _error: &NSError) {
+            self.ivars().shared.stopped.store(true, Ordering::Relaxed);
+        }
+    }
+);
+
+impl AppAudioDelegate {
+    fn new(shared: Arc<Shared>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(OutIvars { shared });
+        unsafe { msg_send![super(this), init] }
+    }
+}
 
 impl AppAudioOutput {
     fn new(shared: Arc<Shared>) -> Retained<Self> {
@@ -132,6 +160,7 @@ fn samples_of(sample: &CMSampleBuffer) -> Option<(Vec<f32>, u16)> {
 struct AppRunning {
     stream: Retained<SCStream>,
     _output: Retained<AppAudioOutput>,
+    _delegate: Retained<AppAudioDelegate>,
     _queue: DispatchRetained<DispatchQueue>,
     stop: Arc<AtomicBool>,
     keepalive: Option<JoinHandle<()>>,
@@ -186,8 +215,9 @@ pub fn open_app_audio(name: &str, sink: AudioSink) -> Result<AudioStarted> {
         config.setMinimumFrameInterval(CMTime { value: 1, timescale: 1, flags: CMTimeFlags::Valid, epoch: 0 });
         config.setQueueDepth(3);
     }
-    let stream = unsafe { SCStream::initWithFilter_configuration_delegate(SCStream::alloc(), &filter, &config, None) };
-    let shared = Arc::new(Shared { sink, last_at: AtomicI64::new(clock::now()) });
+    let shared = Arc::new(Shared { sink, last_at: AtomicI64::new(clock::now()), stopped: AtomicBool::new(false) });
+    let delegate = AppAudioDelegate::new(shared.clone());
+    let stream = unsafe { SCStream::initWithFilter_configuration_delegate(SCStream::alloc(), &filter, &config, Some(ProtocolObject::from_ref(&*delegate))) };
     let output = AppAudioOutput::new(shared.clone());
     let queue = DispatchQueue::new("cutaway.appaudio", None);
     for kind in [SCStreamOutputType::Audio, SCStreamOutputType::Screen] {
@@ -206,8 +236,8 @@ pub fn open_app_audio(name: &str, sink: AudioSink) -> Result<AudioStarted> {
     }
 
     // An app that's quiet sends nothing: fill with silence while it runs,
-    // so the input doesn't look disconnected. When it quits, stop (the
-    // input reconnects when it's back).
+    // so the input doesn't look disconnected. When it quits, or macOS ends
+    // the capture, stop (the input then shows as lost and is opened again).
     let stop = Arc::new(AtomicBool::new(false));
     let keepalive = {
         let (stop, shared) = (stop.clone(), shared.clone());
@@ -216,7 +246,7 @@ pub fn open_app_audio(name: &str, sink: AudioSink) -> Result<AudioStarted> {
             let mut checked = std::time::Instant::now();
             let mut running = true;
             let mut silence_at: Option<i64> = None;
-            while !stop.load(Ordering::Relaxed) {
+            while !stop.load(Ordering::Relaxed) && !shared.stopped.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(10));
                 if checked.elapsed() > Duration::from_secs(2) {
                     checked = std::time::Instant::now();
@@ -239,7 +269,7 @@ pub fn open_app_audio(name: &str, sink: AudioSink) -> Result<AudioStarted> {
         })?
     };
     Ok(AudioStarted {
-        running: Box::new(AppRunning { stream, _output: output, _queue: queue, stop, keepalive: Some(keepalive) }),
+        running: Box::new(AppRunning { stream, _output: output, _delegate: delegate, _queue: queue, stop, keepalive: Some(keepalive) }),
         description: format!("sound from {app_name}"),
         rate: 48_000,
         channels: 2,

@@ -20,6 +20,7 @@
 //! mute:Mic  unmute:Mic  audio:Mic (toggle)   gain:Mic:-6
 //! media:Clips:play / pause / toggle / restart / next / previous
 //! source:2                   source 2 full screen (to preview in preview mode)
+//! preview-source:2           source 2 full screen in preview, whatever the mode
 //! captions  captions:on  captions:off   live captions on screen
 //! pad:1  pad:Applause        a sound pad (press: plays, or stops if playing)
 //! pad:1:play / stop / release           pads:stop    every pad
@@ -123,6 +124,19 @@ pub enum PadCmd {
     Release,
     Play,
     Stop,
+}
+
+impl PadCmd {
+    /// The word after a pad's name or number (None: it isn't a command).
+    fn parse(word: &str) -> Option<PadCmd> {
+        Some(match word.trim().to_lowercase().as_str() {
+            "play" | "start" => PadCmd::Play,
+            "stop" => PadCmd::Stop,
+            "release" | "up" => PadCmd::Release,
+            "press" | "toggle" | "down" => PadCmd::Press,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -235,6 +249,9 @@ pub enum Action {
     /// A source full screen: straight on air (to preview with Preview on),
     /// like Shift+clicking its tile on the desk.
     Source(Target),
+    /// A source full screen in preview, whether Preview is on or not (a
+    /// Stream Deck Guest key set to preview).
+    PreviewSource(Target),
     /// Live captions on screen.
     Captions(Toggle),
     Pad(Target, PadCmd),
@@ -350,7 +367,7 @@ impl Action {
             "gain" | "fader" => {
                 let r = need(rest, &verb)?;
                 let (target, db) = r.rsplit_once(':').ok_or("gain needs an input and a level, e.g. gain:Mic:-6")?;
-                let db: f64 = db.trim().trim_end_matches("dB").trim().parse().map_err(|_| format!("\"{db}\" isn't a level in dB"))?;
+                let db: f64 = db.trim().trim_end_matches("dB").trim().parse().ok().filter(|v: &f64| !v.is_nan()).ok_or_else(|| format!("\"{db}\" isn't a level in dB"))?;
                 Action::Gain(Target::parse(target), db.clamp(-60.0, 12.0))
             }
             "media" | "player" => {
@@ -368,19 +385,11 @@ impl Action {
                 Action::Media(Target::parse(target), cmd)
             }
             "source" | "camera" => Action::Source(Target::parse(need(rest, &verb)?)),
+            "preview-source" | "previewsource" => Action::PreviewSource(Target::parse(need(rest, &verb)?)),
             "captions" | "cc" | "subtitles" => Action::Captions(toggle(rest)?),
             "pad" | "sound" => {
                 let r = need(rest, &verb)?;
-                let (target, cmd) = match r.rsplit_once(':') {
-                    Some((a, b)) => match b.trim().to_lowercase().as_str() {
-                        "play" | "start" => (a, PadCmd::Play),
-                        "stop" => (a, PadCmd::Stop),
-                        "release" | "up" => (a, PadCmd::Release),
-                        "press" | "toggle" | "down" => (a, PadCmd::Press),
-                        _ => (r, PadCmd::Press),
-                    },
-                    None => (r, PadCmd::Press),
-                };
+                let (target, cmd) = r.rsplit_once(':').and_then(|(a, b)| Some((a, PadCmd::parse(b)?))).unwrap_or((r, PadCmd::Press));
                 if target.trim().eq_ignore_ascii_case("all") && cmd == PadCmd::Stop {
                     Action::PadsStop
                 } else {
@@ -417,7 +426,7 @@ impl Action {
                 let num = |s: Option<&&str>| -> Result<f32, String> {
                     match s {
                         None => Ok(1.0),
-                        Some(v) => v.parse::<f32>().map(|x| x.clamp(0.05, 1.0)).map_err(|_| format!("\"{v}\" isn't a speed (0.1 to 1)")),
+                        Some(v) => v.parse::<f32>().ok().filter(|x| !x.is_nan()).map(|x| x.clamp(0.05, 1.0)).ok_or_else(|| format!("\"{v}\" isn't a speed (0.1 to 1)")),
                     }
                 };
                 // The camera can have colons in its name: find the command word.
@@ -450,9 +459,9 @@ impl Action {
                         "slow" | "slowmo" | "slow-mo" => slow = true,
                         "play" | "normal" => {}
                         n => match n.trim_end_matches('s').parse::<f32>() {
-                            Ok(v) => seconds = Some(v.clamp(1.0, 60.0)),
+                            Ok(v) if !v.is_nan() => seconds = Some(v.clamp(1.0, 60.0)),
                             // Anything else is the angle: a source's name, or "quad".
-                            Err(_) => angle = Some(ReplayAngle::parse(part)),
+                            _ => angle = Some(ReplayAngle::parse(part)),
                         },
                     }
                 }
@@ -491,7 +500,8 @@ impl Action {
             },
             "vcam" | "virtualcamera" | "virtual-camera" | "virtual_camera" => Action::VirtualCamera(toggle(rest)?),
             "screen" | "secondscreen" | "second-screen" | "second_screen" => Action::SecondScreen(toggle(rest)?),
-            other => return Err(format!("unknown command \"{other}\"")),
+            "" => return Err("there's no command yet".into()),
+            other => return Err(format!("\"{other}\" isn't a command Cutaway knows")),
         })
     }
 }
@@ -524,6 +534,7 @@ impl Action {
             Action::Gain(a, db) => format!("{a} to {db:+.1} dB"),
             Action::Media(s, c) => format!("{s}: {}", format!("{c:?}").to_lowercase()),
             Action::Source(s) => format!("Source {s} full screen"),
+            Action::PreviewSource(s) => format!("Preview source {s} full screen"),
             Action::Captions(x) => t(x, "Captions on", "Captions off", "Captions on/off"),
             Action::Pad(p, c) => match c {
                 PadCmd::Press => format!("Pad {p}"),
@@ -598,6 +609,113 @@ impl Action {
     }
 }
 
+/// Every command the show keeps (macros, MIDI mappings, your own keys, the
+/// rundown's and the scenes' cues), each with where it is: its owner's name
+/// (and which of those with that name), and its place there.
+fn commands(cfg: &mut Config) -> Vec<(String, &mut String)> {
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    let mut nth = |kind: &str, name: &str| {
+        let owner = format!("{kind} {name}");
+        let n = seen.entry(owner.clone()).or_default();
+        *n += 1;
+        format!("{owner} #{n}")
+    };
+    let mut out = Vec::new();
+    for m in &mut cfg.macros {
+        let owner = nth("macro", &m.name);
+        out.extend(m.commands.iter_mut().enumerate().map(|(i, c)| (format!("{owner} {i}"), c)));
+    }
+    for m in &mut cfg.midi.mappings {
+        out.push((nth("midi", &m.message), &mut m.action));
+    }
+    for k in &mut cfg.keys.custom {
+        out.push((nth("key", &k.key), &mut k.command));
+    }
+    for s in &mut cfg.rundown.segments {
+        let owner = nth("segment", &s.name);
+        out.extend(s.cues.iter_mut().enumerate().map(|(i, c)| (format!("{owner} {i}"), c)));
+    }
+    for s in &mut cfg.scenes {
+        let owner = nth("scene", &s.name);
+        out.extend(s.cues.iter_mut().enumerate().map(|(i, c)| (format!("{owner} {i}"), c)));
+    }
+    out
+}
+
+/// Sources renamed since `old` (told by their identity): the commands that
+/// name one (`media:Clips:play`, `ptz:Cam 2:home`…) and the replay's camera
+/// go on meaning the same one.
+pub fn follow_sources(cfg: &mut Config, old: &Config) {
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    // (All worked out from the old names, so two can swap.)
+    let renamed: Vec<(String, String)> = old
+        .sources
+        .iter()
+        .filter_map(|o| cfg.sources.iter().find(|s| s.uid == o.uid && s.uid != 0 && !same(&s.name, &o.name)).map(|s| (o.name.trim().to_string(), s.name.trim().to_string())))
+        .collect();
+    if renamed.is_empty() {
+        return;
+    }
+    let new_name = |n: &str| renamed.iter().find(|(o, _)| same(o, n)).map(|(_, new)| new.as_str());
+    for (_, c) in commands(cfg) {
+        let Some((verb, rest)) = c.split_once(':') else { continue };
+        let to = match verb.trim().to_lowercase().as_str() {
+            "source" | "camera" | "preview-source" | "previewsource" => new_name(rest).map(String::from),
+            "media" | "player" => rest.rsplit_once(':').and_then(|(n, cmd)| Some(format!("{}:{cmd}", new_name(n)?))),
+            // (The name, then what to do; a name can have a colon in it.)
+            "ptz" => rest.match_indices(':').find_map(|(i, _)| Some(format!("{}{}", new_name(&rest[..i])?, &rest[i..]))),
+            "replay" => {
+                let parts: Vec<&str> = rest.split(':').collect();
+                parts.iter().any(|p| new_name(p).is_some()).then(|| parts.iter().map(|p| new_name(p).unwrap_or(p)).collect::<Vec<_>>().join(":"))
+            }
+            _ => None,
+        };
+        if let Some(to) = to {
+            *c = format!("{verb}:{to}");
+        }
+    }
+    if let Some(n) = new_name(&cfg.replay.angle) {
+        cfg.replay.angle = n.to_string();
+    }
+}
+
+/// An Undo or Redo step put settings back into `cfg` (it was `now`; `after`:
+/// the settings just after the step was made). What the step itself puts back
+/// says the names that go with it, so it's left alone: following it again
+/// could give it to another input that had the name in between. Only what
+/// stays as it is `now`, because it was picked on the desk since, goes on
+/// picking the same input or source (`follow_inputs`, `follow_sources`).
+pub fn follow_since(cfg: &mut Config, now: &Config, after: &Config) {
+    let mut followed = cfg.clone();
+    followed.follow_inputs(now);
+    follow_sources(&mut followed, now);
+    // (The scenes are all as they are now: `Snapshot` keeps those apart.)
+    cfg.scenes = std::mem::take(&mut followed.scenes);
+    let names = |c: &Config| {
+        let mut all = std::collections::HashMap::new();
+        each_name(&mut Config { scenes: Vec::new(), ..c.clone() }, &mut |at, n| {
+            all.insert(at, n.clone());
+        });
+        all
+    };
+    let (now, after, followed) = (names(now), names(after), names(&followed));
+    each_name(cfg, &mut |at, n| {
+        if now.get(&at) == Some(&*n) && after.get(&at) != Some(&*n) {
+            if let Some(f) = followed.get(&at) {
+                *n = f.clone();
+            }
+        }
+    });
+}
+
+/// Everything that picks an input or a source by its name, but for the
+/// scenes' sound: `f` gets where it is, and the name (or the whole command).
+fn each_name(cfg: &mut Config, f: &mut dyn FnMut(String, &mut String)) {
+    cfg.input_picks().into_iter().for_each(|(at, n)| f(at, n));
+    commands(cfg).into_iter().for_each(|(at, c)| f(at, c));
+    f("replay".into(), &mut cfg.replay.angle);
+}
+
 /// Scenes were moved, renamed or deleted (`before` → `after`, by name):
 /// what the show keeps that picks a scene goes on picking the same one.
 /// Commands saved in macros, MIDI mappings, your own keys and cues that
@@ -625,21 +743,7 @@ pub fn follow_scenes(cfg: &mut Config, before: &[String], after: &[String]) -> b
             changed = true;
         }
     };
-    for m in &mut cfg.macros {
-        m.commands.iter_mut().for_each(&mut fix);
-    }
-    for m in &mut cfg.midi.mappings {
-        fix(&mut m.action);
-    }
-    for k in &mut cfg.keys.custom {
-        fix(&mut k.command);
-    }
-    for s in &mut cfg.rundown.segments {
-        s.cues.iter_mut().for_each(&mut fix);
-    }
-    for s in &mut cfg.scenes {
-        s.cues.iter_mut().for_each(&mut fix);
-    }
+    commands(cfg).into_iter().for_each(|(_, c)| fix(c));
     let mut rename = |n: &mut String| {
         if let Some(x) = new_name(n) {
             *n = x;
@@ -658,6 +762,35 @@ pub fn follow_scenes(cfg: &mut Config, before: &[String], after: &[String]) -> b
     }
     for l in &mut cfg.vertical.layouts {
         rename(&mut l.scene);
+    }
+    changed
+}
+
+/// An Undo or Redo step put the scenes back from `now` to `then` (by name):
+/// the commands that followed the scenes when the step was made (numbers
+/// that moved up when a scene was removed, say) are put back as they were
+/// in it. By their numbers alone that can't be told: `scene:2` may have
+/// meant the scene that was removed or the one that took its place. One
+/// edited since keeps its edit. `was`: the settings just before the undo;
+/// `step`: the step's own. True if anything changed.
+pub fn unfollow_scenes(cfg: &mut Config, was: &Config, step: &Config, now: &[String], then: &[String]) -> bool {
+    if now == then {
+        return false;
+    }
+    let list = |c: &mut Config| commands(c).into_iter().map(|(at, c)| (at, c.clone())).collect::<Vec<_>>();
+    let (mut was, mut step) = (was.clone(), step.clone());
+    let kept = list(&mut step);
+    // What each of them became when the change was made.
+    follow_scenes(&mut step, then, now);
+    let became = list(&mut step);
+    let was: std::collections::HashMap<String, String> = list(&mut was).into_iter().collect();
+    let back: std::collections::HashMap<String, String> = kept.into_iter().zip(became).filter(|((at, _), (_, b))| was.get(at) == Some(b)).map(|(k, _)| k).collect();
+    let mut changed = false;
+    for (at, c) in commands(cfg) {
+        if let Some(b) = back.get(&at).filter(|b| *b != c) {
+            *c = b.clone();
+            changed = true;
+        }
     }
     changed
 }
@@ -724,6 +857,19 @@ pub fn scene_uses(cfg: &Config, names: &[String], i: usize) -> Vec<String> {
     out
 }
 
+/// Whether the show puts the graphic at `i` on by itself or by something set
+/// up for it: on from the start, naming whoever's on air, or by a scene, a
+/// macro, a key, a MIDI pad, the rundown or a rotation. (Any graphic can
+/// still be put on by hand.)
+pub fn graphic_used(cfg: &Config, i: usize) -> bool {
+    let Some(g) = cfg.graphics.get(i) else { return false };
+    let names: Vec<String> = cfg.graphics.iter().map(|g| g.name.clone()).collect();
+    g.visible
+        || (g.follow && g.auto_secs > 0)
+        || cfg.rotations.iter().any(|r| r.graphics.iter().any(|n| n.eq_ignore_ascii_case(&g.name)))
+        || commands(&mut cfg.clone()).iter().any(|(_, c)| matches!(Action::parse(c), Ok(Action::Graphic(t, on)) if on != Toggle::Off && t.find(&names) == Some(i)))
+}
+
 /// A request from a controller, with somewhere to send the result.
 pub struct Request {
     pub action: Action,
@@ -749,7 +895,7 @@ impl Action {
     pub fn switches(&self) -> bool {
         matches!(
             self,
-            Action::Scene(_) | Action::CutTo(_) | Action::Preview(_) | Action::Press(_) | Action::PreviewMode(_) | Action::Take | Action::Cut | Action::Back | Action::Transition(_) | Action::Source(_) | Action::Ftb(_) | Action::Macro(_)
+            Action::Scene(_) | Action::CutTo(_) | Action::Preview(_) | Action::Press(_) | Action::PreviewMode(_) | Action::Take | Action::Cut | Action::Back | Action::Transition(_) | Action::Source(_) | Action::PreviewSource(_) | Action::Ftb(_) | Action::Macro(_)
         )
     }
 }
@@ -842,8 +988,69 @@ pub fn suggestions(cfg: &Config) -> Vec<(String, String)> {
     v
 }
 
+/// The same for a key or a MIDI pad, which can be held down: talkback while
+/// it is, first. (Nothing lets go of a macro's step or a cue, so it isn't
+/// offered there.)
+pub fn held_suggestions(cfg: &Config) -> Vec<(String, String)> {
+    let mut v = suggestions(cfg);
+    if let Some(i) = v.iter().position(|(c, _)| c == "talkback") {
+        v.insert(i, ("talkback:on".into(), "Talkback (while held)".into()));
+    }
+    v
+}
+
+/// A command typed for a key or a MIDI pad: what it does in words, or what's
+/// wrong with it. `list` is what the picker beside it offers. Only a MIDI
+/// control can be a fader.
+pub fn check_typed(command: &str, list: &[(String, String)], midi: bool) -> Result<String, String> {
+    let c = command.trim();
+    if let Some((_, words)) = list.iter().find(|(code, _)| code.eq_ignore_ascii_case(c)) {
+        return Ok(words.clone());
+    }
+    if let Some(input) = c.strip_prefix("fader:").map(str::trim).filter(|x| midi && !x.is_empty()) {
+        return Ok(format!("Fader: {input} level"));
+    }
+    match Action::parse(c)? {
+        Action::Wait(_) => Err("waiting only works in macros and cues".into()),
+        a => Ok(a.describe()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_typed_command_is_checked_in_plain_words() {
+        use super::{check_typed, held_suggestions, Config};
+        let list = held_suggestions(&Config::default());
+        let check = |c: &str| check_typed(c, &list, false);
+        // One the picker offers reads as it does there; any other in words.
+        assert_eq!(check(" Record "), Ok("Record on/off".into()));
+        assert_eq!(check("record:on"), Ok("Start recording".into()));
+        assert_eq!(check("cut:2"), Ok("Cut to scene 2".into()));
+        // Not a command, not finished, nothing yet, or no use on a key.
+        assert_eq!(check("sceen:2"), Err("\"sceen\" isn't a command Cutaway knows".into()));
+        assert_eq!(check("scene:"), Err("\"scene\" needs something after the colon".into()));
+        assert_eq!(check(""), Err("there's no command yet".into()));
+        assert_eq!(check("wait:2"), Err("waiting only works in macros and cues".into()));
+        // A fader is a MIDI control's, never a key's.
+        assert!(check("fader:Mic").is_err());
+        assert_eq!(check_typed("fader:Mic", &list, true), Ok("Fader: Mic level".into()));
+        assert!(check_typed("fader:", &list, true).is_err());
+    }
+
+    #[test]
+    fn held_talkback_is_offered_for_keys_and_pads_only() {
+        use super::{held_suggestions, shortcuts, suggestions, Config};
+        let mut cfg = Config::default();
+        let talk = |v: Vec<(String, String)>| v.into_iter().map(|(c, _)| c).filter(|c| c.starts_with("talkback")).collect::<Vec<_>>();
+        assert!(talk(held_suggestions(&cfg)).is_empty(), "no talkback mic chosen");
+        cfg.mix.talkback_input = "Desk mic".into();
+        assert_eq!(talk(held_suggestions(&cfg)), ["talkback:on", "talkback"]);
+        assert_eq!(talk(suggestions(&cfg)), ["talkback"], "a macro or a cue would leave it open");
+        assert!(shortcuts::release_of("talkback:on").is_some());
+        assert_eq!(shortcuts::describe_command(&cfg, "talkback:on"), "Talkback (while held)");
+    }
+
     #[test]
     fn late_switching_requests_are_dropped() {
         use super::{Action, Request};
@@ -938,6 +1145,76 @@ mod tests {
         assert_eq!(cfg.midi.mappings[0].action, "scene:3");
     }
 
+    /// Remove a scene, undo it, redo it, undo it: what picked it by number
+    /// picks it again, and what picked its neighbour still does.
+    #[test]
+    fn undoing_a_removed_scene_puts_its_keys_and_macros_back_on_it() {
+        use crate::config::{CustomKey, Macro, MidiMapping, Segment};
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (all, without) = (names(&["Wide", "Host", "Guest"]), names(&["Wide", "Guest"]));
+        let mut cfg = Config::default();
+        // (Two macros with the same name are told apart.)
+        for c in ["scene:2", "scene:3"] {
+            cfg.macros.push(Macro { name: "Macro".into(), commands: vec!["wait:1".into(), c.into()], ..Default::default() });
+        }
+        cfg.midi.mappings.push(MidiMapping { message: "note 36".into(), action: "preview:2".into() });
+        cfg.keys.custom.push(CustomKey { key: "G".into(), command: "cut:3".into() });
+        cfg.keys.custom.push(CustomKey { key: "H".into(), command: "scene:2".into() });
+        cfg.rundown.segments.push(Segment { name: "Intro".into(), cues: vec!["take:2".into()], ..Default::default() });
+        let step = cfg.clone();
+        follow_scenes(&mut cfg, &all, &without);
+        assert_eq!(cfg.keys.custom[0].command, "cut:2", "Guest moved up");
+        // One is changed by hand before the undo: it isn't put back.
+        cfg.keys.custom[1].command = "scene:1".into();
+        let removed = cfg.clone();
+        let mut undone = removed.clone();
+        follow_scenes(&mut undone, &without, &all);
+        assert!(unfollow_scenes(&mut undone, &removed, &step, &without, &all));
+        assert_eq!((&undone.macros, &undone.midi, &undone.rundown), (&step.macros, &step.midi, &step.rundown));
+        assert_eq!(undone.keys.custom[0].command, "cut:3");
+        assert_eq!(undone.keys.custom[1].command, "scene:1", "the edit stays");
+        // Redo, with the settings as they were just before the undo.
+        let mut redone = undone.clone();
+        follow_scenes(&mut redone, &all, &without);
+        unfollow_scenes(&mut redone, &undone, &removed, &all, &without);
+        assert_eq!((&redone.macros, &redone.midi, &redone.keys), (&removed.macros, &removed.midi, &removed.keys));
+        // Nothing moved: nothing's touched.
+        assert!(!unfollow_scenes(&mut redone, &undone, &step, &all, &all));
+    }
+
+    #[test]
+    fn commands_follow_a_renamed_media_player() {
+        use crate::config::{CustomKey, Macro, MidiMapping, SourceConfig};
+        let mut old = Config::default();
+        old.sources = vec![SourceConfig { uid: 1, name: "Clips".into(), device: "media".into(), ..Default::default() }, SourceConfig { uid: 2, name: "Cam: 2".into(), ..Default::default() }];
+        old.macros.push(Macro { name: "Break".into(), commands: ["media:clips:play", "player: Clips :next", "source:Clips", "media:1:pause", "scene:Clips", "marker:Clips"].map(String::from).to_vec(), ..Default::default() });
+        old.midi.mappings.push(MidiMapping { message: "note 1".into(), action: "ptz:Cam: 2:preset:Wide".into() });
+        old.keys.custom.push(CustomKey { key: "G".into(), command: "replay:8:slow:Clips".into() });
+        old.scenes = vec![crate::scene::Scene { name: "Break".into(), cues: vec!["media:Clips:restart".into()], ..Default::default() }];
+        old.replay.angle = "clips".into();
+        let mut new = old.clone();
+        new.rename_source(0, "Films").unwrap();
+        new.rename_source(1, "Stage").unwrap();
+        follow_sources(&mut new, &old);
+        // (Its number, a scene or a marker that happen to say the same stay.)
+        assert_eq!(new.macros[0].commands, ["media:Films:play", "player:Films:next", "source:Films", "media:1:pause", "scene:Clips", "marker:Clips"]);
+        assert_eq!(new.midi.mappings[0].action, "ptz:Stage:preset:Wide");
+        assert_eq!(new.keys.custom[0].command, "replay:8:slow:Films");
+        assert_eq!(new.scenes[0].cues, ["media:Films:restart"]);
+        assert_eq!(new.replay.angle, "Films");
+        // Undone, they go back.
+        let mut back = new.clone();
+        back.rename_source(0, "Clips").unwrap();
+        follow_sources(&mut back, &new);
+        assert_eq!(back.scenes[0].cues, ["media:Clips:restart"]);
+        // Another show's sources have other identities: nothing follows.
+        let mut other = old.clone();
+        (other.sources[0].uid, other.sources[0].name) = (7, "Else".into());
+        let was = other.clone();
+        follow_sources(&mut other, &old);
+        assert_eq!(other, was);
+    }
+
     #[test]
     fn says_what_uses_a_scene() {
         use crate::config::{Macro, SourceConfig};
@@ -969,6 +1246,7 @@ mod tests {
         assert_eq!(Action::parse("transition:wipe"), Ok(Action::Transition(TransitionMode::Wipe)));
         assert_eq!(Action::parse("gain:Mic:-6"), Ok(Action::Gain(Target::Name("Mic".into()), -6.0)));
         assert_eq!(Action::parse("source:2"), Ok(Action::Source(Target::Index(1))));
+        assert_eq!(Action::parse("preview-source:#2"), Ok(Action::PreviewSource(Target::Place(1))));
         assert_eq!(Action::parse("cc:off"), Ok(Action::Captions(Toggle::Off)));
         assert_eq!(Action::parse("pad:2"), Ok(Action::Pad(Target::Index(1), PadCmd::Press)));
         assert_eq!(Action::parse("pad:Applause:stop"), Ok(Action::Pad(Target::Name("Applause".into()), PadCmd::Stop)));
@@ -1024,6 +1302,20 @@ mod tests {
         assert!((fader_db(1.0) - 12.0).abs() < 1e-9);
         assert!(Action::parse("scene:").is_err());
         assert_eq!(Target::Name("host".into()).find(&["Wide".into(), "Host".into()]), Some(1));
+    }
+
+    /// What a script or a controller sends when its sum goes wrong. Minus
+    /// infinity is a fader all the way down.
+    #[test]
+    fn refuses_what_isnt_a_number() {
+        for c in ["gain:Room:nan", "gain:Room:NaN dB", "fader:Room:-nan", "ptz:4:left:nan", "ptz:4:in:NaN"] {
+            assert!(Action::parse(c).is_err(), "{c}");
+        }
+        assert_eq!(Action::parse("gain:Room:nan").unwrap_err(), "\"nan\" isn't a level in dB");
+        assert_eq!(Action::parse("gain:Room:-inf"), Ok(Action::Gain(Target::Name("Room".into()), -60.0)));
+        assert_eq!(Action::parse("gain:Room:inf"), Ok(Action::Gain(Target::Name("Room".into()), 12.0)));
+        // Not a number of seconds either: a camera could be called that.
+        assert_eq!(Action::parse("replay:Nan"), Ok(Action::Replay(ReplayCmd::Play { seconds: None, slow: false, angle: Some(ReplayAngle::Source(Target::Name("Nan".into()))) })));
     }
 
     #[test]

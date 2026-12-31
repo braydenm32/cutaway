@@ -1,6 +1,6 @@
--- Cutaway - Build project from a take
+-- Cutaway - Build project from a recording
 --
--- In DaVinci Resolve: Workspace > Scripts > Cutaway - Build project from a take.
+-- In DaVinci Resolve: Workspace > Scripts > Cutaway - Build project from a recording.
 -- After Open in Resolve in Cutaway it builds that take straight away;
 -- otherwise pick a take folder recorded by Cutaway (it starts at the latest take).
 -- You get a new project named after the take, at the take's frame rate and size
@@ -72,15 +72,66 @@ local function cutaway_dirs()
   return dirs
 end
 
-local function first_lines(path)
-  local f = io.open(path, "r")
-  if not f then
+-- A file read the way Windows' own programs read it. Lua's io.open takes a
+-- name in the PC's regional alphabet there, and Cutaway's names are UTF-8, so
+-- a folder such as "Café" isn't found by it.
+local function read_windows(path)
+  local ffi = require("ffi")
+  ffi.cdef([[
+    int __stdcall MultiByteToWideChar(uint32_t page, uint32_t flags, const char *from, int length, wchar_t *to, int size);
+    void * __stdcall CreateFileW(const wchar_t *name, uint32_t access, uint32_t share, void *security, uint32_t how, uint32_t flags, void *template);
+    int __stdcall ReadFile(void *file, void *to, uint32_t size, uint32_t *got, void *overlapped);
+    int __stdcall CloseHandle(void *file);
+  ]])
+  local C = ffi.C
+  -- (65001: UTF-8; 8: a name that isn't UTF-8 is refused, not guessed at.)
+  local size = C.MultiByteToWideChar(65001, 8, path, -1, nil, 0)
+  if size <= 0 then
     return nil
   end
-  local line = f:read("*l")
-  local second = f:read("*l")
-  f:close()
-  return line, second
+  local name = ffi.new("wchar_t[?]", size)
+  C.MultiByteToWideChar(65001, 8, path, -1, name, size)
+  -- (To read, whoever else has it open; it must be there already.)
+  local file = C.CreateFileW(name, 0x80000000, 7, nil, 3, 0x80, nil)
+  if file == nil or file == ffi.cast("void *", ffi.cast("intptr_t", -1)) then
+    return nil
+  end
+  local buffer, got, parts = ffi.new("char[?]", 65536), ffi.new("uint32_t[1]"), {}
+  while C.ReadFile(file, buffer, 65536, got, nil) ~= 0 and got[0] > 0 do
+    table.insert(parts, ffi.string(buffer, got[0]))
+  end
+  C.CloseHandle(file)
+  return table.concat(parts)
+end
+
+-- All of a file, or nil.
+local function read_file(path)
+  local f = io.open(path, "rb")
+  if f then
+    local text = f:read("*a")
+    f:close()
+    return text
+  end
+  if sep == "\\" then
+    local ok, text = pcall(read_windows, path)
+    return ok and text or nil
+  end
+  return nil
+end
+
+local function first_lines(path)
+  local text = read_file(path)
+  if not text then
+    return nil
+  end
+  local lines = {}
+  for line in text:gmatch("([^\n]*)\n?") do
+    table.insert(lines, (line:gsub("\r$", "")))
+    if #lines == 2 then
+      break
+    end
+  end
+  return lines[1], lines[2]
 end
 
 -- Open in Resolve leaves a note: build this take now. Fresh (under 15
@@ -175,10 +226,8 @@ end
 -- nothing else to reach: a take folder someone sends can't run anything on
 -- this computer through it (no files, no programs, no Resolve).
 local function read_take(file)
-  local h = io.open(file, "rb")
-  if not h then return nil end
-  local text = h:read("*a")
-  h:close()
+  local text = read_file(file)
+  if not text then return nil end
   if text:sub(1, 1) == "\27" then return nil end -- compiled Lua, not text
   local env = {}
   local chunk
@@ -247,6 +296,9 @@ take.cameras = all_here(take.cameras)
 take.audio = all_here(take.audio)
 take.timeline = here(take.timeline)
 take.sound = here(take.sound)
+for _, s in ipairs(take.sounds or {}) do
+  s.file = here(s.file)
+end
 for _, c in ipairs(take.edit or {}) do
   c.file = here(c.file)
 end
@@ -521,8 +573,18 @@ local function build_live_edit()
     pcall(function()
       tl:SetTrackName("audio", 1, "Mix")
     end)
-    local last = take.edit[#take.edit]
-    place(sound, 0, take.frames or (last.at + last.length), 0, 1, 2)
+    if take.sounds then
+      -- The program's own, in more than one file.
+      for _, s in ipairs(take.sounds) do
+        local part = item_for(s.file)
+        if part then
+          place(part, 0, s.frames, s.at, 1, 2)
+        end
+      end
+    else
+      local last = take.edit[#take.edit]
+      place(sound, 0, take.frames or (last.at + last.length), 0, 1, 2)
+    end
   end
   partial = nil
   return tl

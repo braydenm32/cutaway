@@ -65,7 +65,8 @@ pub struct Config {
     /// The next live stream, set up ahead.
     pub schedule: ScheduleConfig,
     /// Keys and passwords whose saved value couldn't be found when this
-    /// was loaded (field, placeholder): saving keeps the placeholder.
+    /// was loaded (field, placeholder): saving keeps the placeholder. (One
+    /// that belongs to a destination or a source stays in it instead.)
     #[serde(skip)]
     pub held_secrets: Vec<(String, String)>,
 }
@@ -154,12 +155,51 @@ pub struct ScheduleConfig {
     pub go_live: bool,
     /// The event made on YouTube ("" = none yet).
     pub youtube_id: String,
+    /// That event has been streamed (or ended on YouTube): it's over.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub youtube_done: bool,
+    /// What it's called on YouTube, and when it starts there (the title and
+    /// start above may be changed since, for the next one).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub youtube_title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub youtube_start: String,
 }
 
 impl ScheduleConfig {
     /// The start time, if there is a valid one.
     pub fn start_time(&self) -> Option<chrono::DateTime<chrono::Local>> {
         crate::net::youtube_live::parse_local(&self.start)
+    }
+
+    /// Leave the event on YouTube, and be ready to make another.
+    pub fn forget_event(&mut self) {
+        self.youtube_id.clear();
+        self.youtube_done = false;
+        self.youtube_title.clear();
+        self.youtube_start.clear();
+    }
+
+    /// What the event is called on YouTube. (Made by an older version: the
+    /// title here.)
+    pub fn event_title(&self) -> &str {
+        if self.youtube_title.is_empty() { self.title.trim() } else { &self.youtube_title }
+    }
+
+    /// When the event starts, as it is on YouTube.
+    pub fn event_start(&self) -> Option<chrono::DateTime<chrono::Local>> {
+        if self.youtube_start.is_empty() { self.start_time() } else { crate::net::youtube_live::parse_local(&self.youtube_start) }
+    }
+
+    /// The event's start time has passed. (It may be running late, or on now.)
+    pub fn event_due(&self, now: chrono::DateTime<chrono::Local>) -> bool {
+        !self.youtube_id.is_empty() && self.start_time().is_some_and(|t| t < now)
+    }
+
+    /// The event on YouTube is last time's: streamed already, or half a day
+    /// late.
+    pub fn event_past(&self, now: chrono::DateTime<chrono::Local>) -> bool {
+        self.event_due(now - chrono::Duration::hours(12)) || (self.youtube_done && !self.youtube_id.is_empty())
     }
 }
 
@@ -198,6 +238,8 @@ pub struct SyrinButton {
     pub id: u64,
     /// Its soundset (for display).
     pub soundset: String,
+    /// A sound that plays once and stops by itself: every press plays it.
+    pub oneshot: bool,
 }
 
 
@@ -371,6 +413,10 @@ pub struct CaptionsConfig {
     pub size: f32,
     pub lines: u32,
     pub place: CaptionPlace,
+    /// They move out of the way of titles, tickers and other graphics that
+    /// are up. Off in shows saved before they could.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_clear: bool,
     /// Save Transcript.txt and Captions.srt / .vtt with each take.
     pub transcript: bool,
     /// Windows and Linux (Whisper): the speech model to use.
@@ -399,6 +445,7 @@ impl Default for CaptionsConfig {
             size: 0.045,
             lines: 2,
             place: CaptionPlace::Bottom,
+            keep_clear: true,
             transcript: true,
             model: SpeechModel::Fast,
         }
@@ -752,11 +799,17 @@ pub struct PtzPreset {
     pub y: f32,
     /// Virtual: 1 = the whole picture, 2 = twice as close…
     pub zoom: f32,
+    /// Its number (from 1), which it keeps when others are removed: what
+    /// keys, macros and controllers call it by, and where a real camera
+    /// keeps it (preset 1 is its memory 0). 0: its place in the list, as
+    /// it was before presets had numbers (see `PtzConfig::preset_number`).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub number: u32,
 }
 
 impl Default for PtzPreset {
     fn default() -> Self {
-        PtzPreset { name: "Preset".into(), x: 0.5, y: 0.5, zoom: 1.0 }
+        PtzPreset { name: "Preset".into(), x: 0.5, y: 0.5, zoom: 1.0, number: 0 }
     }
 }
 
@@ -792,6 +845,55 @@ impl Default for PtzConfig {
             max_zoom: 3.0,
             glide_seconds: 1.5,
         }
+    }
+}
+
+impl PtzConfig {
+    /// The number of the preset at place `i` in the list.
+    pub fn preset_number(&self, i: usize) -> u32 {
+        self.presets.get(i).map(|p| p.number).filter(|n| (1..=1000).contains(n)).unwrap_or(i as u32 + 1)
+    }
+
+    /// Where in the list the preset with this number is.
+    pub fn preset_numbered(&self, number: u32) -> Option<usize> {
+        (0..self.presets.len()).find(|&i| self.preset_number(i) == number)
+    }
+
+    /// The number for one more: after the highest, so what still calls a
+    /// removed one doesn't go to the new shot.
+    pub fn next_preset_number(&self) -> u32 {
+        (0..self.presets.len()).map(|i| self.preset_number(i)).max().unwrap_or(0) + 1
+    }
+
+    /// Remove one; the others keep their numbers.
+    pub fn remove_preset(&mut self, i: usize) {
+        for k in 0..self.presets.len() {
+            self.presets[k].number = self.preset_number(k);
+        }
+        if i < self.presets.len() {
+            self.presets.remove(i);
+        }
+    }
+
+    /// Add one under `number`, in its place in the list. Returns where.
+    pub fn add_preset(&mut self, number: u32, preset: PtzPreset) -> usize {
+        for k in 0..self.presets.len() {
+            self.presets[k].number = self.preset_number(k);
+        }
+        let at = self.presets.iter().position(|p| p.number > number).unwrap_or(self.presets.len());
+        self.presets.insert(at, PtzPreset { number, ..preset });
+        at
+    }
+
+    /// Every preset's name by number (the first is preset 1's), empty where
+    /// there's none.
+    pub fn preset_names(&self) -> Vec<String> {
+        (1..self.next_preset_number())
+            .map(|n| match self.preset_numbered(n).map(|i| self.presets[i].name.clone()) {
+                Some(name) if name.trim().is_empty() => format!("Preset {n}"),
+                name => name.unwrap_or_default(),
+            })
+            .collect()
     }
 }
 
@@ -1267,11 +1369,12 @@ pub fn audio_key(a: &AudioConfig) -> AudioConfig {
         automix: false,
         record: true,
         split_channels: false,
+        one_side_ok: false,
         ..a.clone()
     }
 }
 
-/// A new identity for a source or input.
+/// A new identity for a source, an input or a rundown segment.
 pub fn next_uid() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -1341,6 +1444,10 @@ pub struct AudioConfig {
     /// One of the mics the automatic mixer shares out (whoever's talking
     /// is up, the others go down).
     pub automix: bool,
+    /// Asked about being heard on one side only, and answered (put in the
+    /// middle, or left): not asked again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub one_side_ok: bool,
     /// Which input this is while Cutaway runs (never saved), as for sources.
     #[serde(skip)]
     pub uid: u64,
@@ -1459,6 +1566,7 @@ impl Default for AudioConfig {
             processing: VoiceProcessing::default(),
             duck: false,
             automix: false,
+            one_side_ok: false,
             uid: 0,
         }
     }
@@ -1549,6 +1657,7 @@ pub struct StreamDestination {
     /// rtmp://, rtmps:// or srt:// address, without the key.
     pub server: String,
     /// Stream key (kept in the Keychain or Credential Manager; see secrets.rs).
+    /// For SRT, the stream ID, exactly as the receiver has it.
     pub key: String,
     pub enabled: bool,
     /// Gets the vertical (9:16) version instead of the program.
@@ -1568,17 +1677,148 @@ impl Default for StreamDestination {
     }
 }
 
+/// A password written inside an address: an SRT passphrase
+/// (`srt-in:9000?passphrase=…`, `srt://host:9000?passphrase=…`) or an RTMP
+/// input's stream key (`rtmp-in:1935/…`).
+#[derive(Debug)]
+struct SecretInAddress {
+    /// Where it's written.
+    at: std::ops::Range<usize>,
+    value: String,
+    /// It's in the part of an address where some characters need encoding.
+    encoded: bool,
+}
+
+/// How the name of such a password's field ends (see `with_secrets`).
+const IN_ADDRESS: &str = ".password in the address";
+
+fn secret_in_address(address: &str) -> Option<SecretInAddress> {
+    let starts = |p: &str| crate::util::strip_prefix_ci(address.trim_start(), p).is_some();
+    let found = if starts("rtmp-in:") {
+        let at = address.find('/')? + 1..address.len();
+        SecretInAddress { value: address[at.clone()].trim().to_string(), at, encoded: false }
+    } else if starts("srt-in:") || starts("srt://") {
+        let mut start = address.find('?')? + 1;
+        let piece = address[start..].split('&').find(|piece| {
+            let this = piece.starts_with("passphrase=");
+            start += if this { 0 } else { piece.len() + 1 };
+            this
+        })?;
+        let at = start + "passphrase=".len()..start + piece.len();
+        SecretInAddress { value: crate::util::percent_decode(&address[at.clone()], false), at, encoded: true }
+    } else {
+        return None;
+    };
+    (!found.value.trim().is_empty()).then_some(found)
+}
+
+/// Why a settings file can't be read: which line, and what kind of mistake.
+/// Never what's written there, which can be a stream key or the PIN: this
+/// goes on screen, in the log and in problem reports.
+pub fn misread(e: &toml::de::Error, text: &str, path: &Path) -> anyhow::Error {
+    let line = e.span().map_or(1, |s| text.as_bytes()[..s.start.min(text.len())].iter().filter(|b| **b == b'\n').count() + 1);
+    let said = e.message();
+    let what = if said.starts_with("invalid type") {
+        "the wrong kind of value there (text needs quotes round it, numbers and true or false don't)"
+    } else if said.starts_with("unknown variant") || said.starts_with("invalid value") || said.starts_with("invalid length") {
+        "a value there that this version of Cutaway doesn't know"
+    } else if said.starts_with("duplicate") {
+        "something there is in the file twice"
+    } else if said.starts_with("missing field") {
+        "something is missing there"
+    } else {
+        "a quote, a bracket or an = may be missing there"
+    };
+    anyhow::anyhow!("line {line} of {} isn't right: {what}", path.file_name().unwrap_or_default().to_string_lossy())
+}
+
+/// The passwords in a settings file's text that can't be read as settings (a
+/// quote or a bracket is missing, say), and where: whatever follows `key =`
+/// and the like, and the ones inside addresses. In order.
+fn passwords_in_text(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    const NAMES: &[&str] = &["key", "client_secret", "refresh_token", "token", "turn_password", "youtube_api_key", "device", "server"];
+    let mut found = Vec::new();
+    let mut part = "";
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with('[') {
+            part = line.trim();
+        }
+        // Each setting on the line (a list written by hand can have several).
+        let mut from = 0;
+        while let Some(rest) = line.get(from..) {
+            let name_at = from + rest.len() - rest.trim_start_matches(|c: char| c.is_whitespace() || "[{,".contains(c)).len();
+            let name_len = line[name_at..].find(|c: char| !(c.is_ascii_alphanumeric() || "_-.\"'".contains(c))).unwrap_or(line.len() - name_at);
+            let name = line[name_at..name_at + name_len].rsplit('.').next().unwrap_or("").trim_matches(['"', '\'']);
+            // The value: between its quotes, or as far as it goes.
+            let after = &line[name_at + name_len..];
+            let mut at = name_at + name_len + after.len() - after.trim_start_matches(|c: char| c == '=' || c.is_whitespace()).len();
+            let quote = line[at..].chars().next().filter(|c| "\"'".contains(*c));
+            at += line[at..].len() - line[at..].trim_start_matches(|c| Some(c) == quote).len();
+            let mut end = at;
+            let mut escaped = false;
+            for c in line[at..].chars() {
+                let ends = if quote.is_some() { Some(c) == quote && !escaped } else { ",}#".contains(c) };
+                if ends || c == '\n' || c == '\r' {
+                    break;
+                }
+                escaped = c == '\\' && !escaped && quote == Some('"');
+                end += c.len_utf8();
+            }
+            if quote.is_none() {
+                end = at + line[at..end].trim_end().len();
+            }
+            // (A shortcut's key isn't a password.)
+            if NAMES.contains(&name) && !(name == "key" && part.contains("keys")) && end > at {
+                let value = &line[at..end];
+                let inside = matches!(name, "device" | "server").then(|| secret_in_address(value));
+                match inside {
+                    Some(None) => {}
+                    Some(Some(s)) => found.push((start + at + s.at.start..start + at + s.at.end, s.value)),
+                    None => {
+                        let plain = toml::from_str::<std::collections::BTreeMap<String, String>>(&format!("v = \"{value}\"")).ok().filter(|_| quote == Some('"')).and_then(|mut m| m.remove("v"));
+                        found.push((start + at..start + end, plain.unwrap_or_else(|| value.to_string())));
+                    }
+                }
+            }
+            // On to the next one, after a comma.
+            match line[end..].find(',') {
+                Some(i) => from = end + i + 1,
+                None => break,
+            }
+        }
+        start += line.len();
+    }
+    found
+}
+
+/// What an SRT destination was sent as before IDs were kept as typed: its
+/// address, and the ID in it. (The key box took an ID written as in a web
+/// address, and other SRT options after it.)
+fn srt_id_from_before(server: &str, key: &str) -> (String, String) {
+    const OPTIONS: &[&str] = &["passphrase", "latency", "mode", "transtype", "pbkeylen", "maxbw", "pkt_size", "rcvlatency", "peerlatency", "connect_timeout", "timeout"];
+    let decode = |id: &str| crate::util::percent_decode(id, false);
+    let Some((id, more)) = key.trim().split_once('&') else { return (server.to_string(), decode(key.trim())) };
+    if more.split('&').all(|o| o.split_once('=').is_some_and(|(name, _)| OPTIONS.contains(&name))) {
+        let server = server.trim();
+        return (format!("{server}{}{more}", if server.contains('?') { '&' } else { '?' }), decode(id));
+    }
+    // An ID with & in it: what was sent was cut short there.
+    (server.to_string(), key.trim().to_string())
+}
+
 impl StreamDestination {
     /// Full address handed to the network sink.
     pub fn url(&self) -> String {
         let server = self.server.trim();
-        let key = self.key.trim();
+        // (A placeholder is never sent as a key.)
+        let key = Some(self.key.trim()).filter(|k| !crate::secrets::missing(k)).unwrap_or("");
         if self.service.is_srt() {
             if key.is_empty() {
                 server.to_string()
             } else {
                 let sep = if server.contains('?') { '&' } else { '?' };
-                format!("{server}{sep}streamid={key}")
+                format!("{server}{sep}streamid={}", crate::net::google::encode(key))
             }
         } else if key.is_empty() {
             server.to_string()
@@ -1590,7 +1830,14 @@ impl StreamDestination {
     /// Problem with this destination, if any (shown in settings).
     pub fn problem(&self) -> Option<String> {
         let server = self.server.trim().to_lowercase();
+        if crate::secrets::missing(&self.key) {
+            let what = if self.service.is_srt() { "stream ID" } else { "stream key" };
+            return Some(format!("the saved {what} couldn't be read: allow Cutaway to use the {} and open it again, or type the {what} in again", crate::secrets::place()));
+        }
         if self.service.is_srt() {
+            if secret_in_address(self.server.trim()).is_some_and(|s| crate::secrets::missing(&s.value)) {
+                return Some("the saved passphrase isn't here: type it in again, after passphrase= in the address".into());
+            }
             if !server.starts_with("srt://") || server.len() <= "srt://".len() {
                 return Some("the address must look like srt://host:port".into());
             }
@@ -1648,6 +1895,14 @@ pub struct StreamingConfig {
     /// it back once it can).
     pub adaptive_bitrate: bool,
     pub destinations: Vec<StreamDestination>,
+    /// SRT stream IDs are kept exactly as the receiver has them. Not there:
+    /// a file from before that, when they were written as in a web address.
+    #[serde(default = "no")]
+    pub srt_ids_as_typed: bool,
+}
+
+fn no() -> bool {
+    false
 }
 
 impl Default for StreamingConfig {
@@ -1664,6 +1919,7 @@ impl Default for StreamingConfig {
             record_when_live: false,
             adaptive_bitrate: true,
             destinations: Vec::new(),
+            srt_ids_as_typed: true,
         }
     }
 }
@@ -1687,6 +1943,10 @@ pub struct UiConfig {
     pub auto_update: bool,
     /// A newer version you chose not to hear about again.
     pub skip_version: String,
+    /// The scheduled start Cutaway last went live for by itself, so that
+    /// opening it again soon after doesn't go live a second time.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub went_live_for: String,
     /// The panels on the right, in the order you dragged them into (see
     /// `PANELS`; any left out keep their usual place).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1751,13 +2011,14 @@ impl Look {
 
 impl UiConfig {
     /// Settings about this computer rather than the show: interface size,
-    /// look and updates. Switching shows, importing settings or starting over
+    /// look, updates and the scheduled start already used. Switching shows, importing settings or starting over
     /// keeps this computer's, so they never change behind your back.
     pub fn keep_this_computers(&mut self, now: &UiConfig) {
         self.scale = now.scale;
         self.check_updates = now.check_updates;
         self.auto_update = now.auto_update;
         self.skip_version = now.skip_version.clone();
+        self.went_live_for = now.went_live_for.clone();
         self.hide_closeup_help = now.hide_closeup_help;
         self.look = now.look;
     }
@@ -1835,25 +2096,37 @@ impl UiConfig {
 
 impl Default for UiConfig {
     fn default() -> Self {
-        UiConfig { scale: 1.0, confirm_stop_recording: false, confirm_end_stream: true, profile: String::new(), check_before_start: false, check_updates: true, auto_update: false, skip_version: String::new(), panel_order: Vec::new(), folded: Vec::new(), opened: Vec::new(), column_width: 0.0, clock_12h: false, hide_closeup_help: false, look: Look::Dark }
+        UiConfig { scale: 1.0, confirm_stop_recording: false, confirm_end_stream: true, profile: String::new(), check_before_start: false, check_updates: true, auto_update: false, skip_version: String::new(), went_live_for: String::new(), panel_order: Vec::new(), folded: Vec::new(), opened: Vec::new(), column_width: 0.0, clock_12h: false, hide_closeup_help: false, look: Look::Dark }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FrameStyle {
-    /// Corner rounding, in pixels of the program picture.
+    /// Corner rounding, in pixels of a 1080p picture (a 4K one has twice as
+    /// many), so it looks the same whatever size the program is.
     pub corner_radius: f32,
-    /// Border width in pixels (0 = none).
+    /// Border width, the same way (0 = none).
     pub border_width: f32,
     pub border_color: String,
     /// Drop shadow strength, 0..1 (0 = none).
     pub shadow: f32,
+    /// False in a file from when the sizes were pixels of the show's own
+    /// picture (see `Config::adopt_frame_sizes`).
+    #[serde(default)]
+    pub for_1080: bool,
+}
+
+impl FrameStyle {
+    /// A program picture's pixels for each of a 1080p one's.
+    pub fn scale(canvas: (u32, u32)) -> f32 {
+        (canvas.0.min(canvas.1) as f32 / 1080.0).max(0.1)
+    }
 }
 
 impl Default for FrameStyle {
     fn default() -> Self {
-        FrameStyle { corner_radius: 16.0, border_width: 0.0, border_color: "#ffffff".into(), shadow: 0.0 }
+        FrameStyle { corner_radius: 16.0, border_width: 0.0, border_color: "#ffffff".into(), shadow: 0.0, for_1080: true }
     }
 }
 
@@ -2259,6 +2532,10 @@ pub struct Graphic {
     pub seconds: u32,
     pub clock_24h: bool,
     pub show_seconds: bool,
+    /// Clocks: the box gets wider for a longer time. (One saved before they
+    /// did keeps the width it was given, and a longer time is smaller.)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub grows: bool,
     /// Tickers: how fast the text moves, in picture widths per minute.
     pub speed: f32,
     /// Web pages: the address (or an HTML file).
@@ -2321,6 +2598,7 @@ impl Default for Graphic {
             seconds: 300,
             clock_24h: false,
             show_seconds: false,
+            grows: false,
             url: String::new(),
             page_size: PAGE_SIZE,
             speed: 6.0,
@@ -2369,11 +2647,12 @@ impl Graphic {
     }
 
     pub fn clock(name: &str, clock: ClockKind, label: &str) -> Graphic {
-        Graphic { name: name.into(), kind: GraphicKind::Clock, clock, title: label.into(), x: 0.80, y: 0.05, width: 0.15, use_show_colors: true, ..Default::default() }
+        Graphic { name: name.into(), kind: GraphicKind::Clock, clock, title: label.into(), x: 0.80, y: 0.05, width: 0.15, grows: true, use_show_colors: true, ..Default::default() }
     }
 
+    /// (Its lower edge is the picture's.)
     pub fn ticker(name: &str, text: &str, label: &str) -> Graphic {
-        Graphic { name: name.into(), kind: GraphicKind::Ticker, title: text.into(), subtitle: label.into(), x: 0.0, y: 0.92, width: 1.0, box_opacity: 0.85, use_show_colors: true, ..Default::default() }
+        Graphic { name: name.into(), kind: GraphicKind::Ticker, title: text.into(), subtitle: label.into(), x: 0.0, y: 0.932, width: 1.0, box_opacity: 0.85, use_show_colors: true, ..Default::default() }
     }
 
     /// A name title that names whoever is on air, coming on by itself for
@@ -2485,11 +2764,15 @@ pub struct Segment {
     pub cues: Vec<String>,
     /// Notes for the producer (talking points, who's on).
     pub notes: String,
+    /// Which segment this is while Cutaway runs (never saved), as a source's
+    /// `uid`: "now" stays on it however the list is edited.
+    #[serde(skip)]
+    pub uid: u64,
 }
 
 impl Default for Segment {
     fn default() -> Self {
-        Segment { name: "Segment".into(), seconds: 300, scene: String::new(), cues: Vec::new(), notes: String::new() }
+        Segment { name: "Segment".into(), seconds: 300, scene: String::new(), cues: Vec::new(), notes: String::new(), uid: 0 }
     }
 }
 
@@ -2697,8 +2980,21 @@ impl Config {
         video(self) != video(other) || audio(self) != audio(other)
     }
 
-    /// Give every source and input an identity (new ones, and copies that
-    /// share one).
+    /// Inputs that `to` has as they are here but for which channels are
+    /// heard left and right: (which one, left, right). That can change while
+    /// the input runs.
+    pub fn sides_changed(&self, to: &Config) -> Vec<(usize, u32, u32)> {
+        let changed = |(i, a): (usize, &AudioConfig)| {
+            let b = to.audio.iter().find(|b| b.uid == a.uid)?;
+            let (left, right) = (b.program_left, b.program_right);
+            let moved = AudioConfig { program_left: left, program_right: right, ..a.clone() };
+            ((a.program_left, a.program_right) != (left, right) && audio_key(&moved) == audio_key(b)).then_some((i, left, right))
+        };
+        self.audio.iter().enumerate().filter_map(changed).collect()
+    }
+
+    /// Give every source, input and rundown segment an identity (new ones,
+    /// and copies that share one).
     pub fn assign_uids(&mut self) {
         let mut seen = HashSet::new();
         for s in &mut self.sources {
@@ -2712,6 +3008,13 @@ impl Config {
             if a.uid == 0 || !seen.insert(a.uid) {
                 a.uid = next_uid();
                 seen.insert(a.uid);
+            }
+        }
+        let mut seen = HashSet::new();
+        for s in &mut self.rundown.segments {
+            if s.uid == 0 || !seen.insert(s.uid) {
+                s.uid = next_uid();
+                seen.insert(s.uid);
             }
         }
     }
@@ -2744,20 +3047,225 @@ impl Config {
         Ok(())
     }
 
+    /// Inputs renamed since `old`, told by their identity: (old name, new name).
+    pub fn renamed_inputs(&self, old: &Config) -> Vec<(String, String)> {
+        let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        old.audio
+            .iter()
+            .filter_map(|o| self.audio.iter().find(|a| a.uid == o.uid && a.uid != 0 && !same(&a.name, &o.name)).map(|a| (o.name.clone(), a.name.clone())))
+            .collect()
+    }
+
+    /// Everything but the scenes' sound that picks an input by its name, each
+    /// with where it is.
+    pub fn input_picks(&mut self) -> Vec<(String, &mut String)> {
+        let mut out = vec![
+            ("talkback".to_string(), &mut self.mix.talkback_input),
+            ("headphones".into(), &mut self.mix.monitor_source),
+            ("captions".into(), &mut self.captions.source),
+        ];
+        for (i, o) in self.mix.outputs.iter_mut().enumerate() {
+            out.extend(o.minus.iter_mut().enumerate().map(|(j, n)| (format!("output {i} without {j}"), n)));
+        }
+        out.extend(self.auto_switch.rules.iter_mut().enumerate().map(|(i, r)| (format!("rule {i}"), &mut r.input)));
+        out
+    }
+
+    /// Inputs renamed since `old` (told by their identity): what picks one by
+    /// name goes on picking the same one. That's the talkback mic (or it
+    /// would go into the recording), what outputs leave out, automatic
+    /// switching, scenes' sound, the headphones and captions.
+    pub fn follow_inputs(&mut self, old: &Config) {
+        let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        let names: Vec<String> = self.audio.iter().map(|a| a.name.clone()).collect();
+        // (All worked out from the old names, so two can swap.)
+        let renamed = self.renamed_inputs(old);
+        if renamed.is_empty() {
+            return;
+        }
+        // `was`: what was picked there before. A name that's new there and
+        // is an input's now was picked with the new names.
+        let follow = |n: &mut String, was: &[String]| {
+            if was.iter().any(|w| same(w, n)) || !names.iter().any(|a| same(a, n)) {
+                if let Some((_, new)) = renamed.iter().find(|(o, _)| same(o, n)) {
+                    *n = new.clone();
+                }
+            }
+        };
+        let one = |n: &mut String, was: &String| follow(n, std::slice::from_ref(was));
+        one(&mut self.mix.talkback_input, &old.mix.talkback_input);
+        // (These can also be a whole mix, by its own word.)
+        if !["program", "stream"].iter().any(|w| same(w, &self.mix.monitor_source)) {
+            one(&mut self.mix.monitor_source, &old.mix.monitor_source);
+        }
+        if !["recording", "stream"].iter().any(|w| same(w, &self.captions.source)) {
+            one(&mut self.captions.source, &old.captions.source);
+        }
+        for (i, o) in self.mix.outputs.iter_mut().enumerate() {
+            let was = old.mix.outputs.get(i).map_or(&[][..], |x| &x.minus);
+            o.minus.iter_mut().for_each(|n| follow(n, was));
+        }
+        for (i, r) in self.auto_switch.rules.iter_mut().enumerate() {
+            one(&mut r.input, old.auto_switch.rules.get(i).map_or(&String::new(), |x| &x.input));
+        }
+        for s in &mut self.scenes {
+            let was = old.scenes.iter().find(|x| x.name == s.name);
+            s.audio_on.iter_mut().for_each(|n| follow(n, was.map_or(&[], |x| &x.audio_on)));
+            s.audio_off.iter_mut().for_each(|n| follow(n, was.map_or(&[], |x| &x.audio_off)));
+        }
+    }
+
+    /// A level saved as "not a number" (a controller could send one once) is
+    /// 0 dB: it would silence the whole mix.
+    fn mend_levels(&mut self) {
+        for a in self.audio.iter_mut().filter(|a| a.gain_db.is_nan()) {
+            a.gain_db = 0.0;
+        }
+    }
+
+    /// Picture sizes have to be even (video is made of pairs of pixels): an
+    /// odd one, typed into the file by hand, is a pixel less rather than a
+    /// file that won't open. What was changed, for the log.
+    fn mend_sizes(&mut self) -> Vec<String> {
+        let mut said = Vec::new();
+        let mut even = |what: String, w: &mut u32, h: &mut u32| {
+            let was = (*w, *h);
+            (*w, *h) = (*w & !1, *h & !1);
+            if was != (*w, *h) {
+                said.push(format!("{what} was {}x{}: using {w}x{h}, as picture sizes have to be even", was.0, was.1));
+            }
+        };
+        let (p, st) = (&mut self.program, &mut self.streaming);
+        even("the program's size".into(), &mut p.width, &mut p.height);
+        even("the stream's size".into(), &mut st.width, &mut st.height);
+        for s in &mut self.sources {
+            even(format!("the size of \"{}\"", s.name), &mut s.width, &mut s.height);
+        }
+        said
+    }
+
+    /// What a new show starts from (the first run, Reset to defaults): the
+    /// defaults, at the frame rate that suits the lights here. (`default()`
+    /// stays at 30 everywhere: it's what a show that leaves the rate out has.)
+    pub fn new_show() -> Self {
+        Self::new_show_at(crate::region::fps_for(crate::region::mains_hz()))
+    }
+
+    fn new_show_at(fps: u32) -> Self {
+        let mut cfg = Config::default();
+        (cfg.program.fps, cfg.streaming.fps) = (fps, fps);
+        cfg
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading {}", path.display()))?;
-        let mut cfg: Config =
-            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let mut cfg: Config = toml::from_str(&text).map_err(|e| misread(&e, &text, path))?;
+        for line in cfg.mend_sizes() {
+            eprintln!("{}: {line}", path.display());
+        }
         cfg.validate()?;
+        cfg.mend_levels();
         cfg.adopt_clock_format();
         // (An older file: keep what OSC did then, and from now on only what's chosen.)
         cfg.osc.from_network = Some(cfg.osc.from_other_devices());
-        cfg.held_secrets = crate::secrets::reveal(cfg.secrets_mut());
-        for (field, _) in &cfg.held_secrets {
+        cfg.held_secrets = cfg.with_secrets(crate::secrets::reveal);
+        for field in cfg.missing_secrets() {
             eprintln!("{}: the saved value for {field} is missing", path.display());
         }
+        cfg.adopt_srt_ids();
+        cfg.adopt_frame_sizes();
         Ok(cfg)
+    }
+
+    /// Corner and border sizes from when they were pixels of the show's own
+    /// picture: the same look, in today's sizes.
+    fn adopt_frame_sizes(&mut self) {
+        if self.style.for_1080 {
+            return;
+        }
+        let k = FrameStyle::scale((self.program.width, self.program.height));
+        for v in [&mut self.style.corner_radius, &mut self.style.border_width] {
+            *v = (*v / k * 100.0).round() / 100.0;
+        }
+        self.style.for_1080 = true;
+    }
+
+    /// SRT stream IDs from before they were kept as typed: what each was
+    /// really sent as, so nothing changes for the receiver. (Once they can
+    /// all be read.)
+    fn adopt_srt_ids(&mut self) {
+        let s = &mut self.streaming;
+        if s.srt_ids_as_typed || s.destinations.iter().any(|d| d.service.is_srt() && crate::secrets::missing(&d.key)) {
+            return;
+        }
+        for d in s.destinations.iter_mut().filter(|d| d.service.is_srt() && !d.key.trim().is_empty()) {
+            (d.server, d.key) = srt_id_from_before(&d.server, &d.key);
+        }
+        s.srt_ids_as_typed = true;
+    }
+
+    /// Put keys and passwords this file still holds as they are in the
+    /// Keychain or Credential Manager (inputs' own stayed in the file in
+    /// older versions). True if the file was changed; it stays as it is
+    /// while they can't be kept there.
+    pub fn secure_file(path: &Path) -> Result<bool> {
+        if !crate::secrets::in_use() {
+            return Ok(false);
+        }
+        let in_the_open = |text: &str| -> Result<bool> {
+            let mut c: Config = toml::from_str(text).map_err(|e| misread(&e, text, path))?;
+            Ok(c.with_secrets(|f| f.iter().any(|(_, v)| !v.trim().is_empty() && !crate::secrets::missing(v))))
+        };
+        if !in_the_open(&std::fs::read_to_string(path)?)? {
+            return Ok(false);
+        }
+        let text = Config::load(path)?.save_text()?;
+        if in_the_open(&text)? {
+            return Ok(false);
+        }
+        write_settings_text(path, &text)?;
+        Ok(true)
+    }
+
+    /// The same for the copy kept of a settings file that couldn't be opened:
+    /// its text can't be read as settings, so what's written after each
+    /// password's name is moved, and the rest is left letter for letter.
+    pub fn secure_unreadable(path: &Path) -> Result<bool> {
+        if !crate::secrets::in_use() {
+            return Ok(false);
+        }
+        let bytes = std::fs::read(path)?;
+        // (Notepad can save as UTF-16.)
+        let wide = |from: fn([u8; 2]) -> u16| String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|b| from([b[0], b[1]])).collect::<Vec<_>>());
+        let mut text = match bytes.get(..2) {
+            Some([0xff, 0xfe]) => wide(u16::from_le_bytes),
+            Some([0xfe, 0xff]) => wide(u16::from_be_bytes),
+            _ => String::from_utf8_lossy(&bytes).into_owned(),
+        };
+        let mut found = passwords_in_text(&text);
+        let was: Vec<String> = found.iter().map(|(_, v)| v.clone()).collect();
+        // (In a list: a value that can't be kept stays where it is.)
+        crate::secrets::hide(found.iter_mut().enumerate().map(|(i, (_, v))| (format!("sources.{i}"), v)).collect(), &[]);
+        let mut changed = false;
+        for ((at, new), old) in found.into_iter().zip(was).rev() {
+            if new != old {
+                text.replace_range(at, &new);
+                changed = true;
+            }
+        }
+        if changed {
+            write_settings_text(path, &text)?;
+        }
+        Ok(changed)
+    }
+
+    /// The copies kept of settings files that couldn't be opened, beside the
+    /// settings file `config`.
+    pub fn kept_copies(config: &Path) -> Vec<PathBuf> {
+        let start = format!("{} (couldn't open ", config.file_stem().unwrap_or_default().to_string_lossy());
+        let files = config.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
+        files.filter(|e| Some(e.file_name().to_string_lossy()).is_some_and(|n| n.starts_with(&start) && n.ends_with(").toml"))).map(|e| e.path()).collect()
     }
 
     /// A settings file from somewhere else (Import settings), made safe to
@@ -2767,17 +3275,35 @@ impl Config {
     /// that's worth a look before using it, in plain words.
     pub fn load_import(path: &Path) -> Result<(Self, Vec<String>)> {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let mut cfg: Config = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let mut cfg: Config = toml::from_str(&text).map_err(|e| misread(&e, &text, path))?;
+        for line in cfg.mend_sizes() {
+            eprintln!("{}: {line}", path.display());
+        }
         cfg.validate()?;
+        cfg.mend_levels();
         cfg.adopt_clock_format();
         cfg.osc.from_network = Some(cfg.osc.from_other_devices());
-        for (_, v) in cfg.secrets_mut() {
-            if v.starts_with(crate::secrets::PREFIX) {
-                v.clear();
+        cfg.with_secrets(|fields| {
+            for (name, v) in fields {
+                if v.starts_with(crate::secrets::PREFIX) {
+                    // (Inside an address it's still marked: without a
+                    // password, that input would let anyone in.)
+                    *v = if name.ends_with(IN_ADDRESS) { crate::secrets::TAKEN_OUT.into() } else { String::new() };
+                }
+            }
+        });
+        cfg.held_secrets.clear();
+        cfg.adopt_srt_ids();
+        cfg.adopt_frame_sizes();
+        let mut notes = Vec::new();
+        for s in &cfg.sources {
+            if secret_in_address(&s.device).is_some_and(|x| crate::secrets::missing(&x.value)) {
+                let what = if s.device.trim().to_lowercase().starts_with("rtmp-in:") { "stream key" } else { "passphrase" };
+                notes.push(format!("{} needs its {what} typed in again: passwords aren't in exported settings, and nobody can connect until it has one", s.name.trim()));
             }
         }
-        cfg.held_secrets.clear();
-        let mut notes = Vec::new();
+        // (An older export has the remote and the devices of the computer it came from.)
+        crate::computer::leave_out(&mut cfg);
         for d in &mut cfg.streaming.destinations {
             let host = d.server.split("://").nth(1).unwrap_or(&d.server).split(['/', '?']).next().unwrap_or("").to_string();
             let name = if d.name.trim().is_empty() { d.service.label().to_string() } else { d.name.trim().to_string() };
@@ -2788,9 +3314,6 @@ impl Config {
             notes.push(format!("Shows a web page: {}", crate::util::truncate_str(g.url.trim(), 120)));
         }
         notes.push(format!("Records to {}", cfg.output.folder.display()));
-        if cfg.remote.enabled {
-            notes.push("Turns on the phone remote".into());
-        }
         if cfg.guests.enabled {
             notes.push("Lets guests join by link".into());
         }
@@ -2800,9 +3323,43 @@ impl Config {
         Ok((cfg, notes))
     }
 
-    /// Stream keys, passwords and tokens, by name. They're kept in the
-    /// Keychain (Mac) or Credential Manager (Windows), not the file.
-    pub fn secrets_mut(&mut self) -> Vec<(String, &mut String)> {
+    /// Stream keys, passwords and tokens, by name, for `f` to change. They're
+    /// kept in the Keychain (Mac) or Credential Manager (Windows), not the
+    /// file. The ones written inside an address are taken out for `f` and put
+    /// back where they were.
+    pub fn with_secrets<T>(&mut self, f: impl FnOnce(Vec<(String, &mut String)>) -> T) -> T {
+        let mut inside: Vec<(String, SecretInAddress)> = self.addresses_mut().into_iter().filter_map(|(name, a)| Some((name, secret_in_address(a)?))).collect();
+        let was: Vec<String> = inside.iter().map(|(_, x)| x.value.clone()).collect();
+        let mut fields = self.secrets_mut();
+        fields.extend(inside.iter_mut().map(|(name, x)| (name.clone(), &mut x.value)));
+        let out = f(fields);
+        for (name, address) in self.addresses_mut() {
+            let Some(((_, x), was)) = inside.iter().zip(&was).find(|((n, _), _)| *n == name) else { continue };
+            if x.value != *was {
+                let plain = !x.encoded || crate::secrets::missing(&x.value);
+                address.replace_range(x.at.clone(), &if plain { x.value.clone() } else { crate::net::google::encode(&x.value) });
+            }
+        }
+        out
+    }
+
+    /// The settings that can have a password inside an address.
+    fn addresses_mut(&mut self) -> Vec<(String, &mut String)> {
+        let sources = self.sources.iter_mut().enumerate().map(|(i, s)| (format!("sources.{i}{IN_ADDRESS}"), &mut s.device));
+        let destinations = self.streaming.destinations.iter_mut().enumerate().map(|(i, d)| (format!("streaming.destinations.{i}{IN_ADDRESS}"), &mut d.server));
+        sources.chain(destinations).collect()
+    }
+
+    /// The keys and passwords whose saved value couldn't be read, by name.
+    /// (Not the ones an import left out: those inputs say so themselves.)
+    pub fn missing_secrets(&self) -> Vec<String> {
+        let mut c = self.clone();
+        let here = c.with_secrets(|f| f.into_iter().filter(|(_, v)| v.starts_with(crate::secrets::PREFIX)).map(|(name, _)| name).collect::<Vec<_>>());
+        self.held_secrets.iter().map(|(name, _)| name.clone()).chain(here).collect()
+    }
+
+    /// The fields that aren't inside an address (use `with_secrets`).
+    fn secrets_mut(&mut self) -> Vec<(String, &mut String)> {
         let mut v: Vec<(String, &mut String)> = Vec::new();
         for (i, d) in self.streaming.destinations.iter_mut().enumerate() {
             v.push((format!("streaming.destinations.{i}.key"), &mut d.key));
@@ -2815,12 +3372,19 @@ impl Config {
         v
     }
 
+    /// The settings to print or show, with every key and password left out.
+    pub fn shown_text(&self) -> Result<String> {
+        Ok(toml::to_string_pretty(&self.without_secrets())?)
+    }
+
     /// A copy without any keys or passwords (to share or send in a report).
     pub fn without_secrets(&self) -> Config {
         let mut c = self.clone();
-        for (_, v) in c.secrets_mut() {
-            v.clear();
-        }
+        c.with_secrets(|fields| {
+            for (name, v) in fields {
+                *v = if name.ends_with(IN_ADDRESS) { crate::secrets::TAKEN_OUT.into() } else { String::new() };
+            }
+        });
         c.held_secrets.clear();
         // The phone remote's PIN isn't in the keychain, but it's still a
         // password: a shared or exported copy gets a fresh one on load.
@@ -2828,9 +3392,12 @@ impl Config {
         c
     }
 
-    /// Write the settings with keys and passwords left out (exports).
+    /// Write the settings with keys and passwords left out, and this
+    /// computer's own (exports).
     pub fn save_without_secrets(&self, path: &Path) -> Result<()> {
-        self.without_secrets().write_file(path)
+        let mut c = self.without_secrets();
+        crate::computer::leave_out(&mut c);
+        c.write_file(path)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -2841,7 +3408,7 @@ impl Config {
     pub fn save_text(&self) -> Result<String> {
         let mut c = self.clone();
         let held = std::mem::take(&mut c.held_secrets);
-        crate::secrets::hide(c.secrets_mut(), &held);
+        c.with_secrets(|fields| crate::secrets::hide(fields, &held));
         Ok(toml::to_string_pretty(&c)?)
     }
 
@@ -3015,8 +3582,8 @@ impl Config {
     /// transition, the clock, a title on the desk) stays as it is now,
     /// unless it was changed in `edited` too, where `edited` wins.
     ///
-    /// Compared field by field. Sources and inputs are matched by their
-    /// identity (`uid`); other lists item by item while none was added or
+    /// Compared field by field. Sources, inputs and rundown segments are
+    /// matched by their identity (`uid`); other lists item by item while none was added or
     /// taken away on either side, or else taken whole from `edited`.
     pub fn with_edits(&self, base: &Config, edited: &Config) -> Config {
         if base == edited {
@@ -3027,10 +3594,14 @@ impl Config {
         }
         let value = |c: &Config| {
             let mut v = serde_json::to_value(c).unwrap_or(serde_json::Value::Null);
-            // A source's and an input's identity isn't saved, so put it in
-            // for matching and take it back out after.
-            for (list, uids) in [("sources", c.sources.iter().map(|s| s.uid).collect::<Vec<_>>()), ("audio", c.audio.iter().map(|a| a.uid).collect())] {
-                if let Some(items) = v.get_mut(list).and_then(|l| l.as_array_mut()) {
+            // Their identity isn't saved, so put it in for matching and take
+            // it back out after.
+            for (list, uids) in [
+                ("/sources", c.sources.iter().map(|s| s.uid).collect::<Vec<_>>()),
+                ("/audio", c.audio.iter().map(|a| a.uid).collect()),
+                ("/rundown/segments", c.rundown.segments.iter().map(|s| s.uid).collect()),
+            ] {
+                if let Some(items) = v.pointer_mut(list).and_then(|l| l.as_array_mut()) {
                     for (item, uid) in items.iter_mut().zip(uids) {
                         if let Some(o) = item.as_object_mut() {
                             o.insert(UID_KEY.into(), uid.into());
@@ -3050,19 +3621,23 @@ impl Config {
             // but never lose the edit: applying it whole is what Apply always did.
             return edited.clone();
         };
-        let uid_of = |list: &str, i: usize| merged.get(list).and_then(|l| l.get(i)).and_then(|s| s.get(UID_KEY)).and_then(|u| u.as_u64()).unwrap_or(0);
+        let uid_of = |list: &str, i: usize| merged.pointer(list).and_then(|l| l.get(i)).and_then(|s| s.get(UID_KEY)).and_then(|u| u.as_u64()).unwrap_or(0);
         for (i, s) in out.sources.iter_mut().enumerate() {
-            s.uid = uid_of("sources", i);
+            s.uid = uid_of("/sources", i);
         }
         for (i, a) in out.audio.iter_mut().enumerate() {
-            a.uid = uid_of("audio", i);
+            a.uid = uid_of("/audio", i);
         }
-        out.held_secrets = self.held_secrets.clone();
+        for (i, s) in out.rundown.segments.iter_mut().enumerate() {
+            s.uid = uid_of("/rundown/segments", i);
+        }
+        // (Going back to another show's settings, as Undo does: its own.)
+        out.held_secrets = if edited.held_secrets == base.held_secrets { self.held_secrets.clone() } else { edited.held_secrets.clone() };
         out
     }
 }
 
-/// Where `Config::with_edits` keeps a source's or input's identity while it compares.
+/// Where `Config::with_edits` keeps an item's identity (`uid`) while it compares.
 const UID_KEY: &str = "\u{0}uid";
 
 /// Three-way merge of one value: `base` is the copy edited into `edited`,
@@ -3129,7 +3704,7 @@ fn merge_lists(b: &[serde_json::Value], e: &[serde_json::Value], l: &[serde_json
 /// or a full disk mid-write can't leave half a settings file. It holds
 /// stream keys and tokens (when the Keychain can't be used): on Mac only
 /// this user may read it.
-fn write_settings_text(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn write_settings_text(path: &Path, text: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -3153,86 +3728,236 @@ fn write_settings_text(path: &Path, text: &str) -> Result<()> {
     .with_context(|| format!("writing {}", path.display()))
 }
 
+/// One save: everything it writes comes from the settings as they were
+/// when it was asked for.
 struct SaveJob {
     path: PathBuf,
-    text: String,
-    /// The show's own copy: the profiles folder, and the settings to store.
-    profile: Option<(PathBuf, Box<Config>)>,
-    /// What the show's own copy counts as sent for once it is written.
-    key: Option<(String, u64)>,
+    cfg: Config,
+    computer: crate::computer::Computer,
+    /// Say on screen if it can't be saved (rather than only in the log).
+    tell: bool,
 }
 
-/// Writes the settings file on one background thread, in the order asked,
-/// so a slow drive never holds up the desk. Asking is quick (the text is
-/// made by the caller); `wait` is for a save that must come last.
-pub struct Saver {
-    tx: crossbeam_channel::Sender<SaveJob>,
-    busy: std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
-    failed: std::sync::Arc<std::sync::Mutex<Option<String>>>,
-    /// The settings text the show's own copy was last sent for (with its name).
-    last_profile: std::sync::Arc<std::sync::Mutex<Option<(String, u64)>>>,
+#[derive(Default)]
+struct SaverState {
+    /// Still to be written, oldest first (nearly always one at most: a
+    /// newer save of the same show takes the place of the one waiting).
+    waiting: std::collections::VecDeque<SaveJob>,
+    /// When the oldest and the newest of those were asked for.
+    since: Option<(std::time::Instant, std::time::Instant)>,
+    writing: bool,
+    /// The pointer is down: more of the same is likely on its way.
+    held: bool,
+    /// Someone's waiting for it to be on disk: write now.
+    hurry: bool,
+    /// The app is going: the thread ends once everything's written.
+    ending: bool,
+    failed: Option<(String, bool)>,
+    /// The newest save, when it isn't all on disk: tried again when quitting.
+    unsaved: Option<SaveJob>,
+    /// How many saves reached the disk.
+    written: usize,
 }
+
+impl SaverState {
+    /// How writing `job` went.
+    fn done(&mut self, job: SaveJob, r: Result<()>) {
+        match r {
+            Ok(()) => {
+                self.written += 1;
+                self.unsaved = None;
+            }
+            Err(e) => {
+                self.failed = Some((format!("{e:#}"), job.tell));
+                self.unsaved = Some(job);
+            }
+        }
+    }
+}
+
+/// Writes the settings on one background thread, so a slow drive never
+/// holds up the desk: the settings file, the open show's own file and this
+/// computer's settings. A moment after the last change, not at each one (a
+/// slider being dragged asks four times a second), and not while the pointer
+/// is still down, unless that goes on for long. `wait` returns once
+/// everything asked for is on disk: when quitting, and before anything else
+/// writes, renames or deletes a show's file.
+pub struct Saver {
+    shared: std::sync::Arc<(std::sync::Mutex<SaverState>, std::sync::Condvar)>,
+}
+
+/// How long after the last change it's written...
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
+/// ...and at the latest, while changes keep coming.
+const LATEST: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl Saver {
     pub fn new() -> Self {
-        let (tx, rx) = crossbeam_channel::unbounded::<SaveJob>();
-        let busy: std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)> = Default::default();
-        let failed: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
-        let last_profile: std::sync::Arc<std::sync::Mutex<Option<(String, u64)>>> = Default::default();
-        let (b2, f2, l2) = (busy.clone(), failed.clone(), last_profile.clone());
-        let _ = std::thread::Builder::new().name("save-settings".into()).spawn(move || {
-            for job in rx {
-                match write_settings_text(&job.path, &job.text) {
-                    Ok(()) => {
-                        if let Some((dir, cfg)) = &job.profile {
-                            // (Counted as sent only once it is on disk.)
-                            if crate::control::profiles::save(dir, &cfg.ui.profile, cfg).is_ok() {
-                                *l2.lock().unwrap_or_else(|p| p.into_inner()) = job.key.clone();
-                            }
-                        }
+        Self::after(SETTLE, LATEST)
+    }
+
+    fn after(settle: std::time::Duration, latest: std::time::Duration) -> Self {
+        let saver = Saver { shared: Default::default() };
+        let shared = saver.shared.clone();
+        let thread = std::thread::Builder::new().name("save-settings".into()).spawn(move || {
+            let (state, changed) = &*shared;
+            // The text last written, and whose it was.
+            let mut last: Option<(PathBuf, String)> = None;
+            let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
+            loop {
+                let Some((first, newest)) = s.since else {
+                    if s.ending {
+                        return;
                     }
-                    Err(e) => *f2.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!("{e:#}")),
+                    s = changed.wait(s).unwrap_or_else(|p| p.into_inner());
+                    continue;
+                };
+                let due = if s.held { first + latest } else { (newest + settle).min(first + latest) };
+                let left = due.saturating_duration_since(std::time::Instant::now());
+                if !s.hurry && !s.ending && !left.is_zero() {
+                    s = changed.wait_timeout(s, left).unwrap_or_else(|p| p.into_inner()).0;
+                    continue;
                 }
-                let (n, cv) = &*b2;
-                *n.lock().unwrap_or_else(|p| p.into_inner()) -= 1;
-                cv.notify_all();
+                let jobs = std::mem::take(&mut s.waiting);
+                (s.since, s.writing) = (None, true);
+                drop(s);
+                for job in jobs {
+                    let r = crate::util::guard("Saving the settings", || job.write(&mut last));
+                    state.lock().unwrap_or_else(|p| p.into_inner()).done(job, r);
+                }
+                s = state.lock().unwrap_or_else(|p| p.into_inner());
+                s.writing = false;
+                changed.notify_all();
             }
         });
-        Saver { tx, busy, failed, last_profile }
+        if thread.is_err() {
+            // (No thread to be had: `queue` writes by itself.)
+            saver.lock().ending = true;
+        }
+        saver
     }
 
-    /// Queue `text` for `path`. `profile`: the show's own copy to keep in
-    /// step, written only when this text is not the one it was last sent for.
-    pub fn queue(&self, path: &Path, text: String, profile: Option<(PathBuf, &Config)>) {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        text.hash(&mut h);
-        let key = profile.as_ref().map(|(_, c)| (c.ui.profile.clone(), h.finish()));
-        let unsent = key.is_some() && *self.last_profile.lock().unwrap_or_else(|p| p.into_inner()) != key;
-        let profile = match profile {
-            Some((dir, cfg)) if unsent => Some((dir, Box::new(cfg.clone()))),
-            _ => None,
-        };
-        let key = if profile.is_some() { key } else { None };
-        *self.busy.0.lock().unwrap_or_else(|p| p.into_inner()) += 1;
-        if self.tx.send(SaveJob { path: path.to_path_buf(), text, profile, key }).is_err() {
-            *self.busy.0.lock().unwrap_or_else(|p| p.into_inner()) -= 1;
+    fn lock(&self) -> std::sync::MutexGuard<'_, SaverState> {
+        self.shared.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Have `cfg` written to `path` (and to its show's file) in a moment.
+    pub fn queue(&self, path: &Path, cfg: Config, computer: &crate::computer::Computer, tell: bool) {
+        let mut job = SaveJob { path: path.to_path_buf(), cfg, computer: computer.clone(), tell };
+        let mut s = self.lock();
+        if s.ending {
+            let r = job.write(&mut None);
+            s.done(job, r);
+            return;
+        }
+        // Newer settings of the same show: the ones waiting needn't be written.
+        if let Some(old) = s.waiting.pop_back_if(|o| o.path == job.path && o.cfg.ui.profile == job.cfg.ui.profile) {
+            job.tell |= old.tell;
+        }
+        s.waiting.push_back(job);
+        let now = std::time::Instant::now();
+        s.since = Some((s.since.map_or(now, |(first, _)| first), now));
+        self.shared.1.notify_all();
+    }
+
+    /// Whether the pointer is down (told every frame).
+    pub fn hold(&self, down: bool) {
+        let mut s = self.lock();
+        if s.held != down {
+            s.held = down;
+            self.shared.1.notify_all();
         }
     }
 
-    /// Wait until everything queued is on disk (before a save done right
-    /// here, so an older one can't land after it, and when quitting).
+    /// Wait until everything queued is on disk.
     pub fn wait(&self) {
-        let (n, cv) = &*self.busy;
-        let mut g = n.lock().unwrap_or_else(|p| p.into_inner());
-        while *g > 0 {
-            g = cv.wait(g).unwrap_or_else(|p| p.into_inner());
+        let mut s = self.lock();
+        while s.since.is_some() || s.writing {
+            s.hurry = true;
+            self.shared.1.notify_all();
+            s = self.shared.1.wait(s).unwrap_or_else(|p| p.into_inner());
+        }
+        s.hurry = false;
+    }
+
+    /// `wait` when quitting: a save that failed is tried again, or the next
+    /// start would have the older settings (the remote's old PIN, say).
+    /// Whatever had the file open for a moment has often let go by now.
+    pub fn finish(&self) {
+        self.wait();
+        for pause in [0, 250, 250] {
+            let Some(job) = self.lock().unsaved.take() else { return };
+            std::thread::sleep(std::time::Duration::from_millis(pause));
+            self.lock().failed = None;
+            self.queue(&job.path, job.cfg, &job.computer, job.tell);
+            self.wait();
         }
     }
 
-    /// Why a background save failed, once.
-    pub fn take_failure(&self) -> Option<String> {
-        self.failed.lock().unwrap_or_else(|p| p.into_inner()).take()
+    /// The settings still to be written, or tried again when quitting.
+    #[cfg(test)]
+    pub fn queued(&self) -> Vec<Config> {
+        let s = self.lock();
+        s.waiting.iter().chain(&s.unsaved).map(|j| j.cfg.clone()).collect()
+    }
+
+    /// As if Cutaway crashed: what isn't on disk yet never gets there.
+    #[cfg(test)]
+    pub fn lose(&self) {
+        let mut s = self.lock();
+        s.waiting.clear();
+        (s.since, s.unsaved) = (None, None);
+        drop(s);
+        self.wait();
+    }
+
+    /// Something isn't on disk yet.
+    pub fn busy(&self) -> bool {
+        let s = self.lock();
+        s.since.is_some() || s.writing
+    }
+
+    /// Why a save failed, once, and whether to say so on screen.
+    pub fn take_failure(&self) -> Option<(String, bool)> {
+        self.lock().failed.take()
+    }
+}
+
+impl Drop for Saver {
+    fn drop(&mut self) {
+        self.lock().ending = true;
+        self.shared.1.notify_all();
+    }
+}
+
+impl SaveJob {
+    fn write(&self, last: &mut Option<(PathBuf, String)>) -> Result<()> {
+        // (One that can't be written doesn't keep the other from it.)
+        let here = self.computer.save(&self.path);
+        self.write_settings(last)?;
+        here
+    }
+
+    /// `last`: the text last written, so the same again isn't.
+    fn write_settings(&self, last: &mut Option<(PathBuf, String)>) -> Result<()> {
+        // (Keys and passwords go to the Keychain here, on this thread only,
+        // so `tidy` below never meets one that's on its way to a file.)
+        let text = self.cfg.save_text()?;
+        if last.as_ref().is_some_and(|(p, t)| *p == self.path && *t == text) {
+            return Ok(());
+        }
+        write_settings_text(&self.path, &text)?;
+        let show = &self.cfg.ui.profile;
+        let kept = if show.trim().is_empty() { Ok(()) } else { crate::control::profiles::save(&profiles_dir(&self.path), show, &self.cfg) };
+        // Keys no longer in any settings file are forgotten (looked for only
+        // when the ones in this file changed).
+        let ids = |t: &str| crate::secrets::ids_in(t).collect::<HashSet<String>>();
+        if last.as_ref().is_none_or(|(_, t)| ids(t) != ids(&text)) {
+            crate::secrets::tidy(&self.path);
+        }
+        // (Counted as written only once the show's own copy is too.)
+        *last = kept.is_ok().then(|| (self.path.clone(), text));
+        kept.with_context(|| format!("your saved show \"{}\" doesn't have the latest changes", show.trim()))
     }
 }
 
@@ -3240,35 +3965,152 @@ impl Saver {
 mod tests {
     use super::*;
 
-    /// The background writer writes in order, keeps the show's own copy
-    /// only when the text changed, and `wait` returns once it is all on disk.
+    fn saver_folder(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("cutaway-saver-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        (dir.join("cutaway.toml"), dir)
+    }
+
+    /// The background writer keeps the show's own copy too, writes nothing
+    /// again that's the same, and `wait` returns once it is all on disk.
     #[test]
     fn saver_writes_in_the_background() {
-        let dir = std::env::temp_dir().join(format!("cutaway-saver-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("cutaway.toml");
-        let profiles = dir.join("shows");
+        let (path, dir) = saver_folder("writes");
+        let profiles = profiles_dir(&path);
         let mut cfg = Config::default();
         cfg.ui.profile = "Friday".into();
+        let here = crate::computer::Computer::default();
         let saver = Saver::new();
-        saver.queue(&path, cfg.save_text().unwrap(), Some((profiles.clone(), &cfg)));
+        saver.queue(&path, cfg.clone(), &here, false);
         saver.wait();
-        assert!(path.exists());
+        assert!(path.exists() && !saver.busy());
         let copies = |d: &Path| std::fs::read_dir(d).map(|r| r.count()).unwrap_or(0);
         assert_eq!(copies(&profiles), 1);
         let first = std::fs::read_dir(&profiles).unwrap().next().unwrap().unwrap().path();
         std::fs::remove_file(&first).unwrap();
-        // Same text again: the show's own copy is not written again.
-        saver.queue(&path, cfg.save_text().unwrap(), Some((profiles.clone(), &cfg)));
+        // The same again: the show's own copy is not written again.
+        saver.queue(&path, cfg.clone(), &here, false);
         saver.wait();
         assert_eq!(copies(&profiles), 0);
-        // Changed text: it is.
+        // Changed: it is.
         cfg.ui.scale = 1.5;
-        saver.queue(&path, cfg.save_text().unwrap(), Some((profiles.clone(), &cfg)));
+        saver.queue(&path, cfg.clone(), &here, false);
         saver.wait();
         assert_eq!(copies(&profiles), 1);
         assert!(std::fs::read_to_string(&path).unwrap().contains("1.5"));
         assert!(saver.take_failure().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A drag asks again and again: the disk is written once, with the last
+    /// of it. (This one waits an hour by itself, so only `wait` can hurry it.)
+    #[test]
+    fn many_changes_in_a_row_are_written_once_and_the_last_one_is_kept() {
+        let (path, dir) = saver_folder("once");
+        let hour = std::time::Duration::from_secs(3600);
+        let saver = Saver::after(hour, hour);
+        let here = crate::computer::Computer::default();
+        let mut cfg = Config::default();
+        cfg.ui.profile = "Friday".into();
+        for i in 0..40 {
+            cfg.mix.monitor_volume_db = -(i as f32);
+            saver.queue(&path, cfg.clone(), &here, false);
+        }
+        assert!(saver.busy() && !path.exists(), "nothing's written while changes come");
+        // (A held pointer doesn't hold up quitting.)
+        saver.hold(true);
+        // Another show's save doesn't take the place of this one's.
+        let mut sunday = cfg.clone();
+        sunday.ui.profile = "Sunday".into();
+        saver.queue(&path, sunday, &here, false);
+        // Quitting waits for it.
+        saver.wait();
+        assert_eq!(saver.lock().written, 2);
+        let friday = crate::control::profiles::load(&profiles_dir(&path), "Friday").unwrap();
+        assert_eq!(friday.mix.monitor_volume_db, -39.0);
+        assert_eq!(Config::load(&path).unwrap().ui.profile, "Sunday");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With the pointer down it waits, however long after the last change;
+    /// let go, it's written.
+    #[test]
+    fn a_drag_is_written_when_its_let_go() {
+        let (path, dir) = saver_folder("held");
+        let saver = Saver::after(std::time::Duration::ZERO, std::time::Duration::from_secs(3600));
+        saver.hold(true);
+        saver.queue(&path, Config::default(), &Default::default(), false);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(saver.busy() && !path.exists());
+        saver.hold(false);
+        // (By itself: nobody calls `wait`.)
+        while saver.busy() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_that_fails_says_so_and_doesnt_hang() {
+        let (path, dir) = saver_folder("fails");
+        // (A file where the folder should be.)
+        std::fs::write(&dir, "x").unwrap();
+        let saver = Saver::new();
+        saver.queue(&path, Config::default(), &Default::default(), true);
+        saver.wait();
+        assert!(saver.take_failure().is_some_and(|(e, tell)| tell && !e.is_empty()));
+        assert!(saver.take_failure().is_none(), "once");
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    /// The show's own copy can't be written, nor this computer's settings:
+    /// it's said, and once they can be, quitting writes them.
+    #[test]
+    fn what_couldnt_be_saved_is_said_and_saved_when_quitting() {
+        let (path, dir) = saver_folder("retry");
+        let here = crate::computer::file(&path);
+        let mut cfg = Config::default();
+        cfg.remote.enabled = true;
+        cfg.remote.pin = "111111".into();
+        cfg.ui.profile = "Friday".into();
+        let mut computer = crate::computer::Computer::default();
+        let saver = Saver::new();
+        let save = |cfg: &Config, computer: &mut crate::computer::Computer| {
+            computer.follow(cfg);
+            saver.queue(&path, cfg.clone(), computer, true);
+            saver.wait();
+            saver.take_failure()
+        };
+        assert_eq!(save(&cfg, &mut computer), None);
+        // The show's own copy.
+        std::fs::remove_dir_all(dir.join("profiles")).unwrap();
+        std::fs::write(dir.join("profiles"), "").unwrap();
+        cfg.program.fps = 50;
+        let (e, tell) = save(&cfg, &mut computer).unwrap();
+        assert!(tell && e.contains("\"Friday\""), "{e}");
+        assert_eq!(Config::load(&path).unwrap().program.fps, 50, "the settings file has it");
+        std::fs::remove_file(dir.join("profiles")).unwrap();
+        saver.finish();
+        assert_eq!(crate::control::profiles::load(&profiles_dir(&path), "Friday").unwrap().program.fps, 50);
+        // The PIN was changed because someone knew it. (A folder in the
+        // file's place: it can't be written, on any system.)
+        std::fs::remove_file(&here).unwrap();
+        std::fs::create_dir_all(here.join("x")).unwrap();
+        cfg.remote.pin = "222222".into();
+        assert!(save(&cfg, &mut computer).is_some());
+        saver.finish();
+        assert!(saver.take_failure().is_some(), "still in the way");
+        std::fs::remove_dir_all(&here).unwrap();
+        saver.finish();
+        assert!(saver.take_failure().is_none());
+        let mut next = Config::load(&path).unwrap();
+        crate::computer::Computer::start(&mut next, &path);
+        assert_eq!(next.remote.pin, "222222");
+        // Saved since: nothing is tried again.
+        let written = saver.lock().written;
+        saver.finish();
+        assert_eq!(saver.lock().written, written);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3281,6 +4123,20 @@ mod tests {
         show.keep_this_computers(&now);
         assert_eq!((show.scale, show.check_updates, show.auto_update, show.skip_version.as_str()), (1.25, false, false, "0.9.9"));
         assert_eq!((show.profile.as_str(), show.clock_12h), ("B", true), "the show's own settings come with it");
+    }
+
+    /// The scheduled start that was used is remembered over a restart, and
+    /// stays used when another show is opened.
+    #[test]
+    fn a_used_scheduled_start_is_remembered() {
+        let mut cfg = Config::default();
+        assert!(!cfg.save_text().unwrap().contains("went_live_for"), "nothing written until there is one");
+        cfg.ui.went_live_for = "2026-12-30 19:30".into();
+        let back: Config = toml::from_str(&cfg.save_text().unwrap()).unwrap();
+        assert_eq!(back.ui.went_live_for, "2026-12-30 19:30");
+        let mut show = UiConfig::default();
+        show.keep_this_computers(&back.ui);
+        assert_eq!(show.went_live_for, "2026-12-30 19:30");
     }
 
     /// The look belongs to the computer too, and a settings file from
@@ -3484,6 +4340,337 @@ mod tests {
         back.validate().unwrap();
     }
 
+    /// Inputs and destinations with every kind of password in them.
+    fn show_with_passwords() -> Config {
+        let mut c = Config::default();
+        for (name, device) in [
+            ("OBS", "srt-in:9000?passphrase=Listen%26Secret"),
+            ("Relay", "srt://10.0.0.4:9000?passphrase=CallSecret1&streamid=cam"),
+            ("Larix", "rtmp-in:1935/InputKey1"),
+            ("Open", "srt-in:9001"),
+            ("Any key", "rtmp-in:1936"),
+        ] {
+            c.sources.push(SourceConfig { name: name.into(), device: device.into(), ..Default::default() });
+        }
+        for (name, key) in [("One", "KeyOne"), ("Two", "KeyTwo"), ("Three", "KeyThree")] {
+            c.streaming.destinations.push(StreamDestination { name: name.into(), key: key.into(), ..Default::default() });
+        }
+        c.streaming.destinations.push(StreamDestination { name: "Receiver".into(), service: Service::Srt, server: "srt://h:9000?passphrase=SendSecret1".into(), key: "cam&50%".into(), ..Default::default() });
+        c
+    }
+
+    const PASSWORDS: [&str; 8] = ["Listen", "CallSecret1", "InputKey1", "KeyOne", "KeyTwo", "KeyThree", "SendSecret1", "cam&50%"];
+
+    fn open_words(text: &str) -> Vec<&'static str> {
+        PASSWORDS.into_iter().filter(|p| text.contains(p)).collect()
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cutaway-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// What `--init` prints has no key, password or PIN in it.
+    #[test]
+    fn printed_settings_have_no_passwords() {
+        let mut c = show_with_passwords();
+        c.remote.pin = "904817".into();
+        c.guests.turn_password = "TurnSecret1".into();
+        let whole = toml::to_string_pretty(&c).unwrap();
+        assert_eq!(open_words(&whole), PASSWORDS, "(they're there to be left out)");
+        let text = c.shown_text().unwrap();
+        assert_eq!(open_words(&text), [""; 0]);
+        assert!(!text.contains("904817") && !text.contains("TurnSecret1"));
+        assert!(text.contains("Larix") && text.contains("streamid=cam"), "the rest is there");
+    }
+
+    /// SRT passphrases and RTMP inputs' keys are kept like stream keys: not
+    /// in the settings file or a saved show, and back where they were when
+    /// it's opened (E6).
+    #[test]
+    fn inputs_passwords_stay_out_of_the_file() {
+        use crate::secrets::tests::{pretend, Mem};
+        let mem = Mem::default();
+        pretend(Some(mem.clone()));
+        let dir = temp_dir("input-passwords");
+        let path = dir.join("config.toml");
+        let cfg = show_with_passwords();
+        cfg.save(&path).unwrap();
+        crate::control::profiles::save(&dir.join("profiles"), "Friday", &cfg).unwrap();
+        for file in [path.clone(), dir.join("profiles/Friday.toml")] {
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert_eq!(open_words(&text), [""; 0], "{}", file.display());
+            assert!(text.contains("srt-in:9000?passphrase=@keychain:") && text.contains("rtmp-in:1935/@keychain:") && text.contains("&streamid=cam"), "{text}");
+        }
+        // Opened again later: all of it back, and nothing forgotten as unused.
+        pretend(Some(mem));
+        crate::secrets::tidy(&path);
+        let back = Config::load(&path).unwrap();
+        assert_eq!(back.sources, cfg.sources);
+        assert_eq!(back.streaming, cfg.streaming);
+        assert_eq!(crate::control::profiles::load(&dir.join("profiles"), "Friday").unwrap().sources, cfg.sources);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Files from before: their passwords go in the safe place when Cutaway
+    /// opens, saved shows' too, and nothing else about them changes (E6).
+    #[test]
+    fn passwords_in_older_files_are_moved() {
+        use crate::secrets::tests::{pretend, Mem};
+        let dir = temp_dir("moved-passwords");
+        let path = dir.join("config.toml");
+        // (Without a safe place, the file is as an older version left it.)
+        let cfg = show_with_passwords();
+        cfg.save(&path).unwrap();
+        assert_eq!(open_words(&std::fs::read_to_string(&path).unwrap()).len(), PASSWORDS.len());
+        assert!(!Config::secure_file(&path).unwrap(), "nowhere to put them");
+
+        let mem = Mem::default();
+        pretend(Some(mem.clone()));
+        assert!(Config::secure_file(&path).unwrap());
+        assert_eq!(open_words(&std::fs::read_to_string(&path).unwrap()), [""; 0]);
+        assert_eq!(Config::load(&path).unwrap(), cfg);
+        assert!(!Config::secure_file(&path).unwrap(), "only once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A slip in a settings file typed by hand is said by its line and what
+    /// kind it is, never by what's written there: that goes in the log and in
+    /// problem reports, and can be a stream key or the PIN.
+    #[test]
+    fn a_mistake_in_a_settings_file_is_said_without_its_words() {
+        let path = temp_dir("mistake").join("Sunday show.toml");
+        for (typed, kind) in [
+            ("[streaming]\nyoutube_api_key = hunter2-secret", "a quote"),
+            ("[streaming]\nyoutube_api_key = \"hunter2-secret", "a quote"),
+            ("[remote]\npin = 0xhunter2", "a quote"),
+            ("[remote]\npin = 482913", "wrong kind of value"),
+            ("[program]\nfps = \"hunter2 482913\"", "wrong kind of value"),
+            ("[captions]\nplace = \"hunter2\"", "doesn't know"),
+            ("[remote]\nport = 482913", "doesn't know"),
+            ("[ui]\nhunter2 = 1\nhunter2 = 2", "twice"),
+        ] {
+            std::fs::write(&path, format!("# Mine\n\n{typed}\n")).unwrap();
+            for e in [Config::load(&path).unwrap_err(), Config::load_import(&path).unwrap_err()] {
+                let said = format!("{e:#} {e:?} {}", e.root_cause());
+                assert!(!said.contains("hunter2") && !said.contains("482913"), "{said}");
+                let line = if kind == "twice" { 5 } else { 4 };
+                assert!(said.starts_with(&format!("line {line} of Sunday show.toml isn't right: ")) && said.contains(kind), "{typed}: {said}");
+            }
+        }
+    }
+
+    /// The copy kept of a settings file that can't be opened has no passwords
+    /// in it either, whatever is wrong with it, and is otherwise as it was.
+    #[test]
+    fn a_kept_copy_that_cant_be_opened_has_no_passwords() {
+        use crate::secrets::tests::{pretend, Mem};
+        let dir = temp_dir("kept-copy");
+        let path = dir.join("config (couldn't open 2026-12-30 19-30-00).toml");
+        let mut cfg = show_with_passwords();
+        cfg.keys.custom.push(CustomKey { key: "G".into(), command: "Take".into() });
+        cfg.save(&path).unwrap();
+        let good = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(open_words(&good).len(), PASSWORDS.len());
+        let utf16 = |t: &str| [vec![0xff, 0xfe], t.encode_utf16().flat_map(u16::to_le_bytes).collect()].concat();
+        let by_hand = format!("[streaming]\ndestinations = [{{ name = \"A\", key = \"{}\", enabled = true }}, {{ key = '{}' }}\n", PASSWORDS[0], PASSWORDS[1]);
+        for (what, bytes) in [
+            ("a bracket missing", good.replacen("[streaming]", "[streaming", 1).into_bytes()),
+            ("closing quotes missing", good.lines().map(|l| l.strip_suffix('"').unwrap_or(l)).collect::<Vec<_>>().join("\r\n").into_bytes()),
+            ("no quotes at all", good.replace('"', "").into_bytes()),
+            ("no equals signs", good.replace(" = ", " ").into_bytes()),
+            ("not quite text", [good.as_bytes(), b"\xff\xfe ["].concat()),
+            ("saved by Notepad", utf16(&good.replacen("[streaming]", "[streaming", 1))),
+            ("a list by hand", by_hand.into_bytes()),
+        ] {
+            std::fs::write(&path, &bytes).unwrap();
+            pretend(None);
+            assert!(!Config::secure_unreadable(&path).unwrap(), "nowhere to put them");
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            let mem = Mem::default();
+            pretend(Some(mem.clone()));
+            assert!(Config::secure_unreadable(&path).unwrap(), "{what}");
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(open_words(&text), [""; 0], "{what}:\n{text}");
+            assert!(what == "a list by hand" || text.contains("Take"), "{what}");
+            assert!(!Config::secure_unreadable(&path).unwrap(), "{what}: only once");
+            // Mended by hand, it opens with everything there.
+            if what == "a bracket missing" {
+                assert!(text.contains("key = \"G\""), "a shortcut isn't a password: {text}");
+                std::fs::write(&path, text.replacen("[streaming", "[streaming]", 1)).unwrap();
+                assert_eq!(Config::load(&path).unwrap(), cfg);
+            }
+        }
+        assert_eq!(Config::kept_copies(&dir.join("config.toml")), [path]);
+        assert!(Config::kept_copies(&dir.join("other.toml")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The person said no to the Keychain: passwords stay in the file, and
+    /// everything works as before (E6).
+    #[test]
+    fn without_the_keychain_passwords_stay_in_the_file() {
+        use crate::secrets::tests::{pretend, Mem};
+        for mem in [Mem { fail_read: true, ..Default::default() }, Mem { fail_write: std::sync::Arc::new(std::sync::Mutex::new(true)), ..Default::default() }] {
+            pretend(None);
+            let dir = temp_dir("refused-passwords");
+            let path = dir.join("config.toml");
+            let cfg = show_with_passwords();
+            cfg.save(&path).unwrap();
+            let before = std::fs::read_to_string(&path).unwrap();
+            pretend(Some(mem));
+            assert!(!Config::secure_file(&path).unwrap());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "left alone");
+            let back = Config::load(&path).unwrap();
+            assert_eq!(back, cfg);
+            back.save(&path).unwrap();
+            assert_eq!(open_words(&std::fs::read_to_string(&path).unwrap()).len(), PASSWORDS.len());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The Keychain is refused when it already holds the passwords: the
+    /// inputs stay closed rather than open to anyone, saving keeps what stands
+    /// for each password, and they're all back once it's allowed (E6). And a
+    /// destination taken out or moved meanwhile takes nobody else's key (E15).
+    #[test]
+    fn a_refused_keychain_opens_nothing_and_mixes_nothing_up() {
+        use crate::engine::netsrc::{missing_secret, parse_spec};
+        use crate::secrets::tests::{pretend, Mem};
+        let mem = Mem::default();
+        pretend(Some(mem.clone()));
+        let dir = temp_dir("refused-later");
+        let path = dir.join("config.toml");
+        let cfg = show_with_passwords();
+        cfg.save(&path).unwrap();
+
+        pretend(Some(Mem { fail_read: true, ..mem.clone() }));
+        let mut c = Config::load(&path).unwrap();
+        assert_eq!(c.missing_secrets().len(), PASSWORDS.len());
+        assert_eq!(c.sources.iter().map(|s| missing_secret(&parse_spec(&s.device).unwrap()).is_some()).collect::<Vec<_>>(), [true, true, true, false, false]);
+        for d in &c.streaming.destinations {
+            assert!(!d.url().contains("keychain:") || d.service.is_srt());
+            assert!(d.problem().unwrap().contains("type"), "{:?}", d.problem());
+        }
+        // The first destination goes, the last comes first, and a new one is
+        // added; edited on the page, as Settings does.
+        let mut edited = c.clone();
+        edited.streaming.destinations.remove(0);
+        edited.streaming.destinations.reverse();
+        edited.streaming.destinations.push(StreamDestination { name: "New".into(), ..Default::default() });
+        edited.sources.remove(1);
+        c.ui.clock_12h = !c.ui.clock_12h;
+        let c = c.with_edits(&cfg_as_loaded(&path), &edited);
+        c.save(&path).unwrap();
+
+        pretend(Some(mem));
+        crate::secrets::tidy(&path);
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.missing_secrets(), [""; 0]);
+        assert_eq!(c.streaming.destinations.iter().map(|d| (d.name.as_str(), d.key.as_str())).collect::<Vec<_>>(), [("Receiver", "cam&50%"), ("Three", "KeyThree"), ("Two", "KeyTwo"), ("New", "")]);
+        assert_eq!(c.streaming.destinations[0].server, "srt://h:9000?passphrase=SendSecret1");
+        assert_eq!(c.sources.iter().map(|s| s.device.as_str()).collect::<Vec<_>>(), ["srt-in:9000?passphrase=Listen%26Secret", "rtmp-in:1935/InputKey1", "srt-in:9001", "rtmp-in:1936"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn cfg_as_loaded(path: &Path) -> Config {
+        Config::load(path).unwrap()
+    }
+
+    /// An export has none of them, and importing it doesn't open the inputs
+    /// to anyone: they stay closed until each has its password again (E6).
+    #[test]
+    fn exported_passwords_are_marked_not_just_gone() {
+        use crate::engine::netsrc::{missing_secret, parse_spec};
+        use crate::secrets::tests::{pretend, Mem};
+        let dir = temp_dir("exported-passwords");
+        let path = dir.join("shared.toml");
+        for mem in [None, Some(Mem::default())] {
+            pretend(mem);
+            show_with_passwords().save_without_secrets(&path).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(open_words(&text), [""; 0]);
+            assert!(!text.contains(crate::secrets::PREFIX));
+            let (mut got, notes) = Config::load_import(&path).unwrap();
+            assert_eq!(got.sources.iter().map(|s| missing_secret(&parse_spec(&s.device).unwrap())).collect::<Vec<_>>(), [Some("passphrase"), Some("passphrase"), Some("stream key"), None, None]);
+            let notes = notes.join("\n");
+            assert!(["OBS", "Relay", "Larix"].iter().all(|n| notes.contains(&format!("{n} needs its "))) && !notes.contains("Open needs"), "{notes}");
+            assert!(got.streaming.destinations[3].problem().unwrap().contains("passphrase"));
+            // Still marked after a save, and gone once typed in.
+            got.save(&path).unwrap();
+            got = Config::load(&path).unwrap();
+            assert_eq!(got.missing_secrets(), [""; 0], "the Keychain isn't blamed for them");
+            assert_eq!(got.sources[0].device, "srt-in:9000?passphrase=@removed");
+            got.sources[0].device = "srt-in:9000?passphrase=TypedAgain1".into();
+            assert_eq!(missing_secret(&parse_spec(&got.sources[0].device).unwrap()), None);
+        }
+        // A file that points one of your own at its input doesn't get it.
+        let mut theirs = Config::default();
+        theirs.sources.push(SourceConfig { device: "srt-in:9000?passphrase=@keychain:0123456789ab".into(), ..Default::default() });
+        std::fs::write(&path, toml::to_string_pretty(&theirs).unwrap()).unwrap();
+        assert_eq!(Config::load_import(&path).unwrap().0.sources[0].device, "srt-in:9000?passphrase=@removed");
+        // One written in the file by hand (or by an older export) comes with it.
+        theirs.sources[0].device = "srt-in:9000?passphrase=InTheFile1".into();
+        std::fs::write(&path, toml::to_string_pretty(&theirs).unwrap()).unwrap();
+        assert_eq!(Config::load_import(&path).unwrap().0.sources[0].device, "srt-in:9000?passphrase=InTheFile1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file from before events were marked as over opens as it was, and an
+    /// event is last time's once it's streamed or its time has passed (E5).
+    #[test]
+    fn a_scheduled_event_is_over_once_streamed_or_past() {
+        let old: Config = toml::from_str("[schedule]\ntitle = \"Show 12\"\nstart = \"2026-10-30 19:30\"\nyoutube_id = \"event1\"\n").unwrap();
+        let mut s = old.schedule.clone();
+        assert!(!s.youtube_done && !toml::to_string(&old).unwrap().contains("youtube_done"));
+        let at = |t: &str| crate::net::youtube_live::parse_local(t).unwrap();
+        assert_eq!((s.event_title(), s.event_start()), ("Show 12", Some(at("2026-10-30 19:30"))));
+        assert!(!s.event_due(at("2026-10-30 19:00")) && !s.event_past(at("2026-10-30 19:00")));
+        // Running late, or on now: not last time's yet.
+        assert!(s.event_due(at("2026-10-30 21:00")) && !s.event_past(at("2026-10-30 21:00")));
+        assert!(s.event_past(at("2026-10-31 08:00")));
+        s.youtube_done = true;
+        assert!(s.event_past(at("2026-10-30 19:00")));
+        // The title typed for the next one isn't this one's.
+        (s.youtube_title, s.title) = ("Show 12".into(), "Show 13".into());
+        assert_eq!(s.event_title(), "Show 12");
+        s.forget_event();
+        assert_eq!((s.event_past(at("2026-10-31 21:00")), s.event_title()), (false, "Show 13"));
+    }
+
+    /// A receiver gets the stream ID as it was typed, whatever is in it. The
+    /// ways round that which worked before still do (E16).
+    #[test]
+    fn srt_stream_ids_arrive_whole() {
+        use crate::net::srt::parse_url;
+        let to = |server: &str, key: &str| StreamDestination { service: Service::Srt, server: server.into(), key: key.into(), ..Default::default() };
+        for id in ["show", "a&b", "50%", "live%26x", "#!::r=live/cam 1,m=publish", "a&passphrase=nope", "é+?"] {
+            for server in ["srt://10.0.0.5:9000", "srt://10.0.0.5:9000?latency=500"] {
+                assert_eq!(parse_url(&to(server, id).url()).unwrap().stream_id.as_deref(), Some(id));
+            }
+        }
+        // From a file that says nothing about it: what was sent before.
+        let dir = temp_dir("srt-ids");
+        let path = dir.join("config.toml");
+        let old = |key: &str| {
+            std::fs::write(&path, format!("[streaming]\nwidth = 1280\n[[streaming.destinations]]\nservice = \"srt\"\nserver = \"srt://h:9000\"\nkey = \"{key}\"\n")).unwrap();
+            let c = Config::load(&path).unwrap();
+            assert!(c.streaming.srt_ids_as_typed);
+            c.save(&path).unwrap();
+            assert_eq!(Config::load(&path).unwrap(), c, "only once");
+            let u = parse_url(&c.streaming.destinations[0].url()).unwrap();
+            (u.stream_id.unwrap_or_default(), u.passphrase, u.latency_ms)
+        };
+        assert_eq!(old("show"), ("show".into(), None, 200));
+        assert_eq!(old("a%26b"), ("a&b".into(), None, 200));
+        assert_eq!(old("cam&passphrase=a%20long%20secret&latency=300"), ("cam".into(), Some("a long secret".into()), 300));
+        assert_eq!(old("a&b"), ("a&b".into(), None, 200), "this one was cut short");
+        assert_eq!(old("50%"), ("50%".into(), None, 200));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_missing_saved_key_is_kept_not_used() {
         let dir = std::env::temp_dir().join(format!("cutaway-held-{}", std::process::id()));
@@ -3491,8 +4678,9 @@ mod tests {
         let path = dir.join("config.toml");
         std::fs::write(&path, "[[streaming.destinations]]\nname = \"YouTube\"\nkey = \"@keychain:0123456789ab\"\n").unwrap();
         let cfg = Config::load(&path).unwrap();
-        assert_eq!(cfg.streaming.destinations[0].key, "");
-        assert_eq!(cfg.held_secrets.len(), 1);
+        assert!(!cfg.streaming.destinations[0].url().contains("0123456789ab"));
+        assert!(cfg.streaming.destinations[0].problem().unwrap().contains("couldn't be read"));
+        assert_eq!(cfg.missing_secrets().len(), 1);
         cfg.save(&path).unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("@keychain:0123456789ab"));
         cfg.save_without_secrets(&path).unwrap();
@@ -3604,11 +4792,133 @@ mod tests {
         assert_eq!(cfg.output.container, Container::Mp4);
     }
 
+    /// Corner and border sizes used to be pixels of the show's own picture. A
+    /// show from then looks as it did; the size on the slider is a 1080p one.
+    #[test]
+    fn frame_sizes_from_before_look_the_same() {
+        let dir = temp_dir("frame-sizes");
+        let path = dir.join("config.toml");
+        for (w, h, border, now) in [(1920, 1080, 6.0, 6.0), (3840, 2160, 6.0, 3.0), (1280, 720, 6.0, 9.0), (1080, 1920, 6.0, 6.0)] {
+            std::fs::write(&path, format!("[program]\nwidth = {w}\nheight = {h}\n[style]\ncorner_radius = 16.0\nborder_width = {border}\n")).unwrap();
+            for c in [Config::load(&path).unwrap(), Config::load_import(&path).unwrap().0] {
+                assert!(c.style.for_1080);
+                assert!((c.style.border_width - now).abs() < 0.01, "{w}x{h}: {}", c.style.border_width);
+                let k = FrameStyle::scale((w, h));
+                assert!((c.style.border_width * k - border).abs() < 0.02 && (c.style.corner_radius * k - 16.0).abs() < 0.02);
+            }
+            let c = Config::load(&path).unwrap();
+            c.save(&path).unwrap();
+            assert_eq!(Config::load(&path).unwrap(), c, "only once");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// PTZ presets from before they had numbers are 1, 2, 3 as they're
+    /// listed, and a file that never had one removed is saved as it was.
+    #[test]
+    fn presets_from_before_they_had_numbers_keep_their_places() {
+        let old = "[[sources]]\nname = \"Cam\"\n[[sources.ptz.presets]]\nname = \"Desk\"\n[[sources.ptz.presets]]\nname = \"Door\"\n[[sources.ptz.presets]]\nname = \"Wide\"\n";
+        let mut cfg: Config = toml::from_str(old).unwrap();
+        let ptz = &mut cfg.sources[0].ptz;
+        assert_eq!((0..3).map(|i| ptz.preset_number(i)).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(!toml::to_string(ptz).unwrap().contains("number"));
+        ptz.remove_preset(1);
+        let again: PtzConfig = toml::from_str(&toml::to_string(ptz).unwrap()).unwrap();
+        assert_eq!((again.preset_numbered(1), again.preset_numbered(2), again.preset_numbered(3)), (Some(0), None, Some(1)));
+        assert_eq!(again.preset_names(), ["Desk", "", "Wide"]);
+    }
+
     #[test]
     fn rejects_bad_channel_mapping() {
         let mut cfg = Config::default();
         cfg.audio.push(AudioConfig { channels: 2, program_left: 3, ..Default::default() });
         assert!(cfg.validate().is_err());
+    }
+
+    /// A file saved with a level that isn't a number (from before they were
+    /// refused) plays at 0 dB again.
+    #[test]
+    fn a_saved_level_that_isnt_a_number_is_mended() {
+        let path = std::env::temp_dir().join(format!("cutaway-nan-{}.toml", std::process::id()));
+        std::fs::write(&path, "[[audio]]\nname = \"Room\"\ngain_db = nan\n[[audio]]\nname = \"Desk\"\ngain_db = -inf\n").unwrap();
+        let levels = [Config::load(&path).unwrap(), Config::load_import(&path).unwrap().0].map(|c| c.audio.iter().map(|a| a.gain_db).collect::<Vec<_>>());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(levels, [[0.0, f64::NEG_INFINITY], [0.0, f64::NEG_INFINITY]]);
+    }
+
+    /// An odd width or height typed into a settings file doesn't keep Cutaway
+    /// from starting: it's made even. Even ones are left as they are.
+    #[test]
+    fn an_odd_picture_size_in_a_file_is_made_even() {
+        let path = std::env::temp_dir().join(format!("cutaway-odd-{}.toml", std::process::id()));
+        std::fs::write(&path, "[program]\nwidth = 1921\nheight = 1081\n[streaming]\nwidth = 1279\nheight = 720\n[[sources]]\nname = \"Wide\"\nwidth = 3840\nheight = 2161\n").unwrap();
+        for c in [Config::load(&path).unwrap(), Config::load_import(&path).unwrap().0] {
+            assert_eq!((c.program.width, c.program.height), (1920, 1080));
+            assert_eq!((c.streaming.width, c.streaming.height), (1278, 720));
+            assert_eq!((c.sources[0].width, c.sources[0].height), (3840, 2160));
+        }
+        let _ = std::fs::remove_file(&path);
+        let mut c = Config::default();
+        c.program.width = 1921;
+        assert_eq!(c.mend_sizes(), ["the program's size was 1921x1080: using 1920x1080, as picture sizes have to be even"]);
+        assert!(c.mend_sizes().is_empty(), "said once, and even ones are left alone");
+    }
+
+    /// An input renamed: everything kept that picks it by name goes on
+    /// picking the same one.
+    #[test]
+    fn a_renamed_input_keeps_its_places() {
+        let mic = |name: &str, uid| AudioConfig { name: name.into(), uid, ..Default::default() };
+        let mut old = Config::default();
+        old.audio = vec![mic("Mic 5", 1), mic("Host", 2), mic("Room", 3)];
+        old.mix.talkback_input = "mic 5".into();
+        old.mix.monitor_source = "Mic 5".into();
+        old.captions.source = "Mic 5".into();
+        old.mix.outputs = vec![AudioOutput { minus: vec!["Host".into(), "Mic 5".into()], ..Default::default() }];
+        old.auto_switch.rules = vec![AutoRule { input: "Mic 5".into(), ..Default::default() }, AutoRule { input: "Room".into(), ..Default::default() }];
+        old.scenes = vec![Scene { name: "Wide".into(), audio_on: vec!["Mic 5".into()], audio_off: vec!["Host".into()], ..Default::default() }];
+        let places = |c: &Config| {
+            let (o, s) = (&c.mix.outputs[0], &c.scenes[0]);
+            [&c.mix.talkback_input, &c.mix.monitor_source, &c.captions.source, &o.minus[0], &o.minus[1], &c.auto_switch.rules[0].input, &c.auto_switch.rules[1].input, &s.audio_on[0], &s.audio_off[0]].map(|n| n.to_string()).join(", ")
+        };
+        let mut new = old.clone();
+        new.audio[0].name = "Producer".into();
+        new.follow_inputs(&old);
+        assert_eq!(places(&new), "Producer, Producer, Producer, Host, Producer, Producer, Room, Producer, Host");
+        // And back again.
+        let mut back = new.clone();
+        back.audio[0].name = "Mic 5".into();
+        back.follow_inputs(&new);
+        assert_eq!(places(&back), "Mic 5, Mic 5, Mic 5, Host, Mic 5, Mic 5, Room, Mic 5, Host");
+        // Two that swap names are followed together, not one after the other.
+        let mut swapped = old.clone();
+        (swapped.audio[0].name, swapped.audio[1].name) = ("Host".into(), "Mic 5".into());
+        swapped.follow_inputs(&old);
+        assert_eq!(places(&swapped), "Host, Host, Host, Mic 5, Host, Host, Room, Host, Mic 5");
+        // What was picked in the same go already has the new names.
+        let mut picked = old.clone();
+        (picked.audio[0].name, picked.audio[1].name) = ("Host".into(), "Mic 5".into());
+        picked.mix.talkback_input = "Host".into();
+        picked.mix.outputs[0].minus = vec!["Host".into(), "Room".into()];
+        picked.follow_inputs(&old);
+        assert_eq!(picked.mix.talkback_input, "Host");
+        // Removed, or nothing renamed: left as it is. The mixes aren't inputs.
+        let mut gone = old.clone();
+        gone.audio.remove(0);
+        gone.follow_inputs(&old);
+        assert_eq!(gone.mix.talkback_input, "mic 5");
+        old.audio[1].name = "Program".into();
+        old.mix.monitor_source = "program".into();
+        old.captions.source = "recording".into();
+        let mut new = old.clone();
+        new.audio[1].name = "Desk".into();
+        new.follow_inputs(&old);
+        assert_eq!((new.mix.monitor_source.as_str(), new.captions.source.as_str()), ("program", "recording"));
+        // Another show's settings (no identities in common) stay as saved.
+        let mut show = old.clone();
+        show.audio = vec![mic("Someone", 11), mic("Mic 5", 12)];
+        show.follow_inputs(&old);
+        assert_eq!(show.mix.talkback_input, "mic 5");
     }
 
     #[test]
@@ -3659,6 +4969,39 @@ mod tests {
         assert!(pasted.problem().unwrap().contains("whole address"));
         let spaced = StreamDestination { key: "abcd 1234".into(), ..Default::default() };
         assert!(spaced.problem().unwrap().contains("space"));
+    }
+
+    /// Inputs and Syrinscape buttons saved before one-sided mics and
+    /// one-shots were noticed load as they were, and answering about a side
+    /// doesn't reopen the input.
+    /// Which inputs are only heard on other sides (that changes as they
+    /// run), and which changed in a way that opens them again.
+    #[test]
+    fn only_a_change_of_sides_is_made_as_an_input_runs() {
+        let mut now = Config::default();
+        now.audio = (1..=3).map(|n| AudioConfig { name: format!("Mic {n}"), uid: n, ..Default::default() }).collect();
+        assert_eq!(now.sides_changed(&now), []);
+        let mut to = now.clone();
+        (to.audio[1].program_left, to.audio[1].program_right) = (2, 2);
+        // (The fader and voice processing don't open it again either.)
+        to.audio[1].gain_db = -6.0;
+        (to.audio[2].program_left, to.audio[2].channels) = (3, 4);
+        assert_eq!(now.sides_changed(&to), [(1, 2, 2)], "the third gets more channels: it opens again");
+        to.audio.remove(0);
+        assert_eq!(now.sides_changed(&to), [(1, 2, 2)], "found by which input it is, not its number");
+    }
+
+    #[test]
+    fn older_inputs_and_syrinscape_buttons_still_load() {
+        let old: Config = toml::from_str("[[audio]]\nname = \"Host\"\ndevice = \"default\"\n[[syrinscape.buttons]]\nname = \"Thunder\"\nkind = \"element\"\nid = 7\n").unwrap();
+        assert!(!old.audio[0].one_side_ok && !old.syrinscape.buttons[0].oneshot);
+        assert_eq!((old.audio[0].program_left, old.audio[0].program_right), (1, 2));
+        assert!(!toml::to_string(&old).unwrap().contains("one_side_ok"), "nothing new in the file until it's answered");
+        let mut answered = old.clone();
+        answered.audio[0].one_side_ok = true;
+        assert!(!old.lineup_changed(&answered));
+        let back: Config = toml::from_str(&toml::to_string(&answered).unwrap()).unwrap();
+        assert!(back.audio[0].one_side_ok);
     }
 
     #[test]
@@ -3749,6 +5092,50 @@ mod tests {
         let mut expected = edited.clone();
         expected.ui.clock_12h = moved.ui.clock_12h;
         assert_eq!(moved.with_edits(&live, &edited), expected);
+    }
+
+    /// Only a new show starts at the rate for the lights here (audit L4): one
+    /// saved before keeps its own, also when its file leaves it out.
+    #[test]
+    fn only_a_new_show_starts_at_another_frame_rate() {
+        let new = Config::new_show_at(25);
+        assert_eq!((new.program.fps, new.streaming.fps), (25, 25));
+        new.validate().unwrap();
+        let back: Config = toml::from_str(&new.save_text().unwrap()).unwrap();
+        assert_eq!((back.program.fps, back.streaming.fps), (25, 25));
+        for old in ["", "[program]\nwidth = 1280\n[streaming]\nwidth = 1280\n", "[program]\nfps = 30\n[streaming]\nfps = 30\n"] {
+            let old: Config = toml::from_str(old).unwrap();
+            assert_eq!((old.program.fps, old.streaming.fps), (30, 30));
+        }
+        let old: Config = toml::from_str("[program]\nfps = 50\n").unwrap();
+        assert_eq!(old.program.fps, 50);
+    }
+
+    /// A segment of the rundown keeps its identity through an edit made while
+    /// something else changed, wherever it's moved to; a new one gets its own.
+    #[test]
+    fn rundown_segments_keep_their_identity_through_edits() {
+        let mut live = show_for_edits();
+        live.rundown.segments = ["Intro", "Ad break", "Ad break"].iter().map(|n| Segment { name: n.to_string(), ..Default::default() }).collect();
+        live.assign_uids();
+        let ids = |c: &Config| c.rundown.segments.iter().map(|s| s.uid).collect::<Vec<_>>();
+        let was = ids(&live);
+        assert!(was.iter().all(|u| *u != 0) && was[1] != was[2]);
+        let mut edited = live.clone();
+        edited.rundown.segments.swap(1, 2);
+        edited.rundown.segments[0].name = "Welcome".into();
+        edited.rundown.segments.push(Segment::default());
+        // (Something else changed meanwhile, so it's merged field by field.)
+        let mut now = live.clone();
+        now.transition.preview_mode = !now.transition.preview_mode;
+        let mut out = now.with_edits(&live, &edited);
+        assert_eq!(ids(&out), [was[0], was[2], was[1], 0]);
+        assert_eq!(out.rundown.segments[0].name, "Welcome");
+        out.assign_uids();
+        assert_eq!(ids(&out)[..3], [was[0], was[2], was[1]]);
+        assert!(ids(&out)[3] != 0);
+        // Never saved.
+        assert!(!live.save_text().unwrap().contains("uid"));
     }
 
     /// Settings Apply keeps what was changed on the desk while Settings was
@@ -3905,7 +5292,13 @@ pub struct CommentsConfig {
     pub youtube_api_key: String,
     /// Where the comment goes, as fractions of the picture.
     pub x: f32,
+    #[serde(default = "comment_top")]
     pub y: f32,
+    /// `y` is the comment's lower edge: a longer one grows upwards, and
+    /// they stay above other graphics. Off in shows saved before there was
+    /// a choice, whose comments stay where they are (`y` is the top).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub y_is_bottom: bool,
     pub width: f32,
     pub text_color: String,
     pub box_color: String,
@@ -3915,6 +5308,11 @@ pub struct CommentsConfig {
     pub hide_after_s: u32,
 }
 
+/// (Where comments went before `y_is_bottom`, for a show that doesn't say.)
+fn comment_top() -> f32 {
+    0.62
+}
+
 impl Default for CommentsConfig {
     fn default() -> Self {
         CommentsConfig {
@@ -3922,7 +5320,9 @@ impl Default for CommentsConfig {
             youtube: String::new(),
             youtube_api_key: String::new(),
             x: 0.05,
-            y: 0.62,
+            // (Just above a name title.)
+            y: 0.74,
+            y_is_bottom: true,
             width: 0.42,
             text_color: "#ffffff".into(),
             box_color: "#1b1f2a".into(),
@@ -4182,7 +5582,7 @@ mod closeup_size_tests {
     #[test]
     fn notices_an_oversized_close_up() {
         let wide = SourceConfig { name: "Cam left".into(), width: 1920, height: 1080, ..Default::default() };
-        let preset = |zoom| PtzConfig { presets: vec![PtzPreset { name: "left".into(), x: 0.25, y: 0.5, zoom }], ..Default::default() };
+        let preset = |zoom| PtzConfig { presets: vec![PtzPreset { name: "left".into(), x: 0.25, y: 0.5, zoom, number: 0 }], ..Default::default() };
         let close = |w, h, zoom| SourceConfig { name: "Cam left 3".into(), device: "vptz:Cam left".into(), width: w, height: h, ptz: preset(zoom), ..Default::default() };
         let all = |c: &SourceConfig| vec![wide.clone(), c.clone()];
         let big = close(3840, 2160, 2.0);
@@ -4217,5 +5617,23 @@ mod closeup_size_tests {
         assert!(off.recorded_as_crop_of(&all).is_none() && !off.records_own_file(&all));
         let framed = SourceConfig { device: "frame:Cam 1".into(), ..close.clone() };
         assert!(framed.recorded_as_crop_of(&[wide.clone(), framed.clone()]).is_none());
+    }
+
+    /// A show saved before comments and captions kept clear of other
+    /// graphics has them where they were; a new one has them move, and says
+    /// so in its file.
+    #[test]
+    fn saved_shows_keep_their_comments_and_captions_where_they_are() {
+        let old: Config = toml::from_str("[comments]\ntwitch_channel = \"us\"\nx = 0.05\ny = 0.62\nwidth = 0.42\n[captions]\nenabled = true\nplace = \"bottom\"\n[[graphics]]\nname = \"Ticker\"\nkind = \"ticker\"\nx = 0.0\ny = 0.92\nwidth = 1.0\n").unwrap();
+        assert!(!old.comments.y_is_bottom && old.comments.y == 0.62 && !old.captions.keep_clear && old.graphics[0].y == 0.92);
+        let bare: Config = toml::from_str("[comments]\ntwitch_channel = \"us\"\n").unwrap();
+        assert!(!bare.comments.y_is_bottom && bare.comments.y == 0.62);
+        // Saved again, still so.
+        let again: Config = toml::from_str(&toml::to_string(&old).unwrap()).unwrap();
+        assert_eq!((again.comments, again.captions), (old.comments, old.captions));
+        let new = Config::default();
+        assert!(new.comments.y_is_bottom && new.captions.keep_clear);
+        let again: Config = toml::from_str(&toml::to_string(&new).unwrap()).unwrap();
+        assert_eq!((again.comments, again.captions), (new.comments, new.captions));
     }
 }

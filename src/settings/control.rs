@@ -5,32 +5,56 @@ use super::*;
 use crate::config::MidiMapping;
 use crate::control::{midi, profiles};
 
-/// The remote's address with the PIN in it (`?pin=`, which the page reads), for the QR code.
-fn remote_link(url: &str, pin: &str) -> String {
-    let pin = pin.trim();
-    if pin.is_empty() {
-        return format!("{url}/");
-    }
+/// A PIN as it goes in an address: one you type can have symbols in it.
+fn pin_in_address(pin: &str) -> String {
     let mut enc = String::new();
-    for b in pin.bytes() {
+    for b in pin.trim().bytes() {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
             enc.push(b as char);
         } else {
             enc.push_str(&format!("%{b:02X}"));
         }
     }
-    format!("{url}/?pin={enc}")
+    enc
+}
+
+/// The remote's address with the PIN in it (`?pin=`, which the page reads), for the QR code.
+fn remote_link(url: &str, pin: &str) -> String {
+    if pin.trim().is_empty() {
+        return format!("{url}/");
+    }
+    format!("{url}/?pin={}", pin_in_address(pin))
+}
+
+/// The address that makes a phone a tally light for source `n` (from 1).
+fn tally_link(url: &str, n: usize, pin: &str) -> String {
+    let pin = if pin.trim().is_empty() { String::new() } else { format!("&pin={}", pin_in_address(pin)) };
+    format!("{url}/?tally={n}{pin}")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::remote_link;
+    use super::{remote_link, stream_deck_actions, tally_link};
 
     #[test]
     fn the_qr_link_carries_the_pin() {
         assert_eq!(remote_link("http://10.0.0.5:8080", " 4821 "), "http://10.0.0.5:8080/?pin=4821");
         assert_eq!(remote_link("http://10.0.0.5:8080", "a b&c"), "http://10.0.0.5:8080/?pin=a%20b%26c");
         assert_eq!(remote_link("http://10.0.0.5:8080", ""), "http://10.0.0.5:8080/");
+    }
+
+    #[test]
+    fn tally_links_carry_a_pin_with_symbols_in_it() {
+        assert_eq!(tally_link("http://10.0.0.5:8080", 2, "4821"), "http://10.0.0.5:8080/?tally=2&pin=4821");
+        assert_eq!(tally_link("http://10.0.0.5:8080", 2, " a&b+c#d% "), "http://10.0.0.5:8080/?tally=2&pin=a%26b%2Bc%23d%25");
+        assert_eq!(tally_link("http://10.0.0.5:8080", 2, ""), "http://10.0.0.5:8080/?tally=2");
+    }
+
+    #[test]
+    fn each_stream_deck_key_is_listed_once() {
+        let names: Vec<String> = stream_deck_actions().into_iter().map(|a| a.0).collect();
+        assert_eq!(names.len(), 29, "the manual says how many: docs/guide/control.md");
+        assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), names.len(), "{names:?}");
     }
 }
 
@@ -39,7 +63,8 @@ mod tests {
 fn stream_deck_actions() -> Vec<(String, String)> {
     let manifest: serde_json::Value = serde_json::from_str(include_str!("../../streamdeck/app.cutaway.streamdeck.sdPlugin/manifest.json")).unwrap_or_default();
     let actions = manifest["Actions"].as_array().cloned().unwrap_or_default();
-    actions.iter().map(|a| (a["Name"].as_str().unwrap_or_default().to_string(), a["Tooltip"].as_str().unwrap_or_default().to_string())).collect()
+    // (Not the ones kept only for keys and steps set up with an older plugin.)
+    actions.iter().filter(|a| a["VisibleInActionsList"] != false).map(|a| (a["Name"].as_str().unwrap_or_default().to_string(), a["Tooltip"].as_str().unwrap_or_default().to_string())).collect()
 }
 
 /// A part of More › Remote control: folded under its heading when the whole page
@@ -94,13 +119,13 @@ impl SettingsUi {
         control_part(ui, "remote", only, "Phone and tablet remote", &state, true, |ui| {
             egui::Grid::new("remote").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Remote control");
-                ui.checkbox(&mut r.enabled, "devices on this network can run the show (the phone remote and the Stream Deck both use it)");
+                ui.tick_box(&mut r.enabled, "devices on this network can run the show (the phone remote and the Stream Deck both use it)");
                 ui.end_row();
                 label(ui, "Port");
                 ui.add(egui::DragValue::new(&mut r.port).range(1024..=65535));
                 ui.end_row();
                 label(ui, "PIN");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     ui.add(egui::TextEdit::singleline(&mut r.pin).desired_width(120.0).hint_text("made for you"));
                     if ui.small_button("New PIN").clicked() {
                         r.pin = crate::config::new_pin();
@@ -122,7 +147,7 @@ impl SettingsUi {
             }
             let ip = crate::engine::netsrc::local_ip().unwrap_or_else(|| "this-computer".into());
             let url = format!("http://{ip}:{}", r.port);
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.label("Open");
                 ui.label(RichText::new(&url).monospace().color(ACCENT()));
                 ui.label("on a phone or tablet on the same Wi-Fi.");
@@ -144,13 +169,12 @@ impl SettingsUi {
             if info.remote_port.is_none() && self.original.remote.enabled {
                 ui.label(RichText::new("⚠ The remote isn't running (see the log: the port may be in use).").color(AMBER()));
             }
-            let pin_q = if r.pin.trim().is_empty() { String::new() } else { format!("&pin={}", r.pin.trim()) };
             ui.add_space(6.0);
             ui.label(RichText::new("Tally lights").strong());
             hint(ui, "Open one of these on a phone mounted on each camera: red when it's on air, green in preview. (The phone remote's More tab lists them too.)");
             ui.horizontal_wrapped(|ui| {
                 for (i, name) in sources.iter().enumerate() {
-                    let link = format!("{url}/?tally={}{pin_q}", i + 1);
+                    let link = tally_link(&url, i + 1, &r.pin);
                     if ui.small_button(format!("{name}  ⧉")).on_hover_text(format!("Copy {link}")).clicked() {
                         ui.ctx().copy_text(link);
                     }
@@ -162,7 +186,7 @@ impl SettingsUi {
             ui.add_space(6.0);
             egui::CollapsingHeader::new(RichText::new("For scripts, Companion and other apps").strong()).id_salt("remote_api").show(ui, |ui| {
                 hint(ui, "Any button that can open a web address can run a command:");
-                let pin = format!("&pin={}", if r.pin.trim().is_empty() { "PIN" } else { r.pin.trim() });
+                let pin = format!("&pin={}", if r.pin.trim().is_empty() { "PIN".to_string() } else { pin_in_address(&r.pin) });
                 for (cmd, what) in [("scene:1", "take scene 1"), ("preview:2", "preview scene 2"), ("take", "take preview to program"), ("record", "record on/off"), ("marker", "add a marker"), ("graphic:1", "graphic 1 on/off")] {
                     ui.label(RichText::new(format!("{url}/api/action?do={cmd}{pin}    ({what})")).monospace().size(TEXT_BODY).color(TEXT_DIM()));
                 }
@@ -187,7 +211,7 @@ impl SettingsUi {
         let mut note = self.plugin_note.clone();
         control_part(ui, "streamdeck", only, "Stream Deck", if remote_on { "" } else { "needs the remote" }, false, |ui| {
             hint(ui, "The Cutaway plugin's keys show live pictures of scenes and sources (drawn by Cutaway, /api/key), light up red and green, and run anything.");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 let plugin = crate::util::bundled("Cutaway.streamDeckPlugin", "streamdeck");
                 if ui.add_enabled(plugin.is_some(), egui::Button::new("Install the Stream Deck plugin…")).clicked() {
                     if let Some(p) = &plugin {
@@ -212,7 +236,7 @@ impl SettingsUi {
             ui.add_space(6.0);
             let actions = stream_deck_actions();
             ui.label(RichText::new(format!("The plugin's {} keys", actions.len())).strong());
-            egui::Grid::new("sd_actions").num_columns(2).spacing([14.0, 4.0]).striped(true).show(ui, |ui| {
+            egui::Grid::new("sd_actions").num_columns(2).spacing([14.0, 4.0]).min_row_height(20.0).striped(true).show(ui, |ui| {
                 for (name, what) in &actions {
                     ui.label(RichText::new(name).size(TEXT_BODY).color(TEXT_STRONG()));
                     ui.add(egui::Label::new(RichText::new(what).size(TEXT_BODY).color(TEXT_DIM())).wrap());
@@ -226,19 +250,19 @@ impl SettingsUi {
         control_part(ui, "osc", only, "OSC (show-control software)", &state, false, |ui| {
             egui::Grid::new("osc").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "OSC");
-                ui.checkbox(&mut o.enabled, "accept OSC commands");
+                ui.tick_box(&mut o.enabled, "accept OSC commands");
                 ui.end_row();
                 label(ui, "Listen on UDP port");
                 ui.add(egui::DragValue::new(&mut o.port).range(1024..=65535));
                 ui.end_row();
                 label(ui, "From other devices");
                 let mut others = o.from_other_devices();
-                if ui.checkbox(&mut others, "allow other devices on the network").changed() {
+                if ui.tick_box(&mut others, "allow other devices on the network").changed() {
                     o.from_network = Some(others);
                 }
                 ui.end_row();
                 label(ui, "Send state to");
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     ui.add(egui::TextEdit::singleline(&mut o.feedback_host).desired_width(160.0).hint_text("address (optional)"));
                     ui.label("port");
                     ui.add(egui::DragValue::new(&mut o.feedback_port).range(1..=65535));
@@ -253,6 +277,7 @@ impl SettingsUi {
                     ("/cutaway/scene/2", "take scene 2 (or /cutaway/scene \"Host\")"),
                     ("/cutaway/preview/2  ·  /cutaway/take  ·  /cutaway/cut", "preview, then take or cut"),
                     ("/cutaway/record 1  ·  /cutaway/record 0", "record on / off (no value toggles); also live, auto, captions"),
+                    ("/cutaway/ftb/on  ·  /cutaway/ftb/off", "fade to black / back up"),
                     ("/cutaway/graphic/1 1  ·  /cutaway/audio/2 0", "graphics and audio inputs on / off"),
                     ("/cutaway/fader/Mic 0.75  ·  /cutaway/gain/Mic -6", "input level from a fader (0–1) or in dB"),
                     ("/cutaway/marker \"Guest arrives\"  ·  /cutaway/source/3", "a marker; a source full screen"),
@@ -262,7 +287,7 @@ impl SettingsUi {
                         ui.label(RichText::new(what).size(TEXT_BODY).color(TEXT_DIM()));
                     });
                 }
-                hint(ui, "State goes back to the address above whenever it changes: /cutaway/scene/N and /cutaway/preview/N (1 or 0), /cutaway/record, /cutaway/live, /cutaway/graphic/N, /cutaway/audio/N, /cutaway/level/N (0–1), /cutaway/tally/N and more (see the README).");
+                hint(ui, "State goes back to the address above whenever it changes: /cutaway/scene/N and /cutaway/preview/N (1 or 0), /cutaway/record, /cutaway/live, /cutaway/graphic/N, /cutaway/audio/N, /cutaway/level/N (0–1), /cutaway/tally/N, /cutaway/ftb/on and /cutaway/ftb/off, and more (see the manual: Remote control, Stream Deck, OSC and MIDI).");
             }
         });
         if !midi::available() {
@@ -282,11 +307,11 @@ impl SettingsUi {
             let m = &mut self.draft.midi;
             egui::Grid::new("midi").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "MIDI control");
-                ui.checkbox(&mut m.enabled, "use MIDI controllers");
+                ui.tick_box(&mut m.enabled, "use MIDI controllers");
                 ui.end_row();
                 label(ui, "Controller");
                 let ports = midi::port_names();
-                egui::ComboBox::from_id_salt("midi_dev").selected_text(if m.device.is_empty() { "all connected" } else { &m.device }).width(260.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("midi_dev").selected_text(if m.device.is_empty() { "all connected" } else { &m.device }).width(fit(ui, 260.0)).show_ui(ui, |ui| {
                     ui.selectable_value(&mut m.device, String::new(), "all connected");
                     for p in ports {
                         ui.selectable_value(&mut m.device, p.clone(), p);
@@ -294,14 +319,15 @@ impl SettingsUi {
                 });
                 ui.end_row();
                 label(ui, "Light up pads");
-                ui.checkbox(&mut m.feedback, "show what's on air on the controller (pads that support it)");
+                ui.tick_box(&mut m.feedback, "show what's on air on the controller (pads that support it)");
                 ui.end_row();
             });
             if !info.midi_connected.is_empty() {
                 hint(ui, &format!("Connected: {}", info.midi_connected.join(", ")));
             }
             ui.add_space(6.0);
-            let commands = crate::control::suggestions(&self.draft);
+            let commands = crate::control::held_suggestions(&self.draft);
+            let faders: Vec<(String, String)> = self.draft.audio.iter().map(|a| (format!("fader:{}", a.name), format!("Fader: {} level", a.name))).collect();
             let m = &mut self.draft.midi;
             let mut remove = None;
             // Learn: the next message received fills in the mapping.
@@ -311,37 +337,31 @@ impl SettingsUi {
                     self.learning = None;
                 }
             }
-            egui::Grid::new("mappings").num_columns(4).spacing(TABLE_GAP).show(ui, |ui| {
+            wide_table(ui, "mappings", |ui| egui::Grid::new("mappings").num_columns(4).spacing(TABLE_GAP).show(ui, |ui| {
                 for (i, map) in m.mappings.iter_mut().enumerate() {
                     ui.add(egui::TextEdit::singleline(&mut map.message).desired_width(110.0).hint_text("note 36"));
                     let learning = self.learning == Some(i);
                     if ui.add(egui::Button::selectable(learning, if learning { "press a pad…" } else { "Learn" })).clicked() {
                         self.learning = if learning { None } else { Some(i) };
                     }
-                    let shown = commands.iter().find(|c| c.0 == map.action).map(|c| c.1.clone()).unwrap_or_else(|| if map.action.is_empty() { "choose…".into() } else { map.action.clone() });
-                    egui::ComboBox::from_id_salt(("map_action", i)).selected_text(shown).width(240.0).show_ui(ui, |ui| {
-                        for (code, text) in &commands {
-                            ui.selectable_value(&mut map.action, code.clone(), text);
-                        }
-                        ui.separator();
-                        for a in &self.draft.audio {
-                            ui.selectable_value(&mut map.action, format!("fader:{}", a.name), format!("Fader: {} level", a.name));
-                        }
-                    });
+                    let row = ("map_action", i);
+                    shortcuts::command_picker(ui, row, &mut map.action, &commands, &faders, &mut self.typing_command, 240.0, 360.0);
                     if row_buttons(ui, i, 0, false) == Some(RowEdit::Remove) {
                         remove = Some(i);
                     }
                     ui.end_row();
+                    shortcuts::command_box(ui, row, 2, &mut map.action, &commands, &faders, &mut self.typing_command, 240.0);
                 }
-            });
+            }));
             if let Some(i) = remove {
                 m.mappings.remove(i);
+                self.typing_command = None;
             }
             if ui.button("＋ Add a mapping").clicked() {
                 m.mappings.push(MidiMapping::default());
                 self.learning = Some(m.mappings.len() - 1);
             }
-            hint(ui, "Press Learn, then the pad, key or fader. Faders (CC messages) can set an input's level.");
+            hint(ui, "Press Learn, then the pad, key or fader. Faders (CC messages) can set an input's level. Choose what it does from the list, or type a command. A camera move, talkback:on and a \"while held\" sound pad stop when you let go.");
             if self.learning.is_some() {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             }
@@ -358,12 +378,13 @@ impl SettingsUi {
         let current = self.draft.ui.profile.clone();
         let list = profiles::list(&dir);
         ui.add_space(4.0);
-        egui::Frame::new().fill(BG()).inner_margin(egui::Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
+        egui::Frame::new().fill(BG()).inner_margin(CARD_TIGHT).corner_radius(CORNER).show(ui, |ui| {
             ui.set_width(ui.available_width().min(560.0));
             if list.is_empty() {
                 hint(ui, "No saved shows yet.");
             }
             for name in &list {
+                let asking = self.deleting.as_deref() == Some(name.as_str());
                 ui.horizontal(|ui| {
                     let is_current = *name == current;
                     // Renaming this one: its name becomes a box.
@@ -373,70 +394,82 @@ impl SettingsUi {
                         let to = to.trim().to_string();
                         let old = old.clone();
                         if ui.add_enabled(!to.is_empty() && to != old, egui::Button::new("Rename")).clicked() || (enter && !to.is_empty() && to != old) {
-                            self.message = Some(match profiles::rename(&dir, &old, &to) {
-                                Ok(()) => {
-                                    if is_current {
-                                        self.draft.ui.profile = to.clone();
-                                    }
-                                    (format!("Renamed to \"{to}\""), false)
-                                }
-                                Err(e) => (format!("{e:#}"), true),
-                            });
+                            self.pending = Some(SettingsAction::Shows(ShowsEdit::Rename(old, to)));
                             self.renaming = None;
                         } else if ui.button("Cancel").clicked() {
                             self.renaming = None;
                         }
                         return;
                     }
-                    ui.label(RichText::new(name).strong().color(if is_current { GREEN() } else { TEXT_STRONG() }));
-                    if is_current {
-                        ui.label(RichText::new("(these settings)").size(TEXT_BODY).color(TEXT_DIM()));
-                    }
+                    // The buttons first, then the name in what they leave it.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.deleting.as_deref() == Some(name.as_str()) {
-                            if ui.small_button("Keep it").clicked() {
-                                self.deleting = None;
+                        // (While it asks, the answers are on the line below.)
+                        if !asking {
+                            if ui.small_button("Delete").clicked() {
+                                self.deleting = Some(name.clone());
                             }
-                            if ui.add(egui::Button::new(RichText::new("Delete for good").color(Color32::WHITE)).fill(ERROR()).small()).clicked() {
-                                self.message = Some(match profiles::delete(&dir, name) {
-                                    Ok(()) => (format!("Deleted \"{name}\""), false),
-                                    Err(e) => (format!("{e:#}"), true),
-                                });
-                                self.deleting = None;
+                            if ui.small_button("Rename").clicked() {
+                                self.renaming = Some((name.clone(), name.clone()));
                             }
-                            ui.label(RichText::new("Delete this show?").color(AMBER()));
-                            return;
+                            if !is_current && ui.small_button("Switch to it").on_hover_text("Asks first; this show's settings are kept as they are").clicked() {
+                                self.pending = Some(SettingsAction::SwitchShow(name.clone()));
+                            }
                         }
-                        if ui.small_button("Delete").clicked() {
-                            self.deleting = Some(name.clone());
-                        }
-                        if ui.small_button("Rename").clicked() {
-                            self.renaming = Some((name.clone(), name.clone()));
-                        }
-                        if !is_current && ui.small_button("Switch to it").on_hover_text("Asks first; this show's settings are kept as they are").clicked() {
-                            self.pending = Some(SettingsAction::SwitchShow(name.clone()));
-                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let room = ui.available_width() - if is_current { 120.0 } else { 0.0 };
+                            short_label(ui, RichText::new(name).strong().color(if is_current { GREEN() } else { TEXT_STRONG() }), room);
+                            if is_current {
+                                ui.label(RichText::new("(these settings)").size(TEXT_BODY).color(TEXT_DIM()));
+                            }
+                        });
                     });
                 });
+                if asking {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Delete this show?").color(AMBER()));
+                        if ui.add(egui::Button::new(RichText::new("Delete for good").color(Color32::WHITE)).fill(ERROR_FILL()).small()).clicked() {
+                            self.pending = Some(SettingsAction::Shows(ShowsEdit::Delete(name.clone())));
+                            self.deleting = None;
+                        }
+                        if ui.small_button("Keep it").clicked() {
+                            self.deleting = None;
+                        }
+                    });
+                    if *name == current {
+                        hint(ui, "This is the show you have open. You carry on with the same settings, as \"No show\".");
+                    }
+                }
             }
         });
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.profile_name).hint_text("show name").desired_width(200.0));
             let name = self.profile_name.trim().to_string();
             // Saving over a show that's already there asks first.
             let exists = list.iter().any(|n| n.eq_ignore_ascii_case(&name)) && name != current;
             let label = if exists { "Replace that show with these settings" } else { "Save these settings as a show" };
-            let b = ui.add_enabled(!name.is_empty(), egui::Button::new(label));
-            let b = if exists { b.on_hover_text(format!("There's already a show called \"{name}\": this replaces it")) } else { b };
-            if b.clicked() {
-                // What's in effect (not changes still waiting for Apply).
-                let mut cfg = self.live_part();
-                cfg.ui.profile = name.clone();
-                self.draft.ui.profile = name.clone();
-                self.message = Some(match profiles::save(&dir, &name, &cfg) {
-                    Ok(()) => (format!("Saved \"{name}\""), false),
-                    Err(e) => (format!("{e:#}"), true),
-                });
+            // (Typing another name takes the question away.)
+            self.replacing.take_if(|n| *n != name);
+            let save = if exists && self.replacing.is_some() {
+                ui.label(RichText::new("Replace this show?").color(AMBER()));
+                // (Not the second click of a double-click on the button that was here.)
+                let yes = ui.add(egui::Button::new(RichText::new("Replace").color(Color32::WHITE)).fill(ERROR_FILL()));
+                let yes = yes.clicked() && !yes.double_clicked();
+                if ui.button("Keep it").clicked() {
+                    self.replacing = None;
+                }
+                yes
+            } else {
+                let b = ui.add_enabled(!name.is_empty(), egui::Button::new(label));
+                let b = if exists { b.on_hover_text(format!("There's already a show called \"{name}\": this replaces it")) } else { b };
+                if b.clicked() && exists {
+                    self.replacing = Some(name.clone());
+                }
+                b.clicked() && !exists
+            };
+            if save {
+                self.replacing = None;
+                // (What's in effect, not changes still waiting for Apply.)
+                self.pending = Some(SettingsAction::Shows(ShowsEdit::Save(name)));
                 self.profile_name.clear();
             }
         });

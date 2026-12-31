@@ -9,6 +9,7 @@
 // Windows: an app, not a console program (no black window behind it).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod computer;
 mod config;
 mod control;
 mod crash;
@@ -20,10 +21,12 @@ mod media;
 mod net;
 mod platform;
 mod recovery;
+mod region;
 mod report;
 mod scene;
 mod secrets;
 mod settings;
+mod standins;
 mod ui;
 mod util;
 
@@ -124,7 +127,7 @@ struct Args {
     #[arg(long)]
     probe_encoders: bool,
 
-    /// Create the settings file if needed (auto-detecting devices), print it and exit.
+    /// Create the settings file if needed (auto-detecting devices), print it (without its keys and passwords) and exit.
     #[arg(long)]
     init: bool,
 
@@ -201,6 +204,9 @@ fn settings_unreadable(path: &std::path::Path, e: &anyhow::Error) -> Result<Conf
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "cutaway".into());
     let copy = path.with_file_name(format!("{stem} (couldn't open {}).toml", chrono::Local::now().format("%Y-%m-%d %H-%M-%S")));
     let kept = std::fs::copy(path, &copy).is_ok();
+    if kept {
+        secure_copy(&copy);
+    }
     let why = format!("{:#}", e.root_cause());
     let mut text = format!("Cutaway couldn't read its settings file:\n\n{why}\n\n");
     if kept {
@@ -225,6 +231,15 @@ fn settings_unreadable(path: &std::path::Path, e: &anyhow::Error) -> Result<Conf
     cfg.save(path)?;
     eprintln!("Started with fresh settings; the old file is {}", copy.display());
     Ok(cfg)
+}
+
+/// A kept copy's passwords go in the Keychain, like the settings' own.
+fn secure_copy(copy: &std::path::Path) {
+    match Config::secure_unreadable(copy) {
+        Ok(true) => eprintln!("{}: its passwords are in the {} now", copy.display(), secrets::place()),
+        Ok(false) => {}
+        Err(e) => eprintln!("{}: its passwords stay in it ({e:#})", copy.display()),
+    }
 }
 
 fn run() -> Result<()> {
@@ -289,6 +304,20 @@ fn run() -> Result<()> {
 
     let cfg_path = args.config.clone().unwrap_or_else(config::default_config_path);
     let first_run = args.demo.is_none() && !cfg_path.exists();
+    if args.demo.is_none() {
+        // Inputs' passwords from an older version go in the Keychain.
+        for file in std::iter::once(cfg_path.clone()).chain(control::profiles::files(&config::profiles_dir(&cfg_path))) {
+            if file.exists() {
+                match Config::secure_file(&file) {
+                    Ok(true) => eprintln!("{}: its passwords are in the {} now", file.display(), secrets::place()),
+                    Ok(false) => {}
+                    Err(e) => eprintln!("{}: its passwords stay in it ({e:#})", file.display()),
+                }
+            }
+        }
+        // (And from the copies an older version kept.)
+        Config::kept_copies(&cfg_path).iter().for_each(|c| secure_copy(c));
+    }
     let mut cfg = if let Some(n) = args.demo {
         demo_config(n)
     } else if cfg_path.exists() {
@@ -304,6 +333,10 @@ fn run() -> Result<()> {
         eprintln!("Created settings file {}", cfg_path.display());
         cfg
     };
+    if args.demo.is_none() {
+        // The remote and the devices are this computer's, whichever show is open.
+        computer::Computer::start(&mut cfg, &cfg_path);
+    }
     // The remote always has a PIN: one is made (and kept) for settings
     // from before that.
     let made_pin = cfg.remote.ensure_pin() && args.demo.is_none();
@@ -320,7 +353,7 @@ fn run() -> Result<()> {
 
     if args.init {
         println!("Settings: {}", cfg_path.display());
-        println!("{}", toml::to_string_pretty(&cfg)?);
+        println!("{}", cfg.shown_text()?);
         return Ok(());
     }
 
@@ -351,7 +384,7 @@ fn run() -> Result<()> {
     if let (true, Some(care)) = (args.measure_sync || args.headless, rescue) {
         for folder in recovery::folders(&cfg) {
             for take in recovery::recover_unfinished(&folder, care) {
-                eprintln!("Recovered an unfinished take: {}", take.display());
+                eprintln!("Recovered an unfinished recording: {}", take.display());
             }
         }
     }
@@ -446,7 +479,7 @@ fn measure_sync(cfg: &Config, seconds: f64) -> Result<()> {
 
 /// First-run settings from whatever is plugged in.
 fn auto_config() -> Config {
-    let mut cfg = Config::default();
+    let mut cfg = Config::new_show();
     let video = devices::list(devices::Kind::Video);
     for (i, d) in video.iter().take(8).enumerate() {
         // Two of the same camera (or names alike in their first letters)
@@ -462,13 +495,12 @@ fn auto_config() -> Config {
             name,
             device: d.name.clone(),
             device_id: d.id.clone(),
+            fps: devices::starting_fps(cfg.program.fps, &d.modes, (1920, 1080)),
             ..Default::default()
         });
     }
     if cfg.sources.is_empty() {
-        for i in 0..2 {
-            cfg.sources.push(SourceConfig { name: format!("Test {}", i + 1), device: "test".into(), ..Default::default() });
-        }
+        cfg.sources = standins::made(cfg.program.fps);
     }
     // The mic you speak into: a USB mic before the laptop's own (forensics
     // guide #2). The guide says which one it is.
@@ -569,6 +601,14 @@ fn headless(cfg: &Config, seconds: f64, switch_every: Option<f64>, stream: bool,
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+    // (And the scheduled YouTube event is ended, if it had one.)
+    engine.youtube_event.closing();
+    if !engine.youtube_event.wait_ended(Duration::from_secs(20)) {
+        println!("  The YouTube event may still be open: look in YouTube Studio.");
+    }
+    for text in engine.youtube_event.take_news().into_iter().filter_map(|n| n.say.map(|(text, _)| text).or(n.log)) {
+        println!("  {text}");
     }
     let st = engine.status.lock_ok();
     for line in st.log.iter().filter(|l| l.level != engine::LogLevel::Info) {

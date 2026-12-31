@@ -20,7 +20,7 @@ impl SettingsUi {
         let c = &mut self.draft.captions;
         egui::Grid::new("captions").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Live captions");
-            ui.checkbox(&mut c.enabled, "listen and caption, on this computer");
+            ui.tick_box(&mut c.enabled, "listen and caption, on this computer");
             ui.end_row();
             if c.enabled {
                 label(ui, "Status");
@@ -37,7 +37,7 @@ impl SettingsUi {
                 "stream" => "the stream mix".to_string(),
                 n => n.to_string(),
             };
-            egui::ComboBox::from_id_salt("cap_src").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("cap_src").selected_text(shown).width(fit(ui, 220.0)).show_ui(ui, |ui| {
                 ui.selectable_value(&mut c.source, "recording".to_string(), "the recording mix");
                 ui.selectable_value(&mut c.source, "stream".to_string(), "the stream mix");
                 ui.separator();
@@ -49,7 +49,7 @@ impl SettingsUi {
             label(ui, "Language");
             let default_name = if cfg!(target_os = "macos") { "this computer's" } else { "English" };
             let current = if c.language.is_empty() { default_name.to_string() } else { languages.iter().find(|l| l.0 == c.language).map(|l| l.1.clone()).unwrap_or_else(|| c.language.clone()) };
-            egui::ComboBox::from_id_salt("cap_lang").selected_text(current).width(260.0).height(360.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("cap_lang").selected_text(current).width(fit(ui, 260.0)).height(360.0).show_ui(ui, |ui| {
                 ui.selectable_value(&mut c.language, String::new(), default_name);
                 for (id, name) in &languages {
                     ui.selectable_value(&mut c.language, id.clone(), name);
@@ -61,7 +61,7 @@ impl SettingsUi {
                 use crate::platform::whisper;
                 label(ui, "Speech model");
                 ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         for (m, name) in [(SpeechModel::Fast, "Fast"), (SpeechModel::Accurate, "Accurate")] {
                             let f = whisper::model_file(&c.language, m);
                             ui.selectable_value(&mut c.model, m, format!("{name} ({} MB)", f.megabytes));
@@ -78,7 +78,7 @@ impl SettingsUi {
                             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
                         }
                         (None, d) => {
-                            ui.horizontal(|ui| {
+                            row(ui, |ui| {
                                 if ui.button(format!("Download ({} MB)", f.megabytes)).clicked() {
                                     whisper::download(&c.language, c.model);
                                 }
@@ -94,17 +94,17 @@ impl SettingsUi {
             #[cfg(not(all(not(target_os = "macos"), feature = "whisper")))]
             let _ = SpeechModel::Fast;
             label(ui, "Show on");
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.selectable_value(&mut c.on_recording, false, "the stream only");
                 ui.selectable_value(&mut c.on_recording, true, "the stream and the recording");
             });
             ui.end_row();
             label(ui, "When Cutaway starts");
-            ui.checkbox(&mut c.show, "showing");
+            ui.tick_box(&mut c.show, "showing");
             ui.end_row();
             label(ui, "Look");
-            ui.horizontal(|ui| {
-                ui.add(egui::Slider::new(&mut c.size, 0.025..=0.08).custom_formatter(|v, _| format!("{:.0}% of the height", v * 100.0)));
+            row(ui, |ui| {
+                ui.add(percent(&mut c.size, 0.025..=0.08, " of the height"));
                 ui.label("lines");
                 ui.add(egui::DragValue::new(&mut c.lines).range(1..=3));
                 ui.selectable_value(&mut c.place, CaptionPlace::Bottom, "bottom");
@@ -112,7 +112,7 @@ impl SettingsUi {
             });
             ui.end_row();
             label(ui, "Transcript");
-            ui.checkbox(&mut c.transcript, "with each recording (text, .srt and .vtt)");
+            ui.tick_box(&mut c.transcript, "with each recording (text, .srt and .vtt)");
             ui.end_row();
         });
         if cfg!(target_os = "macos") {

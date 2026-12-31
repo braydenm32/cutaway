@@ -20,6 +20,10 @@ on:
         description: "Sign with the Developer ID and notarize (needs the MAC_* secrets)"
         type: boolean
         default: false
+      release:
+        description: "This is a release: stop, too, if it would go out without the virtual camera (MAC_PROVISION_PROFILE)"
+        type: boolean
+        default: false
 
 # Builds only read the repository.
 permissions:
@@ -45,6 +49,21 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+
+      # Asked to sign (a release, or "sign" ticked by hand) without what
+      # signing needs: stop before anything is built, so a Mac app that Macs
+      # refuse to open can't be published. Ordinary pushes skip this.
+      - name: What signing needs is there
+        if: inputs.sign == true
+        env:
+          RELEASE: ${{ inputs.release == true }}
+          MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          MAC_PROVISION_PROFILE: ${{ secrets.MAC_PROVISION_PROFILE }}
+          MAC_NOTARY_KEY_P8: ${{ secrets.MAC_NOTARY_KEY_P8 }}
+          MAC_NOTARY_KEY_ID: ${{ secrets.MAC_NOTARY_KEY_ID }}
+          MAC_NOTARY_ISSUER: ${{ secrets.MAC_NOTARY_ISSUER }}
+        run: ./.github/check-signing.sh
 
       # Only GitHub's own actions (actions/*) are used: Rust comes from
       # rustup, already on the runners, so no one else's action runs here.
@@ -75,10 +94,6 @@ jobs:
 
       - name: Build Cutaway.app
         run: ./macos/bundle.sh 2>&1 | tee ci-logs/2-bundle.log
-
-      - name: No Developer ID certificate yet
-        if: inputs.sign == true && env.SIGN != 'true'
-        run: echo "::warning::MAC_CERT_P12 isn't in the repository's secrets, so this Mac build is unsigned (see docs/DEVELOPING.md, Signing the Mac app)."
 
       # A keychain of its own, only for this run, holding the Developer ID
       # certificate; it's deleted at the end of the job.

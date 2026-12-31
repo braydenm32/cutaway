@@ -93,6 +93,18 @@ impl Rotations {
         Ok((names[i].clone(), on))
     }
 
+    /// `change` may rename graphics, and returns those it did (old name, new
+    /// name): one that's on because of a rotation still goes off when its
+    /// time is up. (No tick comes in between.)
+    pub fn while_renaming(&self, change: impl FnOnce() -> Vec<(String, String)>) {
+        let mut states = self.states.lock_ok();
+        for (was, now) in change() {
+            for (g, _) in states.iter_mut().filter_map(|s| s.showing.as_mut()).filter(|(g, _)| g.eq_ignore_ascii_case(&was)) {
+                *g = now.clone();
+            }
+        }
+    }
+
     pub fn list(&self) -> Vec<RotationInfo> {
         let now = Instant::now();
         self.states
@@ -226,6 +238,24 @@ mod tests {
         assert!(!r.list()[0].running);
         r.tick(&rots, &g, false, false, t + Duration::from_secs(300));
         assert!(on(&g).is_empty());
+    }
+
+    /// A graphic renamed while a rotation has it on goes off when its time is
+    /// up, like any other (audit I2).
+    #[test]
+    fn a_graphic_renamed_while_its_on_still_goes_off() {
+        let (g, rots) = setup();
+        let r = Rotations::new();
+        let t = Instant::now();
+        r.tick(&rots, &g, true, false, t);
+        assert_eq!(on(&g), ["Acme"]);
+        let mut cfgs: Vec<Graphic> = ["Acme", "Bolt", "Handles"].iter().map(|n| Graphic::title(n, n, "")).collect();
+        cfgs[0].name = "Acme Pty Ltd".into();
+        r.while_renaming(|| g.update(&cfgs));
+        assert_eq!(on(&g), ["Acme Pty Ltd"], "still on");
+        assert_eq!(r.list()[0].showing.as_deref(), Some("Acme Pty Ltd"));
+        r.tick(&rots, &g, true, false, t + Duration::from_secs(11));
+        assert!(on(&g).is_empty(), "off after its time");
     }
 
     #[test]

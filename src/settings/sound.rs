@@ -20,10 +20,10 @@ pub(super) fn color_button(ui: &mut egui::Ui, value: &mut String, fallback: [u8;
 const PAD_COLORS: [&str; 6] = ["#3b6fd8", "#d8873b", "#3bb36f", "#b33bb3", "#d83b4f", "#3bb3b3"];
 
 impl SettingsUi {
-    pub(super) fn pads(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn pads(&mut self, ui: &mut egui::Ui, info: &SettingsContext) {
         title(ui, "Sound pads", "Jingles, stings, applause and music beds on buttons, F1–F12, the Stream Deck, MIDI pads and the remote.");
         if !self.draft.audio.iter().any(|a| a.is_pads()) {
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.label(RichText::new("⚠ Pads play through a \"Sound pads\" audio input, which this show doesn't have yet.").color(AMBER()));
                 if ui.button("Add it").clicked() {
                     let mut a = pads_input();
@@ -44,34 +44,41 @@ impl SettingsUi {
                 self.draft.audio.push(pads_input());
             }
         }
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             if ui.button("＋ Add sounds…").clicked() {
                 super::picks::start(ui.ctx(), "pads-add", super::picks::What::Files, Some(("Sounds", crate::media::audiofile::EXTENSIONS)));
             }
-            hint(ui, "WAV, AIFF, MP3, AAC/M4A, FLAC, Ogg or CAF, loaded into memory so they start instantly.");
+            hint(ui, "WAV, AIFF, MP3, AAC/M4A, FLAC, Ogg or CAF, loaded into memory so they start instantly. A pad plays the first 10 minutes of a file.");
         });
         ui.add_space(8.0);
         let n = self.draft.pads.len();
         let mut remove = None;
         let mut swap = None;
-        egui::Grid::new("pads").num_columns(8).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
+        wide_table(ui, "pads", |ui| egui::Grid::new("pads").num_columns(8).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
             for h in ["Key", "Name", "Sound", "Plays", "Volume", "Fade out", "Colour", ""] {
                 column_head(ui, h);
             }
             ui.end_row();
             for (i, p) in self.draft.pads.iter_mut().enumerate() {
                 ui.label(RichText::new(if i < 12 { format!("F{}", i + 1) } else { "—".into() }).monospace());
-                ui.add_sized([130.0, 22.0], egui::TextEdit::singleline(&mut p.name));
-                ui.horizontal(|ui| {
-                    let shown = p.file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "choose a file".into());
-                    let missing = !p.file.as_os_str().is_empty() && !crate::util::exists_recent(&p.file);
-                    ui.add(egui::Label::new(RichText::new(shown).color(if missing { AMBER() } else { TEXT_STRONG() })).truncate()).on_hover_text(if missing { format!("⚠ {} is missing", p.file.display()) } else { p.file.display().to_string() });
-                    let key = format!("pad-{i}-{}", p.name);
-                    if let Some(f) = super::picks::take_one(&key) {
-                        p.file = f;
-                    }
-                    if ui.small_button("…").clicked() {
-                        super::picks::start(ui.ctx(), &key, super::picks::What::File, Some(("Sounds", crate::media::audiofile::EXTENSIONS)));
+                ui.add_sized(box_size(ui, 130.0), egui::TextEdit::singleline(&mut p.name));
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        let shown = p.file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "choose a file".into());
+                        let missing = !p.file.as_os_str().is_empty() && !crate::util::exists_recent(&p.file);
+                        ui.add(egui::Label::new(RichText::new(shown).color(if missing { AMBER() } else { TEXT_STRONG() })).truncate()).on_hover_text(if missing { format!("⚠ {} is missing", p.file.display()) } else { p.file.display().to_string() });
+                        let key = format!("pad-{i}-{}", p.name);
+                        if let Some(f) = super::picks::take_one(&key) {
+                            p.file = f;
+                        }
+                        if ui.small_button("…").clicked() {
+                            super::picks::start(ui.ctx(), &key, super::picks::What::File, Some(("Sounds", crate::media::audiofile::EXTENSIONS)));
+                        }
+                    });
+                    // (Longer than a pad plays: said under it, so the row gets no wider.)
+                    let cut = info.cut_pads.iter().find(|(f, _)| *f == p.file).map(|(_, minutes)| *minutes);
+                    if let Some(m) = cut {
+                        ui.label(RichText::new(format!("⚠ first {m} min")).size(TEXT_SMALL).color(AMBER())).on_hover_text(format!("This file is longer than a pad plays: it stops after {m} minutes (or starts again, if it loops). For longer music, play it from a music app added as an input, or from a media player source"));
                     }
                 });
                 egui::ComboBox::from_id_salt(("pad_mode", i)).selected_text(p.mode.label()).width(100.0).show_ui(ui, |ui| {
@@ -90,7 +97,7 @@ impl SettingsUi {
                 }
                 ui.end_row();
             }
-        });
+        }));
         if let Some(i) = remove {
             self.draft.pads.remove(i);
         }
@@ -109,11 +116,11 @@ impl SettingsUi {
         let s = &mut self.draft.syrinscape;
         egui::Grid::new("syrin").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
             label(ui, "Control Syrinscape");
-            ui.checkbox(&mut s.enabled, "on");
+            ui.tick_box(&mut s.enabled, "on");
             ui.end_row();
             label(ui, "Your Syrinscape key");
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut s.token).password(true).desired_width(300.0).hint_text("paste your token"));
+            row(ui, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut s.token).password(true).desired_width(300.0).hint_text("paste your key"));
                 ui.hyperlink_to("Get yours", "https://syrinscape.com/account/auth-token/");
             });
             ui.end_row();
@@ -132,13 +139,13 @@ impl SettingsUi {
         syrin.set_token(&token);
         let st = syrin.state.lock_ok().clone();
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             if ui.add_enabled(!token.is_empty() && !st.busy, egui::Button::new("Test")).clicked() {
                 self.syrin_tested = true;
                 syrin.check();
             }
             if st.busy {
-                ui.spinner();
+                ui.add(egui::Spinner::new().size(20.0));
             } else if let Some(p) = &st.problem {
                 ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
             } else if self.syrin_tested {
@@ -153,7 +160,7 @@ impl SettingsUi {
         let now = &info.syrin;
         let mut run: Option<SyrinCmd> = None;
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             ui.label("Volume");
             let read = now.volume.or(st.volume);
             // (What was set here shows until Syrinscape has it.)
@@ -186,11 +193,11 @@ impl SettingsUi {
         let n = self.draft.syrinscape.buttons.len();
         let mut remove = None;
         let mut swap = None;
-        egui::Grid::new("syrin_buttons").num_columns(5).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
+        wide_table(ui, "syrin_buttons", |ui| egui::Grid::new("syrin_buttons").num_columns(5).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
             for (i, b) in self.draft.syrinscape.buttons.iter_mut().enumerate() {
                 let playing = match b.kind {
                     SyrinKind::Mood => now.mood == Some(b.id),
-                    SyrinKind::Element => now.elements.contains(&b.id),
+                    SyrinKind::Element => now.elements.contains(&b.id) && !b.oneshot,
                     SyrinKind::StopAll => false,
                 };
                 let (text, tip) = match (b.kind, playing) {
@@ -199,8 +206,8 @@ impl SettingsUi {
                     (SyrinKind::Mood, false) => ("▶", "Play this mood now"),
                     (_, false) => ("▶", "Play this sound now"),
                 };
-                let fill = if playing { Color32::from_rgb(150, 110, 220) } else { RAISED() };
-                if ui.add(egui::Button::new(RichText::new(text).color(if playing { Color32::BLACK } else { TEXT_STRONG() })).fill(fill).min_size(vec2(32.0, 22.0))).on_hover_text(tip).clicked() {
+                let fill = if playing { SOUND_ON() } else { RAISED() };
+                if ui.add(egui::Button::new(RichText::new(text).color(if playing { Color32::BLACK } else { TEXT_STRONG() })).fill(fill).min_size(vec2(32.0, BUTTON_SMALL))).on_hover_text(tip).clicked() {
                     run = Some(match (b.kind, playing) {
                         (SyrinKind::StopAll, _) => SyrinCmd::StopAll,
                         (k, true) => SyrinCmd::Stop(k, b.id),
@@ -208,9 +215,10 @@ impl SettingsUi {
                     });
                 }
                 ui.label(RichText::new(format!("{}", i + 1)).monospace());
-                ui.add_sized([170.0, 22.0], egui::TextEdit::singleline(&mut b.name));
+                ui.add_sized(box_size(ui, 170.0), egui::TextEdit::singleline(&mut b.name));
                 let what = match b.kind {
                     SyrinKind::Mood => format!("mood {}", b.id),
+                    SyrinKind::Element if b.oneshot => format!("one-shot {}", b.id),
                     SyrinKind::Element => format!("sound {}", b.id),
                     SyrinKind::StopAll => "stop everything".into(),
                 };
@@ -223,7 +231,7 @@ impl SettingsUi {
                 }
                 ui.end_row();
             }
-        });
+        }));
         if let Some(i) = remove {
             self.draft.syrinscape.buttons.remove(i);
         }
@@ -231,7 +239,7 @@ impl SettingsUi {
             self.draft.syrinscape.buttons.swap(a, b);
         }
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             ui.label("Add from a link:");
             ui.add(egui::TextEdit::singleline(&mut self.syrin_link).desired_width(300.0).hint_text("a mood or sound's remote-control link"));
             let parsed = parse_link(&self.syrin_link);
@@ -242,14 +250,14 @@ impl SettingsUi {
                     SyrinKind::Element => format!("Sound {id}"),
                     SyrinKind::StopAll => "Stop".into(),
                 };
-                self.draft.syrinscape.buttons.push(SyrinButton { name, kind, id, soundset: String::new() });
+                self.draft.syrinscape.buttons.push(SyrinButton { name, kind, id, soundset: String::new(), ..Default::default() });
                 self.syrin_link.clear();
             }
             if ui.button("＋ Stop everything").clicked() {
-                self.draft.syrinscape.buttons.push(SyrinButton { name: "Stop".into(), kind: SyrinKind::StopAll, id: 0, soundset: String::new() });
+                self.draft.syrinscape.buttons.push(SyrinButton { name: "Stop".into(), kind: SyrinKind::StopAll, id: 0, soundset: String::new(), ..Default::default() });
             }
         });
-        hint(ui, "In the Online Player, a mood or sound's menu has \"Copy remote control links\"; paste one here.");
+        hint(ui, "In the Online Player, a mood or sound's menu has \"Copy remote control links\"; paste one here. A sound that plays once (a one-shot) plays at every press: for a button added from a link, or in an older Cutaway, choose its soundset below once so Cutaway knows.");
         if let Some(c) = run {
             self.pending = Some(SettingsAction::Run(Action::Syrinscape(c)));
         }
@@ -257,7 +265,7 @@ impl SettingsUi {
         ui.add_space(14.0);
         subtitle(ui, "Browse your soundsets");
         let syrin = self.syrin.as_ref().unwrap();
-        ui.horizontal(|ui| {
+        row(ui, |ui| {
             if ui.add_enabled(!token.is_empty() && !st.busy, egui::Button::new(if st.soundsets.is_some() { "Reload" } else { "Load my soundsets" })).clicked() {
                 syrin.load_soundsets();
                 self.syrin_soundset = None;
@@ -269,10 +277,10 @@ impl SettingsUi {
                 ui.label(RichText::new(format!("⚠ {e}")).color(AMBER()));
             }
             Some(Ok(sets)) => {
-                ui.horizontal(|ui| {
+                row(ui, |ui| {
                     let current = self.syrin_soundset.clone();
                     let text = current.as_ref().and_then(|u| sets.iter().find(|s| &s.uuid == u)).map(|s| s.name.clone()).unwrap_or_else(|| format!("choose one of {} soundsets", sets.len()));
-                    egui::ComboBox::from_id_salt("soundset").selected_text(text).width(340.0).height(400.0).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("soundset").selected_text(text).width(fit(ui, 340.0)).height(400.0).show_ui(ui, |ui| {
                         for set in sets {
                             if ui.selectable_label(current.as_deref() == Some(set.uuid.as_str()), &set.name).clicked() {
                                 self.syrin_soundset = Some(set.uuid.clone());
@@ -294,6 +302,11 @@ impl SettingsUi {
                         ui.label(RichText::new(format!("⚠ {e}")).color(AMBER()));
                     }
                     Ok(items) => {
+                        // (Buttons added before Cutaway kept which sounds
+                        // play once.)
+                        for b in self.draft.syrinscape.buttons.iter_mut().filter(|b| b.kind == SyrinKind::Element && !b.oneshot) {
+                            b.oneshot = items.iter().any(|i| i.id == b.id && i.is_oneshot());
+                        }
                         let have: Vec<(SyrinKind, u64)> = self.draft.syrinscape.buttons.iter().map(|b| (b.kind, b.id)).collect();
                         egui::ScrollArea::vertical().id_salt("syrin_items").max_height(260.0).show(ui, |ui| {
                             egui::Grid::new("items").num_columns(3).spacing(TABLE_GAP).striped(true).show(ui, |ui| {
@@ -303,7 +316,7 @@ impl SettingsUi {
                                     ui.label(&it.name);
                                     let added = have.contains(&(it.kind, it.id));
                                     if ui.add_enabled(!added, egui::Button::new(if added { "added" } else { "＋ Add" }).small()).clicked() {
-                                        self.draft.syrinscape.buttons.push(SyrinButton { name: it.name.clone(), kind: it.kind, id: it.id, soundset: set_name.clone() });
+                                        self.draft.syrinscape.buttons.push(SyrinButton { name: it.name.clone(), kind: it.kind, id: it.id, soundset: set_name.clone(), oneshot: it.is_oneshot() });
                                     }
                                     ui.end_row();
                                 }
@@ -315,7 +328,7 @@ impl SettingsUi {
         }
         ui.add_space(14.0);
         subtitle(ui, "Hearing it");
-        hint(ui, "Syrinscape plays on the computer running its player. To get it into Cutaway, either add an audio input set to \"Sound from an app\" and pick the player (your browser or the Syrinscape app) — Mac and Windows — or route the player to a virtual cable (BlackHole, VB-CABLE) and add that as an input. Tick \"Duck under voices\" on that input to keep it below the talking.");
+        hint(ui, "Syrinscape plays on the computer running its player. To get it into Cutaway, either add an audio input set to \"Sound from an app\" and pick the player (your browser or the Syrinscape app, on Mac and Windows), or route the player to a virtual cable (BlackHole, VB-CABLE) and add that as an input. Tick \"Duck under voices\" on that input to keep it below the talking.");
         hint(ui, "Commands (Stream Deck, MIDI, OSC, macros): syrinscape:2, syrinscape:Tavern, syrinscape:stop, syrinscape:volume:0.8. Scenes and rundown segments can start them too.");
     }
 }

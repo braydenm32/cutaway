@@ -7,6 +7,7 @@ pub mod appaudio;
 pub mod camera;
 pub mod mf;
 pub mod screen;
+pub mod session;
 pub mod vcam;
 
 pub use camera::{list_video_devices, open_camera};

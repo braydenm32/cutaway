@@ -11,13 +11,15 @@ pub enum Awake {
     /// The computer, not its screens: files still being saved, a podcast
     /// being made, uploads going (an external drive mustn't be cut off).
     System,
-    /// The computer and its screens: recording or live.
+    /// The computer and its screens: recording or live, or something
+    /// showing on a second screen (the teleprompter too) or through the
+    /// virtual camera.
     Display,
 }
 
 /// What a show needs kept awake.
-pub fn awake_for(on_air: bool, saving: bool, uploading: bool) -> Awake {
-    if on_air {
+pub fn awake_for(on_air: bool, showing: bool, saving: bool, uploading: bool) -> Awake {
+    if on_air || showing {
         Awake::Display
     } else if saving || uploading {
         Awake::System
@@ -64,7 +66,7 @@ mod imp {
             super::Awake::Display => CFString::from_static_str("PreventUserIdleDisplaySleep"),
             super::Awake::System => CFString::from_static_str("PreventUserIdleSystemSleep"),
         };
-        let name = CFString::from_static_str("Cutaway is recording, live or saving");
+        let name = CFString::from_static_str("Cutaway is recording, live, saving or showing the program");
         let mut id = 0u32;
         if unsafe { IOPMAssertionCreateWithName(&*kind, ON, &*name, &mut id) } == 0 {
             *held = Some(id);
@@ -103,10 +105,17 @@ mod tests {
     /// Stop.
     #[test]
     fn stays_awake_until_the_files_are_saved() {
-        assert_eq!(awake_for(true, false, false), Awake::Display);
-        assert_eq!(awake_for(true, true, true), Awake::Display);
-        assert_eq!(awake_for(false, true, false), Awake::System);
-        assert_eq!(awake_for(false, false, true), Awake::System);
-        assert_eq!(awake_for(false, false, false), Awake::No);
+        assert_eq!(awake_for(true, false, false, false), Awake::Display);
+        assert_eq!(awake_for(true, false, true, true), Awake::Display);
+        assert_eq!(awake_for(false, false, true, false), Awake::System);
+        assert_eq!(awake_for(false, false, false, true), Awake::System);
+        assert_eq!(awake_for(false, false, false, false), Awake::No);
+    }
+
+    /// A projector or a video call fed by Cutaway, with nothing recording.
+    #[test]
+    fn stays_awake_while_the_program_shows_somewhere_else() {
+        assert_eq!(awake_for(false, true, false, false), Awake::Display);
+        assert_eq!(awake_for(false, true, true, true), Awake::Display);
     }
 }

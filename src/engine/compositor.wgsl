@@ -8,10 +8,10 @@
 struct U {
     rect: vec4<f32>,   // x0, y0, x1, y1 (clip space; y0 = top)
     uv: vec4<f32>,     // u0, v0, u1, v1 (u0 > u1 mirrors)
-    params: vec4<f32>, // x: alpha, y: taps per axis, z/w: footprint of one output pixel in uv units
+    params: vec4<f32>, // x: alpha, y: taps per axis, z/w: footprint of one output pixel in uv units (fs_layer: how much of it to average over)
     px: vec4<f32>,     // layer picture rect in target pixels: x0, y0, x1, y1
     style: vec4<f32>,  // corner radius, border width, shadow strength, style amount (0..1)
-    style2: vec4<f32>, // shadow offset x, y, shadow blur, unused
+    style2: vec4<f32>, // shadow offset x, y, shadow blur, which smaller copy of the picture to read (0: itself)
     border: vec4<f32>, // border rgb, unused
     color: vec4<f32>,  // brightness, contrast, saturation, warmth (-1..1)
     key: vec4<f32>,    // key colour cb, cr, similarity, smoothness
@@ -58,13 +58,50 @@ fn yuv_to_rgb(y: f32, cb: f32, cr: f32) -> vec3<f32> {
     return clamp(vec3<f32>(yy + 1.5748 * cv, yy - 0.1873 * cu - 0.4681 * cv, yy + 1.8556 * cu), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// A source picture's Y, Cb and Cr at `uv`. Shrunk (u.params.y above 1), it's
+// averaged over `foot`, the part of it one output pixel covers, so no detail
+// is skipped: skipped detail turns jagged, and crawls as things move. Four
+// taps do, however small it's drawn, as they read one of its smaller copies
+// (u.style2.w). The colour is half the size, so one covers it. `ends`: the
+// part of the picture that's shown.
+fn sample_picture(uv: vec2<f32>, foot: vec2<f32>, ends: vec4<f32>) -> vec3<f32> {
+    if (u.params.y <= 1.0) {
+        return vec3<f32>(textureSampleLevel(tex_a, samp, uv, 0.0).r, textureSampleLevel(tex_b, samp, uv, 0.0).rg);
+    }
+    let copy = u.style2.w;
+    let a = foot * 0.25;
+    let b = vec2<f32>(a.x, -a.y);
+    let level = i32(ceil(copy));
+    let ty = 1.0 / vec2<f32>(textureDimensions(tex_a, level));
+    let tc = 1.0 / vec2<f32>(textureDimensions(tex_b, level));
+    let y = textureSampleLevel(tex_a, samp, within(uv - a, ends, ty), copy).r + textureSampleLevel(tex_a, samp, within(uv - b, ends, ty), copy).r
+        + textureSampleLevel(tex_a, samp, within(uv + b, ends, ty), copy).r + textureSampleLevel(tex_a, samp, within(uv + a, ends, ty), copy).r;
+    return vec3<f32>(y * 0.25, textureSampleLevel(tex_b, samp, within(uv, ends, tc), copy).rg);
+}
+
+// `q`, kept one pixel of a smaller copy inside a crop: a pixel that straddles
+// the crop's edge has some of what was cropped off in it. (The picture's own
+// edge has nothing beyond it.)
+fn within(q: vec2<f32>, ends: vec4<f32>, texel: vec2<f32>) -> vec2<f32> {
+    let lo = min(ends.xy, ends.zw);
+    let hi = max(ends.xy, ends.zw);
+    let room = min(texel, (hi - lo) * 0.5);
+    return clamp(q, select(lo, lo + room, lo > vec2<f32>(0.0)), select(hi, hi - room, hi < vec2<f32>(1.0)));
+}
+
+// Half-size copy of one plane of a source (tex_a): each tap is where four
+// pixels meet, so it's their average.
+@fragment
+fn fs_copy(in: VsOut) -> @location(0) vec4<f32> {
+    return textureSampleLevel(tex_a, samp, in.uv, 0.0);
+}
+
 // A plain source picture: tex_a = Y plane (R8), tex_b = CbCr plane (RG8).
 // Used for the multiview thumbnails.
 @fragment
 fn fs_yuv(in: VsOut) -> @location(0) vec4<f32> {
-    let y = textureSample(tex_a, samp, in.uv).r;
-    let c = textureSample(tex_b, samp, in.uv).rg;
-    return vec4<f32>(yuv_to_rgb(y, c.r, c.g), u.params.x);
+    let c = sample_picture(in.uv, u.params.zw, vec4<f32>(0.0, 0.0, 1.0, 1.0));
+    return vec4<f32>(yuv_to_rgb(c.x, c.y, c.z), u.params.x);
 }
 
 // Signed distance to a rounded rectangle centred on the origin.
@@ -126,9 +163,9 @@ fn fs_layer(in: VsOut) -> @location(0) vec4<f32> {
     // Picture.
     let t = (p - u.px.xy) / size;
     let uv = mix(u.uv.xy, u.uv.zw, t);
-    let yy = textureSampleLevel(tex_a, samp, uv, 0.0).r;
-    let cc = textureSampleLevel(tex_b, samp, uv, 0.0).rg;
-    var rgb = yuv_to_rgb(yy, cc.r, cc.g);
+    let yc = sample_picture(uv, (u.uv.zw - u.uv.xy) / size * u.params.zw, u.uv);
+    let cc = yc.yz;
+    var rgb = yuv_to_rgb(yc.x, cc.r, cc.g);
     // Colour LUT (a camera's log to Rec.709, or a look), sampled at the
     // table's points.
     rgb = apply_lut(rgb);
@@ -170,7 +207,8 @@ fn fs_layer(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     let inside = 1.0 - smoothstep(-0.5, 0.5, d);
-    let in_pic = 1.0 - smoothstep(-0.5, 0.5, d + bw);
+    // (No border: none of its colour in the soft edge.)
+    let in_pic = select(1.0 - smoothstep(-0.5, 0.5, d + bw), 1.0, bw <= 0.0);
     let col = mix(u.border.rgb, rgb, in_pic);
     let a = inside * mix(1.0, key_alpha, in_pic);
 
@@ -207,7 +245,12 @@ fn sample_area(uv: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_rgba(in: VsOut) -> @location(0) vec4<f32> {
-    let c = sample_area(in.uv);
+    var c = sample_area(in.uv);
+    if (u.style.w > 0.5) {
+        // A graphic: its colours are multiplied by its alpha while they're
+        // averaged, and divided by it here.
+        c = vec4<f32>(c.rgb / max(c.a, 1e-4), c.a);
+    }
     return vec4<f32>(c.rgb, c.a * u.params.x);
 }
 
@@ -237,9 +280,13 @@ fn fs_trans(in: VsOut) -> @location(0) vec4<f32> {
         }
         return vec4<f32>(textureSampleLevel(tex_b, samp, shifted + dir, 0.0).rgb, 1.0);
     }
-    // Dip: fade to a colour, then up on the new scene.
     let a = textureSampleLevel(tex_a, samp, uv, 0.0).rgb;
     let b = textureSampleLevel(tex_b, samp, uv, 0.0).rgb;
+    if (kind == 5) {
+        // Mix: the old scene becomes the new one.
+        return vec4<f32>(mix(a, b, e), 1.0);
+    }
+    // Dip: fade to a colour, then up on the new scene.
     if (e < 0.5) {
         return vec4<f32>(mix(a, u.dip.rgb, e * 2.0), 1.0);
     }

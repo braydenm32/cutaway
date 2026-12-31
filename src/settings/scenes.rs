@@ -79,7 +79,7 @@ pub(crate) fn scene_audio_menu(ui: &mut egui::Ui, scene: &mut Scene, inputs: &[S
                 0
             };
             let mut new_state = state;
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.label(RichText::new(input).strong());
                 ui.selectable_value(&mut new_state, 0, "leave");
                 ui.selectable_value(&mut new_state, 1, "turn on");
@@ -113,7 +113,7 @@ pub(crate) fn scene_cues_menu(ui: &mut egui::Ui, scene: &mut Scene, suggestions:
         ui.set_min_width(300.0);
         ui.label(RichText::new("While this scene is on air:").strong());
         if ui
-            .checkbox(&mut scene.no_graphics, "Hide graphics")
+            .tick_box(&mut scene.no_graphics, "Hide graphics")
             .on_hover_text("For a full-screen video or a shared screen: titles, logos, tickers, clocks, web pages and comments fade out as this scene comes in, and come back by themselves when you leave it. They stay switched on all along, and captions stay.")
             .changed()
         {
@@ -124,7 +124,7 @@ pub(crate) fn scene_cues_menu(ui: &mut egui::Ui, scene: &mut Scene, suggestions:
         let label_of = |c: &str| suggestions.iter().find(|(cmd, _)| cmd.eq_ignore_ascii_case(c)).map(|(_, l)| l.clone()).or_else(|| crate::control::Action::parse(c).ok().map(|a| a.describe())).unwrap_or_else(|| c.to_string());
         let mut remove = None;
         for (i, c) in scene.cues.iter().enumerate() {
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.label(label_of(c));
                 if ui.small_button("✕").clicked() {
                     remove = Some(i);
@@ -197,16 +197,17 @@ pub(super) fn rename_scene(cfg: &mut Config, i: usize, text: &str) -> Result<boo
 fn sketch(ui: &mut egui::Ui, scene: &Scene, sources: &[String], size: egui::Vec2) {
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 3.0, Color32::from_rgb(12, 14, 18));
+    p.rect_filled(rect, CORNER_SMALL, PICTURE_BACK());
     for l in &scene.layers {
         let r = egui::Rect::from_min_size(rect.min + vec2(l.x * rect.width(), l.y * rect.height()), vec2(l.w * rect.width(), l.h * rect.height())).intersect(rect);
-        p.rect_filled(r, 2.0, Color32::from_rgb(44, 52, 66));
-        p.rect_stroke(r, 2.0, egui::Stroke::new(1.0, ACCENT()), egui::StrokeKind::Inside);
+        // (Stands for the picture in it.)
+        p.rect_filled(r, CORNER_SMALL, Color32::from_rgb(44, 52, 66));
+        p.rect_stroke(r, CORNER_SMALL, egui::Stroke::new(1.0, DARK.accent), egui::StrokeKind::Inside);
         let name = sources.get(l.source).cloned().unwrap_or_else(|| format!("Source {}", l.source + 1));
         p.text(r.min + vec2(5.0, 4.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(TEXT_SMALL), Color32::WHITE);
     }
     if scene.layers.is_empty() {
-        p.text(rect.center(), egui::Align2::CENTER_CENTER, "Blank: add sources with Edit layout", egui::FontId::proportional(TEXT_BODY), TEXT_DIM());
+        p.text(rect.center(), egui::Align2::CENTER_CENTER, "Blank: add sources with Edit layout", egui::FontId::proportional(TEXT_BODY), DARK.text_dim);
     }
 }
 
@@ -252,13 +253,13 @@ impl SettingsUi {
         }
         let sources: Vec<String> = self.draft.sources.iter().map(|s| s.name.clone()).collect();
         let names = |list: &[Scene]| list.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(250.0);
+        list_and_settings(ui, |ui| {
+            page_list(ui, |ui| {
+                ui.set_width(list_width());
                 for i in 0..n {
                     let s = &self.draft.scenes[i];
                     let key = crate::control::shortcuts::number_label(i).unwrap_or_else(|| "  ".into());
-                    let b = egui::Button::selectable(self.sel_scene == i, RichText::new(format!("{key}   {}", s.name)).size(TEXT_STATE)).min_size(vec2(250.0, 30.0));
+                    let b = egui::Button::selectable(self.sel_scene == i, RichText::new(format!("{key}   {}", s.name)).size(TEXT_STATE)).min_size(vec2(list_width(), 30.0));
                     let r = ui.add(b);
                     // The one on air: a red dot (red only means on air).
                     let on_air = info.on_air_scene.as_deref() == Some(s.name.as_str());
@@ -338,7 +339,7 @@ impl SettingsUi {
                             Some((i, t)) if *i == sel => t.clone(),
                             _ => scene.name.clone(),
                         };
-                        let r = ui.add_sized([240.0, 22.0], egui::TextEdit::singleline(&mut text));
+                        let r = ui.add_sized(box_size(ui, 240.0), egui::TextEdit::singleline(&mut text));
                         if r.changed() {
                             self.scene_rename = Some((sel, text.clone()));
                         }
@@ -389,7 +390,7 @@ impl SettingsUi {
                                 self.pending = Some(SettingsAction::EditLayout(scene.name.clone()));
                             }
                             if on_air && !preview {
-                                ui.label(RichText::new("● On air: changes show at once").color(ON_AIR()).size(TEXT_SMALL));
+                                ui.label(RichText::new("● On air: changes show at once").color(ON_AIR_TEXT()).size(TEXT_SMALL));
                             }
                         }
                     });
@@ -398,7 +399,7 @@ impl SettingsUi {
                     // The same two menus as Edit layout's SCENE group.
                     let inputs: Vec<String> = self.draft.audio.iter().map(|a| a.name.clone()).collect();
                     let suggestions = crate::control::suggestions(&self.draft);
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         if let Some(s) = self.draft.scenes.get_mut(sel) {
                             scene_audio_menu(ui, s, &inputs);
                             scene_cues_menu(ui, s, &suggestions);

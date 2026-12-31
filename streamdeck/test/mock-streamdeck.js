@@ -247,6 +247,12 @@ function check(ok, what) {
       key("keyUp", "k-talk", "talkback", { settings: { mode: "hold" } });
       await until("talkback off", async () => !(await state()).talkback);
       check(true, "talkback key talks while held");
+      // The page changes while it's held (Stream Deck may never say "up").
+      key("keyDown", "k-talk", "talkback", { settings: { mode: "hold" } });
+      await until("talkback on again", async () => (await state()).talkback);
+      key("willDisappear", "k-talk", "talkback", { settings: { mode: "hold" } });
+      await sleep(1500);
+      check(!(await state()).talkback, "changing the page lets go of a held talkback key");
     }
     if (sx.rundown) {
       appear("k-rundown", "rundown", { button: "next" });
@@ -267,6 +273,21 @@ function check(ok, what) {
       key("keyDown", "k-rundown-back", "rundown", { settings: { button: "previous" } });
       key("keyUp", "k-rundown-back", "rundown", { settings: { button: "previous" } });
     }
+    // A Guest key set to preview puts that guest in preview, full screen
+    // (their source's number isn't a scene's number).
+    const gi = (sx.guests || []).findIndex((g) => g.source && (sx.scenes[g.source - 1] || {}).name !== g.name);
+    if (gi >= 0) {
+      const g = sx.guests[gi];
+      const set = { settings: { guestId: g.id, guestName: g.name, press: "preview" } };
+      appear("k-guest", "guest", set.settings);
+      key("keyDown", "k-guest", "guest", set);
+      key("keyUp", "k-guest", "guest", set);
+      const s = await until("something in preview", async () => {
+        const s = await state();
+        return s.preview && s;
+      });
+      check(s.sources[g.source - 1].tally === "preview" && s.sources.filter((x) => x.tally === "preview").length === 1, `guest key puts "${g.name}" in preview (${s.preview})`);
+    }
     const timer = (sx.clocks || []).find((c) => c.timer);
     if (timer) {
       appear("k-timer", "timer", { clock: "1", button: "toggle" });
@@ -279,6 +300,8 @@ function check(ok, what) {
       await until("the timer to pause", async () => !(await state()).clocks.find((c) => c.name === timer.name).running);
     }
     appear("k-clip", "clip", {});
+    // (Cutaway won't start a take while the first one is still being saved.)
+    await until("the first take to be saved", async () => !(await state()).saving, 300000);
     key("keyDown", "k-rec", "record");
     key("keyUp", "k-rec", "record");
     await until("recording", async () => (await state()).recording);
@@ -358,6 +381,58 @@ function check(ok, what) {
     key("keyDown", "k-ftb", "ftb");
     key("keyUp", "k-ftb", "ftb");
     await until("back up again", async () => !(await state()).black, 8000);
+    // "End of show" as a Multi Action, pressed twice: the second press starts nothing.
+    const multi = (kind, wanted) => {
+      appear(`m-${kind}`, `${kind}.v2`, {});
+      for (const event of ["keyDown", "keyUp"]) key(event, `m-${kind}`, `${kind}.v2`, { isInMultiAction: true, ...(wanted === undefined ? {} : { userDesiredState: wanted }) });
+    };
+    await until("the last take to be saved", async () => !(await state()).saving, 300000);
+    multi("record", 0);
+    await until("recording from a Multi Action", async () => (await state()).recording, 8000);
+    for (const press of ["", " again"]) {
+      multi("ftb", 1);
+      multi("record", 1);
+      multi("live", 1);
+      await until("the show to be over", async () => {
+        const s = await state();
+        return s.black && !s.recording && !s.live;
+      }, 8000);
+      await sleep(1000);
+      const s = await state();
+      check(s.black && !s.recording && !s.live, `End of show pressed${press}: black, not recording, not live`);
+    }
+    received.length = 0;
+    multi("record");
+    await until("the alert mark", () => last("showAlert", "m-record"));
+    check(!(await state()).recording, "a Multi Action step that isn't told which way does nothing, and says so");
+    multi("ftb", 0);
+    await until("back up from a Multi Action", async () => !(await state()).black, 8000);
+    // Steps from before there was a choice (0.9.14) do what they did, whatever
+    // the Stream Deck app says was chosen, until they're given one.
+    const oldStep = (kind, settings) => {
+      appear(`o-${kind}`, kind, settings);
+      for (const event of ["keyDown", "keyUp"]) key(event, `o-${kind}`, kind, { settings, isInMultiAction: true, userDesiredState: 0 });
+    };
+    await until("the last take to be saved", async () => !(await state()).saving, 300000);
+    oldStep("record", { holdToStop: false });
+    await until("an old Record step to start recording", async () => (await state()).recording, 8000);
+    oldStep("record", {});
+    await sleep(1500);
+    check((await state()).recording, "an old Record step that asks for a hold leaves a recording going, as it did");
+    oldStep("record", { holdToStop: false });
+    await until("an old Record step to stop recording", async () => !(await state()).recording, 8000);
+    check(true, "an old Record step without the hold starts and stops, as it did");
+    oldStep("ftb", {});
+    await sleep(1500);
+    check(!(await state()).black, "an old Fade to Black step doesn't go to black, as it didn't");
+    for (const press of ["", " again"]) {
+      oldStep("ftb", { multi: "1" });
+      await until("black from an old step", async () => (await state()).black, 8000);
+      await sleep(1000);
+      check((await state()).black, `given a choice, it goes to black${press}`);
+    }
+    oldStep("ftb", {});
+    await until("back up from an old step", async () => !(await state()).black, 8000);
     const sz = await state();
     if ((sz.macros || []).length) {
       appear("k-macro", "macro", { macro: "1" });
@@ -402,8 +477,7 @@ function check(ok, what) {
       appear("k-captions", "captions", {});
       appear("k-vcam", "vcam", {});
       appear("k-media", "media", { player: "1", button: "toggle" });
-      // (The last take may still be finishing.)
-      await sleep(3000);
+      await until("the last take to be saved", async () => !(await state()).saving, 300000);
       appear("k-command", "command", { command: "preview:2", label: "Preview 2" });
       appear("k-syrin", "syrinscape", { button: "1" });
       appear("k-talk", "talkback", { mode: "hold" });

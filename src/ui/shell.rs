@@ -12,7 +12,7 @@
 use super::nav::{self, Icon, AREAS};
 use super::theme::*;
 use super::hold::HoldStep;
-use super::{fmt_clock, App, REC_HOLD_SECS};
+use super::{deskkeys, fmt_clock, App, REC_HOLD_SECS};
 use crate::control::shortcuts::{Builtin, KeyCombo, DIGITS};
 use crate::control::{self, Action};
 use crate::engine::streamer::DestState;
@@ -36,6 +36,104 @@ pub(super) const TOP_BAR: f32 = 54.0;
 pub(super) enum StatusTab {
     Now,
     Log,
+}
+
+/// What the top bar leaves out when it's short, in this order (each step
+/// keeps the ones before it). REC, the status light and the open tab's name
+/// are never left out.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum BarFit {
+    All,
+    /// The clock goes,
+    NoClock,
+    /// then the time and the GB left on the drive,
+    NoDrive,
+    /// then the words beside ✂ and ◆,
+    NoWords,
+    /// then the light is a dot and a number (and Show's tabs share a menu),
+    ShortLight,
+    /// then ✂, ◆ and their lists share one ⋯,
+    OneMenu,
+    /// then search goes in there too,
+    NoSearch,
+    /// and last REC and LIVE are only their times.
+    SlimPills,
+}
+
+/// The REC and LIVE pills' width.
+fn pill_width(roomy: bool, slim: bool) -> f32 {
+    if slim { 102.0 } else if roomy { 150.0 } else { 122.0 }
+}
+
+/// The ⋯ that holds ✂, ◆ and search in a short bar.
+const BAR_MENU: f32 = 34.0;
+
+/// How wide each part of the top bar is, with the gap after it.
+#[derive(Debug, Clone, Copy)]
+struct BarWidths {
+    /// REC, and LIVE when there is one: as they are, and slim.
+    pills: f32,
+    slim_pills: f32,
+    /// ✂ and ◆ with their ▾: with words, without, and as one ⋯.
+    marks: f32,
+    marks_short: f32,
+    one_menu: f32,
+    clock: f32,
+    drive: f32,
+    light: f32,
+    light_short: f32,
+    search: f32,
+    /// Show's two tabs, and as one menu.
+    tabs: f32,
+    tabs_short: f32,
+}
+
+impl BarWidths {
+    /// Measured with the counts at their widest, so the bar doesn't change as
+    /// markers are added or problems come and go.
+    fn measure(ui: &egui::Ui, live: bool, roomy: bool, clock: &str, drive: Option<(&str, Option<&str>)>) -> BarWidths {
+        let gap = ui.spacing().item_spacing.x;
+        let text = |t: &str, size: f32| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(size), Color32::WHITE).size().x;
+        let body = egui::TextStyle::Button.resolve(ui.style()).size;
+        let button = |t: &str, size: f32| text(t, size) + ui.spacing().button_padding.x * 2.0;
+        let pills = |slim: bool| (pill_width(roomy, slim) + gap) * if live { 2.0 } else { 1.0 };
+        let list = button("▾", body).max(22.0) + 2.0 + gap;
+        BarWidths {
+            pills: pills(false),
+            slim_pills: pills(true),
+            marks: list * 2.0 + button("✂ Clip", body) + button(if roomy { "◆ Marker (99)" } else { "◆ Marker 99" }, body),
+            marks_short: list * 2.0 + button("✂", body) + button("◆ 99", body),
+            one_menu: button("⋯", body).max(BAR_MENU) + gap,
+            clock: 4.0 + text(clock, TEXT_STATE) + gap,
+            drive: drive.map_or(0.0, |(a, b)| text(a, TEXT_BODY).max(b.map_or(0.0, |b| text(b, TEXT_SMALL))) + gap),
+            light: text(&light_text(99), TEXT_BODY) + 34.0 + gap,
+            light_short: text("99", TEXT_BODY) + 34.0 + gap,
+            search: 30.0 + gap,
+            tabs: AREAS[0].tabs.iter().map(|t| button(t.label, TEXT_STATE) + gap).sum::<f32>(),
+            tabs_short: button(&format!("{} ▾", AREAS[0].tabs[0].label), TEXT_STATE) + gap,
+        }
+    }
+}
+
+impl BarFit {
+    /// What the bar's parts take with this much left out.
+    fn takes(self, w: &BarWidths) -> f32 {
+        let marks = if self >= BarFit::OneMenu { w.one_menu } else if self >= BarFit::NoWords { w.marks_short } else { w.marks };
+        let or = |gone_from: BarFit, full: f32, short: f32| if self >= gone_from { short } else { full };
+        or(BarFit::SlimPills, w.pills, w.slim_pills)
+            + marks
+            + or(BarFit::NoClock, w.clock, 0.0)
+            + or(BarFit::NoDrive, w.drive, 0.0)
+            + or(BarFit::ShortLight, w.light, w.light_short)
+            + or(BarFit::NoSearch, w.search, 0.0)
+            + or(BarFit::ShortLight, w.tabs, w.tabs_short)
+    }
+
+    /// The least left out that fits in a bar this wide.
+    fn of(bar: f32, w: &BarWidths) -> BarFit {
+        use BarFit::*;
+        [All, NoClock, NoDrive, NoWords, ShortLight, OneMenu, NoSearch].into_iter().find(|f| f.takes(w) <= bar).unwrap_or(SlimPills)
+    }
 }
 
 /// Where the rail and tabs are.
@@ -114,7 +212,7 @@ fn place_in(area: usize, last: &HashMap<String, (String, String)>) -> (usize, us
 /// The status light's Checks: what each looks at, in a line, and the
 /// pre-show check's tick.
 pub(super) const CHECK_CAMERAS_HINT: &str = "Each camera's colour, brightness, focus and flicker, so they match.";
-pub(super) const PRE_SHOW_CHECK_HINT: &str = "Every source, the sound, the drive, the encoder and the stream servers.";
+pub(super) const PRE_SHOW_CHECK_HINT: &str = "Every source, the sound, the drive, the recording and the stream servers.";
 pub(super) const PRE_SHOW_CHECK_TICK: &str = "Run it by itself before recording or going live";
 
 /// What an area page shows for one of its sections.
@@ -472,8 +570,11 @@ impl App {
             _ => Vec::new(),
         };
         let update = self.update.lock_ok().as_ref().is_some_and(|r| r.version != self.cfg.ui.skip_version);
+        let recording = self.engine.as_ref().is_some_and(|e| e.is_recording());
         let bottom = ui.max_rect().bottom();
-        let item_h = if wide { 54.0 } else { 44.0 };
+        // (Closer together in a very short window, so More stays clear of them.)
+        let each = (bottom - 8.0 - ui.cursor().top()) / AREAS.len() as f32 - ui.spacing().item_spacing.y;
+        let item_h = (if wide { 54.0f32 } else { 44.0 }).min(each).max(24.0);
         let mut go = None;
         for (i, area) in AREAS.iter().enumerate() {
             // More sits at the bottom.
@@ -486,14 +587,14 @@ impl App {
             let on = here == i;
             let p = ui.painter();
             if on {
-                p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), 8.0, RAISED());
+                p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), CORNER, RAISED());
                 p.rect_filled(Rect::from_min_size(rect.left_top() + vec2(0.0, 10.0), vec2(3.0, rect.height() - 20.0)), 1.5, ACCENT());
             } else if r.hovered() {
-                p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), 8.0, NEUTRAL_HOVER().gamma_multiply(0.5));
+                p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), CORNER, NEUTRAL_HOVER().gamma_multiply(0.5));
             }
             let color = if on { TEXT_STRONG() } else { TEXT_DIM() };
             let icon_c = if wide { rect.center_top() + vec2(0.0, 18.0) } else { rect.center() };
-            draw_icon(p, area.icon, icon_c, color);
+            draw_icon(p, area.icon, icon_c, color, recording);
             if wide {
                 p.text(rect.center_bottom() - vec2(0.0, 8.0), Align2::CENTER_BOTTOM, rail_label(area.label), FontId::proportional(TEXT_SMALL), color);
             }
@@ -527,9 +628,11 @@ impl App {
         let width = ui.available_width();
         ui.horizontal_centered(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.status_cluster(ui, width);
+                let fit = self.status_cluster(ui, width);
                 // ⌘K search, between the tabs and the status cluster.
-                self.search_button(ui);
+                if fit < BarFit::NoSearch {
+                    self.search_button(ui);
+                }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| self.tab_row(ui));
             });
         });
@@ -549,21 +652,33 @@ impl App {
         let pad = ui.spacing().button_padding.x * 2.0 + ui.spacing().item_spacing.x;
         let width_of = |ui: &egui::Ui, text: &str| ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x + pad;
         let more_w = width_of(ui, "Other ▾") + 12.0;
-        let mut room = ui.available_width() - more_w;
-        let mut shown = Vec::new();
-        let mut under_more = Vec::new();
-        for (i, tab) in area.tabs.iter().enumerate() {
-            let w = width_of(ui, tab.label);
-            if !tab.more && w <= room && under_more.is_empty() {
-                room -= w;
-                shown.push(i);
-            } else {
-                under_more.push(i);
+        let bar = ui.available_width();
+        let widths: Vec<f32> = area.tabs.iter().map(|tab| width_of(ui, tab.label)).collect();
+        // (Only a bar that needs Other ▾ keeps room for it. The last tab
+        // needs no gap after it.)
+        let gap = ui.spacing().item_spacing.x;
+        let all_fit = area.tabs.iter().all(|tab| !tab.more) && widths.iter().sum::<f32>() - gap <= bar;
+        let split = |more_w: f32| {
+            let mut room = if all_fit { f32::INFINITY } else { bar - more_w };
+            let (mut shown, mut under_more) = (Vec::new(), Vec::new());
+            for (i, tab) in area.tabs.iter().enumerate() {
+                if !tab.more && widths[i] <= room && under_more.is_empty() {
+                    room -= widths[i];
+                    shown.push(i);
+                } else {
+                    under_more.push(i);
+                }
             }
+            (shown, under_more)
+        };
+        let (mut shown, mut under_more) = split(more_w);
+        if under_more.contains(&active) {
+            // The menu's button has the open tab's name on it: leave room for that.
+            (shown, under_more) = split(more_w.max(width_of(ui, &format!("{} ▾", area.tabs[active].label)) + 12.0));
         }
         let mut go = None;
         for &i in &shown {
-            let b = egui::Button::selectable(i == active, RichText::new(area.tabs[i].label).size(TEXT_STATE)).min_size(vec2(0.0, 30.0));
+            let b = egui::Button::selectable(i == active, RichText::new(area.tabs[i].label).size(TEXT_STATE)).min_size(vec2(0.0, BUTTON));
             let mut r = ui.add(b);
             if a == 0 && area.tabs[i].id == "edit" {
                 let what = if self.preview_mode() { "Move and resize the frames of the scene in preview" } else { "Move and resize the frames of the scene on air" };
@@ -576,7 +691,8 @@ impl App {
         if !under_more.is_empty() {
             let current = under_more.contains(&active).then(|| area.tabs[active].label);
             let text = match current {
-                Some(l) => format!("{l} ▾"),
+                // (Cut with … when even the whole row is too short for it.)
+                Some(l) => format!("{} ▾", crate::settings::shorten(ui, l, font.clone(), ui.available_width() - width_of(ui, " ▾"))),
                 None => "Other ▾".to_string(),
             };
             let text = RichText::new(text).size(TEXT_STATE).color(if current.is_some() { TEXT_STRONG() } else { TEXT_DIM() });
@@ -609,13 +725,18 @@ impl App {
     /// A line about something under way: saving, a podcast being made,
     /// connecting, a destination down, a scheduled stream coming up.
     fn note(&self) -> Option<(String, Color32)> {
+        // (While the cameras open: the Record button calls it off.)
+        if self.engine.is_none() && self.record_waits() {
+            return Some((super::NEXT_RECORDS.into(), ACCENT()));
+        }
         let e = self.engine.as_ref()?;
         let (rec, stream, background) = {
             let st = e.status.lock_ok();
             (st.rec.clone(), st.stream.clone(), st.background.clone())
         };
-        if let RecState::Finalizing { step, .. } = &rec {
-            return Some((step.clone(), ACCENT()));
+        if matches!(rec, RecState::Finalizing { .. }) {
+            let next = e.status.lock_ok().rec_next.then_some(super::NEXT_RECORDS);
+            return rec.saving_line(next).map(|l| (l, ACCENT()));
         }
         if let Some((what, f)) = &background {
             return Some((format!("{what}… {:.0}%", f * 100.0), ACCENT()));
@@ -628,13 +749,13 @@ impl App {
                 return Some((e.clone(), ERROR()));
             }
             if live == 0 && connecting.is_empty() && total > 0 {
-                return Some(("The stream isn't reaching anyone — see the Stream panel".into(), ERROR()));
+                return Some(("The stream isn't reaching anyone: see the Stream panel".into(), ERROR()));
             }
             if live == 0 && !connecting.is_empty() {
                 return Some((format!("Connecting to {}", connecting.join(", ")), LIVE_SOFT()));
             }
             if live < total {
-                return Some((format!("{live} of {total} destinations live — see the Stream panel"), AMBER()));
+                return Some((format!("{live} of {total} destinations live: see the Stream panel"), AMBER()));
             }
             return None;
         }
@@ -646,8 +767,10 @@ impl App {
     /// Right to left: LIVE, ✂ Clip, ◆ Marker, REC, the clock, the time left,
     /// the status light, and "Typing" when a box has the keyboard. Drawn
     /// first, so the tabs only get what it leaves: it never moves or
-    /// overlaps anything.
-    fn status_cluster(&mut self, ui: &mut egui::Ui, bar_width: f32) {
+    /// overlaps anything. In a short bar (a small window, or a big interface
+    /// size) things go one by one, in a set order: see [`BarFit`], which it
+    /// returns.
+    fn status_cluster(&mut self, ui: &mut egui::Ui, bar_width: f32) -> BarFit {
         let roomy = bar_width >= 1100.0;
         let card = self.engine.as_ref().map(|e| {
             let st = e.status.lock_ok();
@@ -657,8 +780,8 @@ impl App {
             self.tick_take_card(*recording, last.as_ref());
         }
         let Some(engine) = &self.engine else {
-            self.status_light(ui);
-            return;
+            self.status_light(ui, true, None);
+            return BarFit::All;
         };
         let (rec, stream, markers, disk, backup, silent) = {
             let st = engine.status.lock_ok();
@@ -666,9 +789,17 @@ impl App {
         };
         let streaming = engine.is_streaming();
         let take_markers = engine.take_markers();
+        let clock = super::clock_text(chrono::Local::now().naive_local().time(), self.cfg.ui.clock_12h);
+        let left = disk.as_ref().map(|d| match d.left_text() {
+            Some(left) => (left, Some(d.free_text())),
+            None => (d.free_text(), None),
+        });
+        let has_live = streaming || stream.stopping || self.cfg.streaming.destinations.iter().any(|d| d.enabled);
+        let fit = BarFit::of(bar_width, &BarWidths::measure(ui, has_live, roomy, &clock, left.as_ref().map(|(a, b)| (a.as_str(), b.as_deref()))));
+        let slim = fit >= BarFit::SlimPills;
 
         // ---- LIVE (once there's somewhere to stream to)
-        self.live_pill(ui, &stream, streaming, roomy);
+        self.live_pill(ui, &stream, streaming, roomy, slim);
 
         // ---- ✂ and ◆ (always there, so REC never moves when a take
         // starts or stops; they only work while recording), then REC
@@ -678,72 +809,128 @@ impl App {
         let mut clip_settings = false;
         let mut named = false;
         let recording = matches!(rec, RecState::Recording { .. });
-        ui.scope(|ui| {
-            if !recording {
-                ui.disable();
+        let clip_seconds = self.cfg.output.clip_seconds;
+        let mut find = false;
+        // ▾ beside ✂: a clip of another length (as `clip:N` does).
+        let mut clip_menu = |ui: &mut egui::Ui| {
+            ui.label(RichText::new("✂ Clip the last").color(TEXT_DIM()).size(TEXT_SMALL));
+            for secs in [10, 30, 60] {
+                if ui.button(format!("{secs} seconds")).on_hover_text(format!("Save the last {secs} seconds as a clip")).clicked() {
+                    clip_secs = Some(secs);
+                    ui.close();
+                }
             }
-            let idle = "Works while recording";
-            let gap = ui.spacing().item_spacing.x;
-            ui.spacing_mut().item_spacing.x = 2.0;
-            // ✂ ▾: a clip of another length (as `clip:N` does).
-            let lengths = ui.add(egui::Button::new("▾").min_size(vec2(22.0, 30.0))).on_hover_text("A clip of another length: the last 10, 30 or 60 seconds").on_disabled_hover_text(format!("{idle}: a clip of the last 10, 30 or 60 seconds"));
-            egui::Popup::menu(&lengths).show(|ui| {
-                ui.label(RichText::new("✂ Clip the last").color(TEXT_DIM()).size(TEXT_SMALL));
-                for secs in [10, 30, 60] {
-                    if ui.button(format!("{secs} seconds")).on_hover_text(format!("Save the last {secs} seconds as a clip")).clicked() {
-                        clip_secs = Some(secs);
+            ui.separator();
+            if ui.button("Clip settings ›").on_hover_text("Record & stream › Quality and files: how long ✂ Clip itself saves").clicked() {
+                clip_settings = true;
+                ui.close();
+            }
+        };
+        // ▾ beside ◆: this recording's markers.
+        let named_hint = self.key_hint(Builtin::NamedMarker);
+        let named_key = self.key_label_or(Builtin::NamedMarker, "");
+        let mark_tip = format!(
+            "Mark this moment{}: becomes a chapter and a timeline marker.{}",
+            self.key_hint(Builtin::Marker),
+            if named_key.is_empty() { " ▾ adds one and asks for its name".to_string() } else { format!(" {named_key} (or ▾) adds one and asks for its name") }
+        );
+        let clip_tip = format!("Save the last {clip_seconds} seconds as a clip in the recording's Clips folder{}", self.key_hint(Builtin::Clip));
+        let find_hint = self.key_hint(Builtin::Search);
+        let open_list = std::mem::take(&mut self.test_marker_list);
+        let idle = "Works while recording";
+        if fit >= BarFit::OneMenu {
+            // No room for the two: both, and search, under one ⋯.
+            let more = ui.add(egui::Button::new("⋯").min_size(vec2(BAR_MENU, BUTTON)));
+            if open_list {
+                egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&more));
+            }
+            egui::Popup::from_toggle_button_response(&more).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+              // (It scrolls: a window short of room for the bar is short of height too.)
+              let tall = (ui.ctx().content_rect().height() - TOP_BAR - 24.0).max(120.0);
+              egui::ScrollArea::vertical().max_height(tall).show(ui, |ui| {
+                ui.add_enabled_ui(recording, |ui| {
+                    if ui.button(if markers == 0 { "◆ Marker".to_string() } else { format!("◆ Marker ({markers})") }).on_hover_text(&mark_tip).on_disabled_hover_text(idle).clicked() {
+                        marker_clicked = true;
+                        ui.close();
+                    }
+                    if ui.button("✂ Clip").on_hover_text(&clip_tip).on_disabled_hover_text(idle).clicked() {
+                        clip_clicked = true;
+                        ui.close();
+                    }
+                    ui.separator();
+                    clip_menu(ui);
+                    ui.separator();
+                    if ui.button(format!("◆ Named marker…{named_hint}")).on_hover_text("Add a marker now, then type its name").on_disabled_hover_text(idle).clicked() {
+                        named = true;
+                        ui.close();
+                    }
+                });
+                if recording {
+                    self.marker_list(ui, &take_markers);
+                }
+                if fit >= BarFit::NoSearch {
+                    ui.separator();
+                    if ui.button(format!("Search…{find_hint}")).on_hover_text("Search settings, pages and the Show screen").clicked() {
+                        find = true;
                         ui.close();
                     }
                 }
-                ui.separator();
-                if ui.button("Clip settings ›").on_hover_text("Record & stream › Quality and files: how long ✂ Clip itself saves").clicked() {
-                    clip_settings = true;
-                    ui.close();
-                }
+              });
             });
-            ui.spacing_mut().item_spacing.x = gap;
-            if ui
-                .add(egui::Button::new("✂ Clip").min_size(vec2(0.0, 30.0)))
-                .on_hover_text(format!("Save the last {} seconds as a clip in the recording's Clips folder{}", self.cfg.output.clip_seconds, self.key_hint(Builtin::Clip)))
-                .on_disabled_hover_text(format!("{idle}: saves the last {} seconds as a clip", self.cfg.output.clip_seconds))
-                .clicked()
-            {
-                clip_clicked = true;
-            }
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let list = ui.add(egui::Button::new("▾").min_size(vec2(22.0, 30.0))).on_hover_text("This recording's markers: name one, rename or take them out").on_disabled_hover_text(format!("{idle}: this recording's markers"));
-            let mtext = match (roomy, markers) {
-                (_, 0) => "◆ Marker".to_string(),
-                (true, n) => format!("◆ Marker ({n})"),
-                (false, n) => format!("◆ Marker {n}"),
-            };
-            let named_key = self.key_label_or(Builtin::NamedMarker, "");
-            if ui
-                .add(egui::Button::new(mtext).min_size(vec2(0.0, 30.0)))
-                .on_hover_text(format!(
-                    "Mark this moment{}: becomes a chapter and a timeline marker.{}",
-                    self.key_hint(Builtin::Marker),
-                    if named_key.is_empty() { " ▾ adds one and asks for its name".to_string() } else { format!(" {named_key} (or ▾) adds one and asks for its name") }
-                ))
-                .on_disabled_hover_text(format!("{idle}: marks the moment as a chapter and a timeline marker"))
-                .clicked()
-            {
-                marker_clicked = true;
-            }
-            ui.spacing_mut().item_spacing.x = gap;
-            if std::mem::take(&mut self.test_marker_list) {
-                egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&list));
-            }
-            egui::Popup::from_toggle_button_response(&list).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                if ui.button(format!("◆ Named marker…{}", self.key_hint(Builtin::NamedMarker))).on_hover_text("Add a marker now, then type its name").clicked() {
-                    named = true;
-                    ui.close();
+            deskkeys::is_a_panel(ui.ctx(), egui::Popup::default_response_id(&more));
+            more.on_hover_text("Markers and clips of this recording");
+        } else {
+            let words = fit < BarFit::NoWords;
+            ui.scope(|ui| {
+                if !recording {
+                    ui.disable();
                 }
-                ui.separator();
-                self.marker_list(ui, &take_markers);
+                let gap = ui.spacing().item_spacing.x;
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let lengths = ui.add(egui::Button::new("▾").min_size(vec2(22.0, BUTTON))).on_hover_text("A clip of another length: the last 10, 30 or 60 seconds").on_disabled_hover_text(format!("{idle}: a clip of the last 10, 30 or 60 seconds"));
+                egui::Popup::menu(&lengths).show(|ui| clip_menu(ui));
+                ui.spacing_mut().item_spacing.x = gap;
+                if ui
+                    .add(egui::Button::new(if words { "✂ Clip" } else { "✂" }).min_size(vec2(0.0, BUTTON)))
+                    .on_hover_text(clip_tip)
+                    .on_disabled_hover_text(format!("{idle}: saves the last {clip_seconds} seconds as a clip"))
+                    .clicked()
+                {
+                    clip_clicked = true;
+                }
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let list = ui.add(egui::Button::new("▾").min_size(vec2(22.0, BUTTON))).on_hover_text("This recording's markers: name one, rename or take them out").on_disabled_hover_text(format!("{idle}: this recording's markers"));
+                let mtext = match (words, roomy, markers) {
+                    (true, _, 0) => "◆ Marker".to_string(),
+                    (true, true, n) => format!("◆ Marker ({n})"),
+                    (true, false, n) => format!("◆ Marker {n}"),
+                    (false, _, 0) => "◆".to_string(),
+                    (false, _, n) => format!("◆ {n}"),
+                };
+                if ui
+                    .add(egui::Button::new(mtext).min_size(vec2(0.0, BUTTON)))
+                    .on_hover_text(mark_tip)
+                    .on_disabled_hover_text(format!("{idle}: marks the moment as a chapter and a timeline marker"))
+                    .clicked()
+                {
+                    marker_clicked = true;
+                }
+                ui.spacing_mut().item_spacing.x = gap;
+                if open_list {
+                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&list));
+                }
+                egui::Popup::from_toggle_button_response(&list).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    if ui.button(format!("◆ Named marker…{named_hint}")).on_hover_text("Add a marker now, then type its name").clicked() {
+                        named = true;
+                        ui.close();
+                    }
+                    ui.separator();
+                    self.marker_list(ui, &take_markers);
+                });
+                deskkeys::is_a_panel(ui.ctx(), egui::Popup::default_response_id(&list));
             });
-        });
-        let rec_rect = self.rec_pill(ui, &rec, roomy);
+        }
+        let rec_rect = self.rec_pill(ui, &rec, roomy, slim);
         if self.on_show() {
             if let Some((_, last)) = &card {
                 self.take_card(ui.ctx(), rec_rect, last.as_ref());
@@ -757,7 +944,11 @@ impl App {
                 .stroke(Stroke::new(1.0, AMBER()))
                 .corner_radius(10.0)
                 .inner_margin(egui::Margin::symmetric(8, 2))
-                .show(ui, |ui| ui.label(RichText::new("no sound").strong().size(TEXT_BODY).color(TEXT_STRONG())))
+                .show(ui, |ui| match fit < BarFit::NoWords {
+                    true => ui.label(RichText::new("no sound").strong().size(TEXT_BODY).color(TEXT_STRONG())),
+                    // (On two lines in a short bar.)
+                    false => ui.label(RichText::new("no\nsound").strong().size(TEXT_SMALL).color(TEXT_STRONG())),
+                })
                 .response;
             r.on_hover_text(format!(
                 "The recording has had no sound for {}. Check the mics are on (ON in the audio column), turned up and plugged in",
@@ -766,19 +957,16 @@ impl App {
         }
 
         // ---- the clock
-        ui.add_space(4.0);
-        let clock = super::clock_text(chrono::Local::now().naive_local().time(), self.cfg.ui.clock_12h);
-        // A plain label: 12- or 24-hour time is in More › App › General
-        // (a stray click here mustn't change it).
-        ui.add(egui::Label::new(RichText::new(clock).size(TEXT_STATE).color(TEXT_DIM())).selectable(false))
-            .on_hover_text("The time here. 12- or 24-hour time: More › App › General");
+        if fit < BarFit::NoClock {
+            ui.add_space(4.0);
+            // A plain label: 12- or 24-hour time is in More › App › General
+            // (a stray click here mustn't change it).
+            ui.add(egui::Label::new(RichText::new(&clock).size(TEXT_STATE).color(TEXT_DIM())).selectable(false))
+                .on_hover_text("The time here. 12- or 24-hour time: More › App › General");
+        }
 
         // ---- the time left on the drive
-        if let Some(d) = &disk {
-            let (first, second) = match d.left_text() {
-                Some(left) => (left, Some(d.free_text())),
-                None => (d.free_text(), None),
-            };
+        if let Some((d, (first, second))) = disk.as_ref().zip(left.clone()).filter(|_| fit < BarFit::NoDrive) {
             let color = if d.low() { AMBER() } else { TEXT_STRONG() };
             let mut tip = format!(
                 "Recording to {}\n{} of {} ({})",
@@ -809,10 +997,18 @@ impl App {
             r.on_hover_text(tip);
         }
 
-        // ---- the light, and "Typing"
-        self.status_light(ui);
-        if ui.ctx().egui_wants_keyboard_input() {
-            ui.label(RichText::new("⌨ Typing").color(AMBER()).size(TEXT_BODY))
+        // ---- the light (its tip has what the bar had no room for), and
+        // "Typing"
+        let mut unseen = Vec::new();
+        if fit >= BarFit::NoClock {
+            unseen.push(clock);
+        }
+        if let Some((first, second)) = left.filter(|_| fit >= BarFit::NoDrive) {
+            unseen.push(second.map_or(first.clone(), |s| format!("{first}, {s}")));
+        }
+        self.status_light(ui, fit < BarFit::ShortLight, (!unseen.is_empty()).then(|| unseen.join("  ·  ")));
+        if ui.ctx().text_edit_focused() {
+            ui.label(RichText::new(if fit < BarFit::ShortLight { "⌨ Typing" } else { "⌨" }).color(AMBER()).size(TEXT_BODY))
                 .on_hover_text("A box has the keyboard, so number keys, Space and the rest type into it. Press Esc or click elsewhere to use your show keys again.");
         }
 
@@ -840,6 +1036,10 @@ impl App {
                 self.toast(p, true);
             }
         }
+        if find {
+            self.toggle_search();
+        }
+        fit
     }
 
     /// A marker now, and a box to type its name (as Shift+M).
@@ -854,8 +1054,8 @@ impl App {
     /// REC: "● Record" until a recording starts; then the time, with "hold to
     /// stop" written under it all the time (a click never stops a recording);
     /// "Saving 40%" while it finishes. Returns where it is (for the recording card).
-    fn rec_pill(&mut self, ui: &mut egui::Ui, rec: &RecState, roomy: bool) -> Rect {
-        let w = if roomy { 150.0 } else { 122.0 };
+    fn rec_pill(&mut self, ui: &mut egui::Ui, rec: &RecState, roomy: bool, slim: bool) -> Rect {
+        let w = pill_width(roomy, slim);
         // Click and drag, so egui still reports a press past 0.8 s or a few
         // points of movement (see hold.rs); a click still records.
         let recording = matches!(rec, RecState::Recording { .. });
@@ -895,19 +1095,31 @@ impl App {
                     HoldStep::Up | HoldStep::Spent => {}
                 }
                 let text_x = rect.left() + 32.0;
-                super::bold_text(&p, pos2(text_x, rect.center().y - 7.0), Align2::LEFT_CENTER, &format!("REC {}", fmt_clock(t)), TEXT_STATE, Color32::WHITE);
+                super::bold_text(&p, pos2(text_x, rect.center().y - 7.0), Align2::LEFT_CENTER, &if slim { fmt_clock(t) } else { format!("REC {}", fmt_clock(t)) }, TEXT_STATE, Color32::WHITE);
                 let hint_lit = self.rec_hold.active() || self.rec_hint_until.is_some_and(|u| Instant::now() < u);
-                p.text(pos2(text_x, rect.center().y + 9.0), Align2::LEFT_CENTER, "hold to stop", FontId::proportional(TEXT_SMALL), if hint_lit { Color32::WHITE } else { Color32::from_white_alpha(190) });
+                p.text(pos2(text_x, rect.center().y + 9.0), Align2::LEFT_CENTER, "hold to stop", FontId::proportional(TEXT_SMALL), if hint_lit { Color32::WHITE } else { Color32::from_white_alpha(228) });
                 ui.ctx().request_repaint_after(Duration::from_millis(50));
                 r.on_hover_text(format!("Hold for a second to stop recording (the key{} asks first)\nRecording to {}", self.key_hint(Builtin::Record), folder.display()));
             }
-            RecState::Finalizing { folder, step, done } => {
+            RecState::Finalizing { folder, done, .. } => {
                 p.rect_filled(rect, radius, RAISED());
                 // A bar along the bottom fills as it goes.
                 let bar = Rect::from_min_size(rect.left_bottom() - vec2(-14.0, 5.0), vec2(rect.width() - 28.0, 3.0));
                 p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * done.clamp(0.02, 1.0), bar.height())), 1.5, ACCENT());
-                p.text(rect.center() - vec2(0.0, 2.0), Align2::CENTER_CENTER, format!("Saving {:.0}%", done * 100.0), FontId::proportional(TEXT_STATE), TEXT_STRONG());
-                r.on_hover_text(format!("{step}\nFinishing the recording in {}", folder.display()));
+                // A glint runs along it, so a long wait doesn't look stuck.
+                let at = bar.left() + (ui.input(|i| i.time) * 0.5).fract() as f32 * (bar.width() - 12.0);
+                p.rect_filled(Rect::from_min_size(pos2(at, bar.top()), vec2(12.0, bar.height())), 1.5, TEXT_DIM());
+                let next = self.engine.as_ref().is_some_and(|e| e.status.lock_ok().rec_next);
+                let up = if next { 8.0 } else { 2.0 };
+                p.text(rect.center() - vec2(0.0, up), Align2::CENTER_CENTER, format!("Saving {:.0}%", done * 100.0), FontId::proportional(TEXT_STATE), TEXT_STRONG());
+                if next {
+                    p.text(rect.center() + vec2(0.0, 7.0), Align2::CENTER_CENTER, "then records", FontId::proportional(TEXT_SMALL), TEXT_DIM());
+                }
+                let press = if next { "The next recording starts as soon as this one is saved. Click to call it off." } else { "Click to start the next recording as soon as this one is saved." };
+                let step = rec.saving_line(None).unwrap_or_default();
+                if r.on_hover_text(format!("{step}\nFinishing the recording in {}\n{press}", folder.display())).clicked() {
+                    self.toggle_record();
+                }
                 ui.ctx().request_repaint_after(Duration::from_millis(100));
             }
             RecState::Idle => {
@@ -930,8 +1142,8 @@ impl App {
 
     /// LIVE: "◉ Go live" once there's somewhere to stream to; "Going live…"
     /// until a destination is really on air; then the time on air.
-    fn live_pill(&mut self, ui: &mut egui::Ui, stream: &crate::engine::streamer::StreamStatus, streaming: bool, roomy: bool) {
-        let w = if roomy { 150.0 } else { 122.0 };
+    fn live_pill(&mut self, ui: &mut egui::Ui, stream: &crate::engine::streamer::StreamStatus, streaming: bool, roomy: bool, slim: bool) {
+        let w = pill_width(roomy, slim);
         let pill = |text: RichText, fill: Color32| egui::Button::new(text).fill(fill).min_size(vec2(w, 40.0)).corner_radius(20.0);
         if stream.stopping {
             ui.add_enabled(false, pill(RichText::new("Ending…").size(TEXT_STATE).color(TEXT_STRONG()), RAISED()));
@@ -945,7 +1157,7 @@ impl App {
                     let time = ui.input(|i| i.time) as f32;
                     let pulse = ((time * 3.0).sin() + 1.0) * 0.5;
                     let fill = LIVE_DIM().lerp_to_gamma(LIVE_GLOW(), pulse);
-                    let text = format!("◉ Going live{}", super::waiting::ellipsis(time));
+                    let text = if slim { "◉ Starting".to_string() } else { format!("◉ Going live{}", super::waiting::ellipsis(time)) };
                     if ui.add(pill(RichText::new(text).size(TEXT_STATE).strong().color(Color32::WHITE), fill)).on_hover_text("Connecting. Click to stop.").clicked() {
                         self.toggle_stream();
                     }
@@ -953,7 +1165,7 @@ impl App {
                 }
                 Some(on_air) => {
                     let fill = if live == total && total > 0 { LIVE() } else { LIVE_TROUBLE() };
-                    let text = format!("◉ LIVE {}", fmt_clock(on_air.elapsed()));
+                    let text = if slim { format!("◉ {}", fmt_clock(on_air.elapsed())) } else { format!("◉ LIVE {}", fmt_clock(on_air.elapsed())) };
                     if ui.add(pill(RichText::new(text).size(TEXT_STATE).strong().color(Color32::WHITE), fill)).on_hover_text(format!("{live} of {total} destinations live. Click to end the stream.")).clicked() {
                         self.toggle_stream();
                     }
@@ -961,7 +1173,7 @@ impl App {
                 }
             }
         } else if self.cfg.streaming.destinations.iter().any(|d| d.enabled) {
-            let btn = pill(RichText::new("◉ Go live").size(TEXT_STATE).strong().color(LIVE()), RAISED()).stroke(Stroke::new(1.5, LIVE_EDGE()));
+            let btn = pill(RichText::new("◉ Go live").size(TEXT_STATE).strong().color(LIVE_SOFT()), RAISED()).stroke(Stroke::new(1.5, LIVE_EDGE()));
             let names: Vec<String> = self.cfg.streaming.destinations.iter().filter(|d| d.enabled).map(|d| d.name.clone()).collect();
             if ui.add(btn).on_hover_text(format!("Stream to {}", names.join(", "))).clicked() {
                 self.toggle_stream();
@@ -977,10 +1189,13 @@ impl App {
     fn to_check(&self) -> (Vec<String>, usize) {
         let mut problems = Vec::new();
         if let Some(err) = &self.engine_error {
-            problems.push(format!("The engine stopped: {err}"));
+            problems.push(format!("The show couldn't start: {err}"));
         }
         let Some(e) = &self.engine else { return (problems, 0) };
         let st = e.status.lock_ok();
+        if let Some(f) = &st.fatal {
+            problems.push(format!("Save what you can and restart Cutaway: {f}"));
+        }
         problems.extend(st.health.problems());
         if let Some(r) = &st.rec_failed {
             problems.push(format!("Recording: {r}"));
@@ -997,12 +1212,13 @@ impl App {
 
     /// One light for Health and the Log: "All good" or "N to check". Click
     /// for what's going on now, the log, and the two checks (Check cameras
-    /// and the pre-show check, with its tick).
-    fn status_light(&mut self, ui: &mut egui::Ui) {
+    /// and the pre-show check, with its tick). Without `words` (a short bar)
+    /// it's the dot and the number; `unseen` is what else the bar left out.
+    fn status_light(&mut self, ui: &mut egui::Ui, words: bool, unseen: Option<String>) {
         let (problems, warnings) = self.to_check();
         let n = problems.len() + warnings;
         let color = if n == 0 { GREEN() } else { AMBER() };
-        let text = light_text(n);
+        let text = if words { light_text(n) } else if n == 0 { "OK".to_string() } else { n.to_string() };
         let galley_w = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(TEXT_BODY), Color32::WHITE).size().x;
         let (rect, r) = ui.allocate_exact_size(vec2(galley_w + 34.0, 30.0), Sense::click());
         let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r));
@@ -1017,6 +1233,10 @@ impl App {
             (p, 0) => format!("{p} problem{} now. Click to see", if p == 1 { "" } else { "s" }),
             (0, w) => format!("{w} new warning{} in the log. Click to see", if w == 1 { "" } else { "s" }),
             (p, w) => format!("{p} problem{} now and {w} new warning{} in the log. Click to see", if p == 1 { "" } else { "s" }, if w == 1 { "" } else { "s" }),
+        };
+        let tip = match unseen {
+            Some(more) => format!("{tip}\n{more}"),
+            None => tip,
         };
         let r = r.on_hover_text(tip);
         if r.clicked() && !open {
@@ -1048,18 +1268,25 @@ impl App {
                     }
                 });
                 ui.separator();
+                // Each tab scrolls when the window is too short for it, so the
+                // checks stay in it (190: the tabs above and the checks below).
+                let room = (ui.ctx().content_rect().bottom() - rect.bottom() - 190.0).max(120.0);
                 match self.shell.status_tab {
                     StatusTab::Now => {
-                        for p in &problems {
-                            ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
-                        }
-                        if !problems.is_empty() {
-                            ui.add_space(4.0);
-                            ui.separator();
-                        }
-                        egui::ScrollArea::vertical().id_salt("status_now").max_height(300.0).show(ui, |ui| self.health_body(ui));
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        let listed: f32 = problems.iter().map(|p| ui.painter().layout(format!("⚠ {p}"), font.clone(), AMBER(), ui.available_width()).size().y + ui.spacing().item_spacing.y).sum();
+                        egui::ScrollArea::vertical().id_salt("status_now").max_height((300.0 + listed).min(room)).show(ui, |ui| {
+                            for p in &problems {
+                                ui.label(RichText::new(format!("⚠ {p}")).color(AMBER()));
+                            }
+                            if !problems.is_empty() {
+                                ui.add_space(4.0);
+                                ui.separator();
+                            }
+                            self.health_body(ui);
+                        });
                     }
-                    StatusTab::Log => self.log_panel(ui),
+                    StatusTab::Log => self.log_panel(ui, room - 30.0),
                 }
                 // Checks: the two things to run before a show, each one click away.
                 ui.separator();
@@ -1079,7 +1306,7 @@ impl App {
                     ui.end_row();
                     ui.label("");
                     let mut always = self.cfg.ui.check_before_start;
-                    if ui.checkbox(&mut always, PRE_SHOW_CHECK_TICK).on_hover_text(crate::settings::pre_show_check_help()).changed() {
+                    if ui.tick_box(&mut always, PRE_SHOW_CHECK_TICK).on_hover_text(crate::settings::pre_show_check_help()).changed() {
                         self.remember(super::undo::Kind::Settings, "Pre-show check before starting");
                         self.cfg.ui.check_before_start = always;
                         self.cfg_dirty = true;
@@ -1088,6 +1315,7 @@ impl App {
                 });
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
             });
+        deskkeys::is_a_panel(ui.ctx(), egui::Popup::default_response_id(&r));
         if check {
             self.start_precheck(None);
         }
@@ -1141,7 +1369,7 @@ impl App {
         if ui.button("Replay").on_hover_text(format!("Play the last {:.0} seconds again, on air", self.cfg.replay.seconds)).clicked() {
             play = Some((None, None));
         }
-        ui.checkbox(&mut self.replay_slow, "Slow");
+        ui.tick_box(&mut self.replay_slow, "Slow");
         ui.label(RichText::new("from").color(TEXT_DIM()));
         if ui.small_button("Program").clicked() {
             play = Some((None, Some(control::ReplayAngle::Program)));
@@ -1178,6 +1406,10 @@ impl App {
     /// The open area's page (any area but Show): its section's Settings page,
     /// or the takes, About or Help.
     pub(super) fn area_page(&mut self, ui: &mut egui::Ui) {
+        // (Rows as tall as a button from the start, as in Settings: words
+        // before a button sat higher than it.)
+        ui.spacing_mut().interact_size.y = crate::settings::button_height(ui.ctx(), ui.style());
+        crate::settings::note_page_width(ui);
         let (a, t, s) = self.place();
         let tab = &AREAS[a].tabs[t];
         let here = target_at(a, t, s);
@@ -1187,7 +1419,7 @@ impl App {
         distinct.dedup();
         if distinct.len() > 1 {
             let mut go = None;
-            ui.horizontal(|ui| {
+            crate::settings::row(ui, |ui| {
                 for (i, sect) in tab.sections.iter().enumerate() {
                     if ui.add(egui::Button::selectable(i == s, RichText::new(sect.label).size(TEXT_BODY)).min_size(vec2(0.0, 26.0))).clicked() && i != s {
                         go = Some(i);
@@ -1319,9 +1551,9 @@ impl App {
             DisplayOutput::Multiview => Some("the multiview"),
             DisplayOutput::Prompter => Some("the teleprompter"),
         };
-        ui.horizontal(|ui| {
+        crate::settings::row(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-            ui.painter().circle_filled(rect.center(), 4.5, if shown.is_some() { GREEN() } else { LINE() });
+            ui.painter().circle_filled(rect.center(), 4.5, if shown.is_some() { GREEN() } else { TEXT_DIM() });
             match shown {
                 Some(what) => {
                     let how = if self.display_fullscreen { "full screen" } else { "in a window" };
@@ -1399,7 +1631,7 @@ impl App {
             self.shell.takes_looked = Some(Instant::now());
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_max_width(900.0);
+            ui.set_max_width(ui.available_width().min(900.0));
             self.takes_list(ui);
         });
         ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -1431,7 +1663,8 @@ impl App {
                 }
             }
             None => {
-                ui.label(RichText::new("You have the newest version Cutaway knows about.").color(TEXT_DIM()));
+                let checked = *self.update_checked.lock_ok();
+                ui.label(RichText::new(crate::net::update::nothing_newer(checked, self.cfg.ui.check_updates)).color(TEXT_DIM()));
             }
         }
     }
@@ -1439,13 +1672,13 @@ impl App {
     /// More › App › Help: the first-show guide, and every key as it's set now.
     fn help_page(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        crate::settings::row(ui, |ui| {
             if ui.button("Open the first-show guide").clicked() {
                 self.open_guide();
             }
             ui.label(RichText::new("A few steps from your cameras to a first recording.").color(TEXT_DIM()));
         });
-        ui.horizontal(|ui| {
+        crate::settings::row(ui, |ui| {
             if ui.button("Open the manual").clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(crate::net::update::manual_url("")));
             }
@@ -1472,10 +1705,10 @@ impl App {
             None => crate::control::shortcuts::Keymap::new(&self.cfg.keys),
         };
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("help_keys").num_columns(2).spacing([16.0, 6.0]).striped(true).show(ui, |ui| {
+            egui::Grid::new("help_keys").num_columns(2).spacing([16.0, 6.0]).min_row_height(20.0).striped(true).show(ui, |ui| {
                 let row = |ui: &mut egui::Ui, key: String, what: &str| {
                     ui.label(RichText::new(if key.is_empty() { "—".into() } else { key }).monospace().color(TEXT_STRONG()));
-                    ui.label(what);
+                    crate::settings::cell_words(ui, what);
                     ui.end_row();
                 };
                 for b in Builtin::ALL {
@@ -1512,7 +1745,9 @@ fn sections() -> impl Iterator<Item = (usize, usize, usize)> {
 
 /// An area's icon on the rail, drawn (not a font glyph, so it looks the
 /// same on every computer).
-fn draw_icon(p: &egui::Painter, icon: Icon, c: egui::Pos2, color: Color32) {
+/// `recording`: Record's dot is red while a recording runs, whatever page is
+/// open, and never otherwise.
+fn draw_icon(p: &egui::Painter, icon: Icon, c: egui::Pos2, color: Color32, recording: bool) {
     let s = Stroke::new(1.6, color);
     match icon {
         Icon::Monitor => {
@@ -1542,7 +1777,7 @@ fn draw_icon(p: &egui::Painter, icon: Icon, c: egui::Pos2, color: Color32) {
         }
         Icon::RecordDot => {
             p.circle_stroke(c, 8.0, s);
-            p.circle_filled(c, 4.0, if color == Color32::WHITE { REC_DOT() } else { color });
+            p.circle_filled(c, if recording { 5.0 } else { 4.0 }, record_dot(color, recording));
         }
         Icon::Dots => {
             for dx in [-6.0, 0.0, 6.0] {
@@ -1550,6 +1785,11 @@ fn draw_icon(p: &egui::Painter, icon: Icon, c: egui::Pos2, color: Color32) {
             }
         }
     }
+}
+
+/// The dot in Record's icon: red only while recording.
+fn record_dot(color: Color32, recording: bool) -> Color32 {
+    if recording { REC_DOT() } else { color }
 }
 
 /// The name under an area's icon on the rail, which has room for one short
@@ -1671,6 +1911,67 @@ mod tests {
         assert!(bad.is_empty(), "text still names the old Settings window:\n{}", bad.join("\n"));
     }
 
+    /// Nothing people read joins its parts with a dash: a colon, brackets or
+    /// a new sentence does it. (A "—" alone, where there's nothing to say, is
+    /// fine, and so is a manual line that shows one.)
+    #[test]
+    fn no_dashes_as_punctuation() {
+        // (Written as a number, or this test would find itself.)
+        let dash = "\u{2014}";
+        let (joins, ends, cell, shown) = (format!(" {dash} "), format!(" {dash}"), format!("| {dash} |"), format!("shows {dash} until"));
+        // (Other programs' windows, in tests and stand-ins.)
+        let titles = [format!("Run of show {dash} Google Docs"), format!("Budget 2026.xlsx {dash} Edited")];
+        let mut bad = Vec::new();
+        for (file, lines) in user_text() {
+            for (n, l) in lines.iter().enumerate() {
+                let text = titles.iter().fold(l.trim().replace(&cell, "").replace(&shown, ""), |t, w| t.replace(w, ""));
+                if text.contains(&joins) || text.ends_with(&ends) {
+                    bad.push(format!("{file}:{}: {}", n + 1, l.trim()));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "dashes as punctuation:\n{}", bad.join("\n"));
+    }
+
+    /// The top bar at every interface size: what goes, in its order, and
+    /// that what's left fits.
+    #[test]
+    fn a_short_bar_drops_things_in_order() {
+        super::super::with_fonts(|ui| {
+            super::super::style(ui.ctx());
+            let fit = |bar: f32, live: bool| {
+                let w = BarWidths::measure(ui, live, bar >= 1100.0, "10:42 pm", Some(("12 h 40 min left", Some("1.8 TB free"))));
+                let f = BarFit::of(bar, &w);
+                assert!(f.takes(&w) <= bar, "{bar} wide, live {live}: {f:?} takes {}", f.takes(&w));
+                f
+            };
+            // The bar in a window this wide at this interface size (less the rail and the margins).
+            let bar = |window: f32, size: f32| window / size - if window / size >= RAIL_LABELS_FROM { RAIL_WIDE } else { RAIL_NARROW } - 28.0;
+            for live in [false, true] {
+                assert_eq!(fit(bar(1480.0, 1.0), live), BarFit::All);
+                assert_eq!(fit(bar(1920.0, 1.5), live), BarFit::All);
+                let mut last = BarFit::All;
+                for w in (412..1500).rev() {
+                    let f = fit(w as f32, live);
+                    assert!(f >= last || w == 1099, "at {w} something came back");
+                    last = f;
+                }
+            }
+            // The smallest window at 100% keeps both of Show's tabs and all its words.
+            assert!(fit(bar(1000.0, 1.0), true) < BarFit::NoWords);
+            // At 200% in a laptop's window REC is still the whole pill.
+            assert!(fit(bar(1480.0, 2.0), true) < BarFit::SlimPills);
+        });
+    }
+
+    #[test]
+    fn the_record_icon_is_red_only_while_recording() {
+        for open_or_not in [TEXT_STRONG(), TEXT_DIM()] {
+            assert_eq!(record_dot(open_or_not, false), open_or_not);
+            assert_eq!(record_dot(open_or_not, true), REC_DOT());
+        }
+    }
+
     #[test]
     fn rail_names_fit() {
         assert_eq!(rail_label("Record & stream"), "Record");
@@ -1681,7 +1982,7 @@ mod tests {
     }
 
     /// Every link in the manual, the front page and DEVELOPING.md goes to a
-    /// file that's there, and to a heading that's in it.
+    /// file that's there, and to a heading that's in it. So does every picture.
     #[test]
     fn manual_links_work() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1716,11 +2017,42 @@ mod tests {
                     bad.push(format!("{name}: {link} (no such heading)"));
                 }
             }
+            for piece in text.split("<img ").skip(1) {
+                let Some(src) = piece.split_once("src=\"").and_then(|(_, r)| r.split('"').next()) else { continue };
+                if !src.contains("://") && !page.parent().unwrap().join(src).exists() {
+                    bad.push(format!("{}: {src} (no such picture)", page.strip_prefix(root).unwrap().display()));
+                }
+            }
         }
         assert!(bad.is_empty(), "links in the manual that go nowhere:\n{}", bad.join("\n"));
         // Help and About open this version's manual.
         assert_eq!(crate::net::update::manual_url("first-hour.md"), format!("https://github.com/braydenm32/cutaway/blob/v{}/docs/guide/first-hour.md", env!("CARGO_PKG_VERSION")));
         assert!(crate::net::update::manual_url("").ends_with("/docs/guide/README.md"));
+    }
+
+    /// The manual and the front page say "Other ▾" on the way to a tab that's
+    /// under it, so nobody looks for it in the row. (Messages in the app
+    /// don't have to: most are links there.)
+    #[test]
+    fn the_manual_says_when_a_tab_is_under_other() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut pages: Vec<std::path::PathBuf> = std::fs::read_dir(root.join("docs/guide")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md")).collect();
+        pages.push(root.join("README.md"));
+        assert!(pages.len() > 10);
+        let mut bad = Vec::new();
+        for page in &pages {
+            // One long line: an address can run over the end of one.
+            let text = std::fs::read_to_string(page).unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+            for area in AREAS {
+                for tab in area.tabs.iter().filter(|t| t.more) {
+                    let short = format!("{} › {}", area.label, tab.label);
+                    if text.contains(&short) {
+                        bad.push(format!("{}: {short}", page.strip_prefix(root).unwrap().display()));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "these are under Other ▾:\n{}", bad.join("\n"));
     }
 
     /// Every "Area › Tab" that text names is a real tab of that area.

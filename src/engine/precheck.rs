@@ -8,6 +8,8 @@ use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
+    /// Neither good nor bad: not looked at yet, or it may not matter.
+    Note,
     Ok,
     Warn,
     Fail,
@@ -20,6 +22,11 @@ pub struct CheckItem {
     pub detail: String,
 }
 
+/// The worst of these, or OK.
+pub fn worst(items: &[CheckItem]) -> Level {
+    items.iter().map(|i| i.level).fold(Level::Ok, Level::max)
+}
+
 /// A camera or capture card (not a screen, test picture, network feed,
 /// player or close-up).
 pub fn is_camera(device: &str) -> bool {
@@ -30,9 +37,42 @@ pub fn is_camera(device: &str) -> bool {
 
 /// The check for the NDI runtime, when the show uses NDI.
 pub const NDI: &str = "NDI";
+/// The line for trying every encoder at once.
+pub const ENCODERS: &str = "Encoders";
 
 fn item(level: Level, what: impl Into<String>, detail: impl Into<String>) -> CheckItem {
     CheckItem { level, what: what.into(), detail: detail.into() }
+}
+
+/// Whether an input is quiet until something plays: the sound pads, and
+/// another app's sound (music). Its silence is nothing to look into before a
+/// show, as a mic's is.
+fn waits_to_play(cfg: &crate::config::AudioConfig) -> bool {
+    cfg.is_pads() || cfg.device.trim().starts_with("app:")
+}
+
+/// The talkback mic's line: it isn't in the show, whatever its ON says.
+/// `others`: another mic is on. `silent`: no sound from it now. `saved`:
+/// where its voice is still recorded, if anywhere.
+fn talkback_item(what: String, others: bool, silent: bool, saved: Option<&str>) -> CheckItem {
+    if !others {
+        let only = saved.map(|s| format!(", only {s}")).unwrap_or_default();
+        item(Level::Warn, what, format!("your talkback mic, so it's left out of the recording and stream, and no other mic is on: nobody's voice will be in the recording or the stream{only} (pick a separate mic in Sound › Other › Headphones & talkback)"))
+    } else if silent {
+        item(Level::Warn, what, "your talkback mic: silent right now (muted at the source, or nobody talking?)")
+    } else {
+        item(Level::Ok, what, "your talkback mic: left out of the recording and stream, heard only while you hold TALK")
+    }
+}
+
+/// Where a talkback mic is still recorded: its own WAV has it, and so does
+/// its own track in the Program file, unless that's as heard in the mix.
+fn talkback_saved(wav: bool, out: &crate::config::OutputConfig) -> Option<&'static str> {
+    if wav {
+        Some("in this mic's own WAV file")
+    } else {
+        (out.input_tracks && !out.input_tracks_post_fader).then_some("on this mic's own track in the Program file")
+    }
 }
 
 impl Engine {
@@ -64,13 +104,13 @@ impl Engine {
         let cameras: Vec<&crate::config::SourceConfig> = cfg.sources.iter().filter(|s| is_camera(&s.device)).collect();
         if !cameras.is_empty() {
             let last = cameras.iter().filter_map(|s| s.camera.last_check.as_ref().map(|l| l.when.clone())).max();
-            out.push(match last {
-                Some(when) => item(Level::Ok, "Camera check", format!("last checked {when} (Sources › All sources › Check cameras)")),
-                None => item(Level::Ok, "Camera check", "not checked yet: Sources › All sources › Check cameras matches their colour and brightness"),
-            });
+            out.push(camera_check_item(last));
         }
         // Sound, at the level its meter shows.
         let levels = self.input_levels();
+        let talk_mic = self.mix.talkback_input();
+        // (Whether anyone else could be heard.)
+        let others = self.audio.iter().enumerate().any(|(i, a)| Some(i) != talk_mic && a.shared.is_on() && !waits_to_play(&a.input.cfg));
         for (i, a) in self.audio.iter().enumerate() {
             let what = format!("Audio: {}", a.name);
             if self.input_offline(i) {
@@ -78,13 +118,30 @@ impl Engine {
                 continue;
             }
             let peak = levels.get(i).copied().flatten().unwrap_or(-120.0);
+            if talk_mic == Some(i) {
+                out.push(talkback_item(what, others, peak < -60.0 && !a.input.from_source(), talkback_saved(a.record, &cfg.output)));
+                continue;
+            }
             if !a.shared.is_on() {
                 out.push(item(Level::Warn, what, "turned off in the mix"));
+            } else if peak < -60.0 && waits_to_play(&a.input.cfg) {
+                out.push(item(Level::Ok, what, format!("{} · ready, nothing playing now", a.description())));
             } else if peak < -60.0 && !a.input.from_source() {
                 out.push(item(Level::Warn, what, "silent right now (muted at the source, or nobody talking?)"));
             } else {
                 out.push(item(Level::Ok, what, format!("{} · level {:.0} dB", a.description(), peak.max(-90.0))));
             }
+        }
+        if self.audio.is_empty() {
+            out.push(item(Level::Warn, "Sound", "no microphone or other input, so nobody's voice will be recorded"));
+        }
+        // Graphics that can't be drawn, web pages that don't load, and
+        // captions that aren't listening: a line for each.
+        for (i, (g, (_, on, problem))) in cfg.graphics.iter().zip(self.graphics.list()).enumerate() {
+            out.extend(graphic_problem(g, problem).map(|p| graphic_item(&g.name, p, on || crate::control::graphic_used(&cfg, i))));
+        }
+        if let Some(p) = self.captions_problem() {
+            out.push(item(Level::Warn, "Live captions", p));
         }
         // NDI, if the show uses it.
         let ndi_sources = cfg.sources.iter().any(|s| s.device.trim().to_lowercase().starts_with("ndi:"));
@@ -105,7 +162,9 @@ impl Engine {
             },
             None => out.push(item(Level::Warn, "Recording drive", format!("can't read the free space of {}", cfg.output.folder.display()))),
         }
-        if let Some(b) = cfg.output.backup_folder.as_ref().filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(problem) = take::backup_folder_problem(&cfg.output) {
+            out.push(item(Level::Fail, "Backup drive", format!("{problem}, so recording won't start: choose it again in Record & stream › Quality and files")));
+        } else if let Some(b) = cfg.output.backup_folder.as_ref().filter(|p| !p.as_os_str().is_empty()) {
             let probe = b.join(".cutaway-write-test");
             let writable = std::fs::create_dir_all(b).and_then(|_| std::fs::write(&probe, b"ok")).is_ok();
             let _ = std::fs::remove_file(&probe);
@@ -131,9 +190,38 @@ impl Engine {
             }
         }
         if let Some(f) = &self.status.lock_ok().fatal {
-            out.push(item(Level::Fail, "Compositor", f.clone()));
+            out.push(item(Level::Fail, "Cutaway", format!("save what you can and restart it: {f}")));
         }
         out
+    }
+}
+
+/// The line for when the cameras were last checked against each other.
+fn camera_check_item(last: Option<String>) -> CheckItem {
+    match last {
+        Some(when) => item(Level::Ok, "Camera check", format!("last checked {when} (Sources › All sources › Check cameras)")),
+        None => item(Level::Note, "Camera check", "not checked yet: Sources › All sources › Check cameras matches their colour and brightness"),
+    }
+}
+
+/// The line for a graphic that isn't working: only worth a warning if the
+/// show uses it.
+fn graphic_item(name: &str, problem: String, used: bool) -> CheckItem {
+    let what = format!("Graphic: {name}");
+    if used { item(Level::Warn, what, problem) } else { item(Level::Note, what, format!("nothing in this show puts it on by itself, but a Stream Deck key, a remote or its own button still would: {problem}")) }
+}
+
+/// What's wrong with a graphic, if anything: what it says itself, or that
+/// its picture's file has gone since it was read.
+fn graphic_problem(g: &crate::config::Graphic, problem: Option<String>) -> Option<String> {
+    use crate::config::GraphicKind;
+    match g.kind {
+        GraphicKind::Image if g.image.as_os_str().is_empty() => Some("no picture chosen (Graphics › All graphics)".into()),
+        GraphicKind::Image if !g.image.is_file() => Some(format!("can't find its picture file, {} (choose it again in Graphics › All graphics)", g.image.display())),
+        GraphicKind::Image => problem.map(|p| format!("can't open its picture: {p}")),
+        GraphicKind::Web if g.url.trim().is_empty() => Some("no web address set (Graphics › Tickers & web overlays)".into()),
+        GraphicKind::Web => problem.map(|p| format!("the web page isn't showing: {p}")),
+        _ => problem,
     }
 }
 
@@ -234,7 +322,7 @@ fn size_verdict(jobs: &[(String, encode::VideoSettings)], proxies: bool, hardwar
 /// Open every encoder in the plan at the same time and say whether they
 /// all started, and on what.
 pub fn check_encoders(plan: &EncoderPlan) -> CheckItem {
-    const WHAT: &str = "Encoders";
+    const WHAT: &str = ENCODERS;
     let mut open = Vec::new();
     let mut failed = Vec::new();
     let mut notes = Vec::new();
@@ -275,7 +363,7 @@ fn verdict(n: usize, failed: &[(String, String)], notes: &[String], software: bo
             format!("The encoder won't start: {why}. Pick another encoder in Record & stream › Quality and files.")
         } else {
             format!(
-                "{} of {n} encoders couldn't start at the same time ({}; {first}: {why}). Those files would be empty. Record fewer sources (untick Record on some), use a smaller size, or pick another encoder in Record & stream › Quality and files.",
+                "{} of {n} videos couldn't start at the same time ({}; {first}: {why}). Those would be empty. Record fewer sources (untick Record on some), use a smaller size, or pick another encoder in Record & stream › Quality and files.",
                 failed.len(),
                 names.join(", ")
             )
@@ -283,7 +371,7 @@ fn verdict(n: usize, failed: &[(String, String)], notes: &[String], software: bo
         return Some((Level::Fail, text));
     }
     if software && (n > 1 || big) {
-        let mut text = "No graphics-card encoder is doing this (update the graphics driver). The software encoder can't keep up with more than one 1080p file, so expect dropped frames.".to_string();
+        let mut text = "The processor is making the video files, not the graphics card (updating the graphics driver may help). It can't keep up with more than one 1080p file, so expect skipped frames.".to_string();
         if !notes.is_empty() {
             text.push_str(&format!(" {}.", notes.join("; ")));
         }
@@ -345,6 +433,42 @@ mod tests {
     /// the software encoder on a busy show is amber (review G3, G10).
     /// A big show gets a "may be too much" line; a usual one doesn't
     /// (review G9).
+    /// The talkback mic isn't reported as on: it's said to be the talkback
+    /// mic, with a warning when it's silent, or the only mic there is. Then
+    /// it says where the voice is still kept, if it is.
+    #[test]
+    fn the_talkback_mic_is_called_that() {
+        let ok = talkback_item("Audio: Desk".into(), true, false, None);
+        assert_eq!(ok.level, Level::Ok);
+        assert!(ok.detail.starts_with("your talkback mic: left out of the recording and stream"));
+        let silent = talkback_item("Audio: Desk".into(), true, true, None);
+        assert!(silent.level == Level::Warn && silent.detail.contains("silent right now"));
+        let mut out = crate::config::OutputConfig::default();
+        let only = |wav, out: &crate::config::OutputConfig| {
+            let i = talkback_item("Audio: Desk".into(), false, true, talkback_saved(wav, out));
+            assert_eq!(i.level, Level::Warn);
+            assert!(i.detail.contains("no other mic is on"));
+            i.detail
+        };
+        assert!(only(true, &out).contains("nobody's voice will be in the recording or the stream, only in this mic's own WAV file (pick"));
+        assert!(only(false, &out).contains("nobody's voice will be in the recording or the stream (pick"));
+        out.input_tracks = true;
+        assert!(only(false, &out).contains("only on this mic's own track in the Program file"));
+        out.input_tracks_post_fader = true;
+        assert!(only(false, &out).contains("or the stream (pick"), "as heard in the mix: that track is silent");
+    }
+
+    /// Sound pads (and music from another app) are silent until they're
+    /// played: no warning. A mic that's silent still gets one.
+    #[test]
+    fn only_a_mic_is_asked_why_its_silent() {
+        let input = |device: &str| crate::config::AudioConfig { device: device.into(), ..Default::default() };
+        assert!(waits_to_play(&input("pads")) && waits_to_play(&input("app:Spotify")));
+        for mic in ["default", "", "Scarlett 18i20 USB Audio Interface", "test", "source:Guest"] {
+            assert!(!waits_to_play(&input(mic)), "{mic}");
+        }
+    }
+
     #[test]
     fn show_size_line() {
         let file = |w: u32, h: u32| encode::VideoSettings { codec: crate::media::VideoCodec::H264, width: w, height: h, fps: 30, bitrate_kbps: 0, purpose: encode::Purpose::Record, backend: "auto".into() };
@@ -368,5 +492,59 @@ mod tests {
         assert_eq!(verdict(1, &[], &[], true, true, "H.264").unwrap().0, Level::Warn);
         let notes = vec!["ISO 2: NVIDIA couldn't start".to_string()];
         assert_eq!(verdict(3, &[], &notes, false, false, "H.264").unwrap().0, Level::Warn);
+    }
+
+    /// A logo whose file is gone, a web page that didn't load: a line each,
+    /// and none for the ones that are fine (audit B22).
+    #[test]
+    fn broken_graphics_are_in_the_check() {
+        use crate::config::{ClockKind, Graphic};
+        let logo = |p: &str| Graphic { image: p.into(), ..Default::default() };
+        assert!(graphic_problem(&logo(""), Some("choose an image file".into())).unwrap().contains("no picture chosen"));
+        let gone = std::env::temp_dir().join(format!("cutaway-gone-{}.png", std::process::id()));
+        image::RgbaImage::new(4, 4).save(&gone).unwrap();
+        assert_eq!(graphic_problem(&logo(gone.to_str().unwrap()), None), None);
+        std::fs::remove_file(&gone).unwrap();
+        // (Still shown from memory, but not after Cutaway is started again.)
+        assert!(graphic_problem(&logo(gone.to_str().unwrap()), None).unwrap().contains("can't find its picture file"));
+        assert!(graphic_problem(&Graphic::web("Alerts", "https://example.com"), Some("it couldn't be opened".into())).unwrap().contains("isn't showing: it couldn't"));
+        assert!(graphic_problem(&Graphic::web("Alerts", " "), None).is_some());
+        assert_eq!(graphic_problem(&Graphic::web("Alerts", "https://example.com"), None), None);
+        assert_eq!(graphic_problem(&Graphic::title("T", "Maya", ""), None), None);
+        assert_eq!(graphic_problem(&Graphic::clock("C", ClockKind::Time, ""), None), None);
+    }
+
+    /// What hasn't been checked isn't given a tick, and doesn't stop Record.
+    #[test]
+    fn a_camera_check_never_done_isnt_an_ok() {
+        assert_eq!(camera_check_item(None).level, Level::Note);
+        assert_eq!(camera_check_item(Some("today".into())).level, Level::Ok);
+        assert_eq!((worst(&[camera_check_item(None)]), worst(&[])), (Level::Ok, Level::Ok));
+    }
+
+    /// Only a graphic the show uses is worth a warning; one that only a button
+    /// or a remote could put on is said to be, and doesn't stop Record.
+    #[test]
+    fn a_broken_graphic_nobody_uses_isnt_a_warning() {
+        use crate::config::{Config, CustomKey, Graphic, Macro, MidiMapping, Rotation, Segment};
+        let logo = |name: &str| Graphic { name: name.into(), image: "/gone.png".into(), ..Default::default() };
+        let used = |change: &dyn Fn(&mut Config)| {
+            let mut cfg = Config { graphics: vec![logo("Old logo"), logo("Sponsor")], ..Default::default() };
+            change(&mut cfg);
+            [0, 1].map(|i| crate::control::graphic_used(&cfg, i))
+        };
+        assert_eq!(used(&|_| {}), [false, false]);
+        assert_eq!(used(&|c| c.graphics[1].visible = true), [false, true]);
+        assert_eq!(used(&|c| c.graphics[1] = Graphic::names("Names")), [false, true]);
+        assert_eq!(used(&|c| c.macros = vec![Macro { commands: vec!["wait:1".into(), "graphic:sponsor".into()], ..Default::default() }]), [false, true]);
+        assert_eq!(used(&|c| c.midi.mappings = vec![MidiMapping { message: "note 1".into(), action: "graphic:2:on".into() }]), [false, true]);
+        assert_eq!(used(&|c| c.keys.custom = vec![CustomKey { key: "G".into(), command: "graphic:Sponsor:toggle".into() }]), [false, true]);
+        assert_eq!(used(&|c| c.rundown.segments = vec![Segment { cues: vec!["graphic:Sponsor:on".into()], ..Default::default() }]), [false, true]);
+        assert_eq!(used(&|c| c.scenes = vec![crate::scene::Scene { cues: vec!["graphic:Sponsor:on".into()], ..Default::default() }]), [false, true]);
+        assert_eq!(used(&|c| c.rotations = vec![Rotation { graphics: vec!["sponsor".into()], ..Default::default() }]), [false, true]);
+        assert_eq!(used(&|c| c.scenes = vec![crate::scene::Scene { cues: vec!["graphic:Sponsor:off".into()], ..Default::default() }]), [false, false], "only ever taken off");
+        let line = |used: bool| graphic_item("Sponsor", "can't find its picture file".into(), used);
+        assert_eq!((line(true).level, line(false).level), (Level::Warn, Level::Note));
+        assert!(line(false).detail.starts_with("nothing in this show puts it on by itself, but a Stream Deck key, a remote or its own button still would") && line(false).detail.ends_with("can't find its picture file"));
     }
 }

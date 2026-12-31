@@ -8,6 +8,8 @@ pub mod capture;
 pub mod displays;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(not(any(target_os = "macos", windows)))]
+pub mod pretend;
 pub mod quit;
 #[cfg(not(target_os = "macos"))]
 pub mod onnx;
@@ -15,6 +17,16 @@ pub mod onnx;
 pub mod whisper;
 #[cfg(windows)]
 pub mod win;
+
+/// What a camera says about its colours, for the log. Cutaway reads every
+/// picture as HD colour (BT.709); one that says it's BT.601 would show its
+/// reds and greens a little off. `camera`: the mode it's in; `pictures`: what
+/// arrives (the system may convert it on the way).
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn colour_note(name: &str, camera: Option<String>, pictures: Option<String>) -> String {
+    let said = |s: Option<String>| s.unwrap_or_else(|| "nothing".into());
+    format!("{name}: colour matrix: the camera's format says {}, its pictures say {}; read as BT.709", said(camera), said(pictures))
+}
 
 pub type FrameSink = Arc<dyn Fn(VideoFrame) + Send + Sync>;
 pub type AudioSink = Arc<dyn Fn(AudioBlock) + Send + Sync>;
@@ -24,6 +36,7 @@ pub type AudioSink = Arc<dyn Fn(AudioBlock) + Send + Sync>;
 mod audio_in;
 #[cfg(any(target_os = "macos", windows))]
 mod audio_out;
+pub mod audio_play;
 #[cfg(any(target_os = "macos", windows))]
 pub use audio_in::{list_audio_devices, open_audio_input};
 #[cfg(any(target_os = "macos", windows))]
@@ -48,16 +61,20 @@ mod none {
     use crate::engine::sources::{AudioStarted, Running};
     use anyhow::{bail, Result};
 
+    // (No real devices, but `pretend` has some for the manual's pictures.)
     pub fn list_video_devices() -> Vec<DeviceInfo> {
-        Vec::new()
+        super::pretend::cameras()
     }
     pub fn list_audio_devices() -> Vec<DeviceInfo> {
-        Vec::new()
+        super::pretend::mics()
     }
-    pub fn open_camera(_dev: &DeviceInfo, _w: u32, _h: u32, _fps: u32, _sink: FrameSink) -> Result<Box<dyn Running>> {
-        bail!("camera capture isn't available in this build (macOS only for now)")
+    pub fn open_camera(dev: &DeviceInfo, w: u32, h: u32, fps: u32, sink: FrameSink) -> Result<Box<dyn Running>> {
+        super::pretend::open_picture(std::path::Path::new(&dev.id), w, h, fps, sink)
     }
-    pub fn open_screen(_target: &super::capture::ScreenTarget, _w: u32, _h: u32, _fps: u32, _sink: FrameSink) -> Result<Box<dyn Running>> {
+    pub fn open_screen(_target: &super::capture::ScreenTarget, w: u32, h: u32, fps: u32, sink: FrameSink) -> Result<Box<dyn Running>> {
+        if let Some(picture) = super::pretend::screen() {
+            return super::pretend::open_picture(&picture, w, h, fps, sink);
+        }
         bail!("screen capture isn't available in this build (macOS only for now)")
     }
     pub fn capture_targets() -> Result<Vec<super::capture::CaptureTarget>> {
@@ -79,19 +96,28 @@ mod none {
         }
         Ok(v)
     }
-    pub fn open_audio_input(_dev: Option<&DeviceInfo>, _channels: u32, _sink: AudioSink) -> Result<AudioStarted> {
+    pub fn open_audio_input(dev: Option<&DeviceInfo>, channels: u32, sink: AudioSink) -> Result<AudioStarted> {
+        if let Some(dev) = dev {
+            return super::pretend::open_mics(dev, channels, sink);
+        }
         bail!("audio input isn't available in this build (macOS only for now)")
     }
     pub fn list_output_devices() -> Vec<DeviceInfo> {
         Vec::new()
     }
     pub fn open_audio_output(
-        _name: &str,
-        _channels: (u32, u32),
-        _rx: crossbeam_channel::Receiver<crate::media::AudioBlock>,
-        _volume: Arc<std::sync::atomic::AtomicU32>,
-    ) -> Result<Box<dyn Running>> {
-        bail!("audio outputs need macOS or Windows")
+        name: &str,
+        channels: (u32, u32),
+        rx: crossbeam_channel::Receiver<crate::media::AudioBlock>,
+        volume: Arc<std::sync::atomic::AtomicU32>,
+    ) -> Result<super::audio_play::Playing> {
+        // Made-up headphones, plugged in while this file exists (to see what
+        // happens when they go and come back).
+        let Some(plug) = std::env::var_os("CUTAWAY_UI_TEST_HEADPHONES").map(std::path::PathBuf::from) else {
+            bail!("audio outputs need macOS or Windows");
+        };
+        let wanted = name.to_string();
+        super::audio_play::play(name, channels, rx, volume, move || Box::new(move |fill, pulse| super::audio_play::pretend(&wanted, plug.clone(), fill, pulse)))
     }
     pub fn request_permissions() {}
     pub fn permissions_changed() -> bool {

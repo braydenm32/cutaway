@@ -413,7 +413,7 @@ impl TakeExport {
     }
 
     /// Where a file ends, in program frames.
-    fn file_end(&self, f: &ExportFile) -> i64 {
+    pub fn file_end(&self, f: &ExportFile) -> i64 {
         self.length_of(f).map_or(self.frames, |ns| ns_to_frame(ns, self.fps).clamp(0, self.frames))
     }
 
@@ -479,10 +479,11 @@ impl TakeExport {
     pub fn edit(&self) -> Vec<EditShot> {
         let mut out = Vec::new();
         for (start, end, f, scene) in self.shots() {
-            // The files of that angle (one, unless it restarted).
+            // The files of that angle (one, unless it restarted, or its
+            // encoder did).
             let files: Vec<usize> = match f.source {
                 Some(src) => (0..self.files.len()).filter(|&i| self.files[i].source == Some(src)).collect(),
-                None => vec![self.files.iter().position(|g| std::ptr::eq(g, f)).unwrap_or(0)],
+                None => self.parts_of(f),
             };
             for i in files {
                 let g = &self.files[i];
@@ -500,12 +501,19 @@ impl TakeExport {
         out
     }
 
+    /// The files of `f`'s picture (the program, or the program without
+    /// graphics): one, or more when its encoder was started again.
+    fn parts_of(&self, f: &ExportFile) -> Vec<usize> {
+        (0..self.files.len()).filter(|&i| self.files[i].source == f.source && self.files[i].clean == f.clean).collect()
+    }
+
     /// The angles of the multicam: one per recorded source (all of its
-    /// files), and one each for the program files. File indices.
+    /// files), and one each for the program and the program without
+    /// graphics. File indices.
     fn angles(&self) -> Vec<Vec<usize>> {
         let mut out: Vec<Vec<usize>> = Vec::new();
         for (i, f) in self.files.iter().enumerate() {
-            match f.source.and_then(|s| out.iter_mut().find(|a| self.files[a[0]].source == Some(s))) {
+            match out.iter_mut().find(|a| self.files[a[0]].source == f.source && self.files[a[0]].clean == f.clean) {
                 Some(a) => a.push(i),
                 None => out.push(vec![i]),
             }
@@ -513,9 +521,11 @@ impl TakeExport {
         out
     }
 
-    /// The file whose sound goes under the edit: the program's (the mix).
-    pub fn sound(&self) -> Option<&ExportFile> {
-        self.files.iter().find(|f| f.source.is_none() && f.has_audio).or_else(|| self.files.iter().find(|f| f.has_audio))
+    /// The files whose sound goes under the edit, one after the other: the
+    /// program's (the mix).
+    pub fn sound(&self) -> Vec<&ExportFile> {
+        let first = self.files.iter().find(|f| f.source.is_none() && f.has_audio).or_else(|| self.files.iter().find(|f| f.has_audio));
+        first.map(|f| self.parts_of(f).into_iter().map(|i| &self.files[i]).filter(|f| f.has_audio).collect()).unwrap_or_default()
     }
 }
 
@@ -529,9 +539,11 @@ pub fn fcpxml(t: &TakeExport) -> String {
         }
     }
     let fmt_id = |w: u32, h: u32, r: u32| format!("f{}", formats.iter().position(|x| *x == (w, h, r)).unwrap_or(0) + 1);
-    // Every file starts at the same instant; the multicam's clock is the
+    // Every file starts at the same instant, or says when it does; the
+    // multicam's clock is the time of day the recording started, from the
     // program's timecode.
-    let prog_tc = t.program().and_then(|p| p.tc_frame).unwrap_or(0) as i64;
+    let day = 86_400 * fps;
+    let prog_tc = t.program().and_then(|p| Some((p.tc_frame? as i64 - t.file_start(p)).rem_euclid(day))).unwrap_or(0);
     let mc_start = (prog_tc, fps);
     let asset_start = |f: &ExportFile| (f.tc_frame.unwrap_or(0) as i64, f.fps as i64);
     // A crop's asset is its wide camera's file.
@@ -542,7 +554,9 @@ pub fn fcpxml(t: &TakeExport) -> String {
     };
 
     let mut x = String::new();
-    x += "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE fcpxml>\n<fcpxml version=\"1.9\">\n  <resources>\n";
+    // (1.8: later versions want each asset's `src` in a `media-rep` inside it,
+    // and Final Cut checks a file against the version it says it is.)
+    x += "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE fcpxml>\n<fcpxml version=\"1.8\">\n  <resources>\n";
     for (w, h, r) in &formats {
         let _ = writeln!(x, "    <format id=\"{}\" frameDuration=\"{}\" width=\"{w}\" height=\"{h}\" colorSpace=\"1-1-1 (Rec. 709)\"/>", fmt_id(*w, *h, *r), rt(1, *r as i64));
     }
@@ -786,19 +800,25 @@ pub fn premiere_xml(t: &TakeExport) -> String {
         );
     }
     x += "      </video>\n      <audio>\n        <numOutputChannels>2</numOutputChannels>\n";
-    if let Some(p) = t.sound() {
+    let sound = t.sound();
+    if !sound.is_empty() {
         for ch in 1..=2 {
-            clip_id += 1;
-            let _ = writeln!(
-                x,
-                "        <track><clipitem id=\"clipitem-{clip_id}\"><name>{} audio</name><enabled>TRUE</enabled><duration>{}</duration>{}<start>0</start><end>{}</end><in>0</in><out>{}</out>{}<sourcetrack><mediatype>audio</mediatype><trackindex>{ch}</trackindex></sourcetrack></clipitem></track>",
-                esc(&p.name),
-                t.file_frames(p),
-                xm_rate(p.fps),
-                t.frames,
-                t.file_frames(p),
-                file_el(p, &mut described)
-            );
+            x += "        <track>";
+            for p in &sound {
+                clip_id += 1;
+                let _ = write!(
+                    x,
+                    "<clipitem id=\"clipitem-{clip_id}\"><name>{} audio</name><enabled>TRUE</enabled><duration>{}</duration>{}<start>{}</start><end>{}</end><in>0</in><out>{}</out>{}<sourcetrack><mediatype>audio</mediatype><trackindex>{ch}</trackindex></sourcetrack></clipitem>",
+                    esc(&p.name),
+                    t.file_frames(p),
+                    xm_rate(p.fps),
+                    t.file_start(p),
+                    t.file_end(p),
+                    t.file_frames(p),
+                    file_el(p, &mut described)
+                );
+            }
+            x += "</track>\n";
         }
     }
     x += "      </audio>\n    </media>\n";
@@ -915,6 +935,15 @@ mod tests {
         assert!(x.contains("Program_Clean.mp4") && x.contains("name=\"Program (clean)\""));
     }
 
+    /// The version it says is the one it's written in: from 1.9 on, an
+    /// asset's `src` has to be inside a `media-rep`, and Final Cut checks.
+    #[test]
+    fn fcpxml_keeps_to_the_version_it_says() {
+        let x = fcpxml(&sample());
+        assert!(x.contains("<fcpxml version=\"1.8\">") && !x.contains("media-rep"));
+        assert!(x.lines().filter(|l| l.contains("<asset id=")).all(|l| l.contains(" src=\"file:")));
+    }
+
     #[test]
     fn fcpxml_is_well_formed_and_complete() {
         let x = fcpxml(&sample());
@@ -963,6 +992,62 @@ mod tests {
         assert_eq!(f.matches("<mc-clip ").count(), 3);
         xml_balanced(&x);
         xml_balanced(&f);
+    }
+
+    /// The Program's encoder failed 5 s in and another file carried on from
+    /// 5.5 s. The edit takes each part from the file that has it, its sound
+    /// too, and it's still one angle.
+    #[test]
+    fn a_program_in_two_files() {
+        let mut t = sample();
+        let mut again = t.files[0].clone();
+        t.files[0].length = Some(5 * NS_PER_SEC);
+        again.path = PathBuf::from("/tmp/Take 1/Program (from 00-00-05).mp4");
+        again.start = 5_500_000_000;
+        again.tc_frame = Some(37230 * 30 + 165);
+        t.files.push(again);
+        let e = t.edit();
+        // The side by side (90 to 180), with a gap where neither has it.
+        let shown: Vec<_> = e.iter().filter(|s| s.scene == "Side by side").map(|s| (s.start, s.end, s.file, s.src_in, s.src_out)).collect();
+        assert_eq!(shown, [(90, 150, 0, 90, 150), (165, 180, 3, 0, 15)]);
+        assert_eq!(t.sound().iter().map(|f| t.file_start(f)..t.file_end(f)).collect::<Vec<_>>(), [0..150, 165..300]);
+        let x = premiere_xml(&t);
+        assert_eq!(x.matches("name>Program audio</name>").count(), 4, "both files, left and right: {x}");
+        assert_eq!(x.split("<audio>\n").nth(1).unwrap().matches("<start>165</start><end>300</end><in>0</in><out>135</out>").count(), 2, "{x}");
+        xml_balanced(&x);
+        let f = fcpxml(&t);
+        assert_eq!(f.matches("<mc-angle ").count(), 3, "one Program angle: {f}");
+        xml_balanced(&f);
+        // The program without graphics is an angle of its own, still.
+        t.files.push(ExportFile { path: "/tmp/Take 1/Program_Clean.mp4".into(), clean: true, start: 0, ..t.files[3].clone() });
+        assert_eq!(fcpxml(&t).matches("<mc-angle ").count(), 4);
+        assert_eq!(t.sound().len(), 2, "its sound isn't laid over the program's");
+        // Without a mix of its own, Resolve gets the sound of both.
+        let r = crate::engine::sessions::ResolveEdit::from_export(&t, false);
+        assert_eq!(r.sounds, [("Program.mp4".to_string(), 0, 150), ("Program (from 00-00-05).mp4".to_string(), 165, 135)]);
+    }
+
+    /// The program's only file starts 3 s in (its encoder wouldn't start at
+    /// first): the multicam's clock is still the recording's, not the file's.
+    #[test]
+    fn a_program_that_starts_late_keeps_the_recordings_clock() {
+        let clock = |t: &TakeExport| fcpxml(t).split(" tcStart=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+        let mut t = sample();
+        let whole = clock(&t);
+        assert_eq!(whole, "37230s");
+        (t.files[0].start, t.files[0].tc_frame) = (3 * NS_PER_SEC, Some(37233 * 30));
+        t.files[0].path = PathBuf::from("/tmp/Take 1/Program (from 00-00-03).mp4");
+        assert_eq!(clock(&t), whole);
+        let x = fcpxml(&t);
+        assert!(x.contains("name=\"Program\" offset=\"37233s\" start=\"37233s\" duration=\"7s\""), "{x}");
+        assert!(x.contains("name=\"Wide\" offset=\"37230s\" start=\"37230s\" duration=\"10s\""), "{x}");
+        // (Without timecode, everything counts from 0 as before.)
+        t.files.iter_mut().for_each(|f| f.tc_frame = None);
+        assert_eq!(clock(&t), "0s");
+        // Past midnight by the time it starts.
+        let day = 86_400 * 30;
+        (t.files[0].tc_frame, t.files[1].tc_frame) = (Some(60), Some(day - 30));
+        assert_eq!(clock(&t), "86399s");
     }
 
     /// Host restarted 7 s in: its first file ends there, a second starts

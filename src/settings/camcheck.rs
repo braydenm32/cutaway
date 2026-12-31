@@ -93,8 +93,13 @@ fn faces(f: &Frame) -> Vec<[f32; 4]> {
         serial: 0,
     };
     d.detect(&frame)
-        .map(|found| found.into_iter().filter(|d| d.face).map(|d| [d.rect[0] / w as f32, d.rect[1] / h as f32, d.rect[2] / w as f32, d.rect[3] / h as f32]).collect())
+        .map(|found| face_rects(found))
         .unwrap_or_default()
+}
+
+/// The faces among what was found (already as fractions of the picture).
+fn face_rects(found: Vec<crate::platform::vision::Detection>) -> Vec<[f32; 4]> {
+    found.into_iter().filter(|d| d.face).map(|d| d.rect).collect()
 }
 
 impl Job {
@@ -303,7 +308,8 @@ impl SettingsUi {
     }
 
     fn camcheck_setup(&mut self, ui: &mut egui::Ui, c: &mut CamCheck) -> bool {
-        egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+        egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
+            on_card(ui);
             ui.set_width(ui.available_width().min(760.0));
             ui.label(RichText::new("Check cameras").size(TEXT_HEADING).strong());
             ui.add_space(4.0);
@@ -318,14 +324,14 @@ impl SettingsUi {
             egui::Grid::new("camcheck_setup").num_columns(2).spacing(FORM_GAP).show(ui, |ui| {
                 label(ui, "Match the others to");
                 let shown = self.name_of(c.reference);
-                egui::ComboBox::from_id_salt("camcheck_ref").selected_text(shown).width(200.0).show_ui(ui, |ui| {
+                dropdown(ui, "camcheck_ref", &shown, 200.0, 320.0, |ui| {
                     for &u in &c.cams {
                         ui.selectable_value(&mut c.reference, u, self.name_of(u));
                     }
                 });
                 ui.end_row();
                 label(ui, "White page");
-                ui.checkbox(&mut c.use_page, "hold a sheet of plain white paper in front of each camera (best for colour)");
+                ui.tick_box(&mut c.use_page, "hold a sheet of plain white paper in front of each camera (best for colour)");
                 ui.end_row();
             });
             ui.add_space(6.0);
@@ -414,7 +420,7 @@ impl SettingsUi {
                 let (r, _) = draw_picture(ui, pic, 560.0, Sense::hover());
                 if let Some(p) = seen.filter(|_| page_stage) {
                     let b = Rect::from_min_max(r.lerp_inside(vec2(p.rect[0], p.rect[1])), r.lerp_inside(vec2(p.rect[2], p.rect[3])));
-                    ui.painter().rect_stroke(b, 2.0, Stroke::new(2.5, GREEN()), StrokeKind::Outside);
+                    ui.painter().rect_stroke(b, CORNER_SMALL, Stroke::new(2.5, GREEN_BRIGHT()), StrokeKind::Outside);
                 }
             }
             None => placeholder(ui, "No picture from it right now."),
@@ -488,8 +494,9 @@ impl SettingsUi {
                                     let look = self.draft.sources.iter().find(|s| s.uid == *u).map(|s| s.look.clone()).unwrap_or_default();
                                     let rgb = camcheck::apply_look(p.rgb, &look).map(|v| (v * 255.0).round() as u8);
                                     let sw = Rect::from_min_size(r.right_bottom() - vec2(44.0, 30.0), vec2(40.0, 26.0));
-                                    ui.painter().rect_filled(sw, 3.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
-                                    ui.painter().rect_stroke(sw, 3.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
+                                    // (The page's colour, as the picture has it.)
+                                    ui.painter().rect_filled(sw, CORNER_SMALL, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                                    ui.painter().rect_stroke(sw, CORNER_SMALL, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
                                 }
                             }
                             None => {
@@ -515,7 +522,8 @@ impl SettingsUi {
             let src = self.draft.sources.iter().find(|s| s.uid == *u);
             let worst = camcheck::overall(found);
             let changed_light = Self::slot_of(info, *u).and_then(|s| s.latest()).zip(c.readings.get(u)).is_some_and(|((_, f), r)| r.level > 0.02 && (level_of(&f) - r.level).abs() / r.level > 0.25);
-            egui::Frame::new().fill(RAISED()).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+            egui::Frame::new().fill(RAISED()).corner_radius(CORNER).inner_margin(CARD).show(ui, |ui| {
+                on_card(ui);
                 ui.set_width(ui.available_width().min(760.0));
                 ui.horizontal(|ui| {
                     dot(ui, worst);
@@ -640,5 +648,30 @@ impl CamCheck {
 
     fn stamp(&mut self) {
         self.when = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Someone in the shot is measured where they are, so a sharp camera
+    /// isn't called soft (audit B3).
+    #[test]
+    fn a_sharp_camera_with_someone_in_the_shot_is_sharp() {
+        let (w, h) = (320usize, 180usize);
+        // A bright, detailed face in the middle of a plain dark wall.
+        let rgba = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let v = if (120..200).contains(&x) && (40..120).contains(&y) { if (x / 2 + y / 2) % 2 == 0 { 230 } else { 150 } } else { 40 };
+                [v, v, v, 255]
+            })
+            .collect();
+        let f = Frame { width: w, height: h, rgba };
+        let found = crate::platform::vision::Detection { rect: [120.0 / 320.0, 40.0 / 180.0, 80.0 / 320.0, 80.0 / 180.0], face: true, confidence: 0.9 };
+        let s = camcheck::measure_scene(&[&f], &face_rects(vec![found])).unwrap();
+        assert!(s.sharpness > 0.1, "{}", s.sharpness);
+        assert!(s.face.is_some_and(|v| v > 0.5), "{:?}", s.face);
     }
 }

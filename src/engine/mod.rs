@@ -33,6 +33,7 @@ pub mod framing;
 pub mod ptz;
 pub mod vertical;
 pub mod web;
+pub mod youtube_event;
 pub mod replay;
 pub mod rotation;
 pub mod graphics;
@@ -45,11 +46,13 @@ pub mod ndi;
 pub mod netsrc;
 pub mod opus;
 pub mod pads;
+pub mod parts;
 pub mod player;
 pub mod podcast;
 pub mod precheck;
 pub mod recorder;
 pub mod sessions;
+pub mod shaping;
 pub mod sources;
 pub mod stinger;
 pub mod streamer;
@@ -75,6 +78,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use streamer::{StreamSession, StreamStatus};
+use youtube_event::YoutubeEvent;
 use switcher::Switcher;
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -216,7 +220,20 @@ pub enum RecState {
         /// What it's doing now, and how far along it is (0 to 1).
         step: String,
         done: f32,
+        /// Megabytes a slow drive still has to take, while that's what it's
+        /// waiting for (0: it isn't).
+        left_mb: u64,
     },
+}
+
+impl RecState {
+    /// What saving is doing now, for the top bar and the remotes (None: it
+    /// isn't saving). `next`: Record is waiting for it to finish.
+    pub fn saving_line(&self, next: Option<&str>) -> Option<String> {
+        let RecState::Finalizing { step, left_mb, .. } = self else { return None };
+        let what = next.unwrap_or(step);
+        Some(if *left_mb > 0 { format!("{what}: {left_mb} MB still to go to a slow drive") } else { what.to_string() })
+    }
 }
 
 /// Inputs' levels from the meters (see `Engine::input_levels`).
@@ -241,6 +258,13 @@ pub struct Status {
     pub auto_cues: Vec<Vec<String>>,
     pub rec: RecState,
     pub last_take: Option<recorder::TakeReport>,
+    /// Recordings that are saved, their podcast included, for the automatic
+    /// upload (taken by the desk). Each one, also when the next recording
+    /// was quicker than the podcast.
+    pub saved_takes: Vec<recorder::TakeReport>,
+    /// Record was pressed while the last recording is still being saved: the
+    /// next one starts as soon as it is.
+    pub rec_next: bool,
     /// Names of sources/inputs that aren't delivering.
     pub offline: HashSet<String>,
     /// Why a source couldn't open, when it's something to do (the camera
@@ -282,6 +306,14 @@ impl Status {
         self.log.push_back(LogLine { seq: self.logged, time: chrono::Local::now().format("%H:%M:%S").to_string(), level, text });
         while self.log.len() > 200 {
             self.log.pop_front();
+        }
+    }
+
+    /// What was reported as fatal (`said`) works again. Something else
+    /// that's fatal stays.
+    fn recovered(&mut self, said: &str) {
+        if self.fatal.as_deref() == Some(said) {
+            self.fatal = None;
         }
     }
 }
@@ -334,6 +366,10 @@ pub struct EngineInfo {
     pub canvas: (u32, u32),
     pub fps: u32,
 }
+
+/// Watcher ids for NDI outputs count from here (clear of everything else that
+/// watches a camera: see `cutout::WATCHER_IDS`).
+const NDI_WATCHERS: u64 = 1 << 50;
 
 /// Running NDI outputs.
 pub struct NdiOutputs {
@@ -392,6 +428,10 @@ pub fn next_boundary(fps: u32) -> Ns {
     grid_time(grid_index(clock::now() + 20_000_000, fps), fps)
 }
 
+/// The longest side of the program's background picture (a bigger one is
+/// made smaller as it's loaded).
+const MAX_BACKGROUND: u32 = 8192;
+
 /// Crop/colour/key per source and the frame style, as the compositor uses them.
 pub struct LookState {
     pub generation: u64,
@@ -438,8 +478,12 @@ fn restart_players(switcher: &Switcher, cfg: &Config, scene: &crate::scene::Scen
 /// between frames (with the switcher, so what's on air follows).
 struct CompLineup {
     generation: u64,
-    /// For each source now: the number it had (None: new).
+    /// For each source now: the number it had (None: new, or restarted).
     from: Vec<Option<usize>>,
+    /// The same, for the scenes: a source that restarts keeps its place in them.
+    same: Vec<Option<usize>>,
+    /// Those that restart and were showing a picture: it stays up meanwhile.
+    restarting: Vec<Option<usize>>,
     sizes: Vec<(u32, u32)>,
     slots: Vec<Arc<SourceSlot>>,
     thumbs: Vec<Arc<FrameSlot>>,
@@ -477,20 +521,24 @@ pub struct Engine {
     take: Mutex<Option<recorder::Take>>,
     /// Background jobs finishing files/streams; joined on shutdown.
     finalizers: Mutex<Vec<JoinHandle<()>>>,
+    /// The scheduled YouTube event: see `youtube_event`. (The window puts
+    /// its own here, which goes from one engine to the next.)
+    pub youtube_event: Arc<YoutubeEvent>,
     /// Set when Cutaway quits: a podcast copy being made stops (quitting
     /// doesn't wait for it).
-    podcast_stop: Arc<AtomicBool>,
+    pub podcast_stop: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
     waker: Waker,
-    audio_latency: Ns,
     pub mix: Arc<MixShared>,
     take_monitor: Arc<Mutex<Option<health::TakeMonitor>>>,
     pub auto: Arc<autoswitch::AutoShared>,
     /// Headphone output: (device, source, tap id, running output).
-    monitor: Mutex<Option<(String, String, u64, Box<dyn sources::Running>)>>,
+    monitor: Mutex<Option<(String, String, u64, crate::platform::audio_play::Playing)>>,
     /// Extra outputs (presenters' headphones, mix-minus returns).
     outputs: Mutex<Vec<RunningOutput>>,
+    /// The headphones and outputs by name, for the health monitor.
+    playing: health::Outputs,
     /// Sound pads (played through the "pads" input strip).
     pub pads: Arc<pads::PadBank>,
     /// The last stretch of the recording, for instant clips.
@@ -513,6 +561,8 @@ pub struct Engine {
     /// Live captions (with the mix tap feeding them) and their settings.
     captions: CaptionsSlot,
     captions_cfg: Mutex<Option<crate::config::CaptionsConfig>>,
+    /// They're on, but their speech model isn't downloaded yet.
+    captions_waiting: AtomicBool,
     /// Background removal: each source's masks, and what makes them.
     masks: Vec<Arc<cutout::MaskSlot>>,
     cutouts: Mutex<Vec<CutoutState>>,
@@ -535,7 +585,7 @@ struct RunningOutput {
     cfg: crate::config::AudioOutput,
     tap: u64,
     volume: Arc<AtomicU32>,
-    running: Box<dyn sources::Running>,
+    running: crate::platform::audio_play::Playing,
 }
 
 /// An output's feed: the mix it takes, without the inputs it leaves out
@@ -605,7 +655,7 @@ impl Engine {
     /// Open every source, start the compositor and mixer. An unexpected
     /// failure anywhere becomes an error message rather than a crash.
     pub fn start(cfg: &Config, waker: Waker) -> Result<Engine> {
-        crate::util::guard("Starting the engine", || Self::start_inner(cfg, waker))
+        crate::util::guard("Starting the show", || Self::start_inner(cfg, waker))
     }
 
     fn start_inner(cfg: &Config, waker: Waker) -> Result<Engine> {
@@ -623,6 +673,8 @@ impl Engine {
         let bg = parse_color(&cfg.program.background_color).unwrap_or(0xff10131a);
         let background_image = match &cfg.program.background_image {
             Some(p) if !p.as_os_str().is_empty() => match image::open(p) {
+                // (Graphics cards refuse a picture past a size: 16384 across on most.)
+                Ok(img) if img.width().max(img.height()) > MAX_BACKGROUND => Some(img.resize(MAX_BACKGROUND, MAX_BACKGROUND, image::imageops::FilterType::Triangle).to_rgba8()),
                 Ok(img) => Some(img.to_rgba8()),
                 Err(e) => {
                     status.lock_ok().push(LogLevel::Warning, format!("Background image {}: {e}", p.display()));
@@ -638,7 +690,7 @@ impl Engine {
             preview_width: cfg.program.preview_width.clamp(160, cw),
             thumb_width: cfg.program.multiview_width.clamp(64, 1920),
         };
-        let mut comp = crate::util::guard("The GPU compositor", || Compositor::new(&comp_settings)).context("starting the GPU compositor")?;
+        let mut comp = crate::util::guard("Starting the graphics card", || Compositor::new(&comp_settings)).context("getting the graphics card ready")?;
         let compositor_name = comp.adapter_name.clone();
 
         // ---- video sources -----------------------------------------------------
@@ -658,7 +710,7 @@ impl Engine {
         let slots: Vec<Arc<SourceSlot>> = cfg.sources.iter().enumerate().map(|(i, sc)| SourceSlot::new(i, delay_of(sc), VIDEO_LATENCY)).collect();
         let peers: Arc<Vec<(String, Arc<SourceSlot>)>> = Arc::new(cfg.sources.iter().zip(&slots).map(|(sc, s)| (sc.name.clone(), s.clone())).collect());
         let camera_ids: sources::CameraIds = Arc::new(Mutex::new(sources::camera_ids_of(&cfg.sources)));
-        let inputs: Vec<Arc<inputs::VideoInput>> = cfg.sources.iter().enumerate().map(|(i, sc)| inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), hub.clone(), peers.clone(), camera_ids.clone())).collect();
+        let inputs: Vec<Arc<inputs::VideoInput>> = cfg.sources.iter().enumerate().map(|(i, sc)| inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), hub.clone(), peers.clone(), camera_ids.clone(), None)).collect();
         let devs: Vec<Vec<crate::devices::DeviceInfo>> = cfg.sources.iter().map(|sc| device_cache.video(&sc.device).to_vec()).collect();
         // Opened side by side: cameras can take a second or more each to
         // start, and the window waits for this.
@@ -733,8 +785,6 @@ impl Engine {
             });
             audio.push(AudioHandle { uid: ac.uid, name: ac.name.clone(), record: ac.record, split: ac.split_channels, shared, input });
         }
-        let max_audio_delay = cfg.audio.iter().map(|a| a.delay_ms).max().unwrap_or(0) as i64 * 1_000_000;
-        let audio_latency = audio::mix_latency(max_audio_delay);
         let mix_taps: MixTaps = Arc::new(Mutex::new(Vec::new()));
         let mix = MixShared::new(&cfg.mix);
         mix.set_stream_shown(stream_meter_shown(&cfg));
@@ -747,7 +797,7 @@ impl Engine {
             threads.push(
                 std::thread::Builder::new()
                     .name("mixer".into())
-                    .spawn(move || audio::run_mixer(mix_inputs, names, taps, mix, status, stop, audio_latency))?,
+                    .spawn(move || audio::run_mixer(mix_inputs, names, taps, mix, status, stop, audio::MIX_LATENCY))?,
             );
         }
 
@@ -831,6 +881,7 @@ impl Engine {
         let rotations = Arc::new(rotation::Rotations::new());
         let take_monitor = Arc::new(Mutex::new(None));
         let lineup: SharedLineup = Arc::new(Mutex::new(Lineup { generation: 1, video: sources.iter().map(|s| s.input.clone()).collect(), audio: audio.iter().map(|a| a.input.clone()).collect() }));
+        let playing: health::Outputs = Default::default();
         {
             let mut monitor = health::HealthMonitor {
                 cfg: shared_cfg.clone(),
@@ -841,6 +892,11 @@ impl Engine {
                 last_frames: Vec::new(),
                 seen: 0,
                 silence: Default::default(),
+                space: Default::default(),
+                backup_space: Default::default(),
+                outputs: playing.clone(),
+                outputs_down: Default::default(),
+                outputs_on: Default::default(),
             };
             let w = watchdog::Watchdog {
                 lineup: lineup.clone(),
@@ -856,6 +912,41 @@ impl Engine {
                             (s.stream.since.is_some(), matches!(s.rec, RecState::Recording { .. }))
                         };
                         r.tick(&rots, &g, live, recording, Instant::now());
+                    })
+                }, {
+                    // A close-up that follows someone stays with them once
+                    // it has been on air in this show.
+                    let (lineup, st, sw) = (lineup.clone(), status.clone(), switcher.clone());
+                    Box::new(move || {
+                        let rolling = {
+                            let s = st.lock_ok();
+                            s.stream.since.is_some() || matches!(s.rec, RecState::Recording { .. })
+                        };
+                        let on_air = sw.on_air_now();
+                        let video = lineup.lock_ok().video.clone();
+                        for (f, uid) in video.iter().filter_map(|v| Some((v.framing()?, v.uid()))) {
+                            if !rolling {
+                                f.keep.store(false, Ordering::Relaxed);
+                            } else if on_air.contains(&uid) {
+                                f.keep.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    })
+                }, {
+                    let (lineup, st, hub) = (lineup.clone(), status.clone(), hub.clone());
+                    Box::new(move || {
+                        for said in hub.take_notes() {
+                            st.lock_ok().push(LogLevel::Warning, said);
+                        }
+                        // Media files a player skipped.
+                        let video = lineup.lock_ok().video.clone();
+                        for v in video {
+                            let Some(p) = v.player.lock_ok().clone() else { continue };
+                            let skipped = std::mem::take(&mut p.state.lock_ok().unplayable);
+                            for why in skipped {
+                                st.lock_ok().push(LogLevel::Warning, format!("{}: skipped a file it couldn't play ({why})", v.name()));
+                            }
+                        }
                     })
                 }],
             };
@@ -921,16 +1012,17 @@ impl Engine {
             stream_started: Mutex::new(None),
             take: Mutex::new(None),
             finalizers: Mutex::new(Vec::new()),
+            youtube_event: Default::default(),
             podcast_stop: Arc::new(AtomicBool::new(false)),
             stop,
             threads,
             waker,
-            audio_latency,
             mix,
             take_monitor,
             auto,
             monitor: Mutex::new(None),
             outputs: Mutex::new(Vec::new()),
+            playing,
             pads,
             clips: clips::ClipBuffer::new(),
             angles: Mutex::new(Vec::new()),
@@ -942,6 +1034,7 @@ impl Engine {
             vcam: Mutex::new(None),
             captions: captions_slot,
             captions_cfg: Mutex::new(None),
+            captions_waiting: AtomicBool::new(false),
             cutouts: Mutex::new(masks.iter().map(|_| CutoutState::Off).collect()),
             masks,
             hub,
@@ -1014,6 +1107,7 @@ impl Engine {
             return;
         }
         *current = Some(cfg.clone());
+        self.captions_waiting.store(false, Ordering::Relaxed);
         drop(current);
         // Stop what's running.
         if let Some((id, c)) = self.captions.lock_ok().take() {
@@ -1025,6 +1119,8 @@ impl Engine {
         }
         if let Some(p) = crate::platform::speech::problem(&cfg.language, cfg.model) {
             self.status.lock_ok().push(LogLevel::Warning, format!("Live captions: {p}"));
+            // (On Windows the only thing missing is the model.)
+            self.captions_waiting.store(cfg!(all(not(target_os = "macos"), feature = "whisper")), Ordering::Relaxed);
             return;
         }
         let kind = match cfg.source.trim() {
@@ -1044,6 +1140,31 @@ impl Engine {
         let (language, model) = (cfg.language.clone(), cfg.model);
         let c = captions::Captions::start(cfg, self.info.canvas, rx, Box::new(move || crate::platform::speech::start(&language, model)), self.status.clone(), self.waker.clone());
         *self.captions.lock_ok() = Some((id, Arc::new(c)));
+    }
+
+    /// Start captions that were waiting for their speech model, once it's
+    /// downloaded. Called every frame.
+    pub fn captions_when_ready(&self) {
+        if !self.captions_waiting.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(cfg) = self.captions_cfg.lock_ok().clone() else { return };
+        if crate::platform::speech::problem(&cfg.language, cfg.model).is_none() {
+            *self.captions_cfg.lock_ok() = None;
+            self.apply_captions(&cfg);
+        }
+    }
+
+    /// Why live captions that are switched on aren't working, if they aren't.
+    pub fn captions_problem(&self) -> Option<String> {
+        let cfg = self.config().captions.clone();
+        if !cfg.enabled {
+            return None;
+        }
+        match self.captions() {
+            Some(c) => c.problem(),
+            None => Some(crate::platform::speech::problem(&cfg.language, cfg.model).unwrap_or_else(|| "not running".into())),
+        }
     }
 
     pub fn captions(&self) -> Option<Arc<captions::Captions>> {
@@ -1128,7 +1249,7 @@ impl Engine {
             for s in &self.sources {
                 let Ok(mut sender) = ndi::NdiSender::new(&format!("{name} - {}", s.name)) else { continue };
                 let (tx, rx) = bounded::<VideoFrame>(3);
-                let wid = (1u64 << 50) + self.tap_ids.fetch_add(1, Ordering::Relaxed);
+                let wid = NDI_WATCHERS + self.tap_ids.fetch_add(1, Ordering::Relaxed);
                 s.slot.add_watcher(wid, tx);
                 outs.watchers.push((s.slot.clone(), wid));
                 let (stop, sfps) = (outs.stop.clone(), s.fps);
@@ -1201,6 +1322,21 @@ impl Engine {
 
     /// Start, change or stop the monitor output to match the settings.
     pub fn apply_monitor(&self, mix: &crate::config::MixConfig) {
+        self.change_monitor(mix);
+        self.watch_outputs();
+    }
+
+    /// Tell the health monitor what's playing where, to say so if one goes.
+    fn watch_outputs(&self) {
+        let mut v = Vec::new();
+        if let Some((.., running)) = self.monitor.lock_ok().as_ref() {
+            v.push(("Headphones".to_string(), running.watch()));
+        }
+        v.extend(self.outputs.lock_ok().iter().map(|o| (o.cfg.name.clone(), o.running.watch())));
+        *self.playing.lock_ok() = v;
+    }
+
+    fn change_monitor(&self, mix: &crate::config::MixConfig) {
         self.monitor_volume.store((10f32.powf(mix.monitor_volume_db.clamp(-60.0, 12.0) / 20.0)).to_bits(), Ordering::Relaxed);
         let mut m = self.monitor.lock_ok();
         let device = mix.monitor_device.trim().to_string();
@@ -1280,6 +1416,8 @@ impl Engine {
             }
         }
         *outs = keep;
+        drop(outs);
+        self.watch_outputs();
     }
 
     /// Talkback pressed or let go.
@@ -1369,7 +1507,7 @@ impl Engine {
             l.style = new.style.clone();
         }
         if old.graphics != new.graphics || old.show_colors != new.show_colors {
-            self.graphics.update(&new.colored_graphics());
+            self.rotations.while_renaming(|| self.graphics.update(&new.colored_graphics()));
         }
         self.graphics.set_people(new.sources.iter().map(graphics::Person::of).collect());
         self.apply_captions(&new.captions);
@@ -1381,6 +1519,12 @@ impl Engine {
                 if o.framing != s.framing && o.device == s.device {
                     if let Some(f) = h.input.framing() {
                         *f.cfg.lock_ok() = s.framing.clone();
+                    }
+                }
+                // (A new name for who's in it: whoever it follows now is meant.)
+                if o.person != s.person && o.device == s.device {
+                    if let Some(f) = h.input.framing() {
+                        f.renames.fetch_add(1, Ordering::Relaxed);
                     }
                 }
             }
@@ -1401,7 +1545,9 @@ impl Engine {
                 }
             }
         }
-        *self.cfg.lock_ok() = new.clone();
+        // (Close-ups at their camera's rate, as `apply_lineup` compares them:
+        // or one saved with another rate restarts at the next change.)
+        *self.cfg.lock_ok() = new.with_framed_rates();
         Ok(())
     }
 
@@ -1433,6 +1579,9 @@ impl Engine {
                 old.sources.get(j).filter(|o| source_key(o) == source_key(sc) || (!recording && sources::carries_on(o, sc, &old.sources, &new.sources))).map(|_| j)
             })
             .collect();
+        let same: Vec<Option<usize>> = new.sources.iter().map(|sc| self.sources.iter().position(|h| h.uid == sc.uid)).collect();
+        // (One that was lost already has no picture worth keeping up.)
+        let restarting: Vec<Option<usize>> = same.iter().map(|j| j.filter(|&j| self.sources[j].slot.worth_holding())).collect();
         // A close-up or virtual camera follows its wide source when that's remade.
         loop {
             let mut again = false;
@@ -1491,7 +1640,15 @@ impl Engine {
                 }
                 None => {
                     keep[i] = None;
-                    let input = inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), self.hub.clone(), peers.clone(), self.camera_ids.clone());
+                    // A close-up made again from the same camera goes on with
+                    // the people it knew.
+                    let wide = |all: &[crate::config::SourceConfig], s: &crate::config::SourceConfig| {
+                        let from = s.framed_from()?.trim().to_string();
+                        all.iter().find(|p| p.name.trim().eq_ignore_ascii_case(&from)).map(|p| (p.uid, p.device.trim().to_lowercase(), p.device_id.trim().to_string()))
+                    };
+                    let known = same[i].filter(|&j| old.sources.get(j).is_some_and(|o| wide(&old.sources, o).is_some_and(|w| Some(w) == wide(&new.sources, sc))));
+                    let known = known.and_then(|j| old_handles[j].as_ref()?.input.framing().cloned());
+                    let input = inputs::VideoInput::new(i, sc.clone(), slots[i].clone(), self.hub.clone(), peers.clone(), self.camera_ids.clone(), known.as_deref());
                     to_open.push(input.clone());
                     sources.push(SourceHandle {
                         uid: sc.uid,
@@ -1518,14 +1675,11 @@ impl Engine {
                 // the end of the take.
                 h.slot.stop_iso_tap();
                 if let Some(take) = self.take.lock_ok().as_mut() {
-                    let length = clock::now() - take.t0;
-                    // (Its file that's still going: an earlier one may have ended already.)
-                    for f in take.export_files.iter_mut().filter(|f| f.source == Some(h.uid as usize) && f.length.is_none()) {
-                        f.length = Some(length);
+                    // (What its next file shows until it's back.)
+                    if let Some(f) = h.slot.pick(clock::now()) {
+                        take.last_pictures.insert(h.uid, f.detached());
                     }
-                    if let Some(j) = &take.journal {
-                        j.add(&journal::Entry::Ends { source: h.uid as usize, length });
-                    }
+                    take.files.source_ended(h.uid as usize, clock::now() - take.t0);
                 }
             }
             if recording && h.record {
@@ -1542,8 +1696,8 @@ impl Engine {
         if recording {
             for (i, sc) in new.sources.iter().enumerate() {
                 if keep[i].is_none() && sc.record {
-                    if let Some(file) = self.start_late_iso(i) {
-                        notes.push(format!("{}: recorded to its own file from now ({file})", sc.name));
+                    if let Some(starts) = self.start_late_iso(i) {
+                        notes.push(format!("{}: {starts}", sc.name));
                     }
                 }
             }
@@ -1557,6 +1711,8 @@ impl Engine {
         *self.comp_lineup.lock_ok() = Some(CompLineup {
             generation,
             from: keep.clone(),
+            same,
+            restarting,
             sizes: new.sources.iter().map(|s| (s.width, s.height)).collect(),
             slots: self.sources.iter().map(|s| s.slot.clone()).collect(),
             thumbs: self.sources.iter().map(|s| s.preview.clone()).collect(),
@@ -1796,8 +1952,9 @@ impl Engine {
         let names: Vec<String> = cfg.streaming.destinations.iter().filter(|d| d.enabled).map(|d| d.name.clone()).collect();
         self.status.lock_ok().push(LogLevel::Info, format!("Going live to {} ({})", names.join(", "), session.encoder));
         *self.stream.lock_ok() = Some(session);
+        self.youtube_event.going_live(&cfg, &self.waker);
         if cfg.streaming.record_when_live && !self.is_recording() {
-            if let Err(e) = self.start_recording() {
+            if let Err(e) = self.record_when_saved() {
                 self.status.lock_ok().push(LogLevel::Error, format!("Couldn't start recording: {e:#}"));
             }
         }
@@ -1811,9 +1968,21 @@ impl Engine {
         self.status.lock_ok().stream.stopping = true;
         (self.waker)();
         let (status, waker) = (self.status.clone(), self.waker.clone());
+        let (event, cfg) = (self.youtube_event.clone(), self.config());
+        // (The computer shutting down isn't someone stopping the show.)
+        let asked = !(crate::platform::quit::SESSION.is_ending() || crate::platform::quit::LOGGING_OUT.load(Ordering::SeqCst));
         let handle = std::thread::spawn(move || {
             let since = status.lock_ok().stream.live_clock_from();
             session.stop();
+            // (While it still says it's stopping, so nothing goes live between.)
+            let been_on_youtube = status.lock_ok().stream.been_on_youtube;
+            if !asked {
+                event.cut_short(been_on_youtube);
+            } else if been_on_youtube {
+                event.stopped(&cfg, &waker);
+            } else {
+                event.never_arrived(&cfg, &waker);
+            }
             let mut st = status.lock_ok();
             let length = since.map(|s| fmt_duration(s.elapsed())).unwrap_or_else(|| "it never connected".into());
             st.stream = StreamStatus::default();
@@ -1835,6 +2004,10 @@ impl Engine {
         let inputs: Vec<(String, Arc<InputShared>)> = self.audio.iter().map(|a| (a.name.clone(), a.shared.clone())).collect();
         let mut mode = mode;
         if mode == TransitionMode::Stinger {
+            // (Taken again while its stinger is still bringing it in: it carries on.)
+            if self.switcher.stinger_bringing(&s) {
+                return;
+            }
             match self.stinger.trigger() {
                 Some(st) => {
                     if let Some(sound) = st.sound {
@@ -1970,6 +2143,17 @@ impl Engine {
         }
     }
 
+    /// Hear these of an input's channels left and right, without reopening it
+    /// (its WAV carries on, with every channel as before).
+    pub fn set_sides(&self, input: usize, left: u32, right: u32) {
+        if let Some(a) = self.audio.get(input) {
+            a.shared.set_sides(left, right);
+        }
+        if let Some(a) = self.cfg.lock_ok().audio.get_mut(input) {
+            (a.program_left, a.program_right) = (left, right);
+        }
+    }
+
     pub fn set_gain(&self, input: usize, db: f64) {
         if let Some(a) = self.audio.get(input) {
             a.shared.set_gain_db(db);
@@ -1997,12 +2181,27 @@ impl Engine {
         }
     }
 
+    /// As if a recording were being saved, until `done` hears something.
+    #[cfg(test)]
+    pub fn save_until(&self, done: crossbeam_channel::Receiver<()>, take: recorder::TakeReport) {
+        let status = self.status.clone();
+        status.lock_ok().rec = RecState::Finalizing { folder: take.folder.clone(), step: "Saving".into(), done: 0.5, left_mb: 0 };
+        self.finalizers.lock_ok().push(std::thread::spawn(move || {
+            let _ = done.recv();
+            let mut st = status.lock_ok();
+            st.rec = RecState::Idle;
+            st.saved_takes.push(take);
+        }));
+    }
+
     pub(crate) fn describe_setup(&self) -> String {
         let mut s = String::new();
-        s += &format!("Program: {}x{} @ {} fps, composited on {}\n", self.info.canvas.0, self.info.canvas.1, self.info.fps, self.info.compositor);
+        s += &format!("Program: {}x{} @ {} fps, drawn by {}\n", self.info.canvas.0, self.info.canvas.1, self.info.fps, self.info.compositor);
         s += &format!("Video encoding: {}\n", self.encoder_description());
         if !self.audio.is_empty() {
-            s += &format!("Audio encoding: AAC {} kbps, 48 kHz stereo\n", self.config().output.audio_bitrate_kbps);
+            // (Windows' encoder tops out at 192.)
+            let most = if cfg!(windows) { 192 } else { u32::MAX };
+            s += &format!("Audio encoding: AAC {} kbps, 48 kHz stereo\n", self.config().output.audio_bitrate_kbps.min(most));
         }
         s += "\nSources:\n";
         for (i, src) in self.sources.iter().enumerate() {
@@ -2023,16 +2222,23 @@ impl Engine {
         s
     }
 
-    /// Stop everything. Finishes an active recording and stream first.
-    pub fn shutdown(&mut self) {
-        if self.stop.load(Ordering::Relaxed) {
-            return;
-        }
+    /// The recording and the stream stopped, and the recording saved. The
+    /// cameras stay open: closing one can hang, and nothing's lost by then.
+    pub fn stop_and_save(&self) {
         self.stop_stream();
         if self.is_recording() {
             self.stop_recording();
         }
         self.wait_finalized();
+    }
+
+    /// Stop everything. Finishes an active recording and stream first. (Not
+    /// the scheduled YouTube event: whoever holds it waits for that.)
+    pub fn shutdown(&mut self) {
+        if self.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        self.stop_and_save();
         guests::hub().detach_engine();
         if let Some((_, outs)) = self.ndi_out.lock_ok().take() {
             self.stop_ndi_outputs(outs);
@@ -2165,21 +2371,23 @@ impl CompositorLoop {
         let mut last_behind: Option<Instant> = None;
         let mut serial = 0u64;
         // (A bug in one frame drops that frame, not the picture for the rest of the show.)
-        let mut steady = Steady::new("The compositor");
+        let mut steady = Steady::new("The program picture");
+        // Pictures that couldn't be drawn, in a row, and what was said about it.
+        let mut undrawn = 0u32;
+        let mut undrawn_said: Option<String> = None;
         let status = self.status.clone();
         while !self.stop.load(Ordering::Relaxed) {
-            let ok = steady.step(&status, || {
+            let ok = steady.step_if(&status, || {
+                let mut drew = false;
                 let t = grid_time(k, fps);
                 clock::sleep_until(t + VIDEO_LATENCY);
                 // Sources added, removed or moved: everything follows at once,
                 // between frames.
                 let lineup = self.lineup.lock_ok().take();
                 if let Some(l) = lineup {
-                    self.comp.set_lineup(&l.from, &l.sizes);
-                    for (i, why) in self.comp.set_looks(&l.looks, &l.style) {
-                        self.status.lock_ok().push(LogLevel::Warning, format!("Source {}: {why}", i + 1));
-                    }
-                    self.switcher.remap_sources(&l.from, l.aspects, l.uids);
+                    self.comp.set_lineup(&l.from, &l.restarting, &l.sizes);
+                    self.comp.set_looks(&l.looks, &l.style);
+                    self.switcher.remap_sources(&l.same, l.aspects, l.uids);
                     self.slots = l.slots;
                     self.thumbs = l.thumbs;
                     // (New tiles get their thumbnails even if the picture
@@ -2188,14 +2396,21 @@ impl CompositorLoop {
                     self.masks = l.masks;
                     self.lineup_done.store(l.generation, Ordering::Release);
                 }
-                {
+                let looks = {
                     let l = self.looks.lock_ok();
-                    if l.generation != self.looks_generation {
-                        self.looks_generation = l.generation;
-                        for (i, why) in self.comp.set_looks(&l.looks, &l.style) {
-                            self.status.lock_ok().push(LogLevel::Warning, format!("Source {}: {why}", i + 1));
-                        }
+                    (l.generation != self.looks_generation).then(|| (l.generation, l.looks.clone(), l.style.clone()))
+                };
+                let mut unused = Vec::new();
+                if let Some((generation, looks, style)) = looks {
+                    self.comp.set_looks(&looks, &style);
+                    // (The first picture has its colours already.)
+                    if std::mem::replace(&mut self.looks_generation, generation) == 0 {
+                        unused = self.comp.wait_for_looks(Duration::from_secs(5));
                     }
+                }
+                unused.extend(self.comp.take_loaded());
+                for (i, why) in unused {
+                    self.status.lock_ok().push(LogLevel::Warning, format!("Source {}: {why}", i + 1));
                 }
                 let pw = self.preview_width.load(Ordering::Relaxed);
                 if pw != self.comp.preview_width() {
@@ -2286,23 +2501,29 @@ impl CompositorLoop {
                 if wants.program || wants.stream.is_some() || wants.preview || wants.preview_bus || !wants.thumbs.is_empty() || wants.tall || wants.tall_preview || wants.clean {
                     self.comp.set_black(self.switcher.black_level());
                     let layout = self.switcher.layout();
+                    // A transition cut short by another: that one starts from
+                    // the picture on screen, kept before anything new goes in.
+                    if let Some(was) = layout.to_keep() {
+                        self.comp.keep_picture(was);
+                    }
                     // The vertical version follows the same scenes.
                     let mut tall_sources = Vec::new();
                     if let Some((cfg, framing)) = &self.tall_on {
                         let (w, h) = cfg.size();
                         let aspect = w as f32 / h as f32;
                         let names = self.tall.lock_ok().names.clone();
+                        let canvas_aspect = canvas.0 as f32 / canvas.1.max(1) as f32;
+                        let taken: Vec<([f32; 4], f32)> = if cfg.graphics { self.graphics.corner_places(t).into_iter().map(|(r, on)| (vertical::graphic_rect(r, canvas_aspect, aspect), on)).collect() } else { Vec::new() };
                         let frames_of = |scene: &crate::scene::Scene| {
                             let l = cfg.layout_of(&scene.name);
                             let one = names.iter().position(|n| n.eq_ignore_ascii_case(&l.source));
-                            vertical::frames(scene, l.mode, one, aspect, framing)
+                            vertical::frames_clear_of(scene, l.mode, one, aspect, framing, &taken)
                         };
-                        let (from, to, k) = self.switcher.scenes_now();
-                        let to_frames = frames_of(&to);
-                        let frames = match from {
-                            Some(f) => vertical::compose(Some(&frames_of(&f)), &to_frames, k),
-                            None => to_frames,
-                        };
+                        fn mixed(m: &switcher::SceneMix, frames_of: &dyn Fn(&crate::scene::Scene) -> Vec<vertical::TallFrame>) -> Vec<vertical::TallFrame> {
+                            let from = m.from.as_ref().map(|f| mixed(f, frames_of));
+                            vertical::compose(from.as_deref(), &frames_of(&m.to), m.t)
+                        }
+                        let frames = mixed(&self.switcher.scenes_now(), &frames_of);
                         if wants.tall || wants.tall_preview {
                             tall_sources = frames.iter().filter(|f| f.alpha > 0.001).map(|f| f.source).collect();
                         }
@@ -2336,17 +2557,25 @@ impl CompositorLoop {
                     }
                     // Name titles that follow the program name whoever fills it
                     // (mid-mix, the new scene's people from halfway).
+                    // Not while a close-up's person may not be in it.
                     let leads = self.switcher.filling_now().main_sources();
-                    self.graphics.follow(&leads, t, &|id| guests::hub().guest_name(id));
+                    let unsure: Vec<usize> = leads.iter().copied().filter(|i| self.slots.get(*i).is_some_and(|s| !s.named.load(Ordering::Relaxed))).collect();
+                    self.graphics.follow_sure(&leads, &unsure, t, &|id| guests::hub().guest_name(id));
                     let mut graphics = self.graphics.layers(t);
                     // A scene that shows no graphics (captions stay).
                     graphics::fade_all(&mut graphics, self.switcher.graphics_shown());
                     if let Some((_, c)) = &*self.captions.lock_ok() {
-                        graphics.extend(c.layer());
+                        let hidden = graphics.is_empty();
+                        graphics.extend(c.layer_clear_of(|| if hidden { Vec::new() } else { self.graphics.in_the_way(t) }));
                     }
                     serial += 1;
                     match self.comp.render(&layout, bus.as_deref(), &graphics, t, serial, &wants) {
                         Ok(r) => {
+                            drew = true;
+                            undrawn = 0;
+                            if let Some(said) = undrawn_said.take() {
+                                self.status.lock_ok().recovered(&said);
+                            }
                             let mut stream_frame = r.stream;
                             if let Some(p) = r.program {
                                 if stream_is_program {
@@ -2360,7 +2589,7 @@ impl CompositorLoop {
                                         warned_program = true;
                                         self.status.lock_ok().push(
                                             LogLevel::Warning,
-                                            "Program: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time). Lower the resolution or bitrate.",
+                                            "Program: the computer can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time). Record fewer sources, or lower the program's size or bitrate.",
                                         );
                                     }
                                 }
@@ -2368,7 +2597,7 @@ impl CompositorLoop {
                             if let (Some(f), Some((tx, _))) = (stream_frame, stream_now) {
                                 if tx.try_send(f).is_err() && !warned_stream {
                                     warned_stream = true;
-                                    self.status.lock_ok().push(LogLevel::Warning, "Stream: the encoder can't keep up, frames are being dropped. Lower the stream's size, frame rate or bitrate in Record & stream › Streaming.");
+                                    self.status.lock_ok().push(LogLevel::Warning, "Stream: the computer can't keep up, so the stream may stutter. Lower the stream's size, frame rate or bitrate in Record & stream › Streaming.");
                                 }
                             }
                             // The window is woken only for a new picture
@@ -2397,7 +2626,7 @@ impl CompositorLoop {
                             if let (Some(f), Some(tx)) = (r.clean, &clean_tx) {
                                 if tx.try_send(f).is_err() && !warned_clean {
                                     warned_clean = true;
-                                    self.status.lock_ok().push(LogLevel::Warning, "Program without graphics: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
+                                    self.status.lock_ok().push(LogLevel::Warning, "Program without graphics: the computer can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
                                 }
                             }
                             if let Some(f) = r.tall {
@@ -2407,7 +2636,7 @@ impl CompositorLoop {
                                 if let Some(tx) = &tall_tx {
                                     if tx.try_send(f).is_err() && !warned_tall {
                                         warned_tall = true;
-                                        self.status.lock_ok().push(LogLevel::Warning, "Vertical version: the encoder can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
+                                        self.status.lock_ok().push(LogLevel::Warning, "Vertical version: the computer can't keep up, so some frames are being skipped (the file repeats the frame before in their place, so it stays in time).");
                                     }
                                 }
                             }
@@ -2417,8 +2646,16 @@ impl CompositorLoop {
                         }
                         Err(e) => {
                             let mut st = self.status.lock_ok();
-                            st.push(LogLevel::Error, format!("Compositor: {e:#}"));
-                            st.fatal = Some(format!("the GPU compositor stopped: {e:#}"));
+                            st.push(LogLevel::Error, format!("The program picture couldn't be drawn: {e:#}"));
+                            undrawn += 1;
+                            if undrawn >= DRAW_GIVE_UP {
+                                if undrawn == DRAW_GIVE_UP {
+                                    st.alerts.push(stopped_working("The program picture"));
+                                }
+                                let said = format!("the program picture stopped: {e:#}");
+                                st.fatal = Some(said.clone());
+                                undrawn_said = Some(said);
+                            }
                             drop(st);
                             (self.waker)();
                             std::thread::sleep(Duration::from_secs(1));
@@ -2433,9 +2670,10 @@ impl CompositorLoop {
                     k = jump;
                     if last_behind.is_none_or(|l| l.elapsed() > Duration::from_secs(30)) {
                         last_behind = Some(Instant::now());
-                        self.status.lock_ok().push(LogLevel::Warning, "The compositor fell behind and skipped frames (is the computer overloaded?)");
+                        self.status.lock_ok().push(LogLevel::Warning, "The computer couldn't keep up for a moment, so the program picture skipped some frames. Closing other apps may help.");
                     }
                 }
+                drew
             });
             if !ok {
                 k += 1;
@@ -2456,12 +2694,17 @@ fn sources_drawn(n: usize, layout: &switcher::Layout, bus: Option<&[crate::scene
             }
         }
     };
-    match layout {
-        switcher::Layout::One(states) | switcher::Layout::Stinger { states, .. } => mark(states),
+    let mut shown = layout;
+    while let switcher::Layout::Stinger { under, .. } = shown {
+        shown = under;
+    }
+    match shown {
+        switcher::Layout::One(states) | switcher::Layout::Kept { to: states, .. } => mark(states),
         switcher::Layout::Two { from, to, .. } => {
             mark(from);
             mark(to);
         }
+        switcher::Layout::Stinger { .. } => {}
     }
     if let Some(b) = bus {
         mark(b);
@@ -2483,6 +2726,8 @@ fn sources_drawn(n: usize, layout: &switcher::Layout, bus: Option<&[crate::scene
 pub struct Steady {
     what: &'static str,
     in_a_row: u32,
+    /// What it reported as fatal (taken back when it works again).
+    said: Option<String>,
     logged: Option<Instant>,
     /// The pause after a failure, per failure in a row.
     backoff: Duration,
@@ -2491,25 +2736,53 @@ pub struct Steady {
 /// Steps failing one after another before it's reported as fatal.
 const STEADY_GIVE_UP: u32 = 50;
 
+/// Program pictures that couldn't be drawn, one after another (a second
+/// apart), before it's reported as fatal.
+const DRAW_GIVE_UP: u32 = 3;
+
+/// What's put on screen when one of the engine's threads fails for good.
+fn stopped_working(what: &str) -> String {
+    format!("{what} has stopped working. Save what you can and restart Cutaway.")
+}
+
 impl Steady {
     pub fn new(what: &'static str) -> Self {
-        Steady { what, in_a_row: 0, logged: None, backoff: Duration::from_millis(5) }
+        Steady { what, in_a_row: 0, said: None, logged: None, backoff: Duration::from_millis(5) }
     }
 
     /// Run one step of the loop. False if it failed (it was dropped).
     pub fn step(&mut self, status: &Mutex<Status>, f: impl FnOnce()) -> bool {
-        let Err(e) = crate::util::guard(self.what, || {
+        self.step_if(status, || {
             f();
-            Ok(())
-        }) else {
-            self.in_a_row = 0;
-            return true;
+            true
+        })
+    }
+
+    /// The same, where not every step does the work that can fail (the
+    /// compositor draws only when a picture is wanted): `f` says whether
+    /// this one did, and only those count as working again.
+    pub fn step_if(&mut self, status: &Mutex<Status>, f: impl FnOnce() -> bool) -> bool {
+        let e = match crate::util::guard(self.what, || Ok(f())) {
+            Ok(false) => return true,
+            Ok(true) => {
+                self.in_a_row = 0;
+                if let Some(said) = self.said.take() {
+                    status.lock_ok().recovered(&said);
+                }
+                return true;
+            }
+            Err(e) => e,
         };
         self.in_a_row += 1;
         let mut st = status.lock_ok();
-        if self.in_a_row == STEADY_GIVE_UP {
-            st.push(LogLevel::Error, format!("{e:#}, again and again. Save what you can and restart Cutaway."));
-            st.fatal = Some(format!("{} keeps failing: {e:#}", self.what.to_lowercase()));
+        if self.in_a_row >= STEADY_GIVE_UP {
+            let said = format!("{} keeps failing: {e:#}", self.what.to_lowercase());
+            if self.in_a_row == STEADY_GIVE_UP {
+                st.push(LogLevel::Error, format!("{e:#}, again and again. Save what you can and restart Cutaway."));
+                st.alerts.push(stopped_working(self.what));
+            }
+            st.fatal = Some(said.clone());
+            self.said = Some(said);
         } else if self.logged.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
             self.logged = Some(Instant::now());
             st.push(LogLevel::Error, format!("{e:#}. It carried on."));
@@ -2555,6 +2828,362 @@ mod tests {
         let st = status.lock_ok();
         assert!(st.fatal.as_deref().is_some_and(|f| f.starts_with("the sound mixer keeps failing")), "{:?}", st.fatal);
         assert!(st.log.len() <= 4, "not a line per failure: {}", st.log.len());
+        assert_eq!(st.alerts.len(), 1, "said on screen, once: {:?}", st.alerts);
+        drop(st);
+        // Still failing much later: never "It carried on".
+        steady.logged = None;
+        assert!(!steady.step(&status, || panic!("always")));
+        assert!(!status.lock_ok().log.back().unwrap().text.contains("carried on"), "{:?}", status.lock_ok().log.back());
+        // Working again: the problem goes, but not one something else reported.
+        assert!(steady.step(&status, || ()));
+        assert!(status.lock_ok().fatal.is_none());
+        for _ in 0..STEADY_GIVE_UP {
+            steady.step(&status, || panic!("always"));
+        }
+        status.lock_ok().fatal = Some("something else".into());
+        assert!(steady.step(&status, || ()));
+        assert_eq!(status.lock_ok().fatal.as_deref(), Some("something else"));
+    }
+
+    /// Captions switched on before their speech model is there start by
+    /// themselves once it's downloaded, and the log says they can't yet just
+    /// once (audit B5).
+    #[cfg(all(not(target_os = "macos"), feature = "whisper"))]
+    #[test]
+    fn captions_start_when_their_speech_model_arrives() {
+        use crate::platform::whisper;
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let dir = std::env::temp_dir().join(format!("cutaway-models-{}", std::process::id()));
+        // (Put back at the end, also when it fails: other things look there.)
+        struct PutBack([(&'static str, Option<std::ffi::OsString>); 2]);
+        impl Drop for PutBack {
+            fn drop(&mut self) {
+                for (k, was) in &self.0 {
+                    match was {
+                        Some(v) => std::env::set_var(k, v),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+        }
+        let _env = PutBack(["XDG_DATA_HOME", "LOCALAPPDATA"].map(|k| (k, std::env::var_os(k))));
+        std::env::set_var("XDG_DATA_HOME", &dir);
+        std::env::set_var("LOCALAPPDATA", &dir);
+        let Some((cfg, e, _rx)) = small_engine(vec![small("Bars", "test:smpte")]) else { return };
+        let mut on = cfg.clone();
+        on.captions.enabled = true;
+        let (language, model) = (on.captions.language.clone(), on.captions.model);
+        let said = || e.status.lock_ok().log.iter().filter(|l| l.text.contains("isn't downloaded yet")).count();
+        e.update_config(&on).unwrap();
+        for g in [-1.0, -2.0] {
+            on.mix.monitor_volume_db = g;
+            e.update_config(&on).unwrap();
+            e.captions_when_ready();
+        }
+        assert!(e.captions().is_none());
+        assert_eq!(said(), 1, "not again for every other change");
+        // The file is there but still being checked.
+        let file = whisper::models_dir().join(whisper::model_file(&language, model).file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        whisper::pretend_downloading(&language, model, true);
+        std::fs::write(&file, vec![0u8; 1_200_000]).unwrap();
+        e.captions_when_ready();
+        assert!(e.captions().is_none(), "not before the download is over");
+        whisper::pretend_downloading(&language, model, false);
+        e.captions_when_ready();
+        // (Not a real model, so it won't listen: it did start.)
+        assert!(e.captions().is_some());
+        // Switched off, it stays off.
+        on.captions.enabled = false;
+        e.update_config(&on).unwrap();
+        e.captions_when_ready();
+        assert!(e.captions().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An engine with small test sources, and its program pictures as they
+    /// come out (None where it can't start).
+    fn small_engine(sources: Vec<crate::config::SourceConfig>) -> Option<(Config, Engine, crossbeam_channel::Receiver<VideoFrame>)> {
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.output.folder = std::env::temp_dir().join(format!("cutaway-small-{}", std::process::id()));
+        cfg.sources = sources;
+        cfg.assign_uids();
+        let e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return None;
+            }
+        };
+        let (tx, rx) = bounded::<VideoFrame>(64);
+        e.video_taps.lock_ok().listeners.push((999, tx));
+        Some((cfg, e, rx))
+    }
+
+    fn small(name: &str, device: &str) -> crate::config::SourceConfig {
+        crate::config::SourceConfig { name: name.into(), device: device.into(), width: 320, height: 180, fps: 15, ..Default::default() }
+    }
+
+    fn mean_luma(f: &VideoFrame) -> f64 {
+        f.pixels.with_planes(|p| (0..p.y.len()).step_by(97).map(|i| p.y[i] as f64).sum::<f64>() / (p.y.len() / 97) as f64)
+    }
+
+    /// How bright the program is `ms` from now.
+    fn program_luma(rx: &crossbeam_channel::Receiver<VideoFrame>, ms: u64) -> f64 {
+        std::thread::sleep(Duration::from_millis(ms));
+        mean_luma(&rx.try_iter().last().expect("program frames"))
+    }
+
+    /// A camera changed while it's on air (its delay, size, rate, device or,
+    /// during a recording, its name) restarts, and is still in the scene
+    /// when it's back.
+    #[test]
+    fn changing_a_camera_on_air_keeps_it_in_the_program() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let Some((cfg, mut e, rx)) = small_engine(vec![small("Bars", "test:smpte"), small("Dark", "test:ball")]) else { return };
+        let scenes = cfg.effective_scenes();
+        e.take_scene(&scenes[1], TransitionMode::Cut, 0);
+        e.take_scene(&scenes[0], TransitionMode::Cut, 0);
+        e.switcher.set_preview(Some(scenes[0].clone()));
+        let on_air = program_luma(&rx, 800);
+        assert!(on_air > 40.0, "the bars: {on_air}");
+        let mut now = cfg.clone();
+        type Edit = fn(&mut crate::config::SourceConfig);
+        let edits: [(&str, Edit); 4] = [
+            ("delay", |s| s.delay_ms = 40),
+            ("size", |s| (s.width, s.height) = (640, 360)),
+            ("frame rate", |s| s.fps = 30),
+            ("device", |s| s.device = "test:gradient".into()),
+        ];
+        for (what, edit) in edits {
+            let before = e.sources[0].input.clone();
+            edit(&mut now.sources[0]);
+            e.apply_lineup(&now);
+            e.update_config(&now).unwrap();
+            assert!(!Arc::ptr_eq(&before, &e.sources[0].input), "{what}: it restarts");
+            // (From the last picture on air to the first new one, with nothing
+            // of the background in between.)
+            let _ = rx.try_iter().count();
+            let shows = |s: &crate::scene::Scene| s.layers.iter().map(|l| l.source).collect::<Vec<_>>();
+            assert_eq!(shows(&e.switcher.live()), vec![0], "{what}: still on air");
+            assert_eq!(shows(&e.switcher.preview().unwrap()), vec![0], "{what}: still in preview");
+            std::thread::sleep(Duration::from_millis(1200));
+            let seen: Vec<f64> = rx.try_iter().map(|f| mean_luma(&f)).collect();
+            assert!(!seen.is_empty() && seen.iter().all(|l| *l > 40.0), "{what}: its last picture stays up until it's back: {on_air} then {seen:?}");
+            // (The kept picture alone would pass that: the camera itself
+            // sends again, and that's what is on air.)
+            let until = Instant::now() + Duration::from_secs(9);
+            while e.sources[0].slot.frames() == 0 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(e.sources[0].slot.frames() > 0, "{what}: the camera never came back");
+            let _ = rx.try_iter().count();
+            let next = rx.recv_timeout(Duration::from_secs(9)).expect("program frames");
+            assert!(mean_luma(&next) > 40.0, "{what}: its own picture again: {}", mean_luma(&next));
+        }
+        if e.start_recording().is_ok() {
+            let before = e.sources[0].input.clone();
+            now.rename_source(0, "Stage").unwrap();
+            e.apply_lineup(&now);
+            e.update_config(&now).unwrap();
+            assert!(!Arc::ptr_eq(&before, &e.sources[0].input), "renamed while recording: it restarts");
+            let back = program_luma(&rx, 1200);
+            assert!(back > 40.0, "renamed while recording: {back}");
+            e.stop_recording();
+            e.wait_finalized();
+        }
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&cfg.output.folder);
+    }
+
+    /// Opening another show can start the engine again: the YouTube event
+    /// still to be ended isn't given up along with the old one.
+    #[test]
+    fn a_new_engine_carries_on_ending_the_youtube_event() {
+        use super::youtube_event::tests::{event, nobody, show};
+        use crate::net::{open_events::OpenEvents, youtube_live::Patience};
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.sources = vec![small("Bars", "test:smpte")];
+        let mut e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("skipped: {e:#}");
+                return;
+            }
+        };
+        let yt = event(nobody(), OpenEvents::default(), Patience { first: Duration::ZERO, again: vec![Duration::from_secs(600)], ..Default::default() });
+        e.youtube_event = yt.clone();
+        let live = show(crate::config::Service::Youtube);
+        yt.going_live(&live, &e.waker);
+        yt.stopped(&live, &e.waker);
+        e.shutdown();
+        assert!(yt.busy(), "it goes on trying");
+        yt.closing();
+        yt.wait_ended(Duration::from_secs(60));
+    }
+
+    /// A close-up saved with another frame rate than its camera's runs at
+    /// the camera's, and isn't restarted when something unrelated changes.
+    #[test]
+    fn a_close_up_carries_on_when_something_else_changes() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let Some((cfg, mut e, rx)) = small_engine(vec![small("Wide", "test:smpte"), small("Close", "vptz:Wide"), small("Other", "test:snow")]) else { return };
+        // The camera's rate changes; the close-up's settings still say 15.
+        let mut now = cfg.clone();
+        now.sources[0].fps = 30;
+        e.apply_lineup(&now);
+        e.update_config(&now).unwrap();
+        let close = cfg.effective_scenes()[1].clone();
+        e.take_scene(&close, TransitionMode::Cut, 0);
+        let on_air = program_luma(&rx, 1000);
+        assert!(on_air > 40.0, "the close-up of the bars: {on_air}");
+        let running = e.sources[1].input.clone();
+        now.sources[2].delay_ms = 40;
+        e.apply_lineup(&now);
+        e.update_config(&now).unwrap();
+        assert!(Arc::ptr_eq(&running, &e.sources[1].input), "the close-up is untouched");
+        assert!(program_luma(&rx, 400) > 40.0);
+        e.shutdown();
+    }
+
+    /// Every step of a Mix between two full-screen cameras of the same grey
+    /// is that grey: nothing of the background shows through.
+    #[test]
+    fn a_mix_between_two_cameras_never_dips() {
+        use crate::scene::PadState;
+        let _gpu = compositor::test_gpu_turn();
+        let settings = compositor::CompositorSettings { canvas: (320, 180), background_rgb: [0, 0, 0], background_image: None, preview_width: 160, thumb_width: 64 };
+        let Ok(mut c) = Compositor::new(&settings) else {
+            eprintln!("skipping: no GPU here");
+            return;
+        };
+        let grey = |w: u32, y: u8| VideoFrame::new_nv12(w, 36, 0, vec![y; (w * 36) as usize], vec![128; (w * 18) as usize], 1);
+        let aspects = vec![16.0 / 9.0, 16.0 / 9.0, 4.0 / 3.0];
+        for (i, w) in [64u32, 64, 48].into_iter().enumerate() {
+            c.add_source(w, 36);
+            c.upload(i, &grey(w, 180));
+        }
+        let p = crate::scene::presets(&["Cam 1".to_string(), "Cam 2".to_string(), "Old camera".to_string()]);
+        let mut draw = |l: &switcher::Layout, x: usize, y: usize| {
+            let r = c.render(l, None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+            r.program.unwrap().pixels.with_planes(|pl| pl.y[y * pl.y_stride + x] as i32)
+        };
+        let sw = Switcher::new((320, 180), aspects.clone(), p[0].clone());
+        sw.take(p[1].clone(), TransitionMode::Mix, 1000);
+        let started = Instant::now();
+        let mut seen = Vec::new();
+        while started.elapsed() < Duration::from_millis(1100) {
+            let l = sw.layout();
+            seen.push((started.elapsed().as_millis(), draw(&l, 160, 90)));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        println!("a Mix between two greys, (ms, brightness): {seen:?}");
+        assert!(seen.iter().all(|(_, y)| (y - 180).abs() <= 2), "{seen:?}");
+        // To a picture with bars at its sides: the old one has gone from the
+        // bars by the end, rather than staying solid and vanishing.
+        let shown = |s: &crate::scene::Scene| -> Vec<PadState> { crate::scene::compose(None, s, 1.0, (320, 180), &aspects) };
+        let at = |t: f32| switcher::Layout::Two { from: shown(&p[0]), to: shown(&p[2]), mode: TransitionMode::Mix, t, direction: [1.0, 0.0], dip: [1.0; 3] };
+        let (half, end) = (draw(&at(0.5), 4, 90), draw(&at(0.99), 4, 90));
+        assert!((half - 98).abs() <= 3 && end <= 20, "in the bars: {half} halfway, {end} at the end");
+        // An inset, on air already or leaving, is there from the first frame to the last.
+        let mut pip = p[1].clone();
+        pip.layers.push(crate::scene::Layer::at(0, 0.70, 0.68, 0.27, 0.27));
+        for (from, to, what) in [(&p[0], &pip, "becoming the inset"), (&pip, &p[1], "the inset leaving")] {
+            for (i, y) in [(0, 180), (1, 60)] {
+                c.upload(i, &VideoFrame::new_nv12(64, 36, 0, vec![y; 64 * 36], vec![128; 64 * 18], 2));
+            }
+            let mut inset = |t: f32| {
+                let l = switcher::Layout::One(crate::scene::compose(Some(from), to, t, (320, 180), &aspects));
+                let r = c.render(&l, None, &[], 0, 0, &Wants { program: true, ..Default::default() }).unwrap();
+                r.program.unwrap().pixels.with_planes(|pl| pl.y[146 * pl.y_stride + 267] as i32)
+            };
+            let v: Vec<i32> = [0.02, 0.25, 0.5, 0.75, 0.98].map(&mut inset).to_vec();
+            println!("{what}, brightness where it is: {v:?}");
+            if what == "becoming the inset" {
+                assert!(v.iter().all(|y| (y - 180).abs() <= 3), "{what}: {v:?}");
+            } else {
+                assert!((v[0] - 180).abs() <= 3 && v[2] > 100 && v[2] < 140 && v[4] < 65, "{what}: {v:?}");
+            }
+        }
+    }
+
+    /// The source on air is removed: the scene that lost everything gives
+    /// way to one that shows something, whatever the bank calls it now.
+    #[test]
+    fn removing_the_source_on_air_moves_to_another_scene() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let Some((cfg, mut e, rx)) = small_engine(vec![small("Bars", "test:smpte"), small("Snow", "test:snow")]) else { return };
+        let mut bank = cfg.effective_scenes();
+        bank.insert(0, crate::scene::new_scene(None, &bank));
+        e.take_scene(&bank[2], TransitionMode::Cut, 0);
+        assert!(program_luma(&rx, 800) > 20.0);
+        // Snow goes, and another comes in its place.
+        let mut now = cfg.clone();
+        now.sources[1] = small("Camera 1", "test:gradient");
+        now.assign_uids();
+        let was = e.switcher.live();
+        e.apply_lineup(&now);
+        e.update_config(&now).unwrap();
+        for s in &mut bank {
+            s.remap_sources(&|old| (old == 0).then_some(0));
+        }
+        let bank = crate::scene::reconcile(&now.sources, &bank, &["New scene".to_string()], &|i| i == 1);
+        let next = crate::scene::after_emptied(&was, &e.switcher.live(), &bank).cloned();
+        let next = next.expect("the scene on air lost everything");
+        assert_eq!(next.name, "Bars", "the first that shows something");
+        e.take_scene(&next, TransitionMode::Cut, 0);
+        assert!(program_luma(&rx, 600) > 40.0);
+        // A scene that lost one of its pictures, or was blank all along, stays.
+        let two = bank.iter().find(|s| s.name == "Bars").map(|s| crate::scene::Scene { layers: vec![s.layers[0], crate::scene::Layer::at(1, 0.5, 0.5, 0.5, 0.5)], ..s.clone() }).unwrap();
+        assert!(crate::scene::after_emptied(&two, &bank[1], &bank).is_none());
+        assert!(crate::scene::after_emptied(&bank[0], &bank[0], &bank).is_none());
+        e.shutdown();
+    }
+
+    /// A media file that can't be played is named in the Log, once, however
+    /// often the playlist comes round to it.
+    #[test]
+    fn a_media_file_that_cant_be_played_is_in_the_log_once() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let mut media = small("Player", "media");
+        media.media.files = vec![std::path::PathBuf::from("/nowhere/intro.mp4")];
+        let Some((_, mut e, _rx)) = small_engine(vec![media]) else { return };
+        std::thread::sleep(Duration::from_millis(5500));
+        let said: Vec<String> = e.status.lock_ok().log.iter().filter(|l| l.text.contains("intro.mp4")).map(|l| l.text.clone()).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("Player: "), "{said:?}");
+        e.shutdown();
+    }
+
+    /// A background picture bigger than the graphics card takes is made
+    /// smaller, rather than stopping the show from starting.
+    #[test]
+    fn a_huge_background_picture_doesnt_stop_the_show() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.sources = vec![small("Bars", "test:smpte")];
+        // (Where the engine can't start at all, there's nothing to see.)
+        match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(mut e) => e.shutdown(),
+            Err(err) => return eprintln!("skipping: the engine can't start here ({err:#})"),
+        }
+        let p = std::env::temp_dir().join(format!("cutaway-huge-{}.png", std::process::id()));
+        image::RgbaImage::from_pixel(40_000, 40, image::Rgba([90, 90, 90, 255])).save(&p).unwrap();
+        cfg.program.background_image = Some(p.clone());
+        let e = Engine::start(&cfg, Arc::new(|| {}));
+        let _ = std::fs::remove_file(&p);
+        e.map(|mut e| e.shutdown()).expect("the show starts");
     }
 
     fn tiny() -> Frame {
@@ -2668,7 +3297,7 @@ mod tests {
         assert_eq!(e.sources.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Bars", "Snow", "Flat"]);
         assert_eq!(e.audio.len(), 2);
         assert!(notes.iter().any(|n| n.starts_with("Dark: removed")), "{notes:?}");
-        assert!(notes.iter().any(|n| n.starts_with("Flat: recorded to its own file from now (ISO_04_Flat (from 00-00-0")), "{notes:?}");
+        assert!(notes.iter().any(|n| n == "Flat: its own file starts with its first picture"), "{notes:?}");
         assert!(notes.iter().any(|n| n.starts_with("Tone 2")), "{notes:?}");
         // Still the bars on air, now number 1.
         assert_eq!(e.switcher.live().layers.iter().map(|l| l.source).collect::<Vec<_>>(), vec![0]);
@@ -2705,6 +3334,403 @@ mod tests {
         assert!(flat > 1.0 && flat < bars - 0.5, "Flat {flat:.2} s, Bars {bars:.2} s");
         e.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The main drive goes during a recording: it carries on, on the backup
+    /// drive, with every second in its files, and that copy is the recording
+    /// from then on. Then Record, pressed while that's being saved, waits.
+    #[test]
+    fn a_recording_carries_on_when_its_main_drive_goes() {
+        use crate::config::AudioConfig;
+        let root = std::env::temp_dir().join(format!("cutaway-failover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = Config::default();
+        (cfg.output.folder, cfg.output.backup_folder) = (root.join("main"), Some(root.join("backup")));
+        cfg.podcast.enabled = false;
+        cfg.sources = vec![crate::config::SourceConfig { name: "Bars".into(), device: "test:smpte".into(), width: 320, height: 180, fps: 15, ..Default::default() }];
+        cfg.audio = vec![AudioConfig { name: "Tone".into(), device: "test".into(), ..Default::default() }];
+        cfg.assign_uids();
+        let mut e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return;
+            }
+        };
+        let main = match e.start_recording() {
+            Ok(f) => f,
+            Err(err) => {
+                eprintln!("skipping: {err:#}");
+                return;
+            }
+        };
+        let backup = root.join("backup").join(main.file_name().unwrap());
+        std::thread::sleep(Duration::from_millis(3000));
+        crate::media::mirror::bad_drive::pull(&main);
+        let t0 = Instant::now();
+        let folder = |e: &Engine| match &e.status.lock_ok().rec {
+            RecState::Recording { folder, .. } => folder.clone(),
+            other => panic!("still recording: {other:?}"),
+        };
+        while folder(&e) != backup {
+            assert!(t0.elapsed() < Duration::from_secs(30), "it never moved");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(3000));
+        {
+            let st = e.status.lock_ok();
+            assert!(st.rec_failed.is_none(), "{:?}", st.rec_failed);
+            let said: Vec<_> = st.alerts.iter().filter(|a| a.contains("carries on to the backup drive")).collect();
+            assert_eq!(said.len(), 1, "said once: {:?}", st.alerts);
+        }
+        e.stop_recording();
+        // Pressed at once: it waits for the saving, once.
+        let waits = e.record_when_saved().unwrap();
+        assert!(waits && e.status.lock_ok().rec_next && !e.is_recording());
+        e.wait_finalized();
+        assert!(e.record_now_saved() && !e.record_now_saved(), "time to start, said once");
+
+        let report = e.status.lock_ok().last_take.clone().expect("a recording");
+        assert_eq!(report.folder, backup, "{:?}", report.problems);
+        assert_eq!(e.status.lock_ok().saved_takes.iter().map(|t| t.folder.clone()).collect::<Vec<_>>(), vec![backup.clone()], "the upload gets this copy, once");
+        assert!(report.problems[0].contains("Everything that was recorded is on the backup drive"), "{:?}", report.problems);
+        let seconds = |p: &std::path::Path| match p.extension().and_then(|e| e.to_str()) {
+            Some("wav") => crate::media::wav::WavReader::open(p).map(|r| r.frames as f64 / r.rate as f64).unwrap_or(0.0),
+            _ => crate::media::mp4::duration_secs(p).unwrap_or(0.0),
+        };
+        let length = report.duration.as_secs_f64();
+        assert!(length > 5.5 && report.files.len() >= 3, "{length} {:?}", report.files);
+        for (p, size) in &report.files {
+            assert!(p.starts_with(&backup) && *size > 0, "{}", p.display());
+            assert!((seconds(p) - length).abs() < 0.5, "{} is {:.2} s of {length:.2}", p.display(), seconds(p));
+            // The main drive's copy plays too, up to when it went.
+            let left = main.join(p.strip_prefix(&backup).unwrap());
+            assert!((1.0..length - 2.0).contains(&seconds(&left)), "{} is {:.2} s", left.display(), seconds(&left));
+        }
+        assert!(crate::recovery::folders(&cfg).iter().all(|f| crate::recovery::find_unfinished(f, crate::recovery::Care::Holding).is_empty()));
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A mic put in the middle is put back (Undo) during a recording: the
+    /// input isn't opened again, its own WAV has every second and is as it was
+    /// captured, and only what's heard changes.
+    #[test]
+    fn a_mic_put_in_the_middle_can_be_put_back_while_recording() {
+        use crate::config::AudioConfig;
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let root = std::env::temp_dir().join(format!("cutaway-sides-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.output.folder = root.clone();
+        cfg.output.mix_wav = true;
+        cfg.podcast.enabled = false;
+        cfg.sources = vec![crate::config::SourceConfig { name: "Bars".into(), device: "test:smpte".into(), width: 320, height: 180, fps: 15, ..Default::default() }];
+        // (One mic in a two-input interface.)
+        cfg.audio = vec![AudioConfig { name: "Host".into(), device: "test:left".into(), ..Default::default() }];
+        cfg.assign_uids();
+        let mut e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return;
+            }
+        };
+        let before = cfg.clone();
+        e.set_sides(0, 1, 1);
+        (cfg.audio[0].program_left, cfg.audio[0].program_right) = (1, 1);
+        if let Err(err) = e.start_recording() {
+            eprintln!("skipping: {err:#}");
+            return;
+        }
+        let input = e.audio[0].shared.clone();
+        std::thread::sleep(Duration::from_millis(2500));
+        // What Undo does with it.
+        for (i, left, right) in cfg.sides_changed(&before) {
+            e.set_sides(i, left, right);
+            (cfg.audio[i].program_left, cfg.audio[i].program_right) = (left, right);
+        }
+        assert!(!cfg.lineup_changed(&before), "nothing left that would open an input again");
+        e.update_config(&before).unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(Arc::ptr_eq(&input, &e.audio[0].shared) && e.audio[0].uid == before.audio[0].uid, "the same input, still open");
+        e.stop_recording();
+        e.wait_finalized();
+        let report = e.status.lock_ok().last_take.clone().expect("a recording");
+        let length = report.duration.as_secs_f64();
+        let read = |name: &str| {
+            let path = &report.files.iter().find(|f| f.0.file_name().unwrap().to_string_lossy().starts_with(name)).unwrap_or_else(|| panic!("{name} in {:?}", report.files)).0;
+            let mut r = crate::media::wav::WavReader::open(path).unwrap();
+            let n = r.frames as usize;
+            (r.read(n).unwrap(), n as f64 / r.rate as f64)
+        };
+        // The loudest on each side in half a second near the start or the end.
+        let loudest = |samples: &[f32], end: bool| {
+            let half = 48_000;
+            let at = if end { samples.len() - 2 * half } else { half };
+            let side = |c: usize| samples[at..at + half].iter().skip(c).step_by(2).fold(0f32, |a, s| a.max(s.abs()));
+            (side(0), side(1))
+        };
+        let (own, secs) = read("Audio_01_Host");
+        assert!((secs - length).abs() < 0.3, "its WAV is {secs:.2} s of {length:.2}");
+        for end in [false, true] {
+            let (l, r) = loudest(&own, end);
+            assert!(l > 0.01 && r == 0.0, "its WAV is as captured: {l} {r}");
+        }
+        let (mix, _) = read("Mix");
+        let (l, r) = loudest(&mix, false);
+        assert!(l > 0.01 && (l - r).abs() < 1e-3, "in the middle to begin with: {l} {r}");
+        let (l, r) = loudest(&mix, true);
+        assert!(l > 0.01 && r < 1e-4, "and put back: {l} {r}");
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A real recording whose Program encoder fails part way, with a camera
+    /// that has nothing to show until 2.5 s in: the Program is in two files
+    /// that together have every second (so does the backup), the camera's
+    /// file starts with its first picture, and the notes and timelines have
+    /// all of them.
+    #[test]
+    fn a_recording_carries_on_when_an_encoder_fails() {
+        use crate::config::{AudioConfig, SourceConfig};
+        use encode::bad_encoder::{self, Bad};
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let root = std::env::temp_dir().join(format!("cutaway-encoder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        (cfg.output.folder, cfg.output.backup_folder) = (root.join("main"), Some(root.join("backup")));
+        cfg.output.program_bitrate_kbps = 921;
+        cfg.output.export_timelines = true;
+        cfg.podcast.enabled = false;
+        let src = |name: &str, device: &str| SourceConfig { name: name.into(), device: device.into(), width: 320, height: 180, fps: 15, ..Default::default() };
+        // (Late's device isn't there: the test shows its pictures.)
+        cfg.sources = vec![src("Bars", "test:smpte"), src("Late", "no such camera")];
+        cfg.audio = vec![AudioConfig { name: "Tone".into(), device: "test".into(), ..Default::default() }];
+        cfg.assign_uids();
+        let mut e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return;
+            }
+        };
+        bad_encoder::set(921, Bad { fails_after: vec![40], takes_with_it: 2, ..Default::default() });
+        let main = match e.start_recording() {
+            Ok(f) => f,
+            Err(err) => {
+                eprintln!("skipping: {err:#}");
+                return;
+            }
+        };
+        std::thread::sleep(Duration::from_millis(2500));
+        for k in 0..30u8 {
+            e.sources[1].slot.push(VideoFrame::new_nv12(320, 180, clock::now(), vec![16 + k; 320 * 180], vec![128; 320 * 90], k as u64));
+            std::thread::sleep(Duration::from_millis(66));
+        }
+        let t0 = Instant::now();
+        while bad_encoder::started(921) < 2 {
+            assert!(t0.elapsed() < Duration::from_secs(30), "it never started again");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        e.stop_recording();
+        e.wait_finalized();
+        let (report, alerts) = {
+            let st = e.status.lock_ok();
+            (st.last_take.clone().expect("a recording"), st.alerts.clone())
+        };
+        assert_eq!(alerts.iter().filter(|a| a.contains("carried on by itself in a new file")).count(), 1, "{alerts:?}");
+        let name = |p: &std::path::Path| p.file_name().unwrap().to_string_lossy().to_string();
+        let find = |stem: &str| report.files.iter().map(|f| f.0.clone()).filter(|p| name(p).starts_with(stem)).collect::<Vec<_>>();
+        let secs = |p: &std::path::Path| crate::media::mp4::duration_secs(p).unwrap();
+        let program = find("Program");
+        assert_eq!(program.len(), 2, "{:?}", report.files);
+        let length = report.duration.as_secs_f64();
+        let both: f64 = program.iter().map(|p| secs(p)).sum();
+        assert!((both - length).abs() < 0.4, "{both:.2} s of {length:.2}");
+        // Up to the last picture that came out before it failed (how many
+        // were still inside depends on this computer's encoder), and the next
+        // file is right there on the timeline.
+        let first = secs(&main.join("Program.mp4"));
+        assert!((1.0..38.0 / 15.0 + 0.1).contains(&first), "{first:.2} s");
+        let premiere = std::fs::read_to_string(main.join(format!("{} (Premiere).xml", name(&main)))).unwrap();
+        let laid: Vec<(String, i64)> = sessions::premiere_take(&premiere).unwrap().edit.angles.into_iter().filter(|a| a.name == "Program").map(|a| (a.file, a.at)).collect();
+        assert!(laid.len() == 2 && laid[0] == ("Program.mp4".to_string(), 0) && laid[1].1 == (first * 15.0).round() as i64, "{laid:?} for {first:.2} s");
+        // The camera's file starts when it did, and so does its sound.
+        let late = find("ISO_02_Late");
+        assert!(late.len() == 1 && name(&late[0]).starts_with("ISO_02_Late (from 00-00-0"), "{late:?}");
+        assert!((1.5..length - 2.0).contains(&secs(&late[0])), "{:.2} s of {length:.2}", secs(&late[0]));
+        for (p, _) in &report.files {
+            let copy = root.join("backup").join(p.strip_prefix(root.join("main")).unwrap());
+            assert_eq!(std::fs::metadata(p).unwrap().len(), std::fs::metadata(&copy).unwrap().len(), "{}", copy.display());
+        }
+        // What goes with it: the notes, and each file in the timelines.
+        assert!(report.problems.iter().any(|p| p.starts_with(&format!("Program: making its video stopped 00:00:0{} into the recording", first as u32))), "{:?}", report.problems);
+        let note = std::fs::read_to_string(main.join("Take.txt")).unwrap();
+        let x = std::fs::read_to_string(main.join(format!("{}.fcpxml", name(&main)))).unwrap();
+        for p in program.iter().chain(&late) {
+            assert!(note.contains(&format!("  {}  (", name(p))), "{note}");
+            assert!(x.contains(&name(p).replace(' ', "%20").replace('(', "%28").replace(')', "%29")), "{} in {x}", name(p));
+        }
+        let place = |n: &str| note.find(&format!("  {n}  (")).unwrap();
+        assert!(place(&name(&program[1])) < place("ISO_01_Bars.mp4"), "the program's files first: {note}");
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A camera restarted during a recording takes a few seconds to come
+    /// back: its next file starts at once and holds its last picture until
+    /// then, as the program does, so the edit has no hole. One that never had
+    /// a picture still starts its file with its first.
+    #[test]
+    fn a_camera_restarted_during_a_recording_leaves_no_hole() {
+        use crate::config::SourceConfig;
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let root = std::env::temp_dir().join(format!("cutaway-restarted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.output.folder = root.clone();
+        cfg.output.export_timelines = true;
+        cfg.podcast.enabled = false;
+        // (The last two have no device here: the test shows their pictures.)
+        let src = |name: &str, device: &str| SourceConfig { name: name.into(), device: device.into(), width: 320, height: 180, fps: 15, ..Default::default() };
+        cfg.sources = vec![src("Bars", "test:smpte"), src("Cam", "no such camera"), src("Late", "no such camera either")];
+        cfg.assign_uids();
+        let mut e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return;
+            }
+        };
+        let show = |e: &Engine, i: usize, size: (u32, u32), n: usize| {
+            for k in 0..n {
+                let (w, h) = size;
+                e.sources[i].slot.push(VideoFrame::new_nv12(w, h, clock::now(), vec![60; (w * h) as usize], vec![128; (w * h / 2) as usize], k as u64));
+                std::thread::sleep(Duration::from_millis(66));
+            }
+        };
+        show(&e, 1, (320, 180), 2);
+        let main = match e.start_recording() {
+            Ok(f) => f,
+            Err(err) => {
+                eprintln!("skipping: {err:#}");
+                return;
+            }
+        };
+        show(&e, 1, (320, 180), 20);
+        // Both start again, at another size.
+        let mut new = cfg.clone();
+        for s in &mut new.sources[1..] {
+            (s.width, s.height) = (640, 360);
+        }
+        let notes = e.apply_lineup(&new);
+        e.update_config(&new).unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        show(&e, 1, (640, 360), 10);
+        show(&e, 2, (640, 360), 20);
+        e.stop_recording();
+        e.wait_finalized();
+        let report = e.status.lock_ok().last_take.clone().expect("a recording");
+        let name = |p: &std::path::Path| p.file_name().unwrap().to_string_lossy().to_string();
+        let premiere = std::fs::read_to_string(main.join(format!("{} (Premiere).xml", name(&main)))).unwrap();
+        let x = sessions::premiere_take(&premiere).unwrap().edit;
+        let files = |n: &str| -> Vec<(String, i64, i64)> { x.angles.iter().filter(|a| a.name == n).map(|a| (a.file.clone(), a.at, a.at + a.frames)).collect() };
+        let cam = files("Cam");
+        assert_eq!(cam.len(), 2, "{cam:?}");
+        assert!((0..=3).contains(&(cam[1].1 - cam[0].2)), "the second starts where the first ends: {cam:?}");
+        assert!((x.frames - cam[1].2).abs() <= 1, "and goes to the end: {cam:?} of {}", x.frames);
+        let late = files("Late");
+        assert!(late.len() == 1 && late[0].1 > cam[1].1 + 30, "with its first picture: {late:?}, {cam:?}");
+        for (f, from, to) in cam.iter().chain(&late) {
+            let long = crate::media::mp4::duration_secs(&main.join(f)).unwrap() * 15.0;
+            assert!((long - (to - from) as f64).abs() < 1.5, "{f} has {long:.1} of {from} to {to}");
+        }
+        // What's said as it happens names the file only when that's known.
+        assert!(notes.iter().any(|n| n.starts_with("Cam: ") && n.contains(&cam[1].0)), "{notes:?}");
+        assert!(notes.iter().any(|n| n.starts_with("Late: ") && n.contains("first picture")) && !notes.iter().any(|n| n.contains("ISO_03")), "{notes:?}");
+        assert!(report.problems.iter().all(|p| !p.contains("no video arrived, so no file was written: ISO_02")), "{:?}", report.problems);
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A real recording that loses its main drive and then its Program
+    /// encoder: both of the Program's files are whole on the backup drive,
+    /// and so is everything made from them.
+    #[test]
+    fn a_recording_carries_on_when_its_main_drive_and_then_an_encoder_fail() {
+        use crate::config::{AudioConfig, SourceConfig};
+        use encode::bad_encoder::{self, Bad};
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let root = std::env::temp_dir().join(format!("cutaway-drive-encoder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        (cfg.output.folder, cfg.output.backup_folder) = (root.join("main"), Some(root.join("backup")));
+        cfg.output.program_bitrate_kbps = 927;
+        cfg.output.export_timelines = true;
+        cfg.podcast.enabled = false;
+        cfg.sources = vec![SourceConfig { name: "Bars".into(), device: "test:smpte".into(), width: 320, height: 180, fps: 15, ..Default::default() }];
+        cfg.audio = vec![AudioConfig { name: "Tone".into(), device: "test".into(), ..Default::default() }];
+        cfg.assign_uids();
+        let mut e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return;
+            }
+        };
+        bad_encoder::set(927, Bad { takes_with_it: 2, ..Default::default() });
+        let main = match e.start_recording() {
+            Ok(f) => f,
+            Err(err) => {
+                eprintln!("skipping: {err:#}");
+                return;
+            }
+        };
+        let backup = root.join("backup").join(main.file_name().unwrap());
+        let t0 = Instant::now();
+        let until = |what: &str, f: &dyn Fn() -> bool| {
+            while !f() {
+                assert!(t0.elapsed() < Duration::from_secs(90), "{what}: never");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        until("something is on the main drive", &|| std::fs::metadata(main.join("Program.mp4")).is_ok_and(|m| m.len() > 5000));
+        crate::media::mirror::bad_drive::pull(&main);
+        until("it moved", &|| matches!(&e.status.lock_ok().rec, RecState::Recording { folder, .. } if *folder == backup));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(bad_encoder::started(927), 1);
+        bad_encoder::fail_now(927);
+        until("the encoder started again", &|| bad_encoder::started(927) == 2);
+        std::thread::sleep(Duration::from_millis(1500));
+        e.stop_recording();
+        e.wait_finalized();
+        let report = e.status.lock_ok().last_take.clone().expect("a recording");
+        assert_eq!(report.folder, backup, "{:?}", report.problems);
+        assert!(report.problems[0].contains("Everything that was recorded is on the backup drive"), "{:?}", report.problems);
+        let name = |p: &std::path::Path| p.file_name().unwrap().to_string_lossy().to_string();
+        let program: Vec<PathBuf> = report.files.iter().map(|f| f.0.clone()).filter(|p| name(p).starts_with("Program")).collect();
+        assert!(program.len() == 2 && report.files.iter().all(|f| f.0.starts_with(&backup) && f.1 > 0), "{:?}", report.files);
+        let both: f64 = program.iter().map(|p| crate::media::mp4::duration_secs(p).unwrap()).sum();
+        assert!((both - report.duration.as_secs_f64()).abs() < 0.4, "{both:.2} s of {:?}", report.duration);
+        let note = std::fs::read_to_string(backup.join("Take.txt")).unwrap();
+        let x = std::fs::read_to_string(backup.join(format!("{}.fcpxml", name(&backup)))).unwrap();
+        for p in &program {
+            assert!(note.contains(&format!("  {}  (", name(p))), "{note}");
+            assert!(x.contains(&name(p).replace(' ', "%20").replace('(', "%28").replace(')', "%29")), "{} in {x}", name(p));
+        }
+        assert!(crate::recovery::folders(&cfg).iter().all(|f| crate::recovery::find_unfinished(f, crate::recovery::Care::Holding).is_empty()));
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A camera that's only renamed (between recordings) keeps running, and
@@ -2799,7 +3825,7 @@ mod tests {
         (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
         cfg.output.folder = dir.clone();
         cfg.output.resolve_project = true;
-        let at = |x: f32| PtzConfig { presets: vec![PtzPreset { name: "p".into(), x, y: 0.5, zoom: 2.0 }], ..Default::default() };
+        let at = |x: f32| PtzConfig { presets: vec![PtzPreset { name: "p".into(), x, y: 0.5, zoom: 2.0, number: 0 }], ..Default::default() };
         let wide = SourceConfig { name: "Wide".into(), device: "test:smpte".into(), width: 640, height: 360, fps: 15, ..Default::default() };
         let close = |name: &str, x: f32, crop: bool| SourceConfig { name: name.into(), device: "vptz:Wide".into(), width: 320, height: 180, fps: 15, ptz: at(x), save_as_crop: crop, ..Default::default() };
         cfg.sources = vec![wide, close("Wide left", 0.25, true), close("Wide right", 0.75, false)];
@@ -2846,6 +3872,54 @@ mod tests {
         let lua = std::fs::read_to_string(report.folder.join(format!("{take} (Resolve).lua"))).expect("the Resolve take file");
         assert!(lua.contains("zoom = 2, pan = 160, tilt = 0"), "{lua}");
         assert!(!lua.split("cameras = {").nth(1).unwrap().split('}').next().unwrap().contains("left"));
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A close-up saved as a crop, renamed during the recording: it's in the
+    /// edit from then on, under its new name, and its moves are still noted.
+    #[test]
+    fn a_crop_changed_while_recording_stays_in_the_edit() {
+        use crate::config::SourceConfig;
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let dir = std::env::temp_dir().join(format!("cutaway-crop-renamed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.output.folder = dir.clone();
+        let src = |name: &str, device: &str, size: (u32, u32)| SourceConfig { name: name.into(), device: device.into(), width: size.0, height: size.1, fps: 15, save_as_crop: true, ..Default::default() };
+        cfg.sources = vec![src("Wide", "test:smpte", (640, 360)), src("Close", "vptz:Wide", (320, 180))];
+        cfg.assign_uids();
+        let mut e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return;
+            }
+        };
+        if let Err(err) = e.start_recording() {
+            eprintln!("skipping: {err:#}");
+            return;
+        }
+        let uid = e.sources[1].uid as usize;
+        let crops = |e: &Engine| e.take.lock_ok().as_ref().unwrap().files.export().into_iter().filter(|f| f.source == Some(uid)).collect::<Vec<_>>();
+        assert_eq!(crops(&e).len(), 1);
+        std::thread::sleep(Duration::from_millis(1200));
+        let mut new = cfg.clone();
+        new.rename_source(1, "Anna").unwrap();
+        e.apply_lineup(&new);
+        e.update_config(&new).unwrap();
+        let x = crops(&e);
+        assert_eq!(x.iter().map(|f| (f.name.as_str(), f.length.is_some())).collect::<Vec<_>>(), [("Close", true), ("Anna", false)], "{x:?}");
+        assert!(x[1].path == x[0].path && x[1].start >= x[0].length.unwrap(), "{x:?}");
+        std::thread::sleep(Duration::from_millis(1200));
+        e.stop_recording();
+        e.wait_finalized();
+        let report = e.status.lock_ok().last_take.clone().expect("a recording");
+        let take = report.folder.file_name().unwrap().to_string_lossy().to_string();
+        let x = std::fs::read_to_string(report.folder.join(format!("{take}.fcpxml"))).expect("the timeline");
+        assert!(x.contains("name=\"Anna\""), "{x}");
         e.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2943,5 +4017,31 @@ mod tests {
         assert_eq!(grid_index(100_000_001, 30), 4);
         let k = grid_index(1_234_567_890_123, 60);
         assert!(grid_time(k, 60) >= 1_234_567_890_123 && grid_time(k - 1, 60) < 1_234_567_890_123);
+    }
+
+    /// An input's lip sync delay doesn't hold up the rest: headphones and
+    /// guests hear the mix as soon as without one.
+    #[test]
+    fn an_audio_delay_doesnt_make_the_mix_late() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
+        let mut cfg = Config::default();
+        (cfg.program.width, cfg.program.height, cfg.program.fps) = (320, 180, 15);
+        cfg.output.folder = std::env::temp_dir().join(format!("cutaway-late-{}", std::process::id()));
+        cfg.sources = vec![crate::config::SourceConfig { name: "Bars".into(), device: "test:smpte".into(), width: 320, height: 180, fps: 15, ..Default::default() }];
+        let tone = |name: &str, delay_ms| crate::config::AudioConfig { name: name.into(), device: "test".into(), delay_ms, ..Default::default() };
+        cfg.audio = vec![tone("Room", 0), tone("Camera sound", 150)];
+        let e = match Engine::start(&cfg, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping: the engine can't start here ({err:#})");
+                return;
+            }
+        };
+        let (tx, rx) = bounded(500);
+        e.mix_taps.lock_ok().push((0x1a7e, audio::MixKind::Feed { stream: false, minus: 0, talkback: true }, tx));
+        // (The quickest of many: this computer may be busy.)
+        let late = (0..100).map(|_| rx.recv_timeout(Duration::from_secs(10)).map(|b| clock::now() - b.pts).unwrap()).min().unwrap() / 1_000_000;
+        assert!((60..120).contains(&late), "sound leaves the mix {late} ms after its time");
     }
 }

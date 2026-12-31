@@ -1,0 +1,280 @@
+# The demo show in the manual's pictures: a made-up talk show with made-up
+# people (docs/pictures/retake.sh runs it). The cameras, the mixer and the
+# screen are pretend ones, with the drawings in docs/pictures/sources/.
+#
+# Nothing personal goes in here: no real names, keys, addresses, PIN or
+# folders. The pictures are what people see before they buy.
+
+[output]
+folder = "Recordings"
+input_tracks = true
+
+# (720p and less, at 10 frames a second, so a computer without a graphics card
+# keeps up. The monitors in the pictures are smaller than that.)
+[program]
+width = 1280
+height = 720
+fps = 10
+background_color = "#0f2126"
+preview_width = 1280
+multiview_width = 960
+
+[style]
+corner_radius = 18.0
+shadow = 0.4
+
+[transition]
+mode = "mix"
+duration_ms = 400
+preview_mode = true
+
+# ---- cameras, slides and the guest ---------------------------------------------
+
+[[sources]]
+name = "Wide"
+device = "Wide camera"
+width = 1280
+height = 720
+fps = 10
+
+[[sources]]
+name = "Ada"
+device = "Desk camera 1"
+width = 960
+height = 540
+fps = 10
+person = "Ada Nwosu"
+role = "Host"
+
+[[sources]]
+name = "Tomasz"
+device = "Desk camera 2"
+width = 960
+height = 540
+fps = 10
+person = "Tomasz Wilk"
+role = "Co-host"
+
+[[sources]]
+name = "Marisol"
+device = "frame:Wide"
+width = 960
+height = 540
+person = "Marisol Duarte"
+role = "Gardens editor"
+[sources.framing]
+follow = "right"
+shot = "close_up"
+max_zoom = 4.0
+
+[[sources]]
+name = "Slides"
+device = "screen"
+width = 1280
+height = 720
+fps = 10
+
+[[sources]]
+name = "Hana"
+device = "guest:morninghana"
+width = 960
+height = 540
+fps = 10
+person = "Hana Fujimoto"
+role = "Potter, joining from home"
+
+# ---- scenes ----------------------------------------------------------------------
+
+[[scenes]]
+name = "Wide"
+layers = [{ source = 0, x = 0.0, y = 0.0, w = 1.0, h = 1.0 }]
+
+[[scenes]]
+name = "Ada"
+layers = [{ source = 1, x = 0.0, y = 0.0, w = 1.0, h = 1.0 }]
+
+[[scenes]]
+name = "Tomasz"
+layers = [{ source = 2, x = 0.0, y = 0.0, w = 1.0, h = 1.0 }]
+
+[[scenes]]
+name = "Marisol"
+layers = [{ source = 3, x = 0.0, y = 0.0, w = 1.0, h = 1.0 }]
+
+[[scenes]]
+name = "Side by side"
+layers = [
+  { source = 1, x = 0.02, y = 0.14, w = 0.47, h = 0.62, fill = true },
+  { source = 2, x = 0.51, y = 0.14, w = 0.47, h = 0.62, fill = true },
+]
+
+[[scenes]]
+name = "Slides + Ada"
+layers = [
+  { source = 4, x = 0.0, y = 0.0, w = 1.0, h = 1.0 },
+  { source = 1, x = 0.70, y = 0.59, w = 0.27, h = 0.27 },
+]
+
+[[scenes]]
+name = "Guest"
+layers = [{ source = 5, x = 0.0, y = 0.0, w = 1.0, h = 1.0 }]
+
+[[scenes]]
+name = "Ada + guest"
+layers = [
+  { source = 1, x = 0.02, y = 0.14, w = 0.47, h = 0.62, fill = true },
+  { source = 5, x = 0.51, y = 0.14, w = 0.47, h = 0.62, fill = true },
+]
+
+# ---- sound -------------------------------------------------------------------------
+
+[[audio]]
+name = "Ada"
+device = "Studio mixer"
+channels = 4
+program_left = 1
+program_right = 1
+
+[[audio]]
+name = "Tomasz"
+device = "Studio mixer"
+channels = 4
+program_left = 2
+program_right = 2
+
+[[audio]]
+name = "Marisol"
+device = "Studio mixer"
+channels = 4
+program_left = 3
+program_right = 3
+
+[[audio]]
+name = "Hana"
+device = "source:Hana"
+
+[[audio]]
+name = "Pads"
+device = "pads"
+channels = 2
+
+[[pads]]
+name = "Opening"
+file = "sounds/Opening.wav"
+mode = "loop"
+color = "#c9852b"
+
+[[pads]]
+name = "Applause"
+file = "sounds/Applause.wav"
+color = "#3d8a5f"
+
+# ---- graphics ----------------------------------------------------------------------
+
+[show_colors]
+text = "#fbf3e2"
+background = "#1d383f"
+accent = "#e0a32e"
+
+[[graphics]]
+name = "Logo"
+kind = "image"
+image = "sources/logo.png"
+x = 0.875
+y = 0.04
+width = 0.1
+visible = true
+
+[[graphics]]
+name = "Names"
+kind = "title"
+follow = true
+use_show_colors = true
+look = "accent_bar"
+box_opacity = 0.9
+x = 0.04
+y = 0.75
+width = 0.34
+
+[[graphics]]
+name = "Clock"
+kind = "clock"
+clock = "time"
+clock_24h = true
+grows = true
+use_show_colors = true
+x = 0.75
+y = 0.05
+width = 0.1
+
+[[graphics]]
+name = "Ticker"
+kind = "ticker"
+title = "Three gardens to visit this weekend, all of them free\nAfter the break: Hana Fujimoto on her first year of pots\nSend us a picture of your windowsill"
+subtitle = "TODAY"
+y = 0.932
+x = 0.0
+width = 1.0
+box_opacity = 0.9
+use_show_colors = true
+
+# ---- the running order ----------------------------------------------------------------
+
+[[rundown.segments]]
+name = "Headlines"
+seconds = 180
+scene = "Wide"
+
+[[rundown.segments]]
+name = "Gardens"
+seconds = 1200
+scene = "Slides + Ada"
+notes = "Marisol brings the map"
+
+[[rundown.segments]]
+name = "Pots"
+seconds = 600
+scene = "Ada + guest"
+
+[[rundown.segments]]
+name = "Letters"
+seconds = 240
+scene = "Wide"
+
+# ---- streaming (no key: there's nowhere real to send it) -----------------------------
+
+[streaming]
+width = 1280
+height = 720
+fps = 25
+video_bitrate_kbps = 3500
+
+[[streaming.destinations]]
+name = "YouTube"
+service = "youtube"
+enabled = true
+
+[[streaming.destinations]]
+name = "Twitch"
+service = "twitch"
+server = "rtmps://ingest.global-contribute.live-video.net:443/app"
+enabled = true
+
+# ---- the guest and the phone remote (the PIN is made up afresh each time) ------------
+
+[guests]
+enabled = true
+access = "custom"
+public_url = "https://guests.example.com"
+port = 18792
+
+[remote]
+enabled = true
+port = 18790
+
+[ui]
+profile = "Morning"
+column_width = 470.0
+folded = ["guests"]
+panel_order = ["graphics", "stream", "rundown", "sound"]
+check_updates = false
