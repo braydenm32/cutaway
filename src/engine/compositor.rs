@@ -2391,6 +2391,22 @@ impl NvOut {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every test that opens the GPU takes its turn (see `test_gpu_turn`). One
+    /// that doesn't can take the whole test run down on Windows' test
+    /// machines, with a crash inside their software GPU.
+    #[test]
+    fn tests_that_open_the_gpu_take_turns() {
+        for (file, text) in [("engine/compositor.rs", include_str!("compositor.rs")), ("engine/mod.rs", include_str!("mod.rs")), ("ui/starting.rs", include_str!("../ui/starting.rs"))] {
+            for test in text.split("#[test]").skip(1) {
+                // (Up to the end of the test itself: helpers come after some.)
+                let test = test.split("\n    }\n").next().unwrap_or(test);
+                let name = test.split("fn ").nth(1).and_then(|n| n.split('(').next()).unwrap_or("?");
+                let opens = ["Engine::start(", "Compositor::new(", "small_engine(", "Desk::new("].iter().any(|o| test.contains(o));
+                assert!(!opens || test.contains("test_gpu_turn()"), "{file}: {name} opens the GPU without taking its turn");
+            }
+        }
+    }
     use crate::media::testsrc::rgb_to_yuv;
 
     fn solid(w: u32, h: u32, rgb: (f32, f32, f32), serial: u64) -> VideoFrame {

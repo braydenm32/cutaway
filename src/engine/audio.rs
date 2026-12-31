@@ -1639,8 +1639,11 @@ mod tests {
         });
         let apart: Vec<i64> = clicks[1].iter().filter_map(|c| clicks[0].iter().find(|a| (c - *a - 7_200).abs() < 1_000).map(|a| c - a)).collect();
         assert!(apart.len() >= 3, "every click in both: {clicks:?}");
-        assert!(apart.iter().all(|d| (d - 7_200).abs() <= 24), "150 ms is 7200 samples: {apart:?}");
-        // (A busy computer can make both late.)
+        // (A busy computer can make both late, and sound that's put back in
+        // time is a few milliseconds out, the once: said, and counted.)
+        let out = apart.iter().filter(|d| (**d - 7_200).abs() > 24).count();
+        let put_back = (now.resyncs() + later.resyncs()) as usize;
+        assert!(out <= put_back && apart.len() - out >= 3, "150 ms is 7200 samples: {apart:?} ({put_back} put back in time)");
         assert!(later.resyncs() <= now.resyncs(), "{} {}", later.resyncs(), now.resyncs());
     }
 
