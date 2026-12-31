@@ -3341,6 +3341,8 @@ mod tests {
     /// from then on. Then Record, pressed while that's being saved, waits.
     #[test]
     fn a_recording_carries_on_when_its_main_drive_goes() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
         use crate::config::AudioConfig;
         let root = std::env::temp_dir().join(format!("cutaway-failover-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -3738,6 +3740,8 @@ mod tests {
     /// new name everywhere. During a recording it starts again, as before.
     #[test]
     fn a_renamed_camera_keeps_running() {
+        let _turn = guests::test_turn();
+        let _gpu = compositor::test_gpu_turn();
         let dir = std::env::temp_dir().join(format!("cutaway-rename-{}", std::process::id()));
         let mut cfg = Config::default();
         cfg.output.folder = dir.clone();
