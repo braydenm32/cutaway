@@ -310,11 +310,17 @@ mod tests {
         let mut s = SrtSender::connect(&format!("srt://127.0.0.1:{}", slow_way(port, kbps.clone())), Duration::from_secs(10)).unwrap();
         assert_eq!(s.strain(), 0.0);
         kbps.store(1000, std::sync::atomic::Ordering::Relaxed);
-        // About 3000 kbps.
-        let until = Instant::now() + Duration::from_secs(30);
+        // About 3000 kbps, by the clock: on a busy machine this comes round
+        // less often, and at a third of that there'd be nothing to notice.
+        let (since, mut sent) = (Instant::now(), 0u64);
+        let until = since + Duration::from_secs(30);
         while s.strain() <= 0.3 {
             assert!(Instant::now() < until, "never noticed");
-            s.send(&[0x47; 188 * 63]).expect("noticed before the connection goes");
+            let due = (since.elapsed().as_secs_f64() * 3_000_000.0 / 8.0) as u64;
+            while sent <= due {
+                s.send(&[0x47; 188 * 63]).expect("noticed before the connection goes");
+                sent += 188 * 63;
+            }
             std::thread::sleep(Duration::from_millis(33));
         }
     }
