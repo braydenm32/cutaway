@@ -1301,7 +1301,7 @@ dependencies = [
 
 [[package]]
 name = "cutaway"
-version = "0.9.14"
+version = "0.9.15"
 dependencies = [
  "ab_glyph",
  "anyhow",

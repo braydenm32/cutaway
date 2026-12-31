@@ -799,8 +799,22 @@ mod tests {
     fn a_camera_that_hung_up_gets_the_next_press() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let p = camera_at(PtzControl::ViscaTcp, listener.local_addr().unwrap().to_string());
+        // (Never for ever: a press that isn't sent again fails the test,
+        // it doesn't hang it.)
+        listener.set_nonblocking(true).unwrap();
         let accept = || {
-            let (c, _) = listener.accept().unwrap();
+            let since = Instant::now();
+            let c = loop {
+                match listener.accept() {
+                    Ok((c, _)) => break c,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        assert!(since.elapsed() < Duration::from_secs(20), "the camera was never called again: it says {:?}", p.status());
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            c.set_nonblocking(false).unwrap();
             c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
             c
         };
@@ -824,6 +838,10 @@ mod tests {
         hear(&mut c, Move::Recall(3));
         c.write_all(&[0x90, 0x41, 0xff]).unwrap();
         says(&p, "connected");
+        // (Its answer to that press has to be heard before the next one: an
+        // answer that came after the stop would count as the stop's, and
+        // "connected" is said before any answer.)
+        std::thread::sleep(Duration::from_secs(1));
         // It hangs up without a word just as it's told to stop: told again.
         p.send(Move::Stop);
         hear(&mut c, Move::Stop);
@@ -833,7 +851,6 @@ mod tests {
         // (Once: not over and over with a camera that always hangs up.)
         drop(c);
         says(&p, "closed the connection");
-        listener.set_nonblocking(true).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         assert!(listener.accept().is_err(), "not a third time");
     }
